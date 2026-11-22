@@ -4,6 +4,7 @@ import { LayoutGroup, MotionConfig, motion } from "framer-motion";
 import { Footer, Header, ModeRibbon, TabBar, useGlobalHotkeys } from "@/components/layout/Shell";
 import { Toaster } from "@/components/ui/Toaster";
 import { useUI } from "@/state/ui";
+import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
 import { useIsMobile } from "@/hooks";
 import Home from "@/routes/Home";
 const Live = lazy(() => import("@/routes/Live"));
@@ -79,7 +80,7 @@ function Frame() {
       {!immersive && <ModeRibbon />}
       <LayoutGroup>
         <motion.main key={location.pathname} id="main" initial={firstPaint ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }} className="min-h-[70vh]">
-          <Suspense fallback={<PageSkeleton />}>
+          <ErrorBoundary key={location.pathname}><Suspense fallback={<PageSkeleton />}>
             <Routes location={location}>
               <Route path="/" element={<Home />} />
               <Route path="/live" element={<Live />} />
@@ -93,7 +94,7 @@ function Frame() {
               <Route path="/kit" element={<Kit />} />
               <Route path="*" element={<Home />} />
             </Routes>
-          </Suspense>
+          </Suspense></ErrorBoundary>
         </motion.main>
       </LayoutGroup>
       {!immersive && <Footer />}
