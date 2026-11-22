@@ -9,7 +9,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { Page } from "@/components/layout/Shell";
-import { PerpCard } from "./Home";
+import { PerpCard } from "@/components/markets/PerpCard";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { tokens } from "@/design/tokens";

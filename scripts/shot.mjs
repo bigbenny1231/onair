@@ -7,6 +7,7 @@ await c.addInitScript(() => { localStorage.setItem("onair.onboarded", "1"); sess
 const p = await c.newPage(); const errs = [];
 p.on("console", (m) => m.type() === "error" && errs.push(m.text())); p.on("pageerror", (e) => errs.push(e.message));
 await p.goto("http://localhost:4173/#" + path, { waitUntil: "networkidle" }); await p.waitForTimeout(+(process.env.WAIT || 2200));
+if (full) { const H = await p.evaluate(() => document.body.scrollHeight); for (let y = 0; y < H; y += 500) { await p.evaluate((y) => window.scrollTo(0, y), y); await p.waitForTimeout(140); } await p.evaluate(() => window.scrollTo(0, 0)); await p.waitForTimeout(600); }
 await p.screenshot({ path: out, fullPage: !!full });
 console.log("errors", JSON.stringify(errs), "sw", await p.evaluate(() => document.documentElement.scrollWidth));
 await b.close();

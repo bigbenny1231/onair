@@ -1,32 +1,41 @@
 import { Link } from "react-router-dom";
 import type { Stream } from "@/data/types";
-import { useLiveCall } from "@/data";
+import { api, compact, useLiveCall } from "@/data";
 import { useUI } from "@/state/ui";
 import { CountdownRing } from "../broadcast";
-import { Glow } from "../ui";
-import { StreamVideo } from "../media/StreamVideo";
+import { Glow, LiveBadge } from "../ui";
+import { Icon } from "../icons";
+import { CreatorMark } from "../marks";
 import { cn } from "@/lib/cn";
+import { motion } from "framer-motion";
+import { spring } from "@/design/tokens";
 
-/** Compact call card for rails: question + ring + one-tap YES/NO. */
+/** Rail card: poster, live countdown, the question and one-tap Yes / No. */
 export function CallCard({ s }: { s: Stream }) {
   const call = useLiveCall(s.id);
   const open = useUI((x) => x.open);
-  if (!call) return <div className="skeleton h-[188px] w-[300px] shrink-0" />;
+  const c = api.streams.creator(s.creatorId)!;
+  if (!call) return <div className="skeleton h-[296px] w-[300px] shrink-0 rounded-[22px] md:w-[320px]" />;
   const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
   const isOpen = call.status === "open";
   return (
-    <Glow className="flex w-[300px] shrink-0 snap-start flex-col rounded-[20px] p-4">
-      <Link to={`/live/${s.id}`} className="relative z-[2] flex items-center gap-2.5">
-        <span className="relative h-9 w-14 shrink-0 overflow-hidden rounded-[8px]"><StreamVideo src={s.video} poster={s.poster} play={false} /></span>
-        <span className="min-w-0 truncate text-[12.5px] font-medium text-fg-3">{s.title}</span>
+    <Glow className="flex h-[296px] w-[300px] shrink-0 flex-col overflow-hidden rounded-[22px] md:w-[320px]">
+      <Link to={`/live/${s.id}`} className="group relative z-[2] block h-[118px] shrink-0 overflow-hidden focus-visible:outline-none" aria-label={`Open ${s.title}`}>
+        <img src={s.poster} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.05]" />
+        <div className="absolute inset-0 bg-gradient-to-t from-ink-1 via-ink-1/30 to-transparent" />
+        <div className="absolute left-3 top-3 flex items-center gap-1.5"><LiveBadge /><span className="num rounded-[6px] bg-black/55 px-1.5 py-[3px] text-[11px] font-semibold text-white/85 backdrop-blur-md">{compact(s.viewers)}</span></div>
+        <div className="absolute bottom-2.5 left-3 right-3 flex items-center gap-2"><CreatorMark name={c.name} hue={c.hue} size={22} /><span className="truncate text-[12.5px] font-semibold text-white/90">{s.title}</span></div>
       </Link>
-      <div className="relative z-[2] mt-3 flex flex-1 items-start gap-3">
-        <div className="min-w-0 flex-1 text-[16px] font-semibold leading-snug tracking-[-0.015em]">{call.question}</div>
-        <CountdownRing closesAt={call.closesAt} size={44} stroke={3.5} status={call.status} />
-      </div>
-      <div className="relative z-[2] mt-4 grid grid-cols-2 gap-2">
-        <button disabled={!isOpen} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })} className={cn("num h-10 rounded-[11px] bg-yes-soft text-[13.5px] font-semibold text-yes ring-1 ring-yes/20 transition hover:bg-yes hover:text-ink-0 active:scale-[.97] disabled:opacity-40")}>Yes {yes.toFixed(0)}¢</button>
-        <button disabled={!isOpen} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })} className="num h-10 rounded-[11px] bg-no-soft text-[13.5px] font-semibold text-no ring-1 ring-no/20 transition hover:bg-no hover:text-white active:scale-[.97] disabled:opacity-40">No {(100 - yes).toFixed(0)}¢</button>
+      <div className="relative z-[2] flex flex-1 flex-col p-4 pt-3">
+        <div className="flex flex-1 items-start gap-3">
+          <div className="min-w-0 flex-1 text-[16.5px] font-semibold leading-[1.25] tracking-[-0.02em] text-balance">{call.question}</div>
+          <CountdownRing closesAt={call.closesAt} size={46} stroke={3.5} status={call.status} />
+        </div>
+        <div className="mb-3 flex h-1 gap-0.5"><motion.span className="rounded-full bg-yes" animate={{ flexGrow: yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-no" animate={{ flexGrow: 100 - yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div>
+        <div className="grid grid-cols-2 gap-2">
+          <button disabled={!isOpen} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })} className={cn("press num flex h-11 items-center justify-center gap-1.5 rounded-[12px] bg-yes-soft text-[14px] font-semibold text-yes ring-1 ring-yes/20 hover:bg-yes hover:text-ink-0 focus-visible:ring-2 focus-visible:ring-yes disabled:opacity-40")}><Icon name="yes" size={15} />Yes {yes.toFixed(0)}¢</button>
+          <button disabled={!isOpen} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })} className="press num flex h-11 items-center justify-center gap-1.5 rounded-[12px] bg-no-soft text-[14px] font-semibold text-no ring-1 ring-no/20 hover:bg-no hover:text-white focus-visible:ring-2 focus-visible:ring-no disabled:opacity-40"><Icon name="no" size={15} />No {(100 - yes).toFixed(0)}¢</button>
+        </div>
       </div>
     </Glow>
   );

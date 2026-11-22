@@ -19,7 +19,7 @@ export function Ticker({ value, format, className, flash }: { value: number; for
     <span className={cn("num tick", dir === "up" && "tick-flash-up", dir === "down" && "tick-flash-down", className)} aria-label={text} role="text">
       {chars.map((ch, i) => {
         const key = chars.length - i; // key from the right so columns stay stable as numbers grow
-        if (!DIGITS.includes(ch)) return <span key={`s${key}`} aria-hidden>{ch}</span>;
+        if (!DIGITS.includes(ch)) return <span key={`s${key}`} className="tick-d" aria-hidden><span className="tick-col"><span>{ch}</span></span></span>;
         return (
           <span key={`d${key}`} className="tick-d" aria-hidden>
             <span className="tick-col" style={{ transform: `translateY(${-+ch * 1.15}em)` }}>{[...DIGITS].map((d) => <span key={d}>{d}</span>)}</span>
