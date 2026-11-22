@@ -1,0 +1,115 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { motion } from "framer-motion";
+import { ArrowUpRight, Bot, ExternalLink, ShieldCheck } from "lucide-react";
+import { fmt, money, streams, useWallet, vaults } from "@/data";
+import type { Position } from "@/data/types";
+import { LiveChart } from "@/components/charts/LiveChart";
+import { Chip, Glow, Num, Sparkline, Stat, Tabs } from "@/components/ui";
+import { ModeSwitch, Page } from "@/components/layout/Shell";
+import { useUI } from "@/state/ui";
+import { cn } from "@/lib/cn";
+import { spring } from "@/design/tokens";
+
+export default function Portfolio() {
+  const mode = useUI((s) => s.mode);
+  const w = useWallet();
+  const [tab, setTab] = useState<"positions" | "activity" | "earn">("positions");
+  const mine = w.positions.filter((p) => p.mode === mode);
+  const open = mine.filter((p) => p.status === "open" || p.status === "pending");
+  const calls = mine.filter((p) => p.kind === "call" && (p.status === "won" || p.status === "lost"));
+  const won = calls.filter((p) => p.status === "won").length;
+  const pnlSeries = useMemo(() => { const now = Math.floor(Date.now() / 1000); let v = 0; return Array.from({ length: 30 }, (_, i) => { v += (Math.sin(i * 1.7) + 0.9) * (mode === "play" ? 80 : 0.8); return { time: now - (30 - i) * 86400, value: +v.toFixed(2) }; }); }, [mode]);
+  return (
+    <Page className="pt-8">
+      <section className={cn("relative overflow-hidden rounded-[28px] p-6 md:p-9", "surface")}>
+        <motion.div key={mode} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn("pointer-events-none absolute -right-32 -top-40 h-[420px] w-[420px] rounded-full blur-[100px]", mode === "play" ? "bg-play/20" : "bg-real/20")} />
+        <div className="relative flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · SOL on Solana"}</Chip>
+            <div className="num mt-4 text-[52px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Num value={w.balance[mode]} format={(n) => money(n, mode)} /></div>
+            <p className="mt-3 text-[14px] text-fg-3">{mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`}</p>
+          </div>
+          <ModeSwitch />
+        </div>
+        <div className="relative mt-8 grid grid-cols-2 gap-6 md:grid-cols-4">
+          <Stat label="P&L · 30d" value={`${w.pnl30[mode] >= 0 ? "+" : ""}${money(w.pnl30[mode], mode)}`} tone={w.pnl30[mode] >= 0 ? "yes" : "no"} />
+          <Stat label="Calls won" value={`${123 + won} / ${212 + calls.length}`} sub={`${Math.round(((123 + won) / (212 + calls.length)) * 100)}% hit rate`} />
+          <Stat label="Best streak" value="9 in a row" />
+          <Stat label="Open positions" value={open.length} />
+        </div>
+      </section>
+
+      <Tabs className="mt-10" value={tab} onChange={setTab} options={[{ v: "positions", l: "Positions", n: open.length }, { v: "activity", l: "Activity" }, { v: "earn", l: "Earn" }]} />
+
+      {tab === "positions" && (
+        <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <div className="surface rounded-[24px] p-5">
+            <div className="flex items-center justify-between"><h2 className="text-h3">Performance</h2><span className="text-[12px] text-fg-3">30 days</span></div>
+            <div className="mt-3"><LiveChart key={mode} data={pnlSeries} color="#23e5a1" height={260} suffix="" /></div>
+          </div>
+          <div className="surface rounded-[24px] p-5">
+            <h2 className="text-h3">Open now</h2>
+            <div className="mt-3 divide-y divide-line-1">{open.length ? open.map((p) => <PosRow key={p.id} p={p} />) : <div className="py-10 text-center text-[14px] text-fg-3">Nothing open. <Link to="/live" className="text-fg-1 underline">Make a call</Link></div>}</div>
+          </div>
+        </div>
+      )}
+      {tab === "activity" && (
+        <div className="surface mt-6 divide-y divide-line-1 rounded-[24px]">
+          {mine.map((p) => <ActivityRow key={p.id} p={p} />)}
+        </div>
+      )}
+      {tab === "earn" && <Earn />}
+    </Page>
+  );
+}
+
+function PosRow({ p }: { p: Position }) {
+  const icon = p.kind === "perp" ? "↗" : p.kind === "coin" ? "◎" : "●";
+  return (
+    <Link to={p.kind === "perp" ? `/markets/${p.sym}` : p.kind === "coin" ? `/coins/${p.sym}` : `/live/${p.streamId}`} className="flex items-center gap-3 py-3 transition hover:opacity-80">
+      <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-white/[.05] text-[15px] text-fg-2">{icon}</span>
+      <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{p.label}{p.lev ? ` ${p.side} ${p.lev}×` : p.side ? ` · ${p.side}` : ""}</div><div className="num text-[12px] text-fg-3">{p.kind === "coin" ? `${fmt(p.size)} held` : money(p.size, p.mode)}{p.status === "pending" && " · confirming…"}</div></div>
+      <ArrowUpRight size={16} className="text-fg-3" />
+    </Link>
+  );
+}
+
+function ActivityRow({ p }: { p: Position }) {
+  const s = streams.find((x) => x.id === p.streamId);
+  const { open } = useUI();
+  const label = p.status === "won" ? `+${money((p.payout ?? 0) - p.size, p.mode)}` : p.status === "lost" ? `−${money(p.size, p.mode)}` : p.kind === "coin" ? `${fmt(p.size)} tokens` : money(p.size, p.mode);
+  return (
+    <div className="flex items-center gap-3 px-5 py-4">
+      {s ? <img src={s.poster} alt="" className="h-10 w-16 rounded-[8px] object-cover" /> : <span className="h-10 w-16 rounded-[8px] bg-white/[.05]" />}
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[14px] font-semibold">{p.label}</div>
+        <div className="mt-0.5 flex items-center gap-2 text-[12px] text-fg-3"><span className="capitalize">{p.kind}</span>{p.side && <span className={p.side === "YES" || p.side === "LONG" ? "text-yes" : "text-no"}>{p.side}</span>}<span>{new Date(p.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span>{p.tx && <span className="num hidden items-center gap-1 sm:flex">tx {p.tx.slice(0, 6)}… <ExternalLink size={11} /></span>}</div>
+      </div>
+      {p.kind === "call" && (p.status === "won" || p.status === "lost") && <button onClick={() => open({ k: "proof", callId: p.callId!, streamId: p.streamId! })} className="hidden items-center gap-1 text-[12px] font-semibold text-fg-3 hover:text-fg-1 sm:flex"><ShieldCheck size={13} />Proof</button>}
+      <span className={cn("num text-[14px] font-semibold", p.status === "won" && "text-yes", p.status === "lost" && "text-no")}>{label}</span>
+    </div>
+  );
+}
+
+function Earn() {
+  const { open, mode } = useUI();
+  return (
+    <div className="mt-6">
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] bg-play-soft text-play"><Bot size={20} /></span><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Deposit and let AI agents provide liquidity to Onair markets. A quorum must agree before any move, every action is logged on chain, and no vault quotes a market its operators can influence.</p></div></div>
+      <div className="mt-4 grid gap-4 md:grid-cols-2">
+        {vaults.map((v, i) => (
+          <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="text-left">
+            <Glow className="rounded-[22px] p-5 transition-transform duration-300 hover:-translate-y-0.5">
+              <div className="relative z-[2]">
+                <div className="flex items-start justify-between"><div><div className="text-[16px] font-semibold">{v.name}</div><div className="text-[13px] text-fg-3">{v.tagline}</div></div><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
+                <div className="mt-5 flex items-end justify-between gap-6"><Stat label="30-day APR" value={`${v.apr}%`} tone="yes" /><div className="w-40"><Sparkline data={v.series} color="#23e5a1" height={44} /></div></div>
+                <div className="num mt-4 flex justify-between text-[12px] text-fg-3"><span>TVL {money(mode === "play" ? v.tvl * 100 : v.tvl, mode)}</span><span>{v.agents} agents · max DD {v.drawdown}%</span></div>
+              </div>
+            </Glow>
+          </motion.button>
+        ))}
+      </div>
+    </div>
+  );
+}
