@@ -149,3 +149,17 @@ export function useGlobalHotkeys() {
   }, [nav, setPalette, open]);
 }
 export const Page = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn("mx-auto w-full max-w-[1440px] px-4 md:px-8", className)}>{children}</div>;
+
+/** One page header for every top-level route: kicker, display title, one-line sub, optional controls. */
+export function PageHead({ kicker, title, sub, right }: { kicker: ReactNode; title: ReactNode; sub?: ReactNode; right?: ReactNode }) {
+  return (
+    <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-5">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2.5 text-micro uppercase text-fg-3"><span className="h-px w-6 bg-tally" />{kicker}</div>
+        <h1 className="display mt-3 text-[40px] leading-[0.95] tracking-[-0.045em] md:text-[56px]">{title}</h1>
+        {sub && <p className="mt-3 max-w-[560px] text-[15px] leading-relaxed text-fg-2">{sub}</p>}
+      </div>
+      {right}
+    </header>
+  );
+}

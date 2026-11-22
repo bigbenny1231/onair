@@ -8,7 +8,7 @@ import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CountdownRing, OnAirBug } from "@/components/broadcast";
-import { Page } from "@/components/layout/Shell";
+import { Page, PageHead } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { useIsMobile } from "@/hooks";
 import { cn } from "@/lib/cn";
@@ -26,13 +26,11 @@ function Browse() {
   const list = streams.filter((s) => cat === "All" || s.category === cat);
   return (
     <Page className="pt-10">
-      <div className="flex flex-wrap items-end justify-between gap-6">
-        <div><h1 className="display text-d2">Live</h1><p className="mt-2 text-[15px] text-fg-2">{streams.length} streams on air · {streams.reduce((a, s) => a + s.markets, 0)} open markets · calls every 30 seconds</p></div>
+      <PageHead kicker={<span className="flex items-center gap-1.5"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streams.length} on air</span>} title="Live now." sub={`${streams.reduce((a, s) => a + s.markets, 0)} open markets. A new call every 30 seconds.`} right={
         <div className="flex flex-wrap gap-2">{CATS.map((c) => (
-          <button key={c} onClick={() => setCat(c)} className={cn("relative h-9 rounded-full px-4 text-[13.5px] font-semibold", cat === c ? "text-ink-0" : "bg-white/[.04] text-fg-2 hover:text-fg-1")}>
+          <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={cn("press relative h-9 rounded-full px-4 text-[13.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", cat === c ? "text-ink-0" : "bg-white/[.04] text-fg-2 hover:bg-white/[.08] hover:text-fg-1")}>
             {cat === c && <motion.span layoutId="live-cat" transition={spring.snappy} className="absolute inset-0 rounded-full bg-fg-1" />}<span className="relative">{c}</span>
-          </button>))}</div>
-      </div>
+          </button>))}</div>} />
       <motion.div layout className="mt-8 grid gap-x-5 gap-y-9 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         <AnimatePresence mode="popLayout">{list.map((s) => <motion.div key={s.id} layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} transition={spring.smooth}><StreamTile s={s} /></motion.div>)}</AnimatePresence>
       </motion.div>

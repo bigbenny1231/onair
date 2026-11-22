@@ -75,14 +75,14 @@ function MomentCard({ m }: { m: Moment }) {
         </div>
         <div className="bg-ink-1 px-6 pb-6 pt-5">
           <div className="text-[14px] text-fg-2">{p.label}</div>
-          <div className="mt-3 flex items-end justify-between">
-            <div>
+          <div className="mt-3 flex items-end justify-between gap-4">
+            <div className="min-w-0">
               <div className="text-[13px] text-fg-3">{won ? "You won" : "Not this time"}</div>
-              <div className={cn("num text-[54px] font-semibold leading-none tracking-[-0.05em]", won ? "text-yes" : "text-fg-2")}>
+              <div className={cn("num whitespace-nowrap text-[44px] font-semibold leading-none tracking-[-0.05em] sm:text-[54px]", won ? "text-yes" : "text-fg-2")}>
                 {won ? <>+<Num value={profit} duration={1.4} format={(n) => money(n, p.mode)} /></> : `−${money(p.size, p.mode)}`}
               </div>
             </div>
-            <div className="text-right text-[12px] text-fg-3"><div>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
+            <div className="shrink-0 text-right text-[12px] text-fg-3"><div>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
           </div>
           {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Calls are coin-flips with better information. The next one opens in seconds — your streak resets, your balance doesn't.</p>}
           <div className="mt-6 grid grid-cols-2 gap-2.5">

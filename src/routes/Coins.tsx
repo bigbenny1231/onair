@@ -9,7 +9,7 @@ import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Bar, Button, Chip, Glow, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
-import { Page } from "@/components/layout/Shell";
+import { Page, PageHead } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -20,8 +20,7 @@ export default function Coins() {
   const mode = useUI((s) => s.mode);
   return (
     <Page className="pt-10">
-      <h1 className="display text-d2">Show Coins</h1>
-      <p className="mt-2 max-w-[600px] text-[15px] text-fg-2">Every creator and show can launch a coin on a bonding curve. Holding unlocks perks, gated rooms and votes that spawn new markets. At 100% the coin graduates to an open market.</p>
+      <PageHead kicker="Show Coins" title="Own the show." sub="Creator coins on a bonding curve. Hold for perks, rooms and votes. Graduates at 100%." />
       <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {coins.map((c, i) => { const cr = api.streams.creator(c.creatorId)!; const s = streams.find((x) => x.creatorId === c.creatorId); return (
           <motion.div key={c.sym} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.05 }}>

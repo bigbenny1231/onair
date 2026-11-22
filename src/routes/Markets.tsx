@@ -9,7 +9,7 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Ticker } from "@/components/ui/Ticker";
 import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
-import { Page } from "@/components/layout/Shell";
+import { Page, PageHead } from "@/components/layout/Shell";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -19,10 +19,7 @@ export default function Markets() {
   const [tab, setTab] = useState<"perps" | "all">("perps");
   return (
     <Page className="pt-10">
-      <div className="flex flex-wrap items-end justify-between gap-6">
-        <div><h1 className="display text-d2">Markets</h1><p className="mt-2 max-w-[560px] text-[15px] text-fg-2">Trade a show's odds as they move. Go long if you think the chance rises during the broadcast, short if it falls. Every perp settles at 0 or 100¢ when the moment resolves.</p></div>
-        <Segmented value={tab} onChange={setTab} options={[{ v: "perps", l: "Odds Perps" }, { v: "all", l: "All markets" }]} />
-      </div>
+      <PageHead kicker="Markets" title="Trade the odds." sub="Long if the chance rises, short if it falls. Every perp settles at 0 or 100¢." right={<Segmented value={tab} onChange={setTab} options={[{ v: "perps", l: "Odds Perps" }, { v: "all", l: "All markets" }]} />} />
       {tab === "perps" ? (
         <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{perps.map((p) => <PerpCard key={p.sym} p={p} />)}</div>
       ) : (
