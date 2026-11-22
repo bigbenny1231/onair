@@ -84,7 +84,7 @@ function MomentCard({ m }: { m: Moment }) {
             </div>
             <div className="shrink-0 text-right text-[12px] text-fg-3"><div>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
           </div>
-          {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Calls are coin-flips with better information. The next one opens in seconds — your streak resets, your balance doesn't.</p>}
+          {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Next call opens in seconds. Streak resets; balance doesn't.</p>}
           <div className="mt-6 grid grid-cols-2 gap-2.5">
             {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
               : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Icon name="share" size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}

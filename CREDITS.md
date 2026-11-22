@@ -30,4 +30,6 @@ License: https://mixkit.co/license/#videoFree
 - Inter Tight by Rasmus Andersson
 
 ## Libraries
-React, Vite, Tailwind CSS, Framer Motion, Radix UI, vaul, cmdk, lightweight-charts by TradingView (Apache-2.0; https://www.tradingview.com/). The in-chart logo is off, so add a visible TradingView attribution link (e.g. in the footer) before public launch, as its NOTICE asks, lucide-react, zustand, canvas-confetti. All are under their respective OSS licenses.
+React, Vite, Tailwind CSS, Framer Motion, GSAP (GreenSock standard "no charge" license), Radix UI, vaul, cmdk, zustand, canvas-confetti, and lightweight-charts by TradingView (Apache-2.0). The in-chart logo is off; every chart and the footer carry a visible "Charts by TradingView" link to https://www.tradingview.com/ as its NOTICE asks. All are under their respective licenses.
+
+Icons and marks (coins, creators, identicons, vaults) are original to this project.

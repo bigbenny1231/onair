@@ -28,6 +28,8 @@ async function ctx(opts, { onboarded = true, video, sting = false } = {}) {
   p.on("pageerror", (e) => errors.push(`[${opts.viewport.width}] ${p.url()} pageerror: ${e.message}`));
   return { c, p };
 }
+/** HashRouter: a goto that only changes the hash doesn't reload, so demo params (?call, ?win) wouldn't apply. Force a real load. */
+async function go(p, url) { await p.goto("about:blank"); await p.goto(url, { waitUntil: "networkidle" }); }
 async function hold(p, locator, ms = 900) {
   const b = await locator.boundingBox(); if (!b) throw new Error("hold target not visible");
   await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 }); await p.mouse.down(); await wait(ms); await p.mouse.up();
@@ -53,11 +55,12 @@ if (doShots) {
       await overflow(p, opts.viewport.width, `${tag} ${r}`);
     }
     // resolution choreography (stamp) — wait for a call to settle on its own
-    await p.goto(BASE + "/live/night-run?call=3", { waitUntil: "networkidle" });
-    await wait(1200); await p.evaluate(() => window.scrollTo(0, window.innerWidth < 600 ? 420 : 380));
-    try { await p.getByText(/Proven on chain|You called it/).first().waitFor({ timeout: 25000 }); await wait(500); await p.screenshot({ path: `${OUT}/screens/${tag}-resolve-stamp.png` }); } catch { errors.push(`${tag} resolve stamp not seen`); }
+    { const r = await ctx(opts); await r.p.goto(BASE + "/live/night-run?call=3", { waitUntil: "networkidle" });
+      await wait(1200); await r.p.evaluate(() => window.scrollTo(0, window.innerWidth < 600 ? 420 : 380));
+      try { await r.p.getByText(/Proven on chain|You called it/).first().waitFor({ timeout: 25000 }); await wait(500); await r.p.screenshot({ path: `${OUT}/screens/${tag}-resolve-stamp.png` }); } catch { errors.push(`${tag} resolve stamp not seen`); }
+      await r.c.close(); }
     // sheets & moments
-    await p.goto(BASE + "/live/fruit-machine?call=24&win=1", { waitUntil: "networkidle" }); await wait(1200); await p.waitForFunction(() => { const t = document.querySelector("[role=timer]"); return t && /(1[5-9]|2\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 40000 });
+    await go(p, BASE + "/live/fruit-machine?call=24&win=1"); await wait(1200); await p.waitForFunction(() => { const t = document.querySelector("[role=timer]"); return t && /(1[5-9]|2\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 40000 });
     await p.getByRole("button", { name: /^Yes/ }).first().waitFor({ state: "visible" });
     await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /^Yes/.test(b.textContent || "") && !b.disabled), null, { timeout: 30000 });
     await p.getByRole("button", { name: /^Yes/ }).first().click(); await wait(900);

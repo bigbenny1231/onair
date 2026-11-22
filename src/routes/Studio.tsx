@@ -72,7 +72,7 @@ function Overview() {
           <div className="num mt-3 text-[34px] font-semibold tracking-[-0.04em]">{fmt(C.bondUsdc)} <span className="text-[14px] text-fg-3">USDC</span></div>
           <Bar value={(C.exposureUsdc / C.exposureCap) * 100} className="mt-3 h-2" />
           <div className="num mt-1.5 flex justify-between text-[12px] text-fg-3"><span>exposure {C.exposureUsdc}</span><span>cap {C.exposureCap}</span></div>
-          <p className="mt-3 text-[13px] leading-relaxed text-fg-3">If the resolver panel finds a rigged moment, the bond is slashed to the pool. A bigger bond unlocks bigger markets.</p>
+          <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Rig a moment and the bond is slashed to the pool. Bigger bond, bigger markets.</p>
           <Button variant="secondary" className="mt-4 w-full"><Icon name="plus" size={15} />Top up bond</Button>
         </div>
       </div>

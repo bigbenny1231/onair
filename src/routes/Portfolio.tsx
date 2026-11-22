@@ -99,7 +99,7 @@ function Earn() {
   const { open, mode } = useUI();
   return (
     <div className="mt-6">
-      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Deposit and let AI agents provide liquidity to Onair markets. A quorum must agree before any move, every action is logged on chain, and no vault quotes a market its operators can influence.</p></div></div>
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">AI agents make markets with your deposit. A quorum signs every move, logged on chain.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {vaults.map((v, i) => (
           <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">

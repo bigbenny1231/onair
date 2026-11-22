@@ -125,8 +125,8 @@ export function Footer() {
   return (
     <footer className="mx-auto mt-24 max-w-[1440px] border-t border-line-1 px-4 pb-32 pt-10 md:px-8 md:pb-14">
       <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
-        <div><Logo /><p className="mt-3 max-w-[380px] text-[13px] leading-relaxed text-fg-3">Watch live. Call the moment. Get paid the second it's proven. Concept build — every name, number and stream here is fictional.</p></div>
-        <div className="flex flex-wrap gap-x-6 gap-y-2 text-[12.5px] text-fg-3"><span>Built on Solana</span><span>MagicBlock calls</span><span>Proof of Moment</span><span>Video: Mixkit (see CREDITS)</span></div>
+        <div><Logo /><p className="mt-3 max-w-[380px] text-[13px] leading-relaxed text-fg-3">Watch live. Call the moment. Get paid when it's proven. Concept build; all names and numbers are fictional.</p></div>
+        <div className="flex flex-wrap gap-x-6 gap-y-2 text-[12.5px] text-fg-3"><span>Built on Solana</span><span>MagicBlock calls</span><span>Proof of Moment</span><span>Video: Mixkit</span><a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:text-fg-1 hover:underline">Charts by TradingView</a><Link to="/kit" className="underline-offset-4 hover:text-fg-1 hover:underline">Design kit</Link></div>
       </div>
     </footer>
   );
