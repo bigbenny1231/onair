@@ -5,7 +5,8 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-const BASE = process.env.BASE || "http://localhost:4173";
+const ROOT = process.env.BASE || "http://localhost:4173";
+const BASE = ROOT + "/#"; // HashRouter
 const OUT = process.argv[2] && !process.argv[2].startsWith("--") ? process.argv[2] : "review";
 const args = process.argv.slice(2);
 const doShots = args.includes("--shots") || !args.includes("--videos");
@@ -18,9 +19,10 @@ const D = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
 const M = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function ctx(opts, { onboarded = true, video } = {}) {
+async function ctx(opts, { onboarded = true, video, sting = false } = {}) {
   const c = await browser.newContext({ ...opts, ...(video ? { recordVideo: { dir: `${OUT}/.raw`, size: opts.viewport } } : {}) });
   if (onboarded) await c.addInitScript(() => localStorage.setItem("onair.onboarded", "1"));
+  if (!sting) await c.addInitScript(() => sessionStorage.setItem("onair.sting", "1"));
   const p = await c.newPage();
   p.on("console", (m) => { if (m.type() === "error") errors.push(`[${opts.viewport.width}] ${p.url()} console: ${m.text()}`); });
   p.on("pageerror", (e) => errors.push(`[${opts.viewport.width}] ${p.url()} pageerror: ${e.message}`));
@@ -40,15 +42,20 @@ async function finish(c, p, name) {
 
 /* ---------------- screenshots ---------------- */
 if (doShots) {
-  const routes = [["home", "/"], ["live", "/live"], ["room", "/live/pulse-main"], ["markets", "/markets"], ["perp", "/markets/TABLE-BIG"], ["coins", "/coins"], ["coin", "/coins/NOVA"], ["portfolio", "/portfolio"], ["studio", "/studio"], ["studio-launch", "/studio/launch"]];
+  const routes = [["home", "/"], ["live", "/live"], ["room", "/live/pulse-main"], ["markets", "/markets"], ["perp", "/markets/TABLE-BIG"], ["coins", "/coins"], ["coin", "/coins/NOVA"], ["portfolio", "/portfolio"], ["studio", "/studio"], ["studio-launch", "/studio/launch"], ["kit", "/kit"]];
   for (const [tag, opts] of [["d", D], ["m", M]]) {
     const { c, p } = await ctx(opts);
     for (const [name, r] of routes) {
       await p.goto(BASE + r, { waitUntil: "networkidle" }); await wait(1800);
       await p.screenshot({ path: `${OUT}/screens/${tag}-${name}.png` });
+      if (["home", "room", "coin", "portfolio"].includes(name)) { const H = await p.evaluate(() => document.body.scrollHeight); for (let y = 0; y < H + 1500; y += 450) { await p.evaluate((y) => window.scrollTo(0, y), y); await wait(160); } await p.evaluate(() => window.scrollTo(0, 0)); await wait(900); }
       if (["home", "room", "coin", "portfolio"].includes(name)) await p.screenshot({ path: `${OUT}/screens/${tag}-${name}-full.png`, fullPage: true });
       await overflow(p, opts.viewport.width, `${tag} ${r}`);
     }
+    // resolution choreography (stamp) — wait for a call to settle on its own
+    await p.goto(BASE + "/live/night-run?call=3", { waitUntil: "networkidle" });
+    await wait(1200); await p.evaluate(() => window.scrollTo(0, window.innerWidth < 600 ? 420 : 380));
+    try { await p.getByText(/Proven on chain|You called it/).first().waitFor({ timeout: 25000 }); await wait(500); await p.screenshot({ path: `${OUT}/screens/${tag}-resolve-stamp.png` }); } catch { errors.push(`${tag} resolve stamp not seen`); }
     // sheets & moments
     await p.goto(BASE + "/live/fruit-machine?call=24&win=1", { waitUntil: "networkidle" }); await wait(1200); await p.waitForFunction(() => { const t = document.querySelector("[role=timer]"); return t && /(1[5-9]|2\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 40000 });
     await p.getByRole("button", { name: /^Yes/ }).first().waitFor({ state: "visible" });
@@ -81,11 +88,11 @@ if (doShots) {
 /* ---------------- flow videos ---------------- */
 const flows = {
   async "01-landing-to-stream"() {
-    const { c, p } = await ctx(D, { video: true });
-    await p.goto(BASE + "/", { waitUntil: "networkidle" }); await wait(3500);
+    const { c, p } = await ctx(D, { video: true, sting: true });
+    await p.goto(BASE + "/", { waitUntil: "networkidle" }); await wait(5000);
     await smoothScroll(p, 900, 50); await wait(1400);
     await smoothScroll(p, 520, 30); await wait(800);
-    const tile = p.locator('a[href="/live/night-run"]').first();
+    const tile = p.locator('a[href="#/live/night-run"]').first();
     const b = await tile.boundingBox(); await p.mouse.move(b.x + b.width / 2, b.y + 120, { steps: 20 }); await wait(2600);
     await tile.click(); await wait(4200);
     await smoothScroll(p, 500, 30); await wait(1800);
@@ -118,8 +125,8 @@ const flows = {
   async "04-perp-trade"() {
     const { c, p } = await ctx(D, { video: true });
     await p.goto(BASE + "/markets", { waitUntil: "networkidle" }); await wait(1800);
-    await p.locator('a[href="/markets/VELVET-ORO"]').first().hover(); await wait(700);
-    await p.locator('a[href="/markets/VELVET-ORO"]').first().click(); await wait(2600);
+    await p.locator('a[href="#/markets/VELVET-ORO"]').first().hover(); await wait(700);
+    await p.locator('a[href="#/markets/VELVET-ORO"]').first().click(); await wait(2600);
     const slider = p.getByRole("slider", { name: "Leverage" }); await slider.focus();
     for (let i = 0; i < 5; i++) { await p.keyboard.press("ArrowRight"); await wait(120); }
     await p.getByRole("button", { name: "500" }).click(); await wait(700);
@@ -131,7 +138,7 @@ const flows = {
   async "05-coin-buy"() {
     const { c, p } = await ctx(D, { video: true });
     await p.goto(BASE + "/coins", { waitUntil: "networkidle" }); await wait(1800);
-    await p.locator('a[href="/coins/NOVA"]').first().click(); await wait(2800);
+    await p.locator('a[href="#/coins/NOVA"]').first().click(); await wait(2800);
     await smoothScroll(p, 300, 20); await wait(600);
     await p.getByRole("button", { name: "500" }).click(); await wait(1200);
     await hold(p, p.getByRole("button", { name: /Hold to buy/ }), 900); await wait(2500);

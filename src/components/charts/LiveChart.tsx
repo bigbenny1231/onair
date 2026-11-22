@@ -10,8 +10,8 @@ import { useIsMobile } from "@/hooks";
  * - `subscribe` streams live points (the mock emits 1/s).
  * Attribution to TradingView is rendered visibly under every chart (Apache-2.0 NOTICE).
  */
-export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, height = 360, mobileHeight, suffix = "¢", priceLine, decimals = 1 }: {
-  data: { time: number; value: number }[]; subscribe?: (cb: (p: { time: number; value: number }) => void) => () => void; color?: string; height?: number; mobileHeight?: number; suffix?: string; priceLine?: { price: number; title: string; color: string }; decimals?: number;
+export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, height = 360, mobileHeight, suffix = "¢", priceLine, decimals = 1, axis = "time" }: {
+  data: { time: number; value: number }[]; subscribe?: (cb: (p: { time: number; value: number }) => void) => () => void; color?: string; height?: number; mobileHeight?: number; axis?: "time" | "date"; suffix?: string; priceLine?: { price: number; title: string; color: string }; decimals?: number;
 }) {
   const el = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi>();
@@ -27,7 +27,7 @@ export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, h
       layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: tokens.color.fg[3], fontFamily: "Geist Mono Variable, monospace", fontSize: mobile ? 12 : 11, attributionLogo: false },
       grid: { vertLines: { visible: false }, horzLines: { color: "rgba(255,255,255,.045)" } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.16, bottom: 0.08 }, minimumWidth: mobile ? 52 : 60 },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: mobile ? 2 : 4, tickMarkFormatter: (t: number) => { const d = new Date(t * 1000); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; } },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: mobile ? 2 : 4, tickMarkFormatter: (t: number) => { const d = new Date(t * 1000); return axis === "date" ? d.toLocaleDateString([], { month: "short", day: "numeric" }) : `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; } },
       crosshair: { mode: CrosshairMode.Magnet, vertLine: { color: "rgba(255,255,255,.3)", width: 1, style: LineStyle.Dashed, labelVisible: false }, horzLine: { color: "rgba(255,255,255,.2)", width: 1, style: LineStyle.Dashed, labelBackgroundColor: tokens.color.ink[4] } },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { axisPressedMouseMove: false, mouseWheel: false, pinch: true },
@@ -61,7 +61,7 @@ export function LiveChart({ data, subscribe, color = tokens.color.yes.DEFAULT, h
           <div className="pointer-events-none absolute z-10 rounded-[10px] border border-line-2 bg-ink-2/90 px-2.5 py-1.5 shadow-float backdrop-blur-md"
             style={{ left: Math.min(Math.max(tip.x + 14, 4), w - 150), top: Math.max(4, tip.y - 58) }}>
             <div className="num text-[15px] font-semibold leading-tight">{tip.v.toFixed(decimals)}{suffix}</div>
-            <div className="num mt-0.5 flex gap-2 text-[11px]"><span className={delta >= 0 ? "text-yes" : "text-no"}>{delta >= 0 ? "+" : ""}{delta.toFixed(decimals)}</span><span className="text-fg-3">{new Date(tip.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span></div>
+            <div className="num mt-0.5 flex gap-2 text-[11px]"><span className={delta >= 0 ? "text-yes" : "text-no"}>{delta >= 0 ? "+" : ""}{delta.toFixed(decimals)}</span><span className="text-fg-3">{(axis === "date" ? new Date(tip.t * 1000).toLocaleDateString([], { month: "short", day: "numeric" }) : new Date(tip.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span></div>
           </div>
         )}
       </div>

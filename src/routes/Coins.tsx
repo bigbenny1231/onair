@@ -68,7 +68,7 @@ export function CoinDetail() {
             <div className="flex items-center gap-2"><h1 className="num text-[30px] font-semibold tracking-[-0.03em]">${c.sym}</h1>{s && <Link to={`/live/${s.id}`}><Chip tone="tally"><Icon name="live" size={12} />Live now</Chip></Link>}</div>
             <div className="text-[14px] text-fg-2">{cr.name} · @{cr.handle}</div>
           </div>
-          <div className="text-right"><div className="text-[30px] font-semibold tracking-[-0.03em]"><Ticker value={coinPx(c.sym, mode)} format={(v) => (mode === "play" ? fmt(Math.round(v)) : v.toFixed(3))} flash /> <span className="num text-[14px] text-fg-3">{mode === "play" ? "pts" : "SOL"} / 1M</span></div><div className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</div></div>
+          <div className="basis-full sm:basis-auto sm:text-right"><div className="text-[26px] font-semibold tracking-[-0.03em] md:text-[30px]"><Ticker value={coinPx(c.sym, mode)} format={(v) => (mode === "play" ? fmt(Math.round(v)) : v.toFixed(3))} flash /> <span className="num text-[14px] text-fg-3">{mode === "play" ? "pts" : "SOL"} / 1M</span></div><div className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</div></div>
         </div>
         <div className="relative grid grid-cols-2 gap-5 border-t border-line-1 p-6 md:grid-cols-4 md:px-8">
           <Stat label="Market cap" value={`${compact(price * supplyNow * 1e6 * (mode === "play" ? 100 : 1))} ${mode === "play" ? "pts" : "SOL"}`} sub="circulating" />

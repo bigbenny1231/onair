@@ -26,7 +26,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? "Settled" : call.status === "closed" ? "Locked" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
-        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} />Verified by Proof of Moment</button>
+        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">Verified by Proof of Moment</span><span className="sm:hidden">Proof</span></button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
         <CountdownRing closesAt={call.closesAt} size={dense ? 60 : 76} status={call.status} />

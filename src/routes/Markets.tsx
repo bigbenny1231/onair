@@ -70,7 +70,7 @@ export function PerpDetail() {
               <Segmented size="sm" value={tf} onChange={setTf} options={[{ v: "1H", l: "1H" }, { v: "4H", l: "4H" }, { v: "10H", l: "10H" }]} />
               <span className="flex items-center gap-1.5 text-[12px] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live · 1s marks</span>
             </div>
-            <div className="mt-3"><LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /></div>
+            <div className="mt-3"><LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /></div>
             <div className="mt-4 grid grid-cols-2 gap-5 border-t border-line-1 pt-5 md:grid-cols-4">
               <Stat label="Open interest" value={compact(p.oi * 100)} sub="pts" />
               <Stat label="Funding / 1h" value={`${p.funding >= 0 ? "+" : ""}${(p.funding * 100).toFixed(2)}%`} tone={p.funding >= 0 ? "yes" : "no"} />

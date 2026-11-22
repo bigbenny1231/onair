@@ -49,7 +49,7 @@ export default function Portfolio() {
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <div className="surface rounded-[24px] p-5">
             <div className="flex items-center justify-between"><h2 className="text-h3">Performance</h2><span className="text-[12px] text-fg-3">30 days</span></div>
-            <div className="mt-3"><LiveChart key={mode} data={pnlSeries} color="#23e5a1" height={260} suffix="" /></div>
+            <div className="mt-3"><LiveChart key={mode} data={pnlSeries} color="#23e5a1" height={260} mobileHeight={220} suffix={mode === "play" ? " pts" : " SOL"} decimals={mode === "play" ? 0 : 2} axis="date" /></div>
           </div>
           <div className="surface rounded-[24px] p-5">
             <h2 className="text-h3">Open now</h2>
