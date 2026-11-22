@@ -1,19 +1,53 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
+import gsap from "gsap";
 import { Icon } from "@/components/icons";
 import { api, coins, compact, fmt, money, perps, segmentMarkets, streams, useChat, useLiveCall, useWallet } from "@/data";
 import type { SegmentMarket } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { LiveCallGraphic, LowerThird, OddsTicker, OnAirBug } from "@/components/broadcast";
 import { CallPanel } from "@/components/flows/CallPanel";
-import { Bar, Button, Chip, Tabs } from "@/components/ui";
+import { Bar, Button, Chip, Segmented, Tabs } from "@/components/ui";
+import { Ticker } from "@/components/ui/Ticker";
 import { Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { hueFor } from "@/data/fixtures";
-import { CreatorMark } from "@/components/marks";
+import { CreatorMark, Identicon } from "@/components/marks";
+import { Coin } from "@/components/marks/bound";
+
+/**
+ * Broadcast build-in: when you enter a room the frame "acquires signal" — veil lifts behind a scan line,
+ * safe-area brackets lock on, the ON AIR bug, call graphic, ticker and side rail build in on a single GSAP timeline.
+ * The tile → room media morph is a framer shared layout (layoutId), so the two run together.
+ */
+function useBroadcastBuild(root: React.RefObject<HTMLDivElement | null>, key: string) {
+  useLayoutEffect(() => {
+    if (!root.current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const ctx = gsap.context((self) => {
+      const q = self.selector!;
+      const tl = gsap.timeline({ defaults: { ease: "expo.out" } });
+      tl.fromTo(q("[data-b=veil]"), { opacity: 1 }, { opacity: 0, duration: 0.7, ease: "power2.out" }, 0.18)
+        .fromTo(q("[data-b=scan]"), { yPercent: -120, opacity: 1 }, { yPercent: 900, opacity: 0.2, duration: 0.8, ease: "power2.inOut" }, 0.05)
+        .fromTo(q("[data-b=corner]"), { opacity: 0, scale: 1.25 }, { opacity: 1, scale: 1, duration: 0.55, stagger: 0.04 }, 0.3)
+        .to(q("[data-b=corner]"), { opacity: 0, duration: 0.6, ease: "power2.in" }, 1.5)
+        .fromTo(q("[data-b=bug]"), { x: -28, opacity: 0 }, { x: 0, opacity: 1, duration: 0.7 }, 0.42)
+        .fromTo(q("[data-b=verified]"), { x: 24, opacity: 0 }, { x: 0, opacity: 1, duration: 0.7 }, 0.5)
+        .fromTo(q("[data-b=lower]"), { y: 18, opacity: 0 }, { y: 0, opacity: 1, duration: 0.8 }, 0.58)
+        .fromTo(q("[data-b=ticker]"), { y: 14, opacity: 0, clipPath: "inset(0 100% 0 0)" }, { y: 0, opacity: 1, clipPath: "inset(0 0% 0 0)", duration: 0.9, ease: "expo.inOut" }, 0.5)
+        .fromTo(q("[data-b=info] > *"), { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7, stagger: 0.05 }, 0.66)
+        .fromTo(q("[data-b=panel]"), { y: 26, opacity: 0 }, { y: 0, opacity: 1, duration: 0.8 }, 0.78)
+        .fromTo(q("[data-b=side] > *"), { x: 30, opacity: 0 }, { x: 0, opacity: 1, duration: 0.8, stagger: 0.09 }, 0.6);
+    }, root);
+    return () => ctx.revert();
+  }, [root, key]);
+}
+
+const Corner = ({ pos }: { pos: string }) => (
+  <span data-b="corner" aria-hidden className={cn("pointer-events-none absolute z-20 h-6 w-6 border-white/80 opacity-0", pos)} />
+);
 
 export default function StreamRoom() {
   const { id = "fruit-machine" } = useParams();
@@ -21,49 +55,58 @@ export default function StreamRoom() {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id);
   const { open, toast } = useUI();
+  const nav = useNavigate();
   const [following, setFollowing] = useState(false);
+  const [tab, setTab] = useState<"call" | "markets" | "chat">("call");
   const ticker = perps.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
+  const root = useRef<HTMLDivElement>(null);
+  useBroadcastBuild(root, s.id);
   return (
     <Page className="pt-0 md:pt-6">
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+      <div ref={root} className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0">
           <div className="sticky top-16 z-30 -mx-4 md:static md:mx-0">
             <motion.div layoutId={`media-${s.id}`} transition={spring.layout} className="vid-shade relative aspect-video overflow-hidden bg-black md:rounded-[24px] md:ring-1 md:ring-white/[.08]">
               <StreamVideo src={s.video} poster={s.poster} priority fit={s.vertical ? "contain" : "cover"} />
               {s.vertical && <div className="absolute inset-0 -z-10 scale-125 opacity-50 blur-2xl"><StreamVideo src={s.video} poster={s.poster} /></div>}
-              <div className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
-              <button onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 backdrop-blur-md ring-1 ring-white/10 transition hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />Verified stream</button>
-              <div className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
+              <div data-b="veil" aria-hidden className="pointer-events-none absolute inset-0 z-20 bg-ink-0 opacity-0" />
+              <div data-b="scan" aria-hidden className="scan-line pointer-events-none absolute inset-x-0 top-0 z-20 h-[12%] opacity-0" />
+              <Corner pos="left-4 top-4 border-l-2 border-t-2 rounded-tl-[6px] md:left-6 md:top-6" /><Corner pos="right-4 top-4 border-r-2 border-t-2 rounded-tr-[6px] md:right-6 md:top-6" />
+              <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
+              <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
+              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />Verified stream</button>
+              <div data-b="lower" className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
                 <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
                 <LiveCallGraphic call={call} compactMode={false} />
               </div>
             </motion.div>
           </div>
-          <div className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>
+          <div data-b="ticker" className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>
 
-          <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Link to="/live" className="grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back"><Icon name="chevronLeft" size={18} /></Link>
+          <div data-b="info" className="mt-5 flex flex-wrap items-center gap-3">
+            <Link to="/live" className="press grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back to Live"><Icon name="chevronLeft" size={18} /></Link>
             <CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} />
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-[19px] font-semibold tracking-[-0.02em] md:text-[22px]">{s.title}</h1>
-              <div className="truncate text-[13px] text-fg-3">{c.name} · @{c.handle} · {s.category}</div>
+              <div className="truncate text-[13px] text-fg-3">{c.name} · {s.category} · <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /></div>
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "We'll ping you when they go live", tone: "neutral" }); }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              {s.coin && <Link to={`/coins/${s.coin}`}><Button variant="secondary" size="md"><Icon name="showcoin" size={15} />${s.coin}</Button></Link>}
-              <Button variant="secondary" size="icon" aria-label="Share" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Stream link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
+              {s.coin && <Button variant="secondary" size="md" onClick={() => nav(`/coins/${s.coin}`)}><Coin sym={s.coin} size={18} />${s.coin}</Button>}
+              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
-          <div className="mt-5"><CallPanel call={call} streamId={s.id} /></div>
-          <MoreMarkets streamId={s.id} />
+          <Segmented className="mt-5 w-full md:hidden" value={tab} onChange={setTab} options={[{ v: "call", l: <><Icon name="call" size={15} />Call</> }, { v: "markets", l: <><Icon name="markets" size={15} />Markets</> }, { v: "chat", l: <><Icon name="chat" size={15} />Chat</> }]} />
+          <div data-b="panel" className={cn("mt-5", tab !== "call" && "hidden md:block")}><CallPanel call={call} streamId={s.id} /></div>
+          <div className={cn(tab !== "markets" && "hidden md:block")}><MoreMarkets streamId={s.id} /></div>
         </div>
 
-        <aside className="space-y-4 lg:sticky lg:top-[88px] lg:self-start">
-          <ChatPanel streamId={s.id} coin={s.coin} />
-          <BondCard creatorId={s.creatorId} />
+        <aside data-b="side" className="space-y-4 lg:sticky lg:top-[88px] lg:self-start">
+          <div className={cn(tab !== "chat" && "hidden lg:block")}><ChatPanel streamId={s.id} coin={s.coin} /></div>
+          <div className={cn(tab !== "call" && "hidden lg:block")}><BondCard creatorId={s.creatorId} /></div>
         </aside>
       </div>
     </Page>
@@ -117,10 +160,13 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />Stream verified. Proof of Moment commits a frame hash every 2 seconds.</div>
           <AnimatePresence initial={false}>
             {msgs.map((m) => (
-              <motion.div key={m.id} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring.smooth} className="text-[13.5px] leading-snug">
+              <motion.div key={m.id} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring.smooth} className="flex items-start gap-2 text-[13.5px] leading-snug">
+                <Identicon seed={m.who} kind={m.who === "you" ? "you" : "holder"} tone={m.who === "you" ? "#ff4f1a" : undefined} size={18} className="mt-px" />
+                <div className="min-w-0">
                 {m.kind === "call" ? (
-                  <span className="inline-flex items-center gap-2 rounded-[10px] bg-white/[.03] px-2 py-1"><span className={cn("rounded-[5px] px-1.5 text-[10.5px] font-bold", m.side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white")}>{m.side}</span><span className={cn("font-semibold", m.who === "you" ? "text-tally" : "text-fg-2")}>{m.who}</span><span className="num text-fg-3">{fmt(m.amount ?? 0)} pts</span></span>
+                  <span className="-mt-0.5 inline-flex items-center gap-2 rounded-[10px] bg-white/[.03] px-2 py-1"><span className={cn("rounded-[5px] px-1.5 text-[10.5px] font-bold", m.side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white")}>{m.side}</span><span className={cn("font-semibold", m.who === "you" ? "text-tally" : "text-fg-2")}>{m.who}</span><span className="num text-fg-3">{fmt(m.amount ?? 0)} pts</span></span>
                 ) : <><span className="font-semibold" style={{ color: m.who === "you" ? "#ff4f1a" : hueFor(m.who) }}>{m.who}</span> <span className="text-fg-1/90">{m.text}</span></>}
+                </div>
               </motion.div>
             ))}
           </AnimatePresence>
@@ -152,8 +198,8 @@ function BondCard({ creatorId }: { creatorId: string }) {
   const c = api.streams.creator(creatorId)!;
   return (
     <div className="surface rounded-[22px] p-5">
-      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="proof" size={15} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
-      <div className="num mt-3 text-[26px] font-semibold tracking-[-0.03em]">{fmt(c.bondUsdc)} <span className="text-[13px] text-fg-3">USDC</span></div>
+      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
+      <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bondUsdc} format={(v) => fmt(v)} /> <span className="num text-[13px] text-fg-3">USDC</span></div>
       <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to 80% of this bond. Rigging a moment always costs more than it pays.</p>
       <Bar value={(c.exposureUsdc / c.exposureCap) * 100} className="mt-4" />
       <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>exposure {fmt(c.exposureUsdc)}</span><span>cap {fmt(c.exposureCap)}</span></div>

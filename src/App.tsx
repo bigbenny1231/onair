@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { LayoutGroup, MotionConfig, motion } from "framer-motion";
 import { Footer, Header, ModeRibbon, TabBar, useGlobalHotkeys } from "@/components/layout/Shell";
@@ -10,8 +10,8 @@ import { MomentOverlay, useSettlementWatcher } from "@/components/flows/Moment";
 import { useUI } from "@/state/ui";
 import { useIsMobile } from "@/hooks";
 import Home from "@/routes/Home";
-import Live from "@/routes/Live";
-import StreamRoom from "@/routes/StreamRoom";
+const Live = lazy(() => import("@/routes/Live"));
+const StreamRoom = lazy(() => import("@/routes/StreamRoom"));
 const Markets = lazy(() => import("@/routes/Markets"));
 const PerpDetail = lazy(() => import("@/routes/Markets").then((m) => ({ default: m.PerpDetail })));
 
@@ -20,10 +20,18 @@ const CoinDetail = lazy(() => import("@/routes/Coins").then((m) => ({ default: m
 const Portfolio = lazy(() => import("@/routes/Portfolio"));
 const Studio = lazy(() => import("@/routes/Studio"));
 const Kit = lazy(() => import("@/routes/Kit"));
+const IntroSting = lazy(() => import("@/components/brand/IntroSting"));
+
+function Sting() {
+  const { intro, setIntro } = useUI();
+  const done = useCallback(() => setIntro(false), [setIntro]);
+  if (!intro) return null;
+  return <Suspense fallback={<div className="fixed inset-0 z-[400] bg-ink-0" />}><IntroSting onDone={done} /></Suspense>;
+}
 
 // Warm route chunks after first paint so shared-element transitions never hit a Suspense fallback.
 if (typeof window !== "undefined") {
-  const warm = () => { void import("@/routes/Markets"); void import("@/routes/Coins"); void import("@/routes/Portfolio"); void import("@/routes/Studio"); };
+  const warm = () => { void import("@/routes/StreamRoom"); void import("@/routes/Live"); void import("@/routes/Markets"); void import("@/routes/Coins"); void import("@/routes/Portfolio"); void import("@/routes/Studio"); };
   ("requestIdleCallback" in window ? (window as Window & { requestIdleCallback: (f: () => void) => void }).requestIdleCallback : (f: () => void) => setTimeout(f, 1200))(warm);
 }
 
@@ -42,11 +50,11 @@ function Frame() {
   const location = useLocation();
   const mobile = useIsMobile();
   const mode = useUI((s) => s.mode);
-  const { onboarded, open } = useUI();
+  const { onboarded, open, intro } = useUI();
   useGlobalHotkeys();
   useSettlementWatcher();
   useEffect(() => { window.scrollTo({ top: 0 }); }, [location.pathname]);
-  useEffect(() => { if (!onboarded) { const t = setTimeout(() => open({ k: "onboarding" }), 700); return () => clearTimeout(t); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!onboarded && !intro) { const t = setTimeout(() => open({ k: "onboarding" }), 500); return () => clearTimeout(t); } }, [intro]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { document.documentElement.dataset.mode = mode; }, [mode]);
   const immersive = mobile && location.pathname === "/live";
   return (
@@ -80,6 +88,7 @@ function Frame() {
       <Palette />
       <Toaster />
       <div className="grain" aria-hidden />
+      <Sting />
     </>
   );
 }
@@ -88,7 +97,7 @@ export default function App() {
   return (
     <MotionConfig reducedMotion="user">
       <HashRouter>
-        <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[300] focus:rounded-lg focus:bg-fg-1 focus:px-4 focus:py-2 focus:text-ink-0">Skip to content</a>
+        <a href="#main" onClick={(e) => { e.preventDefault(); const m = document.getElementById("main"); m?.setAttribute("tabindex", "-1"); m?.focus(); }} className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[300] focus:rounded-lg focus:bg-fg-1 focus:px-4 focus:py-2 focus:text-ink-0">Skip to content</a>
         <Frame />
       </HashRouter>
     </MotionConfig>

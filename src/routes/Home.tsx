@@ -273,10 +273,11 @@ function CoinsSection() {
 function CreatorsSection() {
   const toast = useUI((s) => s.toast);
   const [following, setFollowing] = useState<Record<string, boolean>>({});
+  const ref = useRef<HTMLDivElement>(null);
   return (
     <section>
-      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub="Every creator posts a fair-play bond, so rigging a moment always costs more than it pays." />
-      <div className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
+      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub="Every creator posts a fair-play bond, so rigging a moment always costs more than it pays." right={<RailControls target={ref} />} />
+      <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
         {creators.map((c) => { const s = streams.find((x) => x.creatorId === c.id); const on = following[c.id]; return (
           <div key={c.id} className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">
             <Link to={s ? `/live/${s.id}` : "/live"} aria-label={`Watch ${c.name}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally"><CreatorMark name={c.name} hue={c.hue} size={76} live={!!s} verified={c.verified} /></Link>

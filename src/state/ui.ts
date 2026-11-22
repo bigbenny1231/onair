@@ -21,9 +21,17 @@ interface UI {
   palette: boolean; setPalette: (v: boolean) => void;
   onboarded: boolean; setOnboarded: () => void;
   quickAmount: number; setQuickAmount: (v: number) => void;
+  intro: boolean; setIntro: (v: boolean) => void;
 }
 
 let tid = 1;
+const shouldSting = () => {
+  try {
+    if (typeof window === "undefined" || sessionStorage.getItem("onair.sting") === "1") return false;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || /[?&]nosting/.test(location.href)) return false;
+    return true;
+  } catch { return false; }
+};
 const seen = typeof localStorage !== "undefined" && localStorage.getItem("onair.onboarded") === "1";
 
 export const useUI = create<UI>((set) => ({
@@ -36,4 +44,5 @@ export const useUI = create<UI>((set) => ({
   palette: false, setPalette: (palette) => set({ palette }),
   onboarded: seen, setOnboarded: () => { try { localStorage.setItem("onair.onboarded", "1"); } catch { /* private mode */ } set({ onboarded: true }); },
   quickAmount: 100, setQuickAmount: (quickAmount) => set({ quickAmount }),
+  intro: shouldSting(), setIntro: (intro) => { if (!intro) { try { sessionStorage.setItem("onair.sting", "1"); } catch { /* */ } } set({ intro }); },
 }));

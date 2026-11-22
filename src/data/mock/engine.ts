@@ -8,7 +8,13 @@ import type { LiveCall, Side } from "../types";
 import type { ChatMsg } from "../services/contracts";
 import { Emitter, uid } from "./util";
 
-const qp = typeof location !== "undefined" ? new URLSearchParams(location.search) : new URLSearchParams();
+/** Demo params work before or after the hash route: `/?call=12#/live/x` or `/#/live/x?call=12`. */
+const qp = (() => {
+  if (typeof location === "undefined") return new URLSearchParams();
+  const p = new URLSearchParams(location.search); const h = location.hash.split("?")[1];
+  if (h) new URLSearchParams(h).forEach((v, k) => p.set(k, v));
+  return p;
+})();
 /** Call length. Demo default 30s (product supports 30s–5m). `?call=12` shortens it for recordings. */
 export const CALL_MS = (Number(qp.get("call")) || 30) * 1000;
 /** `?win=1` makes every call you hold resolve your way (for scripted demos). */
