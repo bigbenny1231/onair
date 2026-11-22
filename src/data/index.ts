@@ -66,3 +66,6 @@ export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 export { CALL_MS } from "./mock/engine";
 /** parimutuel multiplier for a side given pools (2% fee) */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => Math.max(1.05, ((c.yesPool + c.noPool) * 0.98) / (side === "YES" ? c.yesPool : c.noPool));
+/** Show Coin price per 1M tokens in the active mode's unit. */
+export const coinPx = (sym: string, mode: Mode) => services.coins.price(sym) * 1e6 * (mode === "play" ? 100 : 1);
+export const coinPxLabel = (sym: string, mode: Mode) => (mode === "play" ? `${fmt(Math.round(coinPx(sym, mode)))} pts` : `${coinPx(sym, mode).toFixed(3)} SOL`);

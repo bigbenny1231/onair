@@ -19,6 +19,7 @@ const Coins = lazy(() => import("@/routes/Coins"));
 const CoinDetail = lazy(() => import("@/routes/Coins").then((m) => ({ default: m.CoinDetail })));
 const Portfolio = lazy(() => import("@/routes/Portfolio"));
 const Studio = lazy(() => import("@/routes/Studio"));
+const Kit = lazy(() => import("@/routes/Kit"));
 
 // Warm route chunks after first paint so shared-element transitions never hit a Suspense fallback.
 if (typeof window !== "undefined") {
@@ -66,6 +67,7 @@ function Frame() {
               <Route path="/coins/:sym" element={<CoinDetail />} />
               <Route path="/portfolio" element={<Portfolio />} />
               <Route path="/studio/*" element={<Studio />} />
+              <Route path="/kit" element={<Kit />} />
               <Route path="*" element={<Home />} />
             </Routes>
           </Suspense>

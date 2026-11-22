@@ -76,3 +76,39 @@ input[type=range].rng::-moz-range-thumb { width: 22px; height: 22px; border: 0; 
 
 /* vaul drawer */
 [data-vaul-drawer] { touch-action: none; }
+
+/* ---------- marks ---------- */
+.live-ring { background: conic-gradient(from var(--a, 0deg), #ff4f1a, #ffb08f 18%, #ff4f1a 35%, #ff2d55 60%, #ff4f1a 80%, #ffb08f 92%, #ff4f1a); animation: ring-spin 3.2s linear infinite; box-shadow: 0 0 14px -2px rgba(255,79,26,.65); }
+@property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes ring-spin { to { --a: 360deg; } }
+.coin-mark .coin-sheen { transform-box: view-box; transition: transform 0s; }
+.coin-mark:hover .coin-sheen, .group:hover .coin-mark .coin-sheen, .coin-spin .coin-sheen { animation: sheen 1.1s cubic-bezier(.16,1,.3,1) both; }
+@keyframes sheen { from { translate: 0 0; } to { translate: 110px 0; } }
+.tier-orbit { animation: orbit 14s linear infinite; }
+@keyframes orbit { to { transform: rotate(360deg); } }
+
+/* ---------- rolling number ticker ---------- */
+.tick { display: inline-flex; align-items: baseline; white-space: pre; }
+.tick-d { display: inline-block; height: 1.15em; line-height: 1.15em; overflow: hidden; position: relative; vertical-align: bottom; }
+.tick-col { display: flex; flex-direction: column; transition: transform .7s cubic-bezier(.16,1,.3,1); will-change: transform; }
+.tick-col > span { height: 1.15em; line-height: 1.15em; text-align: center; }
+.tick-flash-up { animation: flashUp .9s ease-out; } .tick-flash-down { animation: flashDown .9s ease-out; }
+@keyframes flashUp { 0% { color: #23e5a1; } 100% { color: inherit; } }
+@keyframes flashDown { 0% { color: #ff3f6b; } 100% { color: inherit; } }
+
+/* ---------- interaction states ---------- */
+.press { transition: transform .16s cubic-bezier(.2,.8,.2,1), background-color .2s, color .2s, box-shadow .2s; }
+.press:active { transform: scale(.97); }
+.lift { transition: transform .35s cubic-bezier(.16,1,.3,1), box-shadow .35s; }
+.lift:hover { transform: translateY(-3px); }
+.ring-focus:focus-visible { outline: 2px solid theme(colors.tally.DEFAULT); outline-offset: 2px; }
+.hairline { box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+
+/* broadcast build-in (driven by GSAP; base state is visible so no-JS / reduced motion is fine) */
+.signal-bars { background: repeating-linear-gradient(90deg, #fff 0 12.5%, #ffd400 12.5% 25%, #00e5ff 25% 37.5%, #23e5a1 37.5% 50%, #ff3fd0 50% 62.5%, #ff3f6b 62.5% 75%, #2f5bff 75% 87.5%, #060608 87.5% 100%); }
+.scan-line { background: linear-gradient(180deg, transparent, rgba(255,255,255,.55) 48%, rgba(255,79,26,.9) 50%, rgba(255,255,255,.55) 52%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .live-ring, .tier-orbit, .coin-sheen { animation: none !important; }
+  .tick-col { transition: none !important; }
+}
