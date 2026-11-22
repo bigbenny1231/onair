@@ -12,7 +12,7 @@ import { StreamVideo } from "../media/StreamVideo";
 import { Lamp } from "../brand/Logo";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
-import { Identicon } from "@/components/marks";
+import { Identicon, VaultMark } from "@/components/marks";
 
 /* ============ Proof of Moment ============ */
 export function ProofSheet() {
@@ -191,7 +191,7 @@ function VaultBody({ id }: { id: string }) {
   const tvl = mode === "play" ? v.tvl * 100 : v.tvl;
   return (
     <div className="pt-1">
-      <div className="flex gap-2 pr-10"><Chip><Icon name="agent" size={13} />{v.agents} agents</Chip><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
+      <div className="flex items-center gap-2 pr-10"><VaultMark risk={v.risk} size={36} /><Chip><Icon name="agent" size={13} />{v.agents} agents</Chip><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
       <h2 className="mt-3 text-[26px] font-semibold tracking-[-0.03em]">{v.name}</h2>
       <p className="mt-1 text-[14px] text-fg-2">{v.tagline}</p>
       <div className="mt-5 grid grid-cols-3 gap-2">
@@ -203,7 +203,7 @@ function VaultBody({ id }: { id: string }) {
       <Micro className="mt-5">Where the money goes</Micro>
       <div className="mt-2.5 space-y-2">{v.alloc.map(([k, n]) => <div key={k} className="grid grid-cols-[130px_1fr_40px] items-center gap-3 text-[13px]"><span className="text-fg-2">{k}</span><Bar value={n} /><span className="num text-right text-fg-2">{n}%</span></div>)}</div>
       <Micro className="mt-5">Agent log</Micro>
-      <div className="num mt-2 space-y-1.5 rounded-[14px] bg-black/30 p-3 text-[12px]">{v.log.map(([a, l], i) => <div key={i} className="flex gap-3"><span className="shrink-0 text-play">{a}</span><span className="text-fg-2">{l}</span></div>)}</div>
+      <div className="num mt-2 space-y-1.5 rounded-[14px] bg-black/30 p-3 text-[12px]">{v.log.map(([a, l], i) => <div key={i} className="flex items-center gap-2.5"><Identicon seed={`${v.id}-${a}`} kind="agent" size={20} /><span className="shrink-0 text-play">{a}</span><span className="min-w-0 text-fg-2">{l}</span></div>)}</div>
       <div className="mt-5 flex items-center justify-between text-[12px] text-fg-3"><span>TVL <span className="num text-fg-2">{money(tvl, mode)}</span></span><span>Balance <span className="num text-fg-2">{money(w.balance[mode], mode)}</span></span></div>
       <div className="mt-2 grid grid-cols-4 gap-2">{(mode === "play" ? [500, 1000, 2500, 5000] : [0.5, 1, 2, 5]).map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2")}>{p}</button>)}</div>
       <div className="mt-4"><HoldButton tone="primary" state={st} onConfirm={async () => { setSt("pending"); await api.vaults.deposit({ id, amount: amt, mode }); setSt("done"); toast({ title: `Deposited ${money(amt, mode)}`, body: `${v.name} · est. ${money(amt * v.apr / 100 / 12, mode)} / month`, tone: "yes" }); setTimeout(close, 500); }}>Hold to deposit {money(amt, mode)}</HoldButton></div>

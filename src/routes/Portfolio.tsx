@@ -5,7 +5,10 @@ import { Icon } from "@/components/icons";
 import { fmt, money, streams, useWallet, vaults } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
-import { Chip, Glow, Num, Sparkline, Stat, Tabs } from "@/components/ui";
+import { Chip, Glow, Sparkline, Stat, Tabs } from "@/components/ui";
+import { Ticker } from "@/components/ui/Ticker";
+import { IconTile, Identicon, VaultMark } from "@/components/marks";
+import { Coin } from "@/components/marks/bound";
 import { ModeSwitch, Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -27,7 +30,7 @@ export default function Portfolio() {
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
             <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · SOL on Solana"}</Chip>
-            <div className="num mt-4 text-[52px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Num value={w.balance[mode]} format={(n) => money(n, mode)} /></div>
+            <div className="mt-4 text-[46px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Ticker value={w.balance[mode]} format={(n) => money(n, mode)} flash /></div>
             <p className="mt-3 text-[14px] text-fg-3">{mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`}</p>
           </div>
           <ModeSwitch />
@@ -35,7 +38,7 @@ export default function Portfolio() {
         <div className="relative mt-8 grid grid-cols-2 gap-6 md:grid-cols-4">
           <Stat label="P&L · 30d" value={`${w.pnl30[mode] >= 0 ? "+" : ""}${money(w.pnl30[mode], mode)}`} tone={w.pnl30[mode] >= 0 ? "yes" : "no"} />
           <Stat label="Calls won" value={`${123 + won} / ${212 + calls.length}`} sub={`${Math.round(((123 + won) / (212 + calls.length)) * 100)}% hit rate`} />
-          <Stat label="Best streak" value="9 in a row" />
+          <Stat label="Best streak" value={<span className="flex items-center gap-1.5"><Icon name="streak" size={20} className="text-tally" />9 in a row</span>} />
           <Stat label="Open positions" value={open.length} />
         </div>
       </section>
@@ -50,13 +53,13 @@ export default function Portfolio() {
           </div>
           <div className="surface rounded-[24px] p-5">
             <h2 className="text-h3">Open now</h2>
-            <div className="mt-3 divide-y divide-line-1">{open.length ? open.map((p) => <PosRow key={p.id} p={p} />) : <div className="py-10 text-center text-[14px] text-fg-3">Nothing open. <Link to="/live" className="text-fg-1 underline">Make a call</Link></div>}</div>
+            <div className="mt-3 divide-y divide-line-1">{open.length ? open.map((p) => <PosRow key={p.id} p={p} />) : <div className="grid place-items-center py-10 text-center"><IconTile name="call" size={44} tone="#7d9dff" /><div className="mt-3 text-[15px] font-semibold">Nothing open</div><p className="mt-1 text-[13px] text-fg-3">Your live calls and trades show up here.</p><Link to="/live" className="press mt-4 inline-flex h-9 items-center gap-1.5 rounded-full bg-fg-1 px-4 text-[13px] font-semibold text-ink-0">Make a call<Icon name="arrowRight" size={14} /></Link></div>}</div>
           </div>
         </div>
       )}
       {tab === "activity" && (
         <div className="surface mt-6 divide-y divide-line-1 rounded-[24px]">
-          {mine.map((p) => <ActivityRow key={p.id} p={p} />)}
+          {mine.length ? mine.map((p) => <ActivityRow key={p.id} p={p} />) : <div className="py-14 text-center text-[14px] text-fg-3">No activity in {mode === "play" ? "Play" : "Real"} mode yet.</div>}
         </div>
       )}
       {tab === "earn" && <Earn />}
@@ -65,12 +68,12 @@ export default function Portfolio() {
 }
 
 function PosRow({ p }: { p: Position }) {
-  const icon = p.kind === "perp" ? "↗" : p.kind === "coin" ? "◎" : "●";
+
   return (
-    <Link to={p.kind === "perp" ? `/markets/${p.sym}` : p.kind === "coin" ? `/coins/${p.sym}` : `/live/${p.streamId}`} className="flex items-center gap-3 py-3 transition hover:opacity-80">
-      <span className="grid h-10 w-10 place-items-center rounded-[12px] bg-white/[.05] text-[15px] text-fg-2">{icon}</span>
+    <Link to={p.kind === "perp" ? `/markets/${p.sym}` : p.kind === "coin" ? `/coins/${p.sym}` : `/live/${p.streamId}`} className="group -mx-2 flex items-center gap-3 rounded-[14px] px-2 py-3 transition-colors hover:bg-white/[.03] focus-visible:bg-white/[.04] focus-visible:outline-none">
+      {p.kind === "coin" && p.sym ? <Coin sym={p.sym} size={40} /> : <IconTile name={p.kind === "perp" ? "perps" : "call"} size={40} tone={p.kind === "perp" ? "#7d9dff" : p.side === "NO" ? "#ff3f6b" : "#23e5a1"} />}
       <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{p.label}{p.lev ? ` ${p.side} ${p.lev}×` : p.side ? ` · ${p.side}` : ""}</div><div className="num text-[12px] text-fg-3">{p.kind === "coin" ? `${fmt(p.size)} held` : money(p.size, p.mode)}{p.status === "pending" && " · confirming…"}</div></div>
-      <Icon name="arrowUpRight" size={16} className="text-fg-3" />
+      <Icon name="arrowUpRight" size={16} className="text-fg-3 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-fg-1" />
     </Link>
   );
 }
@@ -96,15 +99,15 @@ function Earn() {
   const { open, mode } = useUI();
   return (
     <div className="mt-6">
-      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] bg-play-soft text-play"><Icon name="agent" size={20} /></span><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Deposit and let AI agents provide liquidity to Onair markets. A quorum must agree before any move, every action is logged on chain, and no vault quotes a market its operators can influence.</p></div></div>
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Deposit and let AI agents provide liquidity to Onair markets. A quorum must agree before any move, every action is logged on chain, and no vault quotes a market its operators can influence.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {vaults.map((v, i) => (
-          <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="text-left">
+          <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
             <Glow className="rounded-[22px] p-5 transition-transform duration-300 hover:-translate-y-0.5">
               <div className="relative z-[2]">
-                <div className="flex items-start justify-between"><div><div className="text-[16px] font-semibold">{v.name}</div><div className="text-[13px] text-fg-3">{v.tagline}</div></div><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
+                <div className="flex items-start gap-4"><VaultMark risk={v.risk} size={48} /><div className="min-w-0 flex-1"><div className="text-[16px] font-semibold">{v.name}</div><div className="text-[13px] text-fg-3">{v.tagline}</div></div><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "play" : "tally"}>{v.risk} risk</Chip></div>
                 <div className="mt-5 flex items-end justify-between gap-6"><Stat label="30-day APR" value={`${v.apr}%`} tone="yes" /><div className="w-40"><Sparkline data={v.series} color="#23e5a1" height={44} /></div></div>
-                <div className="num mt-4 flex justify-between text-[12px] text-fg-3"><span>TVL {money(mode === "play" ? v.tvl * 100 : v.tvl, mode)}</span><span>{v.agents} agents · max DD {v.drawdown}%</span></div>
+                <div className="num mt-4 flex justify-between text-[12px] text-fg-3"><span>TVL {money(mode === "play" ? v.tvl * 100 : v.tvl, mode)}</span><span className="flex items-center gap-2"><span className="flex -space-x-1.5">{Array.from({ length: Math.min(4, v.agents) }, (_, k) => <Identicon key={k} seed={`${v.id}-agent-${k}`} kind="agent" size={18} />)}</span>{v.agents} agents · max DD {v.drawdown}%</span></div>
               </div>
             </Glow>
           </motion.button>
