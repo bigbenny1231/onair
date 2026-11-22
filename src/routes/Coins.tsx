@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, compact, fmt, money, streams, useWallet } from "@/data";
+import { api, coinPx, coinPxLabel, coins, compact, fmt, money, streams, useWallet } from "@/data";
+import { Ticker } from "@/components/ui/Ticker";
 import type { Coin } from "@/data/types";
 import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -16,6 +17,7 @@ import { Identicon } from "@/components/marks";
 import { Coin as CoinBadge } from "@/components/marks/bound";
 
 export default function Coins() {
+  const mode = useUI((s) => s.mode);
   return (
     <Page className="pt-10">
       <h1 className="display text-d2">Show Coins</h1>
@@ -31,7 +33,7 @@ export default function Coins() {
                   <div className="num mt-3 text-[20px] font-semibold">${c.sym}</div>
                   <div className="text-[13px] text-fg-3">{cr.name} · {compact(c.holders)} holders</div>
                   <Bar value={(c.supply / c.maxSupply) * 100} color={c.hue} className="mt-4" />
-                  <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{Math.round((c.supply / c.maxSupply) * 100)}% to graduation</span><span className="num">{(api.coins.price(c.sym) * 1e6).toFixed(2)} SOL / 1M</span></div>
+                  <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{Math.round((c.supply / c.maxSupply) * 100)}% to graduation</span><span className="num">{coinPxLabel(c.sym, mode)} / 1M</span></div>
                 </div>
               </Glow>
             </Link>
@@ -50,6 +52,7 @@ export function CoinDetail() {
   const mode = useUI((x) => x.mode);
   const held = w.positions.filter((p) => p.kind === "coin" && p.sym === c.sym).reduce((a, p) => a + p.size, 0);
   const [solIn, setSolIn] = useState(0.5);
+  const [sec, setSec] = useState<"perks" | "votes" | "fund" | "holders">("perks");
   const q = api.coins.quote(c.sym, solIn);
   const supplyNow = api.coins.quote(c.sym, 0).after; // live supply from the curve service
   const price = api.coins.price(c.sym);
@@ -65,7 +68,7 @@ export function CoinDetail() {
             <div className="flex items-center gap-2"><h1 className="num text-[30px] font-semibold tracking-[-0.03em]">${c.sym}</h1>{s && <Link to={`/live/${s.id}`}><Chip tone="tally"><Icon name="live" size={12} />Live now</Chip></Link>}</div>
             <div className="text-[14px] text-fg-2">{cr.name} · @{cr.handle}</div>
           </div>
-          <div className="text-right"><div className="num text-[30px] font-semibold tracking-[-0.03em]">{(price * 1e6).toFixed(3)} <span className="text-[14px] text-fg-3">SOL / 1M</span></div><div className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</div></div>
+          <div className="text-right"><div className="text-[30px] font-semibold tracking-[-0.03em]"><Ticker value={coinPx(c.sym, mode)} format={(v) => (mode === "play" ? fmt(Math.round(v)) : v.toFixed(3))} flash /> <span className="num text-[14px] text-fg-3">{mode === "play" ? "pts" : "SOL"} / 1M</span></div><div className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</div></div>
         </div>
         <div className="relative grid grid-cols-2 gap-5 border-t border-line-1 p-6 md:grid-cols-4 md:px-8">
           <Stat label="Market cap" value={`${compact(price * supplyNow * 1e6 * (mode === "play" ? 100 : 1))} ${mode === "play" ? "pts" : "SOL"}`} sub="circulating" />
@@ -78,13 +81,14 @@ export function CoinDetail() {
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="surface rounded-[24px] p-5 md:p-6">
           <div className="flex items-end justify-between"><div><h2 className="text-h3">Bonding curve</h2><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought. White marks where your buy lands.</p></div></div>
-          <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} after={q.after} hue={c.hue} /></div>
+          <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} after={q.after} hue={c.hue} fmtPrice={(p) => (mode === "play" ? `${fmt(Math.round(p * 1e8))} pts` : `${(p * 1e6).toFixed(3)} SOL`)} /></div>
         </div>
         <BuyPanel c={c} solIn={solIn} setSolIn={setSolIn} q={q} />
       </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="surface rounded-[24px] p-5 md:p-6">
+      <Segmented className="mt-6 w-full md:hidden" value={sec} onChange={setSec} options={[{ v: "perks", l: "Perks" }, { v: "votes", l: "Votes" }, ...(c.fund ? [{ v: "fund" as const, l: "Fund" }] : []), { v: "holders", l: "Holders" }]} />
+      <div className="mt-4 grid grid-cols-1 gap-6 md:mt-6 lg:grid-cols-2">
+        <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "perks" && "hidden md:block")}>
           <h2 className="flex items-center gap-2 text-h3"><Icon name="gift" size={17} className="text-tally" />Perks</h2><p className="mt-1 text-[13px] text-fg-3">Unlocked automatically by what you hold.</p>
           <div className="mt-4 space-y-2">{c.perks.map((p, i) => { const ok = held >= p.hold; const prev = i ? c.perks[i - 1].hold : 0; const prog = ok ? 100 : Math.max(0, ((held - prev) / (p.hold - prev)) * 100); return (
             <div key={p.name} className={cn("flex items-center gap-3 rounded-[16px] border p-3.5", ok ? "border-yes/25 bg-yes-soft" : "border-line-1")}>
@@ -93,19 +97,19 @@ export function CoinDetail() {
               <span className="num shrink-0 text-[12px] text-fg-3">{compact(p.hold)}</span>
             </div>); })}</div>
         </section>
-        <div className="space-y-6">
-          <section className="surface rounded-[24px] p-5 md:p-6">
+        <div className="space-y-6 max-md:space-y-0">
+          <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "votes" && "hidden md:block")}>
             <h2 className="flex items-center gap-2 text-h3"><Icon name="vote" size={17} className="text-play" />Holder votes</h2><p className="mt-1 text-[13px] text-fg-3">Passing votes can spawn new markets on stream.</p>
             <div className="mt-4 space-y-5">{c.votes.map((v) => <VoteRow key={v.id} v={v} />)}</div>
           </section>
-          {c.fund && <section className="surface rounded-[24px] p-5 md:p-6">
+          {c.fund && <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "fund" && "hidden md:block")}>
             <div className="flex items-center gap-2 text-micro uppercase text-fg-3"><Icon name="fund" size={14} />Fundraise</div>
             <h2 className="mt-2 text-h3">{c.fund.title}</h2>
             <div className="num mt-3 text-[30px] font-semibold tracking-[-0.03em]">{money(mode === "play" ? c.fund.raised * 100 : c.fund.raised, mode)} <span className="text-[14px] text-fg-3">of {money(mode === "play" ? c.fund.goal * 100 : c.fund.goal, mode)}</span></div>
             <Bar value={(c.fund.raised / c.fund.goal) * 100} color="#23e5a1" className="mt-3 h-2" />
             <p className="mt-2 text-[12.5px] text-fg-3">{fmt(c.fund.backers)} backers · held in on-chain escrow, released when holders approve each milestone.</p>
           </section>}
-          <section className="surface rounded-[24px] p-5 md:p-6">
+          <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "holders" && "hidden md:block")}>
             <h2 className="text-h3">Top holders</h2>
             <div className="mt-3 divide-y divide-line-1">{c.topHolders.map((h, i) => <div key={h.name} className="flex items-center gap-3 py-2.5 text-[13.5px]"><span className="num w-4 text-fg-3">{i + 1}</span><Identicon seed={h.name} kind="holder" size={26} /><span className="flex-1">{h.name}</span><span className="num text-fg-2">{h.amount}M</span><span className="num w-14 text-right text-fg-3">{((h.amount / c.supply) * 100).toFixed(1)}%</span></div>)}</div>
           </section>

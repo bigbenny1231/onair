@@ -32,21 +32,22 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     <div>
       <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
-        <h2 className="max-w-[560px] text-[26px] font-semibold leading-[1.1] tracking-[-0.03em]">{p.question}</h2>
+        <h2 className="max-w-[560px] text-[22px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[26px]">{p.question}</h2>
         <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.outcome}</motion.div>
       </div>
       {/* stepper */}
       <div className="relative mt-7">
         <div className="absolute left-[15px] right-[15px] top-[15px] hidden h-[2px] bg-white/[.08] md:block" />
         <motion.div className="absolute left-[15px] top-[15px] hidden h-[2px] origin-left bg-yes md:block" initial={{ width: 0 }} animate={{ width: `calc(${((doneCount - 0.5) / (p.steps.length - 1)) * 100}% - 15px)` }} transition={{ duration: 1.2, ease: [0.16, 1, 0.3, 1] }} />
-        <ol className="grid gap-3 md:grid-cols-6 md:gap-2">
+        <ol className="grid md:grid-cols-6 md:gap-2">
           {p.steps.map((st, i) => (
-            <motion.li key={st.key} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.12, ...spring.smooth }} className="relative flex items-center gap-3 md:flex-col md:items-start md:gap-2.5">
+            <motion.li key={st.key} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.12, ...spring.smooth }} className="relative flex items-start gap-3 pb-4 last:pb-0 md:flex-col md:gap-2.5 md:pb-0">
+              {i < p.steps.length - 1 && <span aria-hidden className={cn("absolute left-[14px] top-[32px] bottom-0 w-[2px] rounded-full md:hidden", st.state === "done" ? "bg-yes/60" : "bg-white/[.08]")} />}
               <span className={cn("relative z-10 grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full text-[12px] font-bold ring-4 ring-ink-1", st.state === "done" ? "bg-yes text-ink-0" : st.state === "active" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-fg-3")}>
                 {st.state === "done" ? <Icon name="check" size={15} strokeWidth={3} /> : i + 1}
                 {st.state === "active" && <span className="absolute inset-0 animate-ping rounded-full bg-white/30" />}
               </span>
-              <div><div className="text-[13.5px] font-semibold leading-tight">{st.label}</div><div className="text-[12px] text-fg-3">{st.detail}</div></div>
+              <div className="pt-1 md:pt-0"><div className="text-[14px] font-semibold leading-tight">{st.label}</div><div className="mt-0.5 text-[12.5px] leading-snug text-fg-3">{st.detail}</div></div>
             </motion.li>
           ))}
         </ol>

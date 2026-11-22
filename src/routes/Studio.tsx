@@ -152,7 +152,7 @@ function CoinStudio() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
       <div className="surface rounded-[24px] p-5 md:p-6">
         <div className="flex items-center gap-3"><Coin sym={c.sym} size={52} ring /><div><div className="num text-[20px] font-semibold">${c.sym}</div><div className="text-[13px] text-fg-3">{Math.round((c.supply / c.maxSupply) * 100)}% to graduation · {fmt(c.holders)} holders</div></div></div>
-        <div className="mt-5"><CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} /></div>
+        <div className="mt-5"><CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => `${(p * 1e6).toFixed(3)} SOL`} /></div>
         <div className="mt-4 grid grid-cols-3 gap-4 border-t border-line-1 pt-4"><Stat label="Your fees · 30d" value="71 SOL" tone="yes" /><Stat label="Holder fund" value="41.2 SOL" /><Stat label="Graduation" value="254M left" /></div>
       </div>
       <div className="surface rounded-[24px] p-5 md:p-6">
