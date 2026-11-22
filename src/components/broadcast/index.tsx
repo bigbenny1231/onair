@@ -7,19 +7,19 @@ import { useRemaining, useTween } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
 import { Lamp } from "../brand/Logo";
+import { Ticker } from "../ui/Ticker";
 import { CALL_MS } from "@/data";
 
 /* ---------------- ON AIR bug ---------------- */
 export function OnAirBug({ viewers, segment, className }: { viewers: number; segment?: string; className?: string }) {
   const [v, setV] = useState(viewers);
   useEffect(() => { const i = setInterval(() => setV((x) => Math.max(100, x + Math.round((Math.random() - 0.45) * x * 0.004))), 2200); return () => clearInterval(i); }, []);
-  const tv = useTween(v, 1.2);
   return (
     <motion.div initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.15 }} className={cn("flex items-center gap-1.5", className)}>
       <span className="flex h-7 items-center gap-2 rounded-[8px] bg-black/55 pl-2 pr-2.5 backdrop-blur-md ring-1 ring-white/10">
         <Lamp size={9} /><span className="text-[11px] font-bold tracking-[.16em] text-white">ON AIR</span>
       </span>
-      <span className="num flex h-7 items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur-md ring-1 ring-white/10"><Icon name="eye" size={13} className="opacity-70" />{compact(Math.round(tv))}</span>
+      <span className="num flex h-7 items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur-md ring-1 ring-white/10"><Icon name="eye" size={13} className="opacity-70" /><Ticker value={Math.round(v)} format={(n) => compact(n)} /></span>
       {segment && <span className="hidden h-7 items-center rounded-[8px] bg-black/45 px-2.5 text-[12px] font-medium text-white/80 backdrop-blur-md ring-1 ring-white/10 sm:flex">{segment}</span>}
     </motion.div>
   );
@@ -39,17 +39,18 @@ export function CountdownRing({ closesAt, total = CALL_MS, size = 72, stroke = 5
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,.1)" strokeWidth={stroke} />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} style={{ filter: urgent ? "drop-shadow(0 0 6px rgba(255,79,26,.8))" : undefined, transition: "stroke .3s" }} />
       </svg>
+      {status === "resolving" && <svg width={size} height={size} className="absolute inset-0 animate-spin [animation-duration:1.1s]" aria-hidden><circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#f5f5f7" strokeWidth={stroke} strokeLinecap="round" strokeDasharray={`${c * 0.18} ${c}`} /></svg>}
       {label && <span className={cn("num absolute text-center font-semibold leading-none", urgent && "text-tally")} style={{ fontSize: size * 0.27 }}>
-        {status && status !== "open" ? <Lock size={size * 0.28} /> : `0:${String(secs).padStart(2, "0")}`}
+        {status && status !== "open" ? <Icon name={status === "resolved" ? "check" : "lock"} size={Math.round(size * 0.34)} /> : `0:${String(secs).padStart(2, "0")}`}
       </span>}
     </div>
   );
 }
-const Lock = ({ size }: { size: number }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>;
 
 /* ---------------- Split bar ---------------- */
-export function SplitBar({ yes, className, thick, showLabels = true }: { yes: number; className?: string; thick?: boolean; showLabels?: boolean }) {
+export function SplitBar({ yes, className, thick, showLabels = true, outcome }: { yes: number; className?: string; thick?: boolean; showLabels?: boolean; outcome?: "YES" | "NO" }) {
   const y = useTween(yes, 0.5);
+  const gy = outcome ? (outcome === "YES" ? 100 : 0) : yes;
   return (
     <div className={className}>
       {showLabels && <div className="mb-2 flex items-end justify-between">
@@ -57,8 +58,8 @@ export function SplitBar({ yes, className, thick, showLabels = true }: { yes: nu
         <span className="num text-[15px] font-semibold text-no">{(100 - y).toFixed(1)}% NO</span>
       </div>}
       <div className={cn("flex gap-1", thick ? "h-2.5" : "h-1.5")}>
-        <motion.div className="rounded-full bg-yes shadow-[0_0_14px_-2px_rgba(35,229,161,.7)]" animate={{ flexGrow: yes }} transition={spring.smooth} style={{ flexBasis: 0 }} />
-        <motion.div className="rounded-full bg-no shadow-[0_0_14px_-2px_rgba(255,63,107,.6)]" animate={{ flexGrow: 100 - yes }} transition={spring.smooth} style={{ flexBasis: 0 }} />
+        <motion.div className="rounded-full bg-yes shadow-[0_0_14px_-2px_rgba(35,229,161,.7)]" animate={{ flexGrow: gy, opacity: outcome === "NO" ? 0 : 1 }} transition={outcome ? { type: "spring", stiffness: 160, damping: 20 } : spring.smooth} style={{ flexBasis: 0 }} />
+        <motion.div className="rounded-full bg-no shadow-[0_0_14px_-2px_rgba(255,63,107,.6)]" animate={{ flexGrow: 100 - gy, opacity: outcome === "YES" ? 0 : 1 }} transition={outcome ? { type: "spring", stiffness: 160, damping: 20 } : spring.smooth} style={{ flexBasis: 0 }} />
       </div>
     </div>
   );

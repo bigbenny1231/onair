@@ -1,0 +1,11 @@
+import { chromium } from "playwright";
+const b = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+const c = await b.newContext({ viewport: { width: 1440, height: 900 }, recordVideo: { dir: "/tmp/stingv", size: { width: 1440, height: 900 } } });
+await c.addInitScript(() => localStorage.setItem("onair.onboarded", "1"));
+const p = await c.newPage(); const errs = [];
+p.on("console", (m) => m.type() === "error" && errs.push(m.text())); p.on("pageerror", (e) => errs.push(e.message));
+await p.goto("http://localhost:4173/", { waitUntil: "domcontentloaded" });
+await p.waitForTimeout(3800);
+await p.mouse.wheel(0, 1500); await p.waitForTimeout(1500);
+await p.locator('a[href="#/live/night-run"]').first().click(); await p.waitForTimeout(3000);
+console.log(errs); await c.close(); await b.close();

@@ -3,7 +3,8 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import { Logo } from "../brand/Logo";
-import { Kbd, Num } from "../ui";
+import { Kbd } from "../ui";
+import { Ticker } from "../ui/Ticker";
 import { money, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
@@ -44,7 +45,7 @@ function Balance() {
   return (
     <Link to="/portfolio" className="flex h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
       <Identicon seed="you" kind="you" tone={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} />
-      <Num value={w.balance[mode]} format={(n) => money(n, mode)} className="text-[13px] font-semibold" />
+      <Ticker value={w.balance[mode]} format={(n) => money(n, mode)} className="text-[13px] font-semibold" flash />
     </Link>
   );
 }
