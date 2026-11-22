@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import confetti from "canvas-confetti";
-import { Download, Link2, RotateCcw, Share2, ShieldCheck, X } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { money, streams, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { useUI, type Moment } from "@/state/ui";
@@ -67,7 +67,7 @@ function MomentCard({ m }: { m: Moment }) {
         <div className="relative aspect-[16/10] overflow-hidden bg-ink-2">
           {card ? <img src={card} alt="Share card preview" className="h-full w-full object-cover object-top" /> : <StreamVideo src={s.video} poster={s.poster} className={cn(!won && "grayscale-[.6] brightness-75")} />}
           <div className="absolute inset-0 bg-gradient-to-t from-ink-1 via-ink-1/30 to-transparent" />
-          <button onClick={() => setMoment(null)} className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-black/50 text-white/80 backdrop-blur-md hover:text-white" aria-label="Close"><X size={16} /></button>
+          <button onClick={() => setMoment(null)} className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-black/50 text-white/80 backdrop-blur-md hover:text-white" aria-label="Close"><Icon name="close" size={16} /></button>
           <motion.div initial={{ scale: 2.4, opacity: 0, rotate: -8 }} animate={{ scale: 1, opacity: 1, rotate: -4 }} transition={{ ...spring.bouncy, delay: 0.25 }}
             className={cn("absolute bottom-5 left-5 rounded-[10px] px-3 py-1.5 text-[13px] font-extrabold tracking-[.14em]", won ? "bg-yes text-ink-0 shadow-yes" : "bg-white/15 text-white backdrop-blur-md")}>
             {won ? "CALLED IT" : `RESULT · ${m.outcome}`}
@@ -86,11 +86,11 @@ function MomentCard({ m }: { m: Moment }) {
           </div>
           {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Calls are coin-flips with better information. The next one opens in seconds — your streak resets, your balance doesn't.</p>}
           <div className="mt-6 grid grid-cols-2 gap-2.5">
-            {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Download size={17} />Save share card</Button></a>
-              : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Share2 size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}
-            {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(`https://onair.example/m/${p.callId?.replace("#", "")}`).catch(() => {}); toast({ title: "Link copied", body: "Demo link — nothing was posted", tone: "neutral" }); }}><Link2 size={16} />Copy link</Button>}
-            <Button variant="secondary" onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><ShieldCheck size={16} />See the proof</Button>
-            <Button variant={won ? "secondary" : "primary"} className={cn(!card && !won && "", card && "col-span-2")} onClick={() => setMoment(null)}><RotateCcw size={16} />Next call</Button>
+            {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
+              : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Icon name="share" size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}
+            {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(`https://onair.example/m/${p.callId?.replace("#", "")}`).catch(() => {}); toast({ title: "Link copied", body: "Demo link — nothing was posted", tone: "neutral" }); }}><Icon name="link" size={16} />Copy link</Button>}
+            <Button variant="secondary" onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><Icon name="proof" size={16} />See the proof</Button>
+            <Button variant={won ? "secondary" : "primary"} className={cn(!card && !won && "", card && "col-span-2")} onClick={() => setMoment(null)}><Icon name="replay" size={16} />Next call</Button>
           </div>
         </div>
       </motion.div>

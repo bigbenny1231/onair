@@ -1,21 +1,22 @@
 import { useEffect, useId, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { ArrowLeft, Clapperboard, Coins, Command, Home, LineChart, Radio, Wallet } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { Logo } from "../brand/Logo";
-import { Avatar, Kbd, Num } from "../ui";
+import { Kbd, Num } from "../ui";
 import { money, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { haptic } from "@/hooks";
+import { Identicon } from "@/components/marks";
 
 export const NAV = [
-  { to: "/", l: "Home", icon: Home, k: "h" },
-  { to: "/live", l: "Live", icon: Radio, k: "l" },
-  { to: "/markets", l: "Markets", icon: LineChart, k: "m" },
-  { to: "/coins", l: "Coins", icon: Coins, k: "c" },
-  { to: "/portfolio", l: "Portfolio", icon: Wallet, k: "p" },
+  { to: "/", l: "Home", icon: "home" as const, k: "h" },
+  { to: "/live", l: "Live", icon: "live" as const, k: "l" },
+  { to: "/markets", l: "Markets", icon: "markets" as const, k: "m" },
+  { to: "/coins", l: "Coins", icon: "coin" as const, k: "c" },
+  { to: "/portfolio", l: "Portfolio", icon: "portfolio" as const, k: "p" },
 ] as const;
 const STUDIO = [{ to: "/studio", l: "Overview" }, { to: "/studio/launch", l: "Launch a market" }, { to: "/studio/coin", l: "Show Coin" }];
 
@@ -42,7 +43,7 @@ function Balance() {
   const mode = useUI((s) => s.mode); const w = useWallet();
   return (
     <Link to="/portfolio" className="flex h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
-      <Avatar name="you" hue={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} />
+      <Identicon seed="you" kind="you" tone={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} />
       <Num value={w.balance[mode]} format={(n) => money(n, mode)} className="text-[13px] font-semibold" />
     </Link>
   );
@@ -60,17 +61,17 @@ export function Header() {
         <Link to="/" aria-label="Onair home" className="shrink-0"><Logo /></Link>
         {studio ? (
           <>
-            <span className="hidden items-center gap-2 rounded-full bg-tally-soft px-3 py-1 text-[12.5px] font-semibold text-tally md:flex"><Clapperboard size={14} />Creator Studio</span>
+            <span className="hidden items-center gap-2 rounded-full bg-tally-soft px-3 py-1 text-[12.5px] font-semibold text-tally md:flex"><Icon name="studio" size={14} />Creator Studio</span>
             <nav className="hidden items-center gap-1 md:flex">{STUDIO.map((s) => <HeaderLink key={s.to} to={s.to} active={s.to === "/studio" ? pathname === "/studio" : pathname.startsWith(s.to)} label={s.l} group="studio" />)}</nav>
           </>
         ) : (
           <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">{NAV.map((n) => <HeaderLink key={n.to} to={n.to} active={isActive(pathname, n.to)} label={n.l} live={n.to === "/live"} group="main" />)}</nav>
         )}
         <div className="ml-auto flex items-center gap-2 md:gap-3">
-          <button onClick={() => setPalette(true)} className="hidden h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-3 pr-2 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex" aria-label="Search (Command K)"><Command size={14} />Search streams, markets…<Kbd>⌘K</Kbd></button>
-          <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Command size={17} /></button>
-          {studio ? <button onClick={() => nav("/")} className="hidden h-9 items-center md:flex gap-1.5 rounded-full border border-line-1 px-3 text-[13px] font-semibold text-fg-2 hover:text-fg-1"><ArrowLeft size={14} />Viewer</button>
-            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Clapperboard size={15} />Studio</Link>}
+          <button onClick={() => setPalette(true)} className="hidden h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-3 pr-2 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex" aria-label="Search (Command K)"><Icon name="command" size={14} />Search streams, markets…<Kbd>⌘K</Kbd></button>
+          <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Icon name="command" size={17} /></button>
+          {studio ? <button onClick={() => nav("/")} className="hidden h-9 items-center md:flex gap-1.5 rounded-full border border-line-1 px-3 text-[13px] font-semibold text-fg-2 hover:text-fg-1"><Icon name="arrowLeft" size={14} />Viewer</button>
+            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Studio</Link>}
           <ModeSwitch />
           <span className="hidden sm:block"><Balance /></span>
         </div>
@@ -93,7 +94,7 @@ export function TabBar() {
   const { pathname } = useLocation();
   const studio = pathname.startsWith("/studio");
   const sheet = useUI((s) => s.sheet);
-  const items = studio ? [{ to: "/studio", l: "Overview", icon: Home }, { to: "/studio/launch", l: "Launch", icon: Radio }, { to: "/studio/coin", l: "Coin", icon: Coins }, { to: "/", l: "Viewer", icon: ArrowLeft }] : NAV;
+  const items = studio ? [{ to: "/studio", l: "Overview", icon: "studio" as const }, { to: "/studio/launch", l: "Launch", icon: "live" as const }, { to: "/studio/coin", l: "Coin", icon: "showcoin" as const }, { to: "/", l: "Viewer", icon: "arrowLeft" as const }] : NAV;
   const immersive = pathname === "/live" ;
   return (
     <motion.nav aria-label="Tabs" initial={false} animate={{ y: sheet ? 120 : 0 }} transition={spring.smooth}
@@ -104,7 +105,7 @@ export function TabBar() {
           return (
             <NavLink key={n.to} to={n.to} onClick={() => haptic(4)} className={cn("relative flex flex-1 flex-col items-center gap-1 rounded-[18px] py-2 text-[10.5px] font-semibold transition-colors", active ? "text-fg-1" : "text-fg-3")}>
               {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-[18px] bg-white/[.09]" />}
-              <span className="relative"><n.icon size={20} strokeWidth={active ? 2.3 : 1.9} />{n.to === "/live" && <span className="live-dot absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-tally" />}</span>
+              <span className="relative"><Icon name={n.icon} size={22} strokeWidth={active ? 2 : 1.6} />{n.to === "/live" && <span className="live-dot absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-tally" />}</span>
               <span className="relative">{n.l}</span>
             </NavLink>
           );

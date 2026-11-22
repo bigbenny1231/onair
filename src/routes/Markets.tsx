@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { ArrowDown, ArrowLeft, ArrowUp, Radio } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { api, compact, fmt, markOf, money, perps, segmentMarkets, streams, useMark, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
@@ -51,7 +51,7 @@ export function PerpDetail() {
   const color = up ? tokens.color.yes.DEFAULT : tokens.color.no.DEFAULT;
   return (
     <Page className="pt-6 md:pt-8">
-      <Link to="/markets" className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-fg-3 hover:text-fg-1"><ArrowLeft size={15} />Markets</Link>
+      <Link to="/markets" className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-fg-3 hover:text-fg-1"><Icon name="arrowLeft" size={15} />Markets</Link>
       <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-6">
           <div className="surface rounded-[24px] p-5 md:p-6">
@@ -79,7 +79,7 @@ export function PerpDetail() {
           </div>
           <Link to={`/live/${s.id}`} className="surface group flex items-center gap-4 rounded-[20px] p-3 pr-5 transition hover:bg-white/[.04]">
             <span className="relative h-16 w-28 shrink-0 overflow-hidden rounded-[12px]"><StreamVideo src={s.video} poster={s.poster} /></span>
-            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Radio size={13} />Underlying stream is live</span><span className="block truncate text-[15px] font-semibold">{s.title}</span></span>
+            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Icon name="live" size={13} />Underlying stream is live</span><span className="block truncate text-[15px] font-semibold">{s.title}</span></span>
             <span className="text-[13px] font-semibold text-fg-2 group-hover:text-fg-1">Watch →</span>
           </Link>
           <PerpPositions sym={p.sym} />
@@ -108,7 +108,7 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
   return (
     <aside className="surface h-fit rounded-[24px] p-5 lg:sticky lg:top-[88px]">
       <div className="text-[16px] font-semibold">Place order</div>
-      <Segmented className="mt-4 w-full" value={side} onChange={setSide} tone={(v) => (v === "LONG" ? "!bg-yes/20" : "!bg-no/20")} options={[{ v: "LONG", l: <span className={cn("flex items-center gap-1", side === "LONG" && "text-yes")}><ArrowUp size={14} />Long</span> }, { v: "SHORT", l: <span className={cn("flex items-center gap-1", side === "SHORT" && "text-no")}><ArrowDown size={14} />Short</span> }]} />
+      <Segmented className="mt-4 w-full" value={side} onChange={setSide} tone={(v) => (v === "LONG" ? "!bg-yes/20" : "!bg-no/20")} options={[{ v: "LONG", l: <span className={cn("flex items-center gap-1", side === "LONG" && "text-yes")}><Icon name="arrowUp" size={14} />Long</span> }, { v: "SHORT", l: <span className={cn("flex items-center gap-1", side === "SHORT" && "text-no")}><Icon name="arrowDown" size={14} />Short</span> }]} />
       <div className="mt-5 flex justify-between text-[12.5px]"><span className="text-fg-3">Collateral</span><span className="num text-fg-3">Bal {money(w.balance[mode], mode)}</span></div>
       <div className="mt-2 flex h-14 items-center rounded-[14px] bg-white/[.04] px-4 ring-1 ring-line-1 focus-within:ring-white/20">
         <input aria-label="Collateral" inputMode="decimal" value={col} onChange={(e) => setCol(Math.max(0, +e.target.value || 0))} className="num w-full bg-transparent text-[22px] font-semibold outline-none" />

@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
-import { Bot, Check, ChevronDown, Fingerprint, Gavel, Hash, Play as PlayIcon, Radio, ShieldCheck, Sparkles, Trophy, Users, Wallet } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { api, fmt, money, streams, useResource, useWallet, vaults } from "@/data";
 import type { Proof } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
 import { HoldButton } from "../ui/HoldButton";
-import { Avatar, Bar, Button, Chip, Kbd, Micro, Sparkline, Stat } from "../ui";
+import { Bar, Button, Chip, Kbd, Micro, Sparkline, Stat } from "../ui";
 import { StreamVideo } from "../media/StreamVideo";
 import { Lamp } from "../brand/Logo";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
+import { Identicon } from "@/components/marks";
 
 /* ============ Proof of Moment ============ */
 export function ProofSheet() {
@@ -29,7 +30,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   const doneCount = p.steps.filter((x) => x.state === "done").length;
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><ShieldCheck size={13} />Proof of Moment</Chip><span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
+      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
         <h2 className="max-w-[560px] text-[26px] font-semibold leading-[1.1] tracking-[-0.03em]">{p.question}</h2>
         <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.outcome}</motion.div>
@@ -42,7 +43,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
           {p.steps.map((st, i) => (
             <motion.li key={st.key} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 + i * 0.12, ...spring.smooth }} className="relative flex items-center gap-3 md:flex-col md:items-start md:gap-2.5">
               <span className={cn("relative z-10 grid h-[30px] w-[30px] shrink-0 place-items-center rounded-full text-[12px] font-bold ring-4 ring-ink-1", st.state === "done" ? "bg-yes text-ink-0" : st.state === "active" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-fg-3")}>
-                {st.state === "done" ? <Check size={15} strokeWidth={3} /> : i + 1}
+                {st.state === "done" ? <Icon name="check" size={15} strokeWidth={3} /> : i + 1}
                 {st.state === "active" && <span className="absolute inset-0 animate-ping rounded-full bg-white/30" />}
               </span>
               <div><div className="text-[13.5px] font-semibold leading-tight">{st.label}</div><div className="text-[12px] text-fg-3">{st.detail}</div></div>
@@ -54,7 +55,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
       <div className="mt-7 grid gap-4 md:grid-cols-[1.35fr_1fr]">
         <div className="overflow-hidden rounded-[18px] border border-line-1 bg-black">
           <div className="vid-shade relative aspect-video"><StreamVideo src={s.video} poster={s.poster} />
-            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><PlayIcon size={12} />Replay · final 12s</div>
+            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />Replay · final 12s</div>
             <div className="num absolute right-3 top-3 rounded-[8px] bg-black/60 px-2 py-1 text-[11px] text-white/70 backdrop-blur-md">frame {p.frames[Math.min(5, Math.floor(t * 6))]}</div>
           </div>
           <div className="px-4 py-3">
@@ -70,22 +71,22 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
         </div>
         <div className="space-y-3">
           <div className="rounded-[18px] border border-line-1 bg-white/[.02] p-4">
-            <div className="flex items-center gap-2 text-[13px] font-semibold"><Bot size={16} className="text-play" />AI verdict</div>
+            <div className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="agent" size={16} className="text-play" />AI verdict</div>
             <div className="mt-2 flex items-baseline gap-2"><span className={cn("text-[20px] font-bold", p.outcome === "YES" ? "text-yes" : "text-no")}>{p.outcome}</span><span className="num text-[13px] text-fg-2">{p.confidence}% confidence</span></div>
             <Bar value={p.confidence} color={p.outcome === "YES" ? "#23e5a1" : "#ff3f6b"} className="mt-2" />
             <p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">Two vision models read the committed frames independently and agree.</p>
           </div>
           <div className="rounded-[18px] border border-line-1 bg-white/[.02] p-4">
-            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Users size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">5 of 5 · {fmt(p.resolvers.reduce((a, r) => a + r.stake, 0))} USDC staked</span></div>
-            <div className="mt-3 flex -space-x-2">{p.resolvers.map((r, i) => <motion.span key={r.name} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.5 + i * 0.08, ...spring.bouncy }}><Avatar name={r.name.split(".")[1]} hue={["#7d9dff", "#f2c14e", "#23e5a1", "#ff7a59", "#c06bff"][i]} size={30} className="ring-2 ring-ink-1" /></motion.span>)}</div>
+            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="users" size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">5 of 5 · {fmt(p.resolvers.reduce((a, r) => a + r.stake, 0))} USDC staked</span></div>
+            <div className="mt-3 flex -space-x-2">{p.resolvers.map((r, i) => <motion.span key={r.name} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.5 + i * 0.08, ...spring.bouncy }}><Identicon seed={r.name} kind="resolver" size={30} className="rounded-[10px] ring-2 ring-ink-1" /></motion.span>)}</div>
           </div>
           <div className="flex gap-2">
-            <Button variant="secondary" className="flex-1" onClick={() => toast({ title: "Dispute drafted", body: "Demo only — requires a 50 USDC bond in production", tone: "neutral" })}><Gavel size={15} />Dispute</Button>
-            <Button variant="secondary" className="flex-1" onClick={() => toast({ title: "Verified locally", body: "6/6 frame hashes match the on-chain commits", tone: "yes" })}><Fingerprint size={15} />Verify clip</Button>
+            <Button variant="secondary" className="flex-1" onClick={() => toast({ title: "Dispute drafted", body: "Demo only — requires a 50 USDC bond in production", tone: "neutral" })}><Icon name="resolver" size={15} />Dispute</Button>
+            <Button variant="secondary" className="flex-1" onClick={() => toast({ title: "Verified locally", body: "6/6 frame hashes match the on-chain commits", tone: "yes" })}><Icon name="fingerprint" size={15} />Verify clip</Button>
           </div>
         </div>
       </div>
-      <button onClick={() => setTech(!tech)} className="mt-5 flex items-center gap-1.5 text-[13px] font-medium text-fg-3 hover:text-fg-1"><Hash size={14} />Technical details<ChevronDown size={14} className={cn("transition", tech && "rotate-180")} /></button>
+      <button onClick={() => setTech(!tech)} className="mt-5 flex items-center gap-1.5 text-[13px] font-medium text-fg-3 hover:text-fg-1"><Icon name="hash" size={14} />Technical details<Icon name="chevronDown" size={14} className={cn("transition", tech && "rotate-180")} /></button>
       <AnimatePresence>{tech && <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
         <div className="num mt-3 grid gap-1.5 rounded-[14px] bg-black/40 p-4 text-[11.5px] text-fg-3">
           <div>settlement sig <span className="text-fg-2">{p.sig.slice(0, 44)}…</span></div>
@@ -113,7 +114,7 @@ function EligBody() {
   }, []);
   return (
     <div className="pt-1">
-      <Chip tone="real"><Wallet size={13} />Real money</Chip>
+      <Chip tone="real"><Icon name="wallet" size={13} />Real money</Chip>
       <h2 className="mt-3 text-[26px] font-semibold leading-tight tracking-[-0.03em]">Quick eligibility check</h2>
       <p className="mt-2 text-[14px] leading-relaxed text-fg-2">Real-money markets are only available in eligible regions. Play mode stays open to everyone, everywhere.</p>
       <div className="mt-6 space-y-2">
@@ -122,7 +123,7 @@ function EligBody() {
           return (
             <div key={l} className={cn("flex items-center gap-3 rounded-[14px] border px-4 py-3 transition-colors", ok ? "border-yes/25 bg-yes-soft" : "border-line-1 bg-white/[.02]")}>
               <span className={cn("grid h-6 w-6 place-items-center rounded-full", ok ? "bg-yes text-ink-0" : "bg-white/[.06]")}>
-                {ok ? <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring.bouncy}><Check size={14} strokeWidth={3} /></motion.span> : active ? <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" /> : null}
+                {ok ? <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={spring.bouncy}><Icon name="check" size={14} strokeWidth={3} /></motion.span> : active ? <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/30 border-t-white" /> : null}
               </span>
               <span className={cn("text-[14px]", ok ? "text-fg-1" : "text-fg-3")}>{l}</span>
             </div>
@@ -137,9 +138,9 @@ function EligBody() {
 
 /* ============ Onboarding ============ */
 const SLIDES = [
-  { icon: Radio, k: "Watch", t: "Every live stream is a market", b: "Streams, game shows, IRL runs and chance games. Something's always about to happen.", v: "festival-dj" },
-  { icon: Sparkles, k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "fruit-machine" },
-  { icon: Trophy, k: "Get paid", t: "Paid the second it's proven", b: "Frames are hashed on Solana, an AI and a staked panel agree, winners are paid instantly.", v: "final-table" },
+  { icon: "live" as const, k: "Watch", t: "Every live stream is a market", b: "Streams, game shows, IRL runs and chance games. Something's always about to happen.", v: "festival-dj" },
+  { icon: "call" as const, k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "fruit-machine" },
+  { icon: "trophy" as const, k: "Get paid", t: "Paid the second it's proven", b: "Frames are hashed on Solana, an AI and a staked panel agree, winners are paid instantly.", v: "final-table" },
 ];
 export function OnboardingSheet() {
   const sheet = useUI((s) => s.sheet); const { close, setOnboarded } = useUI();
@@ -161,7 +162,7 @@ function OnbBody() {
       </div>
       <div className="px-6 pb-6 pt-5">
         <AnimatePresence mode="wait"><motion.div key={i} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={spring.smooth}>
-          <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.14em] text-tally"><s.icon size={14} />{i + 1} · {s.k}</div>
+          <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.14em] text-tally"><Icon name={s.icon} size={14} />{i + 1} · {s.k}</div>
           <h2 className="mt-2 text-[28px] font-semibold leading-[1.05] tracking-[-0.035em]">{s.t}</h2>
           <p className="mt-2.5 text-[15px] leading-relaxed text-fg-2">{s.b}</p>
         </motion.div></AnimatePresence>
@@ -189,7 +190,7 @@ function VaultBody({ id }: { id: string }) {
   const tvl = mode === "play" ? v.tvl * 100 : v.tvl;
   return (
     <div className="pt-1">
-      <div className="flex gap-2 pr-10"><Chip><Bot size={13} />{v.agents} agents</Chip><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
+      <div className="flex gap-2 pr-10"><Chip><Icon name="agent" size={13} />{v.agents} agents</Chip><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "warn" : "no"}>{v.risk} risk</Chip></div>
       <h2 className="mt-3 text-[26px] font-semibold tracking-[-0.03em]">{v.name}</h2>
       <p className="mt-1 text-[14px] text-fg-2">{v.tagline}</p>
       <div className="mt-5 grid grid-cols-3 gap-2">

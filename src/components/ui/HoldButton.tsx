@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useAnimationControls, useReducedMotion } from "framer-motion";
-import { Check, Loader2 } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { haptic } from "@/hooks";
 
@@ -35,7 +35,7 @@ export function HoldButton({ onConfirm, children, tone = "yes", disabled, classN
       aria-label={typeof children === "string" ? `${children} (hold to confirm)` : undefined}>
       <motion.span aria-hidden className={cn("absolute inset-0 origin-left", bg)} initial={{ scaleX: 0 }} animate={ctl} />
       <span className={cn("relative z-10 flex items-center justify-center gap-2 transition-colors", (holding || state !== "idle") && (tone === "yes" || tone === "primary" ? "text-ink-0" : "text-white"))}>
-        {state === "pending" ? <><Loader2 size={18} className="animate-spin" /> Confirming on Solana…</> : state === "done" ? <><Check size={18} /> Confirmed</> : children}
+        {state === "pending" ? <><Icon name="loader" size={18} className="animate-spin" /> Confirming on Solana…</> : state === "done" ? <><Icon name="check" size={18} /> Confirmed</> : children}
       </span>
       {state === "idle" && !holding && <span className="pointer-events-none absolute inset-y-0 right-4 z-10 hidden items-center text-[11px] font-medium opacity-60 sm:flex">hold</span>}
     </motion.button>

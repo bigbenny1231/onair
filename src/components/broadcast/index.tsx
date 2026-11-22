@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Check, Eye, ScanLine, ShieldCheck, TrendingDown, TrendingUp } from "lucide-react";
+import { Icon } from "@/components/icons";
 import type { LiveCall } from "@/data/types";
 import { compact, fmt } from "@/data";
 import { useRemaining, useTween } from "@/hooks";
@@ -19,7 +19,7 @@ export function OnAirBug({ viewers, segment, className }: { viewers: number; seg
       <span className="flex h-7 items-center gap-2 rounded-[8px] bg-black/55 pl-2 pr-2.5 backdrop-blur-md ring-1 ring-white/10">
         <Lamp size={9} /><span className="text-[11px] font-bold tracking-[.16em] text-white">ON AIR</span>
       </span>
-      <span className="num flex h-7 items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur-md ring-1 ring-white/10"><Eye size={13} className="opacity-70" />{compact(Math.round(tv))}</span>
+      <span className="num flex h-7 items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 text-[12px] font-semibold text-white/90 backdrop-blur-md ring-1 ring-white/10"><Icon name="eye" size={13} className="opacity-70" />{compact(Math.round(tv))}</span>
       {segment && <span className="hidden h-7 items-center rounded-[8px] bg-black/45 px-2.5 text-[12px] font-medium text-white/80 backdrop-blur-md ring-1 ring-white/10 sm:flex">{segment}</span>}
     </motion.div>
   );
@@ -90,8 +90,8 @@ export function LiveCallGraphic({ call, compactMode }: { call?: LiveCall; compac
 }
 function CallClock({ call }: { call: LiveCall }) {
   const ms = useRemaining(call.closesAt);
-  if (call.status === "resolved") return <motion.span initial={{ scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight"><Check size={18} strokeWidth={3} />{call.outcome}</motion.span>;
-  if (call.status !== "open") return <span className="flex items-center gap-1 text-[13px] font-bold"><ScanLine size={15} className="animate-pulse" />{call.status === "closed" ? "0:00" : "AI + panel"}</span>;
+  if (call.status === "resolved") return <motion.span initial={{ scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight"><Icon name="check" size={18} strokeWidth={3} />{call.outcome}</motion.span>;
+  if (call.status !== "open") return <span className="flex items-center gap-1 text-[13px] font-bold"><Icon name="scan" size={15} className="animate-pulse" />{call.status === "closed" ? "0:00" : "AI + panel"}</span>;
   return <span className="num text-[22px] font-bold leading-none">0:{String(Math.ceil(ms / 1000)).padStart(2, "0")}</span>;
 }
 function TimeRail({ call }: { call: LiveCall }) {
@@ -111,7 +111,7 @@ export function LowerThird({ name, title, avatar, coin, verified }: { name: stri
           <motion.div variants={{ hide: { clipPath: "inset(0 100% 0 0)" }, show: { clipPath: "inset(0 0% 0 0)" } }} transition={{ duration: 0.6, ease: ease.broadcast, delay: 0.15 }} className="flex h-[52px] items-center gap-3 rounded-r-[10px] bg-black/70 pl-3 pr-4 backdrop-blur-xl">
             {avatar}
             <div>
-              <div className="flex items-center gap-1.5 text-[14px] font-semibold text-white">{name}{verified && <ShieldCheck size={13} className="text-play" />}{coin && <span className="num rounded-[5px] bg-white/10 px-1.5 text-[10.5px] text-white/80">${coin}</span>}</div>
+              <div className="flex items-center gap-1.5 text-[14px] font-semibold text-white">{name}{verified && <Icon name="proof" size={13} className="text-play" />}{coin && <span className="num rounded-[5px] bg-white/10 px-1.5 text-[10.5px] text-white/80">${coin}</span>}</div>
               <div className="text-[12px] text-white/60">{title}</div>
             </div>
           </motion.div>
@@ -126,7 +126,7 @@ export function OddsTicker({ items }: { items: { label: string; v: number; d: nu
   const row = items.map((it, i) => (
     <span key={i} className="flex shrink-0 items-center gap-2 px-5 text-[12.5px]">
       <span className="text-fg-2">{it.label}</span><span className="num font-semibold text-fg-1">{it.v.toFixed(1)}¢</span>
-      <span className={cn("num flex items-center gap-0.5 font-semibold", it.d >= 0 ? "text-yes" : "text-no")}>{it.d >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}{Math.abs(it.d).toFixed(1)}</span>
+      <span className={cn("num flex items-center gap-0.5 font-semibold", it.d >= 0 ? "text-yes" : "text-no")}>{it.d >= 0 ? <Icon name="trendUp" size={12} /> : <Icon name="trendDown" size={12} />}{Math.abs(it.d).toFixed(1)}</span>
       <span className="ml-4 h-1 w-1 rounded-full bg-white/20" />
     </span>
   ));

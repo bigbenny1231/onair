@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
-import { Bell, Check, ChevronLeft, Coins, Gift, Lock, Send, Share2, ShieldCheck, Swords } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { api, coins, compact, fmt, money, perps, segmentMarkets, streams, useChat, useLiveCall, useWallet } from "@/data";
 import type { SegmentMarket } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { LiveCallGraphic, LowerThird, OddsTicker, OnAirBug } from "@/components/broadcast";
 import { CallPanel } from "@/components/flows/CallPanel";
-import { Avatar, Bar, Button, Chip, Tabs } from "@/components/ui";
+import { Bar, Button, Chip, Tabs } from "@/components/ui";
 import { Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { hueFor } from "@/data/fixtures";
+import { CreatorMark } from "@/components/marks";
 
 export default function StreamRoom() {
   const { id = "fruit-machine" } = useParams();
@@ -31,9 +32,9 @@ export default function StreamRoom() {
               <StreamVideo src={s.video} poster={s.poster} priority fit={s.vertical ? "contain" : "cover"} />
               {s.vertical && <div className="absolute inset-0 -z-10 scale-125 opacity-50 blur-2xl"><StreamVideo src={s.video} poster={s.poster} /></div>}
               <div className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
-              <button onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 backdrop-blur-md ring-1 ring-white/10 transition hover:text-white sm:flex md:right-5 md:top-5"><ShieldCheck size={14} className="text-yes" />Verified stream</button>
+              <button onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 backdrop-blur-md ring-1 ring-white/10 transition hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />Verified stream</button>
               <div className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
-                <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<Avatar name={c.name} hue={c.hue} size={34} />} /></div>
+                <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
                 <LiveCallGraphic call={call} compactMode={false} />
               </div>
             </motion.div>
@@ -41,18 +42,18 @@ export default function StreamRoom() {
           <div className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>
 
           <div className="mt-5 flex flex-wrap items-center gap-3">
-            <Link to="/live" className="grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back"><ChevronLeft size={18} /></Link>
-            <Avatar name={c.name} hue={c.hue} size={44} ring />
+            <Link to="/live" className="grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back"><Icon name="chevronLeft" size={18} /></Link>
+            <CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} />
             <div className="min-w-0 flex-1">
               <h1 className="truncate text-[19px] font-semibold tracking-[-0.02em] md:text-[22px]">{s.title}</h1>
               <div className="truncate text-[13px] text-fg-3">{c.name} · @{c.handle} · {s.category}</div>
             </div>
             <div className="flex items-center gap-2">
               <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }}>
-                {following ? <><Check size={15} />Following</> : <><Bell size={15} />Follow</>}
+                {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              {s.coin && <Link to={`/coins/${s.coin}`}><Button variant="secondary" size="md"><Coins size={15} />${s.coin}</Button></Link>}
-              <Button variant="secondary" size="icon" aria-label="Share" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Stream link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Share2 size={16} /></Button>
+              {s.coin && <Link to={`/coins/${s.coin}`}><Button variant="secondary" size="md"><Icon name="showcoin" size={15} />${s.coin}</Button></Link>}
+              <Button variant="secondary" size="icon" aria-label="Share" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Stream link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
@@ -113,7 +114,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
       <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, { v: "perks", l: coin ? `$${coin} perks` : "Perks" }, { v: "challenges", l: "Challenges" }]} />
       {tab === "chat" && <>
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
-          <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><ShieldCheck size={14} className="mt-0.5 shrink-0 text-yes" />Stream verified. Proof of Moment commits a frame hash every 2 seconds.</div>
+          <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />Stream verified. Proof of Moment commits a frame hash every 2 seconds.</div>
           <AnimatePresence initial={false}>
             {msgs.map((m) => (
               <motion.div key={m.id} layout initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring.smooth} className="text-[13.5px] leading-snug">
@@ -126,22 +127,22 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
         </div>
         <div className="flex gap-2 border-t border-line-1 p-3">
           <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }} placeholder="Say something…" aria-label="Chat message" className="h-10 flex-1 rounded-[12px] bg-white/[.05] px-3.5 text-[14px] outline-none ring-1 ring-transparent placeholder:text-fg-3 focus:ring-white/15" />
-          <Button variant="primary" size="icon" aria-label="Send" onClick={() => { if (text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }}><Send size={16} /></Button>
+          <Button variant="primary" size="icon" aria-label="Send" onClick={() => { if (text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }}><Icon name="send" size={16} /></Button>
         </div>
       </>}
       {tab === "perks" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
         {c ? c.perks.map((p) => { const ok = held >= p.hold; return (
           <div key={p.name} className={cn("flex items-center gap-3 rounded-[14px] border p-3", ok ? "border-yes/25 bg-yes-soft" : "border-line-1")}>
-            <span className={cn("grid h-9 w-9 place-items-center rounded-[10px]", ok ? "bg-yes text-ink-0" : "bg-white/[.05] text-fg-3")}>{ok ? <Check size={16} /> : <Lock size={15} />}</span>
+            <span className={cn("grid h-9 w-9 place-items-center rounded-[10px]", ok ? "bg-yes text-ink-0" : "bg-white/[.05] text-fg-3")}>{ok ? <Icon name="check" size={16} /> : <Icon name="lock" size={15} />}</span>
             <div className="min-w-0 flex-1"><div className="text-[13.5px] font-semibold">{p.name}</div><div className="num text-[11.5px] text-fg-3">hold {fmt(p.hold)} ${c.sym}</div></div>
           </div>); }) : <p className="text-[13px] text-fg-3">This creator hasn't launched a Show Coin yet.</p>}
         {c && <Link to={`/coins/${c.sym}`}><Button variant="primary" className="mt-2 w-full">Get ${c.sym}</Button></Link>}
       </div>}
       {tab === "challenges" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
         {[["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
-          <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Swords size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
+          <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
-        <Button variant="secondary" className="w-full"><Gift size={15} />Fund a challenge</Button>
+        <Button variant="secondary" className="w-full"><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
     </div>
   );
@@ -151,7 +152,7 @@ function BondCard({ creatorId }: { creatorId: string }) {
   const c = api.streams.creator(creatorId)!;
   return (
     <div className="surface rounded-[22px] p-5">
-      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><ShieldCheck size={15} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
+      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="proof" size={15} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
       <div className="num mt-3 text-[26px] font-semibold tracking-[-0.03em]">{fmt(c.bondUsdc)} <span className="text-[13px] text-fg-3">USDC</span></div>
       <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to 80% of this bond. Rigging a moment always costs more than it pays.</p>
       <Bar value={(c.exposureUsdc / c.exposureCap) * 100} className="mt-4" />

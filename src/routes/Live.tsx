@@ -2,18 +2,18 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, Coins, MessageCircle, Share2, ShieldCheck } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { api, compact, money, multiplier, streams, useLiveCall, useWallet } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CountdownRing, OnAirBug } from "@/components/broadcast";
-import { Avatar } from "@/components/ui";
 import { Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { useIsMobile } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
+import { CreatorMark } from "@/components/marks";
 
 export default function Live() {
   const mobile = useIsMobile();
@@ -57,7 +57,7 @@ function Feed() {
   return (
     <div ref={ref} className="scrollbar-none fixed inset-0 z-40 snap-y snap-mandatory overflow-y-scroll overscroll-contain bg-black" aria-label="Live feed">
       {streams.map((s, i) => <FeedItem key={s.id} s={s} active={i === active} near={Math.abs(i - active) <= 1} />)}
-      <AnimatePresence>{hint && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, y: [0, -8, 0] }} exit={{ opacity: 0 }} transition={{ y: { repeat: Infinity, duration: 1.6 } }} className="pointer-events-none fixed inset-x-0 top-[38%] z-50 flex flex-col items-center gap-1 text-[12px] font-semibold text-white/80 drop-shadow"><span className="rounded-full bg-black/40 px-3 py-1.5 backdrop-blur-md">Swipe up for the next stream</span><ChevronDown size={18} className="rotate-180" /></motion.div>}</AnimatePresence>
+      <AnimatePresence>{hint && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1, y: [0, -8, 0] }} exit={{ opacity: 0 }} transition={{ y: { repeat: Infinity, duration: 1.6 } }} className="pointer-events-none fixed inset-x-0 top-[38%] z-50 flex flex-col items-center gap-1 text-[12px] font-semibold text-white/80 drop-shadow"><span className="rounded-full bg-black/40 px-3 py-1.5 backdrop-blur-md">Swipe up for the next stream</span><Icon name="chevronDown" size={18} className="rotate-180" /></motion.div>}</AnimatePresence>
     </div>
   );
 }
@@ -80,11 +80,11 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
       </div>
       {/* right action rail */}
       <div className="absolute bottom-[calc(330px+var(--safe-b))] right-3 flex flex-col items-center gap-5">
-        <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><Avatar name={c.name} hue={c.hue} size={46} ring /></Link>
-        <RailBtn icon={<ShieldCheck size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
-        <RailBtn icon={<MessageCircle size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
-        {s.coin && <RailBtn icon={<Coins size={22} />} label={`$${s.coin}`} to={`/coins/${s.coin}`} />}
-        <RailBtn icon={<Share2 size={22} />} label="Share" onClick={() => toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" })} />
+        <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
+        <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
+        <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
+        {s.coin && <RailBtn icon={<Icon name="showcoin" size={22} />} label={`$${s.coin}`} to={`/coins/${s.coin}`} />}
+        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" })} />
       </div>
       {/* bottom: title + call */}
       <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(96px+var(--safe-b))]">

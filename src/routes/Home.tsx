@@ -2,18 +2,20 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { ArrowRight, ChevronRight, Play, ShieldCheck, Sparkles, Zap } from "lucide-react";
+import { Icon } from "@/components/icons";
 import { api, coins, compact, perps, streams, useLiveCall, useMark } from "@/data";
 import type { Category, Perp, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { CallCard } from "@/components/stream/CallCard";
-import { Avatar, Button, Glow, LiveBadge, Sparkline, Bar } from "@/components/ui";
+import { Button, Glow, LiveBadge, Sparkline, Bar } from "@/components/ui";
 import { CountdownRing, OnAirBug, SplitBar } from "@/components/broadcast";
 import { Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
+import { CreatorMark } from "@/components/marks";
+import { Coin } from "@/components/marks/bound";
 
 const FEATURED = ["final-table", "pulse-main", "night-run"];
 
@@ -22,7 +24,7 @@ export default function Home() {
     <>
       <Hero />
       <Page className="relative z-10 -mt-6 space-y-20 md:-mt-10">
-        <Rail title="Closing soon" sub="Live calls about to lock. Tap Yes or No." icon={<Zap size={16} className="text-tally" />} to="/live">
+        <Rail title="Closing soon" sub="Live calls about to lock. Tap Yes or No." icon={<Icon name="call" size={16} className="text-tally" />} to="/live">
           {streams.slice(0, 8).map((s) => <CallCard key={s.id} s={s} />)}
         </Rail>
         <LiveGrid />
@@ -68,8 +70,8 @@ function Hero() {
               <motion.h1 variants={{ a: { opacity: 0, y: 40, filter: "blur(8px)" }, b: { opacity: 1, y: 0, filter: "blur(0px)", transition: { duration: 0.9, ease: ease.out } }, c: { opacity: 0, y: -10 } }} className="display mt-5 max-w-[900px] text-d1 text-balance">{s.title.split(" · ")[0]}</motion.h1>
               <motion.p variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-4 max-w-[520px] text-[17px] leading-relaxed text-fg-2 md:text-[19px]">{s.tagline}</motion.p>
               <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-7 flex flex-wrap items-center gap-3">
-                <Button variant="primary" size="xl" onClick={() => nav(`/live/${s.id}`)}><Play size={18} fill="currentColor" />Watch &amp; call</Button>
-                <div className="flex items-center gap-2.5 pl-1"><Avatar name={c.name} hue={c.hue} size={36} /><div className="text-[13px] leading-tight"><div className="font-semibold">{c.name}</div><div className="text-fg-3">{s.category} · {s.markets} markets</div></div></div>
+                <Button variant="primary" size="xl" onClick={() => nav(`/live/${s.id}`)}><Icon name="play" size={18} fill="currentColor" />Watch &amp; call</Button>
+                <div className="flex items-center gap-2.5 pl-1"><CreatorMark name={c.name} hue={c.hue} size={40} live verified={c.verified} /><div className="text-[13px] leading-tight"><div className="font-semibold">{c.name}</div><div className="text-fg-3">{s.category} · {s.markets} markets</div></div></div>
               </motion.div>
             </motion.div>
           </AnimatePresence>
@@ -102,7 +104,7 @@ function HeroCall({ s }: { s: Stream }) {
         <Button variant="yes" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })}>Yes {yes.toFixed(0)}¢</Button>
         <Button variant="no" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })}>No {(100 - yes).toFixed(0)}¢</Button>
       </div>
-      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><ShieldCheck size={13} />Settled by Proof of Moment on Solana</div>
+      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="proof" size={13} />Settled by Proof of Moment on Solana</div>
     </motion.div>
   );
 }
@@ -119,7 +121,7 @@ export function SectionHead({ title, sub, icon, to, right }: { title: string; su
   return (
     <div className="flex items-end justify-between gap-4">
       <div><h2 className="flex items-center gap-2 text-h2">{icon}{title}</h2>{sub && <p className="mt-1 text-[14px] text-fg-3">{sub}</p>}</div>
-      {right ?? (to && <Link to={to} className="group flex shrink-0 items-center gap-1 text-[13.5px] font-semibold text-fg-2 hover:text-fg-1">See all<ChevronRight size={15} className="transition group-hover:translate-x-0.5" /></Link>)}
+      {right ?? (to && <Link to={to} className="group flex shrink-0 items-center gap-1 text-[13.5px] font-semibold text-fg-2 hover:text-fg-1">See all<Icon name="chevronRight" size={15} className="transition group-hover:translate-x-0.5" /></Link>)}
     </div>
   );
 }
@@ -150,7 +152,7 @@ function LiveGrid() {
 function PerpRow() {
   return (
     <section>
-      <SectionHead title="Odds Perps" sub="Trade a show's odds as they move — long or short, up to 20×." icon={<Sparkles size={16} className="text-play" />} to="/markets" />
+      <SectionHead title="Odds Perps" sub="Trade a show's odds as they move — long or short, up to 20×." icon={<Icon name="spark" size={16} className="text-play" />} to="/markets" />
       <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{perps.slice(0, 4).map((p) => <PerpCard key={p.sym} p={p} />)}</div>
     </section>
   );
@@ -183,7 +185,7 @@ function CoinRow() {
           <Link key={c.sym} to={`/coins/${c.sym}`} className="w-[200px] shrink-0 snap-start md:w-auto">
             <Glow className="rounded-[20px] p-4 transition-transform duration-300 hover:-translate-y-0.5">
               <div className="relative z-[2]">
-                <div className="flex items-center justify-between"><Avatar name={c.sym} hue={c.hue} size={40} /><span className={cn("num text-[12.5px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span></div>
+                <div className="flex items-center justify-between"><Coin sym={c.sym} size={44} /><span className={cn("num text-[12.5px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span></div>
                 <div className="num mt-3 text-[17px] font-semibold">${c.sym}</div>
                 <div className="truncate text-[12.5px] text-fg-3">{cr.name} · {compact(c.holders)} holders</div>
                 <Bar value={(c.supply / c.maxSupply) * 100} color={c.hue} className="mt-3" />
@@ -211,7 +213,7 @@ function HowItWorks() {
           ))}
         </ol>
       </div>
-      <Link to="/live/fruit-machine" className="relative mt-8 inline-flex items-center gap-1.5 text-[14px] font-semibold text-fg-1 hover:text-tally">Make your first call <ArrowRight size={15} /></Link>
+      <Link to="/live/fruit-machine" className="relative mt-8 inline-flex items-center gap-1.5 text-[14px] font-semibold text-fg-1 hover:text-tally">Make your first call <Icon name="arrowRight" size={15} /></Link>
     </section>
   );
 }

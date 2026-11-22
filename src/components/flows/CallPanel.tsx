@@ -1,5 +1,5 @@
 import { motion, AnimatePresence } from "framer-motion";
-import { Info, ShieldCheck } from "lucide-react";
+import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
 import { compact, money, multiplier, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
@@ -25,7 +25,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2"><Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip><span className="num text-xs text-fg-3">{call.id}</span></div>
-        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><ShieldCheck size={14} />Verified by Proof of Moment</button>
+        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} />Verified by Proof of Moment</button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
         <CountdownRing closesAt={call.closesAt} size={dense ? 60 : 76} status={call.status} />
@@ -60,7 +60,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       </AnimatePresence>
       {!dense && <div className="mt-4 flex items-center justify-between">
         <div className="flex items-center gap-1" aria-label="Last 10 results">{call.history.map((h, i) => <span key={i} className={cn("grid h-5 w-5 place-items-center rounded-[5px] text-[9.5px] font-bold", h === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{h[0]}</span>)}</div>
-        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Info size={12} />{isOpen ? `Payout fixed at close · ${mode === "play" ? "free points" : "SOL"}` : "Next call in a few seconds"}</span>
+        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout fixed at close · ${mode === "play" ? "free points" : "SOL"}` : "Next call in a few seconds"}</span>
       </div>}
     </div>
   );

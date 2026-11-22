@@ -81,6 +81,7 @@ const glyphs = {
   gameshow: <><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.6" />{P("M12 4v2.4M12 17.6V20M4 12h2.4M17.6 12H20M6.3 6.3l1.7 1.7M16 16l1.7 1.7M17.7 6.3 16 8M8 16l-1.7 1.7")}</>,
   tv: <><rect x="3.5" y="7" width="17" height="12" rx="2.5" />{P("M8.5 3.8 12 7l3.5-3.2")}</>,
   sports: <><circle cx="12" cy="12" r="8" />{P("M4 12h16M12 4c2.3 2.2 3.4 4.8 3.4 8s-1.1 5.8-3.4 8M12 4c-2.3 2.2-3.4 4.8-3.4 8s1.1 5.8 3.4 8")}</>,
+  loader: <>{P("M12 4a8 8 0 1 0 8 8")}</>,
   grid: <><rect x="4.5" y="4.5" width="6" height="6" rx="1.8" /><rect x="13.5" y="4.5" width="6" height="6" rx="1.8" /><rect x="4.5" y="13.5" width="6" height="6" rx="1.8" /><rect x="13.5" y="13.5" width="6" height="6" rx="1.8" /></>,
 } as const;
 
