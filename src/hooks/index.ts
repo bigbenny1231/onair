@@ -21,10 +21,11 @@ export function useTween(target: number, duration = 0.6) {
   return v;
 }
 
-/** ms remaining to a deadline, updated every animation frame (for buttery rings). */
+/** ms remaining to a deadline, sampled at 4 Hz. */
 export function useRemaining(deadline: number | undefined) {
   const [now, set] = useState(Date.now());
-  useEffect(() => { let r = 0; const f = () => { set(Date.now()); r = requestAnimationFrame(f); }; r = requestAnimationFrame(f); return () => cancelAnimationFrame(r); }, []);
+  // 4 Hz is plenty: rings ease between ticks with a linear CSS transition, so the main thread stays idle.
+  useEffect(() => { const i = setInterval(() => { if (!document.hidden) set(Date.now()); }, 250); return () => clearInterval(i); }, []);
   return deadline ? Math.max(0, deadline - now) : 0;
 }
 

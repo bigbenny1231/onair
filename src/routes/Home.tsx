@@ -1,3 +1,4 @@
+import type React from "react";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -27,15 +28,27 @@ export default function Home() {
       <Hero />
       <Page className="relative z-10 -mt-4 space-y-24 md:-mt-8 md:space-y-32">
         <ClosingSoon />
-        <Trending />
-        <LiveGrid />
-        <CoinsSection />
-        <CreatorsSection />
-        <ProofBand />
-        <HowItWorks />
+        <Deferred h={900}><Trending /></Deferred>
+        <Deferred h={800}><LiveGrid /></Deferred>
+        <Deferred h={700}><CoinsSection /></Deferred>
+        <Deferred h={520}><CreatorsSection /></Deferred>
+        <Deferred h={560}><ProofBand /></Deferred>
+        <Deferred h={420}><HowItWorks /></Deferred>
       </Page>
     </>
   );
+}
+
+/** Mounts a section only as it nears the viewport, so first paint pays for the hero alone. */
+function Deferred({ children, h }: { children: React.ReactNode; h: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [on, set] = useState(false);
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) { set(true); io.disconnect(); } }, { rootMargin: "600px 0px" });
+    io.observe(el); return () => io.disconnect();
+  }, []);
+  return <div ref={ref} style={on ? undefined : { minHeight: h }}>{on ? children : null}</div>;
 }
 
 /* ================= HERO ================= */
@@ -54,7 +67,7 @@ function Hero() {
   return (
     <section ref={ref} className="relative h-[82svh] min-h-[600px] overflow-hidden md:h-[88vh] md:min-h-[680px]">
       <motion.div className="absolute inset-0" style={{ y, scale }}>
-        <AnimatePresence mode="sync">
+        <AnimatePresence mode="sync" initial={false}>
           <motion.div key={s.id} className="absolute inset-0 [filter:brightness(1.15)_saturate(1.15)_contrast(1.05)]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 1.1, ease: ease.out }}>
             <StreamVideo src={s.video} poster={s.poster} priority />
           </motion.div>

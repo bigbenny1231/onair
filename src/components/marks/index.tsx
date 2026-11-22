@@ -118,13 +118,13 @@ export function CreatorMark({ name, hue, size = 40, live, verified, className, r
       {live && ring !== "none" && <span aria-hidden className="live-ring absolute inset-0 rounded-full" />}
       <svg viewBox="0 0 64 64" width={inner} height={inner} className="relative block rounded-full" style={live && ring !== "none" ? { boxShadow: `0 0 0 ${Math.max(1.5, pad * 0.55)}px #060608` } : undefined}>
         <defs>
-          <filter id={`${id}b`} x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7" /></filter>
+          {blobs.map((b, i) => <radialGradient key={i} id={`${id}g${i}`}><stop offset="0" stopColor={b.c} /><stop offset=".45" stopColor={b.c} stopOpacity=".85" /><stop offset="1" stopColor={b.c} stopOpacity="0" /></radialGradient>)}
           <clipPath id={`${id}c`}><circle cx="32" cy="32" r="32" /></clipPath>
           <radialGradient id={`${id}v`} cx=".5" cy=".35" r=".75"><stop offset=".55" stopColor="#000" stopOpacity="0" /><stop offset="1" stopColor="#000" stopOpacity=".38" /></radialGradient>
         </defs>
         <g clipPath={`url(#${id}c)`}>
           <rect width="64" height="64" fill={shade(hue, -30, 0.9)} />
-          <g filter={`url(#${id}b)`}>{blobs.map((b, i) => <circle key={i} cx={b.x} cy={b.y} r={b.rad} fill={b.c} opacity={0.95} />)}</g>
+          {blobs.map((b, i) => <circle key={i} cx={b.x} cy={b.y} r={b.rad * 1.45} fill={`url(#${id}g${i})`} />)}
           <rect width="64" height="64" fill={`url(#${id}v)`} />
           <text x="32" y="34" textAnchor="middle" fill="#000" opacity=".25" dominantBaseline="central" style={{ font: "650 23px 'Inter Tight Variable', sans-serif", letterSpacing: "-0.04em" }}>{initials}</text>
           <text x="32" y="33" textAnchor="middle" dominantBaseline="central" fill="#fff" style={{ font: "650 23px 'Inter Tight Variable', sans-serif", letterSpacing: "-0.04em" }} opacity=".96">{initials}</text>

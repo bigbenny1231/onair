@@ -37,7 +37,7 @@ export function CountdownRing({ closesAt, total = CALL_MS, size = 72, stroke = 5
     <div className="relative grid shrink-0 place-items-center" style={{ width: size, height: size }} role="timer" aria-label={`${secs} seconds left`}>
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,.1)" strokeWidth={stroke} />
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} style={{ filter: urgent ? "drop-shadow(0 0 6px rgba(255,79,26,.8))" : undefined, transition: "stroke .3s" }} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} style={{ filter: urgent ? "drop-shadow(0 0 6px rgba(255,79,26,.8))" : undefined, transition: "stroke .3s, stroke-dashoffset .25s linear" }} />
       </svg>
       {status === "resolving" && <svg width={size} height={size} className="absolute inset-0 animate-spin [animation-duration:1.1s]" aria-hidden><circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#f5f5f7" strokeWidth={stroke} strokeLinecap="round" strokeDasharray={`${c * 0.18} ${c}`} /></svg>}
       {label && <span className={cn("num absolute text-center font-semibold leading-none", urgent && "text-tally")} style={{ fontSize: size * 0.27 }}>
@@ -97,7 +97,7 @@ function CallClock({ call }: { call: LiveCall }) {
 }
 function TimeRail({ call }: { call: LiveCall }) {
   const ms = useRemaining(call.closesAt);
-  return <span className="absolute bottom-0 left-0 h-[2px] bg-tally" style={{ width: `${(ms / CALL_MS) * 100}%` }} />;
+  return <span className="absolute bottom-0 left-0 h-[2px] bg-tally" style={{ width: `${(ms / CALL_MS) * 100}%`, transition: "width .25s linear" }} />;
 }
 
 /* ---------------- Lower third ---------------- */
