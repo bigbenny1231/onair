@@ -38,7 +38,7 @@ export default function Portfolio() {
         <div className="relative mt-8 grid grid-cols-2 gap-6 md:grid-cols-4">
           <Stat label="P&L · 30d" value={`${w.pnl30[mode] >= 0 ? "+" : ""}${money(w.pnl30[mode], mode)}`} tone={w.pnl30[mode] >= 0 ? "yes" : "no"} />
           <Stat label="Calls won" value={`${123 + won} / ${212 + calls.length}`} sub={`${Math.round(((123 + won) / (212 + calls.length)) * 100)}% hit rate`} />
-          <Stat label="Best streak" value={<span className="flex items-center gap-1.5"><Icon name="streak" size={20} className="text-tally" />9 straight</span>} />
+          <Stat label="Best streak" value="9 straight" />
           <Stat label="Open positions" value={open.length} />
         </div>
       </section>

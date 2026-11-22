@@ -21,8 +21,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function ctx(opts, { onboarded = true, video, sting = false } = {}) {
   const c = await browser.newContext({ ...opts, ...(video ? { recordVideo: { dir: `${OUT}/.raw`, size: opts.viewport } } : {}) });
-  if (onboarded) await c.addInitScript(() => localStorage.setItem("onair.onboarded", "1"));
-  if (!sting) await c.addInitScript(() => sessionStorage.setItem("onair.sting", "1"));
+  if (onboarded) await c.addInitScript(() => { try { localStorage.setItem("onair.onboarded", "1"); } catch { /* about:blank */ } });
+  if (!sting) await c.addInitScript(() => { try { sessionStorage.setItem("onair.sting", "1"); } catch { /* about:blank */ } });
   const p = await c.newPage();
   p.on("console", (m) => { if (m.type() === "error") errors.push(`[${opts.viewport.width}] ${p.url()} console: ${m.text()}`); });
   p.on("pageerror", (e) => errors.push(`[${opts.viewport.width}] ${p.url()} pageerror: ${e.message}`));
