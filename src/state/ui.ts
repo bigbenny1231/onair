@@ -5,8 +5,9 @@ export type SheetState =
   | { k: "call"; streamId: string; callId: string; side: Side }
   | { k: "proof"; callId: string; streamId: string }
   | { k: "eligibility" }
-  | { k: "onboarding" }
+  | { k: "onboarding"; step?: number }
   | { k: "vault"; id: string }
+  | { k: "coin"; sym: string; streamId?: string; focus?: number }
   | { k: "share"; positionId: string }
   | { k: "shortcuts" };
 

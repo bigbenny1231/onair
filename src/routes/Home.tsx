@@ -3,17 +3,18 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coinPx, coins, compact, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark } from "@/data";
+import { api, coins, compact, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { CallCard } from "@/components/stream/CallCard";
 import { PerpCard } from "@/components/markets/PerpCard";
-import { Button, Glow, LiveBadge, Sparkline } from "@/components/ui";
+import { Button, Glow, LiveBadge, Segmented, Sparkline } from "@/components/ui";
 import { Ticker } from "@/components/ui/Ticker";
 import { CountdownRing, OnAirBug, SplitBar } from "@/components/broadcast";
 import { Icon, type IconName } from "@/components/icons";
-import { CreatorMark, IconTile, Identicon, TIER, tierForHolders } from "@/components/marks";
+import { CreatorMark, IconTile, Identicon } from "@/components/marks";
+import { ShowCoinCard, ShowCoinSteps } from "@/components/coins";
 import { Coin } from "@/components/marks/bound";
 import { Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
@@ -248,36 +249,22 @@ function LiveGrid() {
 
 /* ================= 04 SHOW COINS ================= */
 function CoinsSection() {
-  const mode = useUI((s) => s.mode);
-  const ranked = [...coins].sort((a, b) => b.holders - a.holders);
+  const [by, setBy] = useState<"rising" | "held">("rising");
+  const ranked = [...coins].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <section>
-      <SectionHead n="04" kicker="Show Coins" title="Own a piece of the show." sub="Hold a creator's coin for perks, gated rooms and votes that spawn new markets." to="/coins" cta="All coins" />
-      <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {ranked.map((c, i) => { const cr = api.streams.creator(c.creatorId)!; const tier = tierForHolders(c.holders); const prog = (c.supply / c.maxSupply) * 100; return (
-          <motion.div key={c.sym} initial={{ opacity: 0, y: 24 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: "-40px" }} transition={{ ...spring.smooth, delay: (i % 3) * 0.06 }}>
-            <Link to={`/coins/${c.sym}`} className="group block rounded-[22px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
-              <Glow className="lift rounded-[22px] p-5">
-                <div className="relative z-[2]">
-                  <div className="flex items-start gap-4">
-                    <Coin sym={c.sym} size={60} ring />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2"><span className="num text-[18px] font-semibold tracking-[-0.02em]">${c.sym}</span><span className="rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[.08em]" style={{ color: TIER[tier].ring, background: `color-mix(in oklab, ${TIER[tier].ring} 14%, transparent)` }}>{TIER[tier].label}</span></div>
-                      <div className="mt-0.5 truncate text-[13px] text-fg-3">{cr.name}</div>
-                    </div>
-                    <span className={cn("num shrink-0 rounded-full px-2 py-0.5 text-[12px] font-semibold", c.change24h >= 0 ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</span>
-                  </div>
-                  <div className="mt-5 flex items-end justify-between gap-4">
-                    <div><div className="text-micro uppercase text-fg-4">Price / 1M</div><div className="mt-1 text-[24px] font-semibold tracking-[-0.03em]"><Ticker value={coinPx(c.sym, mode)} format={(v) => (mode === "play" ? `${fmt(Math.round(v))} pts` : `${v.toFixed(3)} SOL`)} /></div></div>
-                    <div className="text-right"><div className="text-micro uppercase text-fg-4">Holders</div><div className="num mt-1 text-[15px] font-semibold text-fg-2">{compact(c.holders)}</div></div>
-                  </div>
-                  <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-white/[.06]"><motion.div className="h-full rounded-full" style={{ background: `linear-gradient(90deg, color-mix(in oklab, ${c.hue} 50%, transparent), ${c.hue})` }} initial={{ width: 0 }} whileInView={{ width: `${prog}%` }} viewport={{ once: true }} transition={{ duration: 1.1, ease: ease.out }} /></div>
-                  <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{Math.round(prog)}% to graduation</span><span>{c.perks.length} perks</span></div>
-                </div>
-              </Glow>
-            </Link>
-          </motion.div>); })}
+      <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges." to="/coins" cta="All Show Coins" />
+      <ShowCoinSteps className="mt-8" />
+      <div className="mt-8 flex items-center justify-between gap-3">
+        <Segmented size="sm" value={by} onChange={setBy} options={[{ v: "rising", l: <><Icon name="trendUp" size={13} />Rising</> }, { v: "held", l: <><Icon name="users" size={13} />Most holders</> }]} />
+        <span className="hidden text-[12.5px] text-fg-3 sm:block">Prices follow your {"Play / Real"} mode</span>
       </div>
+      <motion.div layout className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {ranked.map((c, i) => (
+          <motion.div key={c.sym} layout initial={{ opacity: 0, y: 24 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: "-40px" }} transition={{ ...spring.smooth, delay: (i % 3) * 0.06 }}>
+            <ShowCoinCard sym={c.sym} rank={by === "rising" ? `#${i + 1} today` : `#${i + 1} by holders`} />
+          </motion.div>))}
+      </motion.div>
     </section>
   );
 }

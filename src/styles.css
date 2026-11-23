@@ -85,6 +85,8 @@ input[type=range].rng::-moz-range-thumb { width: 22px; height: 22px; border: 0; 
 .coin-mark .coin-sheen { transform-box: view-box; transition: transform 0s; }
 .coin-mark:hover .coin-sheen, .group:hover .coin-mark .coin-sheen, .coin-spin .coin-sheen { animation: sheen 1.1s cubic-bezier(.16,1,.3,1) both; }
 @keyframes sheen { from { translate: 0 0; } to { translate: 110px 0; } }
+.coin-entry-sheen { background: linear-gradient(100deg, transparent, rgba(255,255,255,.07), transparent); animation: entrySheen 6.5s cubic-bezier(.65,0,.35,1) 1.6s infinite; }
+@keyframes entrySheen { 0% { transform: translateX(0); } 22%, 100% { transform: translateX(420%); } }
 .tier-orbit { animation: orbit 14s linear infinite; }
 @keyframes orbit { to { transform: rotate(360deg); } }
 
@@ -111,6 +113,6 @@ input[type=range].rng::-moz-range-thumb { width: 22px; height: 22px; border: 0; 
 .scan-line { background: linear-gradient(180deg, transparent, rgba(255,255,255,.55) 48%, rgba(255,79,26,.9) 50%, rgba(255,255,255,.55) 52%, transparent); }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-ring, .tier-orbit, .coin-sheen { animation: none !important; }
+  .live-ring, .tier-orbit, .coin-sheen, .coin-entry-sheen { animation: none !important; }
   .tick-col { transition: none !important; }
 }

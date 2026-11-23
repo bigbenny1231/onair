@@ -78,32 +78,33 @@ export const perps: Perp[] = [
   { sym: "FRUIT-JACK", title: "Fruit Machine jackpot before spin 60", streamId: "fruit-machine", mark: 0, change24h: 0, oi: 301200, funding: 0.0021, series: series(67, 600, 22, 1.2, -0.004) },
 ].map((p) => { const last = p.series[p.series.length - 1].value; const first = p.series[p.series.length - 240].value; return { ...p, mark: last, change24h: +(last - first).toFixed(2) }; });
 
-const tiers = (sym: string) => [
-  { name: "Emote pack + holder badge", hold: 1000, desc: `Animated ${sym} emotes in every chat` },
-  { name: "Backstage room", hold: 10000, desc: "Gated second camera and live Q&A" },
-  { name: "Holder-only drops", hold: 50000, desc: "Merch and signed moments, first dibs" },
-  { name: "Propose new markets", hold: 150000, desc: "Your market ideas go to a holder vote" },
-  { name: "Co-stream invite", hold: 500000, desc: "Monthly seat on the stream" },
+/** Holder ladder. Same five levels for every Show Coin; the Voter rung is written per creator. */
+const tiers = (sym: string, vote: string) => [
+  { tier: "Fan", name: "Holder badge + emotes", hold: 1000, desc: `A $${sym} badge next to your name and animated emotes in chat`, icon: "chat" as const },
+  { tier: "Voter", name: "Vote on what happens next", hold: 10000, desc: vote, icon: "vote" as const },
+  { tier: "Insider", name: "Holder-only calls, +10% payouts", hold: 50000, desc: "Extra calls only holders see, with a 10% boost on winning payouts", icon: "spark" as const },
+  { tier: "Producer", name: "Propose challenges + first dibs", hold: 150000, desc: "Pitch challenges and markets to the holder vote; first dibs on merch drops", icon: "gift" as const },
+  { tier: "Co-host", name: "Co-stream seat + meetups", hold: 500000, desc: "A monthly seat on the stream and invites to holder meetups", icon: "studio" as const },
 ];
 
 export const coins: Coin[] = [
-  { sym: "NOVA", name: "Nova Kettle", creatorId: "nova", hue: "#ff7a59", supply: 546, maxSupply: 800, holders: 6412, change24h: 18.4, perks: tiers("NOVA"),
+  { sym: "NOVA", name: "Nova Kettle", creatorId: "nova", pitch: "Pick Nova's next city and dish", hue: "#ff7a59", supply: 546, maxSupply: 800, holders: 6412, change24h: 18.4, perks: tiers("NOVA", "Vote on Nova's next stall, dish and city"),
     votes: [{ id: "v1", q: "Next city stream: Lumen Bay or Coral Springs?", options: ["Lumen Bay", "Coral Springs"], split: 58, endsIn: "6h", spawnsMarket: true }, { id: "v2", q: "Add a spice-level over/under to every food run?", options: ["Yes", "No"], split: 81, endsIn: "1d", spawnsMarket: true }, { id: "v3", q: "Send 10% of perk revenue to the community fund?", options: ["Yes", "No"], split: 73, endsIn: "3d", spawnsMarket: false }],
     fund: { title: "Neo Harbor street vendor fund", raised: 412, goal: 600, backers: 1277 },
     topHolders: [{ name: "drift_owl", amount: 30.8 }, { name: "grainfield", amount: 17.5 }, { name: "hexapod_jo", amount: 12.4 }, { name: "orbit.otter", amount: 9.6 }, { name: "quartzfox", amount: 7.8 }] },
-  { sym: "PULSE", name: "Pulse Collective", creatorId: "pulse", hue: "#c06bff", supply: 702, maxSupply: 800, holders: 14880, change24h: 6.2, perks: tiers("PULSE"),
+  { sym: "PULSE", name: "Pulse Collective", creatorId: "pulse", pitch: "Pick the encore, live", hue: "#c06bff", supply: 702, maxSupply: 800, holders: 14880, change24h: 6.2, perks: tiers("PULSE", "Vote on the encore and the next set's opener"),
     votes: [{ id: "v4", q: "Encore song: 'Afterglow' or 'Low Tide'?", options: ["Afterglow", "Low Tide"], split: 66, endsIn: "40m", spawnsMarket: true }], fund: { title: "Free tickets for the Harbor youth choir", raised: 188, goal: 250, backers: 940 },
     topHolders: [{ name: "sable.sun", amount: 41.2 }, { name: "mintcondor", amount: 22.1 }, { name: "neonmilo", amount: 14.9 }, { name: "velvet.pilot", amount: 9.2 }, { name: "luma_byte", amount: 6.1 }] },
-  { sym: "MARROW", name: "PixelMarrow", creatorId: "marrow", hue: "#56c2ff", supply: 388, maxSupply: 800, holders: 4120, change24h: -4.8, perks: tiers("MARROW"),
+  { sym: "MARROW", name: "PixelMarrow", creatorId: "marrow", pitch: "Choose PixelMarrow's next challenge", hue: "#56c2ff", supply: 388, maxSupply: 800, holders: 4120, change24h: -4.8, perks: tiers("MARROW", "Vote on the next run's challenge and loadout"),
     votes: [{ id: "v5", q: "Next challenge: pistols only or no-armor run?", options: ["Pistols only", "No armor"], split: 44, endsIn: "2d", spawnsMarket: true }],
     topHolders: [{ name: "quartzfox", amount: 18.2 }, { name: "tiny_vortex", amount: 11.0 }, { name: "drift_owl", amount: 8.4 }, { name: "grainfield", amount: 5.1 }, { name: "orbit.otter", amount: 3.3 }] },
-  { sym: "FRUIT", name: "Chance Studio 01", creatorId: "chance", hue: "#ffc43d", supply: 612, maxSupply: 800, holders: 9877, change24h: 11.1, perks: tiers("FRUIT"),
+  { sym: "FRUIT", name: "Chance Studio 01", creatorId: "chance", pitch: "Holder-only spins with boosted payouts", pitchAt: 2, hue: "#ffc43d", supply: 612, maxSupply: 800, holders: 9877, change24h: 11.1, perks: tiers("FRUIT", "Vote on new reel symbols and bonus rounds"),
     votes: [{ id: "v6", q: "Add a 'golden melon' reel symbol?", options: ["Add it", "Keep classic"], split: 69, endsIn: "12h", spawnsMarket: true }],
     topHolders: [{ name: "luma_byte", amount: 24.4 }, { name: "hexapod_jo", amount: 19.9 }, { name: "mintcondor", amount: 10.6 }, { name: "sable.sun", amount: 7.7 }, { name: "neonmilo", amount: 5.0 }] },
-  { sym: "VELVET", name: "Channel Velvet", creatorId: "velvet", hue: "#ff5d8f", supply: 455, maxSupply: 800, holders: 7310, change24h: 2.4, perks: tiers("VELVET"),
+  { sym: "VELVET", name: "Channel Velvet", creatorId: "velvet", pitch: "Pick the secret ingredient", hue: "#ff5d8f", supply: 455, maxSupply: 800, holders: 7310, change24h: 2.4, perks: tiers("VELVET", "Vote on the secret ingredient and next season's theme"),
     votes: [{ id: "v7", q: "Season 4 theme: street food or fine dining?", options: ["Street food", "Fine dining"], split: 62, endsIn: "4d", spawnsMarket: false }],
     topHolders: [{ name: "velvet.pilot", amount: 28.5 }, { name: "grainfield", amount: 14.2 }, { name: "quartzfox", amount: 9.9 }, { name: "drift_owl", amount: 6.3 }, { name: "tiny_vortex", amount: 4.2 }] },
-  { sym: "TABLE", name: "Final Table Live", creatorId: "table", hue: "#e7b75f", supply: 744, maxSupply: 800, holders: 21004, change24h: 3.9, perks: tiers("TABLE"),
+  { sym: "TABLE", name: "Final Table Live", creatorId: "table", pitch: "Holder-only hands with boosted payouts", pitchAt: 2, hue: "#e7b75f", supply: 744, maxSupply: 800, holders: 21004, change24h: 3.9, perks: tiers("TABLE", "Vote on blind levels and the next guest player"),
     votes: [{ id: "v8", q: "Blind levels: faster or slower next season?", options: ["Faster", "Slower"], split: 55, endsIn: "5d", spawnsMarket: false }],
     topHolders: [{ name: "mintcondor", amount: 52.3 }, { name: "sable.sun", amount: 33.0 }, { name: "orbit.otter", amount: 20.1 }, { name: "luma_byte", amount: 12.8 }, { name: "hexapod_jo", amount: 8.0 }] },
 ];

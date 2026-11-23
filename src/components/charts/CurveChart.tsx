@@ -39,7 +39,7 @@ export function CurveChart({ supply, max, after, hue, fmtPrice }: { supply: numb
       <div className="mt-1 flex justify-between text-[11.5px] text-fg-3"><span>0</span><span>Supply →</span></div>
       {scrub != null && (
         <div className="pointer-events-none absolute z-10 -translate-x-1/2 rounded-[10px] border border-line-2 bg-ink-2/90 px-2.5 py-1.5 shadow-float backdrop-blur-md" style={{ left: `clamp(70px, ${pct(scrub)}, calc(100% - 70px))`, top: 4 }}>
-          <div className="num whitespace-nowrap text-[13.5px] font-semibold">{fmtPrice(curvePrice(scrub))} <span className="text-fg-3">/ 1M</span></div>
+          <div className="num whitespace-nowrap text-[13.5px] font-semibold">{fmtPrice(curvePrice(scrub))} <span className="text-fg-3">/ 1K</span></div>
           <div className="num text-[11px] text-fg-3">at {Math.round(scrub)}M supply</div>
         </div>
       )}

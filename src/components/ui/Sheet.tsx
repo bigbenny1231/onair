@@ -32,10 +32,10 @@ export function Sheet({ open, onClose, title, children, wide, className, hideClo
         {open && (
           <Dialog.Portal forceMount>
             <Dialog.Overlay asChild forceMount>
-              <motion.div className="fixed inset-0 z-[80] grid place-items-center overflow-y-auto bg-black/55 p-4 backdrop-blur-[6px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+              <motion.div className="fixed inset-0 z-[80] flex items-start justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-[6px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
                 <Dialog.Content asChild forceMount aria-describedby={undefined}>
                   <motion.div initial={{ opacity: 0, y: 28, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.98, transition: { duration: 0.18 } }} transition={spring.smooth}
-                    className={cn("glass-strong relative w-full overflow-hidden rounded-[28px] p-7 shadow-float outline-none", wide ? "max-w-[880px]" : "max-w-[480px]", className)}>
+                    className={cn("glass-strong relative my-auto w-full overflow-hidden rounded-[28px] p-7 shadow-float outline-none", wide ? "max-w-[880px]" : "max-w-[480px]", className)}>
                     <Dialog.Title className="sr-only">{title}</Dialog.Title>
                     {!hideClose && <Dialog.Close className="absolute right-5 top-5 z-10 grid h-9 w-9 place-items-center rounded-full bg-white/[.06] text-fg-2 transition hover:bg-white/[.12] hover:text-fg-1" aria-label="Close"><Icon name="close" size={16} /></Dialog.Close>}
                     {children}

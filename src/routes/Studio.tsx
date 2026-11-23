@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, fmt, streams } from "@/data";
+import { api, coins, fmt, pxPer1K, streams } from "@/data";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -153,12 +153,12 @@ function CoinStudio() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
       <div className="surface rounded-[24px] p-5 md:p-6">
         <div className="flex items-center gap-3"><Coin sym={c.sym} size={52} ring /><div><div className="num text-[20px] font-semibold">${c.sym}</div><div className="text-[13px] text-fg-3">{Math.round((c.supply / c.maxSupply) * 100)}% to graduation · {fmt(c.holders)} holders</div></div></div>
-        <div className="mt-5"><CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => (mode === "play" ? `${fmt(Math.round(p * 1e8))} pts` : `${(p * 1e6).toFixed(3)} SOL`)} /></div>
+        <div className="mt-5"><CurveChart supply={c.supply} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
         <div className="mt-4 grid grid-cols-3 gap-4 border-t border-line-1 pt-4"><Stat label="Your fees · 30d" value="71 SOL" tone="yes" /><Stat label="Holder fund" value="41.2 SOL" /><Stat label="Graduation" value="254M left" /></div>
       </div>
       <div className="surface rounded-[24px] p-5 md:p-6">
-        <h2 className="text-h3">Perk tiers</h2><p className="mt-1 text-[13px] text-fg-3">Holders unlock these automatically. Drag to reorder in the full build.</p>
-        <div className="mt-4 space-y-2">{c.perks.map((p) => <div key={p.name} className="flex items-center gap-3 rounded-[14px] border border-line-1 p-3"><span className="num w-14 text-[12px] text-fg-3">{p.hold >= 1000 ? `${p.hold / 1000}K` : p.hold}</span><span className="flex-1 text-[13.5px] font-semibold">{p.name}</span><Button size="sm" variant="ghost">Edit</Button></div>)}</div>
+        <h2 className="text-h3">Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">Holders unlock these automatically. Drag to reorder in the full build.</p>
+        <div className="mt-4 space-y-2">{c.perks.map((p) => <div key={p.name} className="flex items-center gap-3 rounded-[14px] border border-line-1 p-3"><span className="num w-14 text-[12px] text-fg-3">{p.hold >= 1000 ? `${p.hold / 1000}K` : p.hold}</span><span className="flex-1 text-[13.5px] font-semibold"><span className="mr-2 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue }}>{p.tier}</span>{p.name}</span><Button size="sm" variant="ghost">Edit</Button></div>)}</div>
         <Button variant="secondary" className="mt-3 w-full"><Icon name="plus" size={15} />Add a perk</Button>
       </div>
     </div>

@@ -39,10 +39,15 @@ export interface SegmentMarket { id: string; streamId: string; question: string;
 
 export interface Perp { sym: string; title: string; streamId: string; mark: number; change24h: number; oi: number; funding: number; series: { time: number; value: number }[] }
 
-export interface PerkTier { name: string; hold: number; desc: string }
+/** One rung of a Show Coin's holder ladder. `tier` is the holder level ("Fan" … "Co-host"); `hold` is tokens needed. */
+export interface PerkTier { tier: string; name: string; hold: number; desc: string; icon: "chat" | "vote" | "spark" | "gift" | "studio" }
 export interface Vote { id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean }
 export interface Coin {
   sym: string; name: string; creatorId: string; hue: string;
+  /** The one-line reason to hold, shown wherever the coin is pitched. */
+  pitch: string;
+  /** Which level the pitch comes from (index into perks). */
+  pitchAt?: number;
   supply: number; maxSupply: number; // in millions of tokens
   holders: number; change24h: number;
   perks: PerkTier[]; votes: Vote[];

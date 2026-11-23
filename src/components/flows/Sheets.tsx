@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, fmt, money, streams, useResource, useWallet, vaults } from "@/data";
+import { api, coins, fmt, money, streams, useResource, useWallet, vaults } from "@/data";
 import type { Proof } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -13,6 +13,7 @@ import { Lamp } from "../brand/Logo";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { Identicon, VaultMark } from "@/components/marks";
+import { Coin as CoinBadge } from "@/components/marks/bound";
 
 /* ============ Proof of Moment ============ */
 export function ProofSheet() {
@@ -138,37 +139,98 @@ function EligBody() {
 }
 
 /* ============ Onboarding ============ */
-const SLIDES = [
-  { icon: "live" as const, k: "Watch", t: "Every live stream is a market", b: "Streams, game shows, IRL runs and chance games. Something's always about to happen.", v: "festival-dj" },
-  { icon: "call" as const, k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "fruit-machine" },
-  { icon: "trophy" as const, k: "Get paid", t: "Paid the second it's proven", b: "Frames are hashed on Solana, an AI and a staked panel agree, winners are paid instantly.", v: "final-table" },
+type Slide = { icon: "live" | "call" | "trophy" | "showcoin" | "wallet"; k: string; t: string; b: string; v: string; visual?: "coin" | "mode" };
+const SLIDES: Slide[] = [
+  { icon: "live", k: "Watch", t: "Every live stream is a market", b: "Streams, game shows, IRL runs and chance games. Something's always about to happen.", v: "festival-dj" },
+  { icon: "call", k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "fruit-machine" },
+  { icon: "trophy", k: "Get paid", t: "Paid the second it's proven", b: "Frames are hashed on Solana, an AI and a staked panel agree, winners are paid instantly.", v: "final-table" },
+  { icon: "showcoin", k: "Show Coins", t: "Back creators. Unlock perks.", b: "Each creator can have a Show Coin. Hold it to unlock perks in their streams, like voting on what happens next. Buy in one tap, sell anytime.", v: "night-market", visual: "coin" },
+  { icon: "wallet", k: "Play or Real", t: "Start free. Go Real when ready.", b: "Play uses free points with no cash value. Real uses SOL, only in eligible regions, after a quick check. Switch anytime up top.", v: "final-table", visual: "mode" },
 ];
 export function OnboardingSheet() {
   const sheet = useUI((s) => s.sheet); const { close, setOnboarded } = useUI();
   const open = sheet?.k === "onboarding";
-  return <Sheet open={open} onClose={() => { setOnboarded(); close(); }} title="Welcome to Onair" className="md:p-0" hideClose>{open && <OnbBody />}</Sheet>;
+  return <Sheet open={open} onClose={() => { setOnboarded(); close(); }} title="Welcome to Onair" className="md:p-0" hideClose>{open && <OnbBody start={sheet?.k === "onboarding" ? sheet.step : undefined} />}</Sheet>;
 }
-function OnbBody() {
-  const [i, setI] = useState(0);
+
+const mobileOnb = () => typeof window !== "undefined" && window.innerWidth < 640;
+/** Slide 4 visual: a Show Coin mints in, and the levels it unlocks stack up beside it. */
+function CoinVisual() {
+  const c = coins.find((x) => x.sym === "NOVA")!;
+  const rows = c.perks.slice(0, 3);
+  return (
+    <div className="absolute inset-0 overflow-hidden" style={{ background: `radial-gradient(80% 90% at 30% 40%, color-mix(in oklab, ${c.hue} 30%, transparent), transparent 70%), #08080b` }}>
+      <img src={`${import.meta.env.BASE_URL}media/night-market.jpg`} alt="" className="absolute inset-0 h-full w-full scale-110 object-cover opacity-25 blur-[18px]" />
+      <div className="absolute inset-x-0 bottom-9 top-12 flex items-center gap-4 px-5 sm:bottom-10 sm:top-12 sm:gap-6 sm:px-8">
+        <motion.div className="shrink-0" initial={{ rotateY: -180, scale: 0.6, opacity: 0 }} animate={{ rotateY: 0, scale: 1, opacity: 1 }} transition={{ ...spring.bouncy, delay: 0.1 }} style={{ perspective: 600 }}>
+          <div className="relative"><span className="absolute inset-[-18%] rounded-full blur-2xl" style={{ background: `color-mix(in oklab, ${c.hue} 45%, transparent)` }} /><CoinBadge sym="NOVA" size={mobileOnb() ? 84 : 104} ring className="relative" /></div>
+          <div className="mt-2 text-center"><div className="num text-[15px] font-semibold">$NOVA</div><div className="text-[11px] text-white/60">Nova Kettle</div></div>
+        </motion.div>
+        <div className="min-w-0 flex-1 space-y-2">
+          {rows.map((p, i) => (
+            <motion.div key={p.tier} initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.45 + i * 0.22 }}
+              className="flex items-center gap-2.5 rounded-[12px] bg-black/45 px-2.5 py-1.5 ring-1 ring-white/10 backdrop-blur-md sm:py-2">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-ink-0" style={{ background: c.hue }}><Icon name={p.icon} size={14} /></span>
+              <div className="min-w-0"><div className="text-[9.5px] font-bold uppercase tracking-[.12em]" style={{ color: c.hue }}>{p.tier}</div><div className="text-[12.5px] font-semibold leading-tight text-white">{p.name}</div></div>
+            </motion.div>))}
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: 1.25 }} className="hidden h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold text-ink-0 sm:inline-flex" style={{ background: c.hue }}>Get $NOVA<span className="opacity-70">· one tap</span></motion.div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Slide 5 visual: the Play / Real switch, flipping on its own. */
+function ModeVisual() {
+  const [m, setM] = useState<"play" | "real">("play");
+  useEffect(() => { const i = setInterval(() => setM((x) => (x === "play" ? "real" : "play")), 1800); return () => clearInterval(i); }, []);
+  const cards = [
+    { k: "play" as const, t: "Play", s: "Free points · open to everyone", v: "1,000 pts", c: "#7d9dff" },
+    { k: "real" as const, t: "Real", s: "SOL · eligible regions only", v: "0.25 SOL", c: "#f2c14e" },
+  ];
+  return (
+    <div className="absolute inset-0 grid place-items-center overflow-hidden bg-[#08080b]">
+      <motion.div className="absolute inset-0" animate={{ background: `radial-gradient(70% 80% at 50% 45%, ${m === "play" ? "#7d9dff33" : "#f2c14e30"}, transparent 70%)` }} transition={{ duration: 0.8 }} />
+      <div className="relative w-[78%] max-w-[340px]">
+        <div className="relative mx-auto flex w-fit rounded-full bg-white/[.06] p-1 ring-1 ring-white/10">
+          {cards.map((x) => <span key={x.k} className="relative z-10 flex h-8 w-20 items-center justify-center text-[12.5px] font-semibold" style={{ color: m === x.k ? "#060608" : "#a6a6b2" }}>{m === x.k && <motion.span layoutId="onb-mode" className="absolute inset-0 -z-10 rounded-full" style={{ background: x.c }} transition={spring.snappy} />}{x.t}</span>)}
+        </div>
+        <div className="mt-4 space-y-2">{cards.map((x) => (
+          <motion.div key={x.k} animate={{ opacity: m === x.k ? 1 : 0.4, scale: m === x.k ? 1 : 0.97 }} transition={spring.smooth} className="flex items-center gap-3 rounded-[14px] bg-black/40 p-3 ring-1" style={{ ["--tw-ring-color" as string]: m === x.k ? x.c : "rgba(255,255,255,.08)" }}>
+            <span className="h-2.5 w-2.5 rounded-full" style={{ background: x.c }} />
+            <div className="min-w-0 flex-1"><div className="text-[13.5px] font-semibold">{x.t}</div><div className="truncate text-[11.5px] text-fg-3">{x.s}</div></div>
+            <span className="num text-[13px] font-semibold" style={{ color: x.c }}>{x.v}</span>
+          </motion.div>))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OnbBody({ start = 0 }: { start?: number }) {
+  const [i, setI] = useState(start);
   const { close, setOnboarded, toast } = useUI();
   const nav = useNavigate();
   const s = SLIDES[i];
   const finish = () => { setOnboarded(); close(); toast({ title: "1,000 free points added", body: "Play mode · make your first call", tone: "tally" }); nav("/live/fruit-machine"); };
   return (
     <div className="-mx-5 -mt-2 md:mx-0 md:mt-0">
-      <div className="vid-shade relative aspect-[16/11] overflow-hidden md:rounded-t-[28px]">
-        <AnimatePresence mode="popLayout"><motion.div key={s.v} className="absolute inset-0" initial={{ opacity: 0, scale: 1.08 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.6 }}><StreamVideo src={`${import.meta.env.BASE_URL}media/${s.v}.mp4`} poster={`${import.meta.env.BASE_URL}media/${s.v}.jpg`} /></motion.div></AnimatePresence>
+      <div className={cn("relative aspect-[16/11] overflow-hidden md:rounded-t-[28px]", !s.visual && "vid-shade")}>
+        <AnimatePresence mode="popLayout"><motion.div key={i} className="absolute inset-0" initial={{ opacity: 0, scale: 1.06 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.6 }}>
+          {s.visual === "coin" ? <CoinVisual /> : s.visual === "mode" ? <ModeVisual /> : <StreamVideo src={`${import.meta.env.BASE_URL}media/${s.v}.mp4`} poster={`${import.meta.env.BASE_URL}media/${s.v}.jpg`} />}
+        </motion.div></AnimatePresence>
         <div className="absolute left-5 top-5 flex items-center gap-2 rounded-[8px] bg-black/55 px-2.5 py-1 backdrop-blur-md"><Lamp size={9} /><span className="text-[11px] font-bold tracking-[.16em]">ON AIR</span></div>
-        <div className="absolute bottom-0 left-0 right-0 p-5"><div className="flex gap-1.5">{SLIDES.map((_, j) => <span key={j} className="h-1 flex-1 overflow-hidden rounded-full bg-white/20">{j <= i && <motion.span layoutId={j === i ? "onb-p" : undefined} className="block h-full bg-white" initial={{ width: j < i ? "100%" : 0 }} animate={{ width: "100%" }} transition={{ duration: j === i ? 0.5 : 0 }} />}</span>)}</div></div>
+        {i > 0 && <button onClick={() => { setOnboarded(); close(); }} className="absolute right-4 top-4 rounded-full bg-black/50 px-3 py-1.5 text-[12.5px] font-semibold text-white/80 backdrop-blur-md hover:text-white">Skip</button>}
+        <div className="absolute bottom-0 left-0 right-0 p-5"><div className="flex gap-1.5">{SLIDES.map((x, j) => <button key={j} type="button" aria-label={`Step ${j + 1}: ${x.k}`} onClick={() => setI(j)} className="flex h-4 flex-1 items-center"><span className="block h-1 w-full overflow-hidden rounded-full bg-white/20">{j <= i && <motion.span className="block h-full bg-white" initial={{ width: j < i ? "100%" : 0 }} animate={{ width: "100%" }} transition={{ duration: j === i ? 0.5 : 0 }} />}</span></button>)}</div></div>
       </div>
       <div className="px-6 pb-6 pt-5">
-        <AnimatePresence mode="wait"><motion.div key={i} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={spring.smooth}>
-          <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.14em] text-tally"><Icon name={s.icon} size={14} />{i + 1} · {s.k}</div>
+        <AnimatePresence mode="wait"><motion.div key={i} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={spring.smooth} className="min-h-[148px]">
+          <div className="flex items-center gap-2 text-[12px] font-semibold uppercase tracking-[.14em] text-tally"><Icon name={s.icon} size={14} />{i + 1} of {SLIDES.length} · {s.k}</div>
           <h2 className="mt-2 text-[28px] font-semibold leading-[1.05] tracking-[-0.035em]">{s.t}</h2>
           <p className="mt-2.5 text-[15px] leading-relaxed text-fg-2">{s.b}</p>
         </motion.div></AnimatePresence>
-        <div className="mt-6 flex items-center justify-between">
-          <button className="text-[14px] font-medium text-fg-3 hover:text-fg-1" onClick={() => { setOnboarded(); close(); }}>Skip</button>
+        <div className="mt-5 flex items-center justify-between">
+          {i > 0 ? <button className="text-[14px] font-medium text-fg-3 hover:text-fg-1" onClick={() => setI(i - 1)}>Back</button> : <button className="text-[14px] font-medium text-fg-3 hover:text-fg-1" onClick={() => { setOnboarded(); close(); }}>Skip</button>}
           {i < SLIDES.length - 1 ? <Button variant="primary" size="lg" onClick={() => setI(i + 1)}>Next</Button> : <Button variant="tally" size="lg" onClick={finish}>Start with 1,000 free pts</Button>}
         </div>
       </div>

@@ -2,12 +2,11 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxLabel, coins, compact, fmt, money, streams, useWallet } from "@/data";
+import { api, coinPx, coinPxFmt, coinPxLabel, coins, compact, fmt, money, pxPer1K } from "@/data";
 import { Ticker } from "@/components/ui/Ticker";
 import type { Coin } from "@/data/types";
 import { CurveChart } from "@/components/charts/CurveChart";
-import { HoldButton } from "@/components/ui/HoldButton";
-import { Bar, Button, Chip, Glow, Micro, Segmented, Stat } from "@/components/ui";
+import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { Page, PageHead } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
@@ -15,29 +14,24 @@ import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { Identicon } from "@/components/marks";
 import { Coin as CoinBadge } from "@/components/marks/bound";
+import { HolderMoments, LevelPill, RisksDisclosure, ShowCoinCard, ShowCoinSteps, ShowCoinTip, TierLadder, tint, useShowCoin } from "@/components/coins";
+import { CoinBuy } from "@/components/coins/sheet";
+import { costIn } from "@/components/coins/model";
 
 export default function Coins() {
-  const mode = useUI((s) => s.mode);
+  const [by, setBy] = useState<"rising" | "held">("rising");
+  const ranked = [...coins].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <Page className="pt-10">
-      <PageHead kicker="Show Coins" title="Own the show." sub="Creator coins on a bonding curve. Hold for perks, rooms and votes. Graduates at 100%." />
-      <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {coins.map((c, i) => { const cr = api.streams.creator(c.creatorId)!; const s = streams.find((x) => x.creatorId === c.creatorId); return (
-          <motion.div key={c.sym} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.05 }}>
-            <Link to={`/coins/${c.sym}`}>
-              <Glow className="overflow-hidden rounded-[22px] transition-transform duration-300 hover:-translate-y-1">
-                <div className="relative h-28 overflow-hidden">{s && <img src={s.poster} alt="" className="h-full w-full object-cover opacity-60" />}<div className="absolute inset-0 bg-gradient-to-t from-ink-1 to-transparent" /></div>
-                <div className="relative z-[2] -mt-8 p-5 pt-0">
-                  <div className="flex items-end justify-between"><motion.div layoutId={`coin-av-${c.sym}`}><CoinBadge sym={c.sym} size={64} ring /></motion.div><span className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% 24h</span></div>
-                  <div className="num mt-3 text-[20px] font-semibold">${c.sym}</div>
-                  <div className="text-[13px] text-fg-3">{cr.name} · {compact(c.holders)} holders</div>
-                  <Bar value={(c.supply / c.maxSupply) * 100} color={c.hue} className="mt-4" />
-                  <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{Math.round((c.supply / c.maxSupply) * 100)}% to graduation</span><span className="num">{coinPxLabel(c.sym, mode)} / 1M</span></div>
-                </div>
-              </Glow>
-            </Link>
-          </motion.div>); })}
-      </div>
+      <PageHead kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams. The more you hold, the higher your level." right={<ShowCoinTip align="right" />} />
+      <ShowCoinSteps className="mt-8" />
+      <div className="mt-8"><Segmented size="sm" value={by} onChange={setBy} options={[{ v: "rising", l: <><Icon name="trendUp" size={13} />Rising</> }, { v: "held", l: <><Icon name="users" size={13} />Most holders</> }]} /></div>
+      <motion.div layout className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {ranked.map((c, i) => (
+          <motion.div key={c.sym} layout initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.05 }}>
+            <ShowCoinCard sym={c.sym} rank={by === "rising" ? `#${i + 1} today` : `#${i + 1} by holders`} />
+          </motion.div>))}
+      </motion.div>
     </Page>
   );
 }
@@ -45,62 +39,93 @@ export default function Coins() {
 export function CoinDetail() {
   const { sym = "NOVA" } = useParams();
   const c = coins.find((x) => x.sym === sym) ?? coins[0];
-  const cr = api.streams.creator(c.creatorId)!;
-  const s = streams.find((x) => x.creatorId === c.creatorId);
-  const w = useWallet();
-  const mode = useUI((x) => x.mode);
-  const held = w.positions.filter((p) => p.kind === "coin" && p.sym === c.sym).reduce((a, p) => a + p.size, 0);
-  const [solIn, setSolIn] = useState(0.5);
-  const [sec, setSec] = useState<"perks" | "votes" | "fund" | "holders">("perks");
-  const q = api.coins.quote(c.sym, solIn);
+  const v = useShowCoin(c.sym)!;
+  const { cr, held, lvl, mode } = v;
+  const s = v.stream;
+  const open = useUI((x) => x.open);
+  const [sec, setSec] = useState<"votes" | "fund" | "holders">("votes");
   const supplyNow = api.coins.quote(c.sym, 0).after; // live supply from the curve service
   const price = api.coins.price(c.sym);
+  const fanCost = costIn(c.sym, Math.max(0, (lvl.next?.hold ?? 0) - held), mode);
   return (
     <Page className="pt-6 md:pt-8">
       <Link to="/coins" className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-fg-3 hover:text-fg-1"><Icon name="arrowLeft" size={15} />Show Coins</Link>
+
+      {/* 1 — what it is, why hold, where you stand */}
       <div className="surface relative mt-5 overflow-hidden rounded-[28px]">
-        {s && <div className="absolute inset-0 opacity-35"><StreamVideo src={s.video} poster={s.poster} /></div>}
-        <div className="absolute inset-0 bg-gradient-to-r from-ink-1 via-ink-1/85 to-ink-1/30" />
-        <div className="relative flex flex-wrap items-center gap-5 p-6 md:p-8">
-          <motion.div layoutId={`coin-av-${c.sym}`}><CoinBadge sym={c.sym} size={84} ring /></motion.div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2"><h1 className="num text-[30px] font-semibold tracking-[-0.03em]">${c.sym}</h1>{s && <Link to={`/live/${s.id}`}><Chip tone="tally"><Icon name="live" size={12} />Live now</Chip></Link>}</div>
-            <div className="text-[14px] text-fg-2">{cr.name} · @{cr.handle}</div>
+        {s && <div className="absolute inset-0 opacity-30"><StreamVideo src={s.video} poster={s.poster} /></div>}
+        <div className="absolute inset-0 bg-gradient-to-r from-ink-1 via-ink-1/90 to-ink-1/40" />
+        <div className="absolute inset-0" style={{ background: `radial-gradient(70% 90% at 0% 0%, ${tint(c.hue, 16)}, transparent 60%)` }} />
+        <div className="relative grid gap-6 p-5 md:p-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-end">
+          <div className="min-w-0">
+            <div className="flex items-center gap-4">
+              <motion.div layoutId={`coin-av-${c.sym}`}><CoinBadge sym={c.sym} size={72} ring /></motion.div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2"><h1 className="num text-[28px] font-semibold tracking-[-0.03em] md:text-[32px]">${c.sym}</h1><span className="rounded-full px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span><ShowCoinTip /></div>
+                <div className="flex flex-wrap items-center gap-2 text-[13.5px] text-fg-2">{cr.name} · @{cr.handle}{s && <Link to={`/live/${s.id}`}><Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live now</Chip></Link>}</div>
+              </div>
+            </div>
+            <p className="mt-5 max-w-[620px] text-[24px] font-semibold leading-[1.15] tracking-[-0.03em] md:text-[30px]">Back {cr.name}. <span className="text-fg-2">Hold ${c.sym} to unlock perks in their streams.</span></p>
+            <div className="mt-4 flex flex-wrap gap-2">{c.perks.slice(0, 3).map((p) => <span key={p.tier} className="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/[.06] px-3 text-[12.5px] font-semibold text-fg-1 ring-1 ring-line-1"><Icon name={p.icon} size={14} style={{ color: c.hue }} />{p.name}</span>)}<span className="inline-flex h-8 items-center rounded-full px-2 text-[12.5px] text-fg-3">+{c.perks.length - 3} more levels</span></div>
+            <div className="mt-6 flex items-center gap-3">
+              <button onClick={() => open({ k: "coin", sym: c.sym, streamId: s?.id })} className="press inline-flex h-12 min-w-0 flex-1 items-center justify-center gap-2 rounded-[14px] px-5 text-[15px] font-semibold text-ink-0 sm:flex-none shadow-[0_14px_36px_-14px_var(--h)] transition-[filter] hover:brightness-110" style={{ background: c.hue, ["--h" as string]: c.hue }}>
+                {lvl.next ? <>{lvl.idx >= 0 ? `Level up to ${lvl.next.tier}` : `Get $${c.sym}`} · {money(fanCost, mode)}</> : `Buy more $${c.sym}`}<Icon name="arrowRight" size={16} />
+              </button>
+              {s && <Link to={`/live/${s.id}`} className="shrink-0"><Button variant="secondary" size="lg"><Icon name="play" size={15} />Watch<span className="hidden sm:inline"> live</span></Button></Link>}
+            </div>
           </div>
-          <div className="basis-full sm:basis-auto sm:text-right"><div className="text-[26px] font-semibold tracking-[-0.03em] md:text-[30px]"><Ticker value={coinPx(c.sym, mode)} format={(v) => (mode === "play" ? fmt(Math.round(v)) : v.toFixed(3))} flash /> <span className="num text-[14px] text-fg-3">{mode === "play" ? "pts" : "SOL"} / 1M</span></div><div className={cn("num text-[13px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</div></div>
+          {/* your position */}
+          <div className="rounded-[20px] p-4 ring-1 backdrop-blur-md" style={{ background: "rgba(11,11,15,.6)", ["--tw-ring-color" as string]: tint(c.hue, 24) }}>
+            <div className="flex items-center justify-between"><Micro>Your level</Micro><LevelPill c={c} idx={lvl.idx} size="sm" /></div>
+            <div className="num mt-2 text-[26px] font-semibold tracking-[-0.03em]">{fmt(held)} <span className="text-[13px] font-medium text-fg-3">${c.sym}</span></div>
+            <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/[.08]"><motion.div className="h-full rounded-full" style={{ background: c.hue }} initial={{ width: 0 }} animate={{ width: `${lvl.prog}%` }} transition={spring.smooth} /></div>
+            <div className="mt-1.5 text-[12px] text-fg-3">{lvl.next ? <>{compact(lvl.toNext)} more to <b className="font-semibold text-fg-2">{lvl.next.tier}</b>: {lvl.next.name.toLowerCase()}</> : "Top level reached"}</div>
+            <div className="num mt-4 grid grid-cols-3 gap-2 border-t border-line-1 pt-3 text-[11px] text-fg-4">
+              <div><div className="uppercase tracking-[.1em]">Price / 1K</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1"><Ticker value={coinPx(c.sym, mode)} format={coinPxFmt(mode)} flash /> <span className="text-[10.5px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div></div>
+              <div><div className="uppercase tracking-[.1em]">24h</div><div className={cn("mt-0.5 text-[14px] font-semibold", c.change24h >= 0 ? "text-yes" : "text-no")}>{c.change24h >= 0 ? "+" : ""}{c.change24h}%</div></div>
+              <div><div className="uppercase tracking-[.1em]">Holders</div><div className="mt-0.5 text-[14px] font-semibold text-fg-1">{compact(c.holders)}</div></div>
+            </div>
+          </div>
         </div>
-        <div className="relative grid grid-cols-2 gap-5 border-t border-line-1 p-6 md:grid-cols-4 md:px-8">
+      </div>
+
+      {/* 2 — what you get + how to buy */}
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+        <section className="surface rounded-[24px] p-5 md:p-6">
+          <div className="flex items-end justify-between gap-3"><div><h2 className="flex items-center gap-2 text-h3"><Icon name="gift" size={17} style={{ color: c.hue }} />Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">Perks unlock automatically from what you hold. Costs use the live price.</p></div></div>
+          <div className="mt-4"><TierLadder c={c} held={held} mode={mode} /></div>
+        </section>
+        <aside className="space-y-4 lg:sticky lg:top-[88px] lg:self-start">
+          <div className="surface rounded-[24px] p-5"><CoinBuy key={`${mode}-${lvl.idx}`} sym={c.sym} /></div>
+          <RisksDisclosure sym={c.sym} />
+        </aside>
+      </div>
+
+      <ShowCoinSteps className="mt-6" hue={c.hue} />
+      <HolderMoments sym={c.sym} streamId={s?.id} className="mt-10" />
+
+      {/* 3 — the market underneath */}
+      <section className="mt-12">
+        <h2 className="text-h2">The market</h2><p className="mt-1 text-[14px] text-fg-3">For the curious: how ${c.sym} is priced and who holds it.</p>
+        <div className="surface mt-4 grid grid-cols-2 gap-5 rounded-[24px] p-5 md:grid-cols-4 md:p-6">
           <Stat label="Market cap" value={`${compact(price * supplyNow * 1e6 * (mode === "play" ? 100 : 1))} ${mode === "play" ? "pts" : "SOL"}`} sub="circulating" />
           <Stat label="Holders" value={fmt(c.holders)} />
-          <Stat label="You hold" value={compact(held)} sub={held ? c.perks.filter((p) => held >= p.hold).at(-1)?.name ?? "No perks yet" : "No perks yet"} />
+          <Stat label="Price / 1K" value={coinPxLabel(c.sym, mode)} sub={<span className={c.change24h >= 0 ? "text-yes" : "text-no"}>{c.change24h >= 0 ? "+" : ""}{c.change24h}% today</span>} />
           <div><Micro>Curve progress</Micro><div className="num mt-1.5 text-[22px] font-semibold">{Math.round((supplyNow / c.maxSupply) * 100)}%</div><Bar value={(supplyNow / c.maxSupply) * 100} color={c.hue} className="mt-2" /></div>
         </div>
-      </div>
-
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="surface rounded-[24px] p-5 md:p-6">
-          <div className="flex items-end justify-between"><div><h2 className="text-h3">Bonding curve</h2><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought. White marks where your buy lands.</p></div></div>
-          <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} after={q.after} hue={c.hue} fmtPrice={(p) => (mode === "play" ? `${fmt(Math.round(p * 1e8))} pts` : `${(p * 1e6).toFixed(3)} SOL`)} /></div>
+        <div className="surface mt-4 rounded-[24px] p-5 md:p-6">
+          <h3 className="text-h3">Bonding curve</h3><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought and falls as it's sold. At 100% the coin graduates to an open market.</p>
+          <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
         </div>
-        <BuyPanel c={c} solIn={solIn} setSolIn={setSolIn} q={q} />
-      </div>
+      </section>
 
-      <Segmented className="mt-6 w-full md:hidden" value={sec} onChange={setSec} options={[{ v: "perks", l: "Perks" }, { v: "votes", l: "Votes" }, ...(c.fund ? [{ v: "fund" as const, l: "Fund" }] : []), { v: "holders", l: "Holders" }]} />
+      <Segmented className="mt-6 w-full md:hidden" value={sec} onChange={setSec} options={[{ v: "votes", l: "Votes" }, ...(c.fund ? [{ v: "fund" as const, l: "Fund" }] : []), { v: "holders", l: "Holders" }]} />
       <div className="mt-4 grid grid-cols-1 gap-6 md:mt-6 lg:grid-cols-2">
-        <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "perks" && "hidden md:block")}>
-          <h2 className="flex items-center gap-2 text-h3"><Icon name="gift" size={17} className="text-tally" />Perks</h2><p className="mt-1 text-[13px] text-fg-3">Unlocked automatically by what you hold.</p>
-          <div className="mt-4 space-y-2">{c.perks.map((p, i) => { const ok = held >= p.hold; const prev = i ? c.perks[i - 1].hold : 0; const prog = ok ? 100 : Math.max(0, ((held - prev) / (p.hold - prev)) * 100); return (
-            <div key={p.name} className={cn("flex items-center gap-3 rounded-[16px] border p-3.5", ok ? "border-yes/25 bg-yes-soft" : "border-line-1")}>
-              <span className={cn("grid h-10 w-10 shrink-0 place-items-center rounded-[12px]", ok ? "bg-yes text-ink-0" : "bg-white/[.05] text-fg-3")}>{ok ? <Icon name="check" size={17} /> : <Icon name="lock" size={16} />}</span>
-              <div className="min-w-0 flex-1"><div className="text-[14px] font-semibold">{p.name}</div><div className="text-[12px] text-fg-3">{p.desc}</div>{!ok && <Bar value={prog} color={c.hue} className="mt-2 h-1" />}</div>
-              <span className="num shrink-0 text-[12px] text-fg-3">{compact(p.hold)}</span>
-            </div>); })}</div>
+        <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "votes" && "hidden md:block")}>
+          <h2 className="flex items-center gap-2 text-h3"><Icon name="vote" size={17} className="text-play" />Holder votes</h2><p className="mt-1 text-[13px] text-fg-3">Voters and up decide. Passing votes can spawn new markets on stream.</p>
+          <div className="mt-4 space-y-5">{c.votes.map((v) => <VoteRow key={v.id} v={v} />)}</div>
         </section>
         <div className="space-y-6 max-md:space-y-0">
-          <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "votes" && "hidden md:block")}>
-            <h2 className="flex items-center gap-2 text-h3"><Icon name="vote" size={17} className="text-play" />Holder votes</h2><p className="mt-1 text-[13px] text-fg-3">Passing votes can spawn new markets on stream.</p>
-            <div className="mt-4 space-y-5">{c.votes.map((v) => <VoteRow key={v.id} v={v} />)}</div>
-          </section>
           {c.fund && <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "fund" && "hidden md:block")}>
             <div className="flex items-center gap-2 text-micro uppercase text-fg-3"><Icon name="fund" size={14} />Fundraise</div>
             <h2 className="mt-2 text-h3">{c.fund.title}</h2>
@@ -115,29 +140,6 @@ export function CoinDetail() {
         </div>
       </div>
     </Page>
-  );
-}
-
-function BuyPanel({ c, solIn, setSolIn, q }: { c: Coin; solIn: number; setSolIn: (n: number) => void; q: ReturnType<typeof api.coins.quote> }) {
-  const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
-  const [side, setSide] = useState<"buy" | "sell">("buy");
-  const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
-  const unit = mode === "play" ? solIn * 100 : solIn;
-  const next = c.perks.find((p) => p.hold > q.tokens);
-  return (
-    <aside className="surface h-fit rounded-[24px] p-5">
-      <Segmented className="w-full" value={side} onChange={setSide} options={[{ v: "buy", l: "Buy" }, { v: "sell", l: "Sell" }]} />
-      <div className="mt-5 flex h-14 items-center rounded-[14px] bg-white/[.04] px-4 ring-1 ring-line-1"><input aria-label="Amount" inputMode="decimal" value={mode === "play" ? Math.round(unit) : solIn} onChange={(e) => setSolIn(Math.max(0, (+e.target.value || 0) / (mode === "play" ? 100 : 1)))} className="num w-full bg-transparent text-[22px] font-semibold outline-none" /><span className="text-[13px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div>
-      <div className="mt-2 grid grid-cols-4 gap-1.5">{[0.1, 0.5, 1, 5].map((x) => <button key={x} onClick={() => setSolIn(x)} className={cn("num h-8 rounded-[9px] text-[12.5px] font-semibold", solIn === x ? "bg-fg-1 text-ink-0" : "bg-white/[.05] text-fg-2")}>{mode === "play" ? x * 100 : x}</button>)}</div>
-      <div className="mt-5 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
-        <div className="flex justify-between"><span className="text-fg-3">You receive</span><span className="num font-semibold">{compact(q.tokens)} ${c.sym}</span></div>
-        <div className="flex justify-between"><span className="text-fg-3">Price impact</span><span className={cn("num font-semibold", q.impact > 2 && "text-warn")}>{q.impact.toFixed(3)}%</span></div>
-        <div className="flex justify-between"><span className="text-fg-3">Unlocks</span><span className="font-semibold">{c.perks.filter((p) => q.tokens >= p.hold).at(-1)?.name ?? "—"}</span></div>
-        {next && <div className="flex justify-between text-[12px]"><span className="text-fg-3">Next perk</span><span className="text-fg-2">{next.name} at {compact(next.hold)}</span></div>}
-      </div>
-      <div className="mt-5"><HoldButton tone="primary" state={st} disabled={side === "sell"} onConfirm={async () => { setSt("pending"); await api.coins.buy({ sym: c.sym, sol: solIn, mode }); setSt("done"); toast({ title: `Bought ${compact(q.tokens)} $${c.sym}`, body: "Perks unlock instantly", tone: "yes" }); setTimeout(() => setSt("idle"), 1400); }}>{side === "sell" ? "You don't hold any yet" : `Hold to buy $${c.sym}`}</HoldButton></div>
-      <p className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="spark" size={12} />1% creator fee · 0.5% to the holder fund</p>
-    </aside>
   );
 }
 

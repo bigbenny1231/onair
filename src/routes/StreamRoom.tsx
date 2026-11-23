@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, coins, compact, fmt, money, perps, segmentMarkets, streams, useChat, useLiveCall, useWallet } from "@/data";
+import { api, compact, fmt, money, perps, segmentMarkets, streams, useChat, useLiveCall } from "@/data";
 import type { SegmentMarket } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { LiveCallGraphic, LowerThird, OddsTicker, OnAirBug } from "@/components/broadcast";
@@ -17,6 +17,8 @@ import { spring } from "@/design/tokens";
 import { hueFor } from "@/data/fixtures";
 import { CreatorMark, Identicon } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
+import { CoinEntry, CoinPanel, HolderFlair, HolderMoments, UnlockButton, useShowCoin } from "@/components/coins";
+import { mmss, useLoopCountdown } from "@/components/coins/model";
 
 /**
  * Broadcast build-in: when you enter a room the frame "acquires signal" — veil lifts behind a scan line,
@@ -55,9 +57,8 @@ export default function StreamRoom() {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id);
   const { open, toast } = useUI();
-  const nav = useNavigate();
   const [following, setFollowing] = useState(false);
-  const [tab, setTab] = useState<"call" | "markets" | "chat">("call");
+  const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
   const ticker = perps.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
   useBroadcastBuild(root, s.id);
@@ -94,13 +95,15 @@ export default function StreamRoom() {
               <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "We'll ping you when they go live", tone: "neutral" }); }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              {s.coin && <Button variant="secondary" size="md" onClick={() => nav(`/coins/${s.coin}`)}><Coin sym={s.coin} size={18} />${s.coin}</Button>}
               <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
-          <Segmented className="mt-5 w-full md:hidden" value={tab} onChange={setTab} options={[{ v: "call", l: <><Icon name="call" size={15} />Call</> }, { v: "markets", l: <><Icon name="markets" size={15} />Markets</> }, { v: "chat", l: <><Icon name="chat" size={15} />Chat</> }]} />
+          {s.coin && <CoinEntry sym={s.coin} streamId={s.id} className="mt-4" />}
+          <Segmented className="mt-4 w-full md:hidden" value={tab} onChange={setTab} options={[{ v: "call", l: <><Icon name="call" size={15} />Call</> }, { v: "markets", l: "Markets" }, { v: "chat", l: <><Icon name="chat" size={15} />Chat</> }, ...(s.coin ? [{ v: "coin" as const, l: <><Coin sym={s.coin} size={16} />${s.coin}</> }] : [])]} />
           <div data-b="panel" className={cn("mt-5", tab !== "call" && "hidden md:block")}><CallPanel call={call} streamId={s.id} /></div>
+          {s.coin && <div className={cn(tab !== "call" && "hidden md:block")}><HolderMoments sym={s.coin} streamId={s.id} className="mt-8" /></div>}
+          {s.coin && tab === "coin" && <div className="surface mt-5 rounded-[22px] p-4 md:hidden"><CoinPanel sym={s.coin} streamId={s.id} /></div>}
           <div className={cn(tab !== "markets" && "hidden md:block")}><MoreMarkets streamId={s.id} /></div>
         </div>
 
@@ -144,18 +147,19 @@ function MarketRow({ m }: { m: SegmentMarket }) {
 }
 
 function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
-  const [tab, setTab] = useState<"chat" | "perks" | "challenges">("chat");
+  const [tab, setTab] = useState<"chat" | "coin" | "challenges">("chat");
   const msgs = useChat(streamId);
   const ref = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
   useEffect(() => { const el = ref.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length]);
-  const w = useWallet();
-  const held = w.positions.find((p) => p.kind === "coin" && p.sym === coin)?.size ?? 0;
-  const c = coins.find((x) => x.sym === coin);
+  const v = useShowCoin(coin);
+  /** Deterministic: about a third of chatters are holders, with a level from their name. */
+  const flairOf = (who: string) => { if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
-      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, { v: "perks", l: coin ? `$${coin} perks` : "Perks" }, { v: "challenges", l: "Challenges" }]} />
+      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges", l: "Challenges" }]} />
       {tab === "chat" && <>
+        {v && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />Stream verified. Proof of Moment commits a frame hash every 2 seconds.</div>
           <AnimatePresence initial={false}>
@@ -165,31 +169,42 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
                 <div className="min-w-0">
                 {m.kind === "call" ? (
                   <span className="-mt-0.5 inline-flex items-center gap-2 rounded-[10px] bg-white/[.03] px-2 py-1"><span className={cn("rounded-[5px] px-1.5 text-[10.5px] font-bold", m.side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white")}>{m.side}</span><span className={cn("font-semibold", m.who === "you" ? "text-tally" : "text-fg-2")}>{m.who}</span><span className="num text-fg-3">{fmt(m.amount ?? 0)} pts</span></span>
-                ) : <><span className="font-semibold" style={{ color: m.who === "you" ? "#ff4f1a" : hueFor(m.who) }}>{m.who}</span> <span className="text-fg-1/90">{m.text}</span></>}
+                ) : <>{coin && <HolderFlair sym={coin} idx={flairOf(m.who)} />}<span className="font-semibold" style={{ color: m.who === "you" ? "#ff4f1a" : hueFor(m.who) }}>{m.who}</span> <span className="text-fg-1/90">{m.text}</span></>}
                 </div>
               </motion.div>
             ))}
           </AnimatePresence>
         </div>
-        <div className="flex gap-2 border-t border-line-1 p-3">
-          <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }} placeholder="Say something…" aria-label="Chat message" className="h-10 flex-1 rounded-[12px] bg-white/[.05] px-3.5 text-[14px] outline-none ring-1 ring-transparent placeholder:text-fg-3 focus:ring-white/15" />
-          <Button variant="primary" size="icon" aria-label="Send" onClick={() => { if (text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }}><Icon name="send" size={16} /></Button>
+        <div className="border-t border-line-1 p-3">
+          {v && v.lvl.idx < 0 && <button onClick={() => setTab("coin")} className="mb-2 flex w-full items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[12px] text-fg-3 transition-colors hover:bg-white/[.04]"><span className="opacity-60 grayscale"><HolderFlair sym={v.c.sym} idx={0} /></span><span className="min-w-0 flex-1 truncate">Hold ${v.c.sym} to wear this badge in chat</span><Icon name="chevronRight" size={14} /></button>}
+          <div className="flex gap-2">
+            <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }} placeholder="Say something…" aria-label="Chat message" className="h-10 flex-1 rounded-[12px] bg-white/[.05] px-3.5 text-[14px] outline-none ring-1 ring-transparent placeholder:text-fg-3 focus:ring-white/15" />
+            <Button variant="primary" size="icon" aria-label="Send" onClick={() => { if (text.trim()) { api.streams.sendChat(streamId, text.trim()); setText(""); } }}><Icon name="send" size={16} /></Button>
+          </div>
         </div>
       </>}
-      {tab === "perks" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
-        {c ? c.perks.map((p) => { const ok = held >= p.hold; return (
-          <div key={p.name} className={cn("flex items-center gap-3 rounded-[14px] border p-3", ok ? "border-yes/25 bg-yes-soft" : "border-line-1")}>
-            <span className={cn("grid h-9 w-9 place-items-center rounded-[10px]", ok ? "bg-yes text-ink-0" : "bg-white/[.05] text-fg-3")}>{ok ? <Icon name="check" size={16} /> : <Icon name="lock" size={15} />}</span>
-            <div className="min-w-0 flex-1"><div className="text-[13.5px] font-semibold">{p.name}</div><div className="num text-[11.5px] text-fg-3">hold {fmt(p.hold)} ${c.sym}</div></div>
-          </div>); }) : <p className="text-[13px] text-fg-3">This creator hasn't launched a Show Coin yet.</p>}
-        {c && <Link to={`/coins/${c.sym}`}><Button variant="primary" className="mt-2 w-full">Get ${c.sym}</Button></Link>}
-      </div>}
+      {tab === "coin" && coin && <div className="thin-scroll flex-1 overflow-y-auto p-4"><CoinPanel sym={coin} streamId={streamId} /></div>}
       {tab === "challenges" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
         {[["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
           <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
         <Button variant="secondary" className="w-full"><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
+    </div>
+  );
+}
+
+/** Pinned at the top of chat: the live holder vote. Locked viewers see it, with one tap to unlock. */
+function PinnedVote({ sym, q, unlocked, streamId, onOpen }: { sym: string; q: string; unlocked: boolean; streamId: string; onOpen: () => void }) {
+  const left = useLoopCountdown(`${sym}-vote`, 180);
+  return (
+    <div className="flex items-center gap-2.5 border-b border-line-1 bg-white/[.02] px-4 py-2.5">
+      <Icon name="vote" size={16} className="shrink-0 text-fg-2" />
+      <button onClick={onOpen} className="min-w-0 flex-1 text-left">
+        <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.1em] text-fg-3">Holder vote<span className="num normal-case tracking-normal text-fg-2">· {mmss(left)}</span></div>
+        <div className="truncate text-[13px] font-semibold">{q}</div>
+      </button>
+      {unlocked ? <Button size="sm" variant="secondary" onClick={onOpen}>Vote</Button> : <UnlockButton sym={sym} streamId={streamId} level={1} size="sm" short />}
     </div>
   );
 }

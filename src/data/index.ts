@@ -66,6 +66,17 @@ export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 export { CALL_MS } from "./mock/engine";
 /** parimutuel multiplier for a side given pools (2% fee) */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => Math.max(1.05, ((c.yesPool + c.noPool) * 0.98) / (side === "YES" ? c.yesPool : c.noPool));
-/** Show Coin price per 1M tokens in the active mode's unit. */
-export const coinPx = (sym: string, mode: Mode) => services.coins.price(sym) * 1e6 * (mode === "play" ? 100 : 1);
-export const coinPxLabel = (sym: string, mode: Mode) => (mode === "play" ? `${fmt(Math.round(coinPx(sym, mode)))} pts` : `${coinPx(sym, mode).toFixed(3)} SOL`);
+/** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
+export const coinPx = (sym: string, mode: Mode) => services.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
+/** Format a per-token SOL price as a per-1K label in the active mode. */
+export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); return mode === "play" ? `${fmt(v, v < 100 ? 1 : 0)} pts` : `${v.toFixed(3)} SOL`; };
+export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(services.coins.price(sym), mode);
+export const coinPxFmt = (mode: Mode) => (v: number) => (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3));
+/** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
+export const costForTokens = (sym: string, tokens: number) => {
+  if (tokens <= 0) return 0;
+  let lo = 0, hi = 1;
+  while (services.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (services.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
+  return hi;
+};

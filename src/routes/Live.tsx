@@ -9,6 +9,7 @@ import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CountdownRing, OnAirBug } from "@/components/broadcast";
 import { Page, PageHead } from "@/components/layout/Shell";
+import { Coin } from "@/components/marks/bound";
 import { useUI } from "@/state/ui";
 import { useIsMobile } from "@/hooks";
 import { cn } from "@/lib/cn";
@@ -81,7 +82,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
         <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
         <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
-        {s.coin && <RailBtn icon={<Icon name="showcoin" size={22} />} label={`$${s.coin}`} to={`/coins/${s.coin}`} />}
+        {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
         <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" })} />
       </div>
       {/* bottom: title + call */}
