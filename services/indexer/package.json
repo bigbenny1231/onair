@@ -1,0 +1,31 @@
+{
+  "name": "@onair/indexer",
+  "version": "0.1.0",
+  "description": "Onair indexer: follows the seven Onair programs over RPC (logs, accounts, backfill), decodes Anchor events and accounts from the IDLs, writes Postgres, and serves the front end's REST + WebSocket API. Also hosts the keeper loop.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "keeper": "node src/keeper/main.ts",
+    "migrate": "node src/migrate.ts",
+    "bootstrap": "node src/dev/bootstrap.ts",
+    "test": "vitest run",
+    "test:e2e": "INDEXER_E2E=1 vitest run test/e2e.validator.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "sync-codec": "node ../../scripts/sync-chain-codec.mjs"
+  },
+  "dependencies": {
+    "@solana/kit": "^8.6.0",
+    "pg": "^8.16.3",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/pg": "^8.15.5",
+    "@types/ws": "8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
