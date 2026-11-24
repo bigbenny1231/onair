@@ -657,8 +657,18 @@ export abstract class HouseChannel<S> {
       this.deps.log(`[${this.name}] void #${inflight.windowId}: ${reason}`);
       this.deps.emit({ type: "verdict", channel: this.name, windowId: inflight.windowId, outcome: "VOID", reason });
       const locked = this.deps.clock.now() >= inflight.lockAtMs;
-      const secret = inflight.bind && locked ? bindSecret({ channel: this.name, windowId: inflight.windowId, configRoot: this.deps.configRoot, bindTick: inflight.bind.tick, bindStateHash: this.bindHashOf(inflight.bind.state), nonce: hexToBytes(inflight.bind.nonce) }) : null;
-      this.writeVoid({ windowId: inflight.windowId, at: this.deps.clock.now(), reason, kind: locked ? "post_lock" : "pre_lock", ...(secret && inflight.bind ? { secret: bytesToHex(secret), bind: inflight.bind } : {}) });
+      // R2: the record is best effort. A corrupt or incompatible inflight file must never stop the void itself.
+      try {
+        const secret = inflight.bind && locked ? bindSecret({ channel: this.name, windowId: inflight.windowId, configRoot: this.deps.configRoot, bindTick: inflight.bind.tick, bindStateHash: this.bindHashOf(inflight.bind.state), nonce: hexToBytes(inflight.bind.nonce) }) : null;
+        this.writeVoid({ windowId: inflight.windowId, at: this.deps.clock.now(), reason, kind: locked ? "post_lock" : "pre_lock", ...(secret && inflight.bind ? { secret: bytesToHex(secret), bind: inflight.bind } : {}) });
+      } catch (e) {
+        this.deps.log(`[${this.name}] void #${inflight.windowId}: could not write the void record (${e instanceof Error ? e.message : String(e)}); voiding on chain anyway`);
+        try {
+          this.writeVoid({ windowId: inflight.windowId, at: this.deps.clock.now(), reason, kind: locked ? "post_lock" : "pre_lock" });
+        } catch {
+          // best effort only
+        }
+      }
       await this.deps.chain.voidCall({ channel: this.name, windowId: inflight.windowId, reason });
       this.deps.store.remove(`inflight/${this.name}.json`);
     }

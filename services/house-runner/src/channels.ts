@@ -272,7 +272,9 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   private applyPendingPlayers(): void {
     // On a Real-mode stream never queue an LLM pairing while a window is open or playing (it could start inside the window).
     // RT-C-5: the guard must cover the in-flight open_call too (cur is still null while phase is "opening").
-    if (this.windowActive() && !this.headlineCallsAllowed()) return;
+    // R2: in every mode. setNextPlayers changes state.next, which is part of the state hash, so a change while a window is open
+    // would make the bound world differ from the replayed one and an honest window would fail verification. Defer to after it.
+    if (this.windowActive()) return;
     const now = new Date(this.deps.clock.now());
     const day = now.toISOString().slice(0, 10);
     if (this.gateway && this.headlineUtc && this.headlineDay !== day) {
