@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coinPxLabel, coins, compact, fmt, money, pxPer1K } from "@/data";
+import { api, coinPx, coinPxFmt, coinPxLabel, coins, compact, fmt, money, pxPer1K, useApiList } from "@/data";
 import { Ticker } from "@/components/ui/Ticker";
 import type { Coin } from "@/data/types";
 import { CurveChart } from "@/components/charts/CurveChart";
@@ -20,7 +20,10 @@ import { costIn } from "@/components/coins/model";
 
 export default function Coins() {
   const [by, setBy] = useState<"rising" | "held">("rising");
-  const ranked = [...coins].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
+  const mode = useUI((s) => s.mode);
+  // Mock: the sample coins. On chain: the coins the indexer catalogs in this mode, with indexed holders.
+  const { items, loading } = useApiList(`coins:${mode}`, () => api.coins.list(), coins);
+  const ranked = [...items].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <Page className="pt-10">
       <PageHead kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams. The more you hold, the higher your level." right={<ShowCoinTip align="right" />} />
@@ -28,10 +31,11 @@ export default function Coins() {
       <div className="mt-8"><Segmented size="sm" value={by} onChange={setBy} options={[{ v: "rising", l: <><Icon name="trendUp" size={13} />Rising</> }, { v: "held", l: <><Icon name="users" size={13} />Most holders</> }]} /></div>
       <motion.div layout className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {ranked.map((c, i) => (
-          <motion.div key={c.sym} layout initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.05 }}>
+          <motion.div key={c.sym} data-coin={c.sym} layout initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.05 }}>
             <ShowCoinCard sym={c.sym} rank={by === "rising" ? `#${i + 1} today` : `#${i + 1} by holders`} />
           </motion.div>))}
       </motion.div>
+      {!ranked.length && <div className="surface mt-4 grid place-items-center rounded-[22px] px-5 py-12 text-center text-[13.5px] text-fg-3">{loading ? "Loading…" : "No Show Coins on chain in this mode yet."}</div>}
     </Page>
   );
 }

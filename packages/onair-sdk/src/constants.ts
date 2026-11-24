@@ -69,6 +69,16 @@ export const REAL_MIN_RESOLVERS = 6;
 /** onair_calls void reasons (CallVoided.reason). BAD_VERDICT: the verdict was written under the wrong mode and can never settle the call. */
 export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
 /** onair_perps sides (PerpPosition.side). */
+/** onair_markets MarketLink.status. */
+export const MARKET_STATUS = { OPEN: 0, RESOLVED: 1, VOID: 2, COLLECTED: 3 } as const;
+/** Wave 1g: a void market refunds YES and NO at 0.5 each for at least this long after max(end, void). */
+export const VOID_REFUND_SECS = 7 * 24 * 3600;
+/** Wave 1g: an open market with no verdict account this long after its end can be voided by anyone (void_stale). */
+export const MARKET_STALE_SECS = 2 * 24 * 3600;
+/** onair_core Config.exposure_cap_bps at bootstrap: exposure may reach 80% of the bond. */
+export const DEFAULT_EXPOSURE_CAP_BPS = 8000;
+/** Wave 1g: perps keepers poke the mark at least this often until the cut (a sample weighs at most 5 s). */
+export const POKE_EVERY_SECS = 5;
 export const PERP_SIDE = { LONG: 0, SHORT: 1 } as const;
 /** quorum_vaults kinds. */
 export const VAULT_KIND = { SENTINEL: 0, ORACLE: 1, TEMPO: 2, HERALD: 3 } as const;

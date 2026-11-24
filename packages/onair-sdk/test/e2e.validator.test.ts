@@ -18,7 +18,7 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 import { stakeResolvers } from "./resolvers";
@@ -70,7 +70,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
   });
 
   it("Play: claim_daily, creator registration, bond and a stream", async () => {
-    creator = await funded(10);
+    creator = await funded(30); // also posts a Real bond covering 125% of its market's liquidity
     feed = await generateKeyPairSigner();
     await send([await actions.core.claimDailyIx(creator)], creator);
     expect(await o.client.tokenBalance(await pda.ata(creator.address, await pda.core.ptsMint()))).toBe(PTS(1000));
@@ -299,7 +299,16 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const keys = await admin.marketKeys(marketId);
     const end = BigInt(await o.now()) + 3600n;
     await send([await admin.createMarketIx({ creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 })], creator, 600_000);
-    await send([await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10) })], adminK, 600_000);
+    // wave 1g: liquidity counts against the creator's core bond (80% cap), so it needs a bond of 125% first
+    const dep = await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10), creator: creator.address });
+    const short = await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) });
+    expect(short).toMatchObject({ ok: false, need: SOL(12.5) });
+    expect(bondShortMessage(short)).toMatch(/12\.5 SOL/);
+    await expect(o.send([dep], adminK, { computeUnits: 600_000 })).rejects.toBeInstanceOf(OnairTxError);
+    await send(await actions.core.postBondIxs(creator, "real", bondFor(SOL(10))), creator);
+    expect((await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) })).ok).toBe(true);
+    await send([dep], adminK, 600_000);
+    expect((await o.read.creator(await pda.core.creator(creator.address)))!.exposure[mode]).toBe(SOL(10));
     const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     await send([perp.ix], adminK);
     const t0 = BigInt(await o.now());
@@ -322,6 +331,9 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send(await actions.trade.marketBuyIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: SOL(1), wrapLamports: SOL(1) }), mt, 1_000_000);
     const yes = await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint));
     expect(yes).toBeGreaterThan(0n);
+    // an open market refunds nothing and is not stale yet
+    await expect(o.send((await actions.trade.refundVoidIxs(o.read, { holder: mt, link: keys.link })).ixs, mt, { computeUnits: 600_000 })).rejects.toMatchObject({ code: "NotResolved" });
+    await expect(o.send([await admin.voidStaleIx({ cranker: keeper, link: keys.link, creator: creator.address })], keeper)).rejects.toMatchObject({ code: "NotStale" });
     const collBefore = await o.client.tokenBalance(await pda.ata(mt.address, NATIVE_MINT));
     await send(await actions.trade.marketSellIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: yes }), mt, 1_000_000);
     expect(await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint))).toBe(0n);

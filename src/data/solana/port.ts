@@ -22,7 +22,11 @@ export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; p
 export interface RiderView { shares: bigint; stake: bigint; entryIndex: bigint; cashedOut: boolean; payout: bigint }
 export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean }
 export interface PerpPositionView { address: string; market: string; side: "LONG" | "SHORT"; leverage: number; collateral: bigint; notional: bigint; entry: bigint; koYes: bigint; reserve: bigint; openFee: bigint; openedAt: number }
-export interface MarketView { link: string; mode: Mode; reserveYes: bigint; reserveNo: bigint; resolved: boolean; outcome: number }
+export interface MarketView {
+  link: string; mode: Mode; reserveYes: bigint; reserveNo: bigint; resolved: boolean; outcome: number;
+  /** MarketLink.status (0 open, 1 resolved, 2 void, 3 collected), end_ts and void_at (unix s, 0 = never) */
+  status: number; endTs: number; voidAt: number;
+}
 export interface VerdictView { subject: string; grade: number; status: number; outcome: number; evidenceRoot: string; drandRound: number; settledAt: number; disputeEndsAt: number; confidenceBps: number; modelsAgree: boolean; pot: bigint; mode: Mode }
 export interface FrameRootView { subject: string; root: string; frameCount: number; firstTs: number; lastTs: number; committedAt: number }
 export interface CreatorView { bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; feedKey: string }
@@ -65,6 +69,8 @@ export interface ChainPort {
   cashOut(i: { ride: string }): Promise<TxResult>;
   marketBuy(i: { link: string; side: Side; amount: bigint; mode: Mode }): Promise<TxResult & { shares: bigint }>;
   marketSell(i: { link: string; side: Side; shares: bigint; mode: Mode }): Promise<TxResult & { proceeds: bigint }>;
+  /** refund_void on a voided market: every YES and NO share held, 0.5 collateral each. */
+  marketRefund(i: { link: string; mode: Mode }): Promise<TxResult & { payout: bigint; yes: bigint; no: bigint }>;
   perpOpen(i: { perp: string; side: "LONG" | "SHORT"; collateral: bigint; leverage: number; mode: Mode }): Promise<TxResult & { position: string }>;
   perpClose(i: { position: string; mode: Mode }): Promise<TxResult & { out: bigint }>;
   coinBuy(i: { mint: string; amount: bigint; mode: Mode }): Promise<TxResult & { tokens: bigint }>;

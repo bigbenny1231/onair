@@ -6,9 +6,10 @@
 import { type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as perpsIx from "../generated/perps/instructions";
 import * as pmIx from "../generated/pmAmm/instructions";
+import * as marketsIx from "../generated/markets/instructions";
 import { SwapDirection } from "../generated/pmAmm/types";
 import * as dbcIx from "../generated/dbc/instructions";
-import { DBC_POOL_AUTHORITY, PERP_SIDE, PM_AMM_DAO, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, type ModeCode } from "../constants";
+import { DBC_POOL_AUTHORITY, MARKET_STATUS, PERP_SIDE, PM_AMM_DAO, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VOID_REFUND_SECS, VAULT_KIND, type ModeCode } from "../constants";
 import * as pda from "../pda";
 import { ensureAtaIx, wrapSolIxs } from "../mode";
 import type { Reader } from "../accounts";
@@ -111,6 +112,38 @@ export async function marketBuyIxs(read: Reader, i: MarketTradeInput): Promise<I
 export async function marketSellIxs(read: Reader, i: MarketTradeInput): Promise<Instruction[]> {
   const a = await marketAccounts(read, i.trader, i.link);
   return [...a.pre, swapIx(a, i.trader, a.l.pmMarket, i.side === "YES" ? SwapDirection.YesToUsdc : SwapDirection.NoToUsdc, i.amount, i.minOut ?? 0n)];
+}
+
+/** Whether a market is void and taking refunds, and until when its liquidity stays out (unix seconds). */
+export function voidRefundState(l: { status: number; endTs: bigint; voidAt: bigint }): { void: boolean; refundEndsAt: number } {
+  const from = l.endTs > l.voidAt ? l.endTs : l.voidAt;
+  return { void: l.status === MARKET_STATUS.VOID, refundEndsAt: Number(from) + VOID_REFUND_SECS };
+}
+
+/**
+ * Wave 1g: refund YES and NO of a void market at 0.5 collateral each (onair_markets refund_void). Defaults to every
+ * YES and NO the holder has; `yes` / `no` take less (a refund the market escrow cannot cover yet fails with
+ * RefundNotReady and moves nothing, so a smaller amount or a later try goes through). Gives the instructions and the
+ * amounts it hands in; the payout is (yes + no) / 2 in collateral base units, paid to the holder's collateral ATA
+ * (wSOL in Real mode).
+ */
+export async function refundVoidIxs(read: Reader, i: { holder: TransactionSigner; link: Address; yes?: bigint; no?: bigint }): Promise<{ ixs: Instruction[]; yes: bigint; no: bigint; payout: bigint }> {
+  const l = await read.marketLink(i.link);
+  if (!l) throw new Error("market link not found");
+  const pm = await read.pmMarket(l.pmMarket);
+  if (!pm) throw new Error("pm-AMM market not found");
+  const holderYes = await pda.ata(i.holder.address, pm.yesMint);
+  const holderNo = await pda.ata(i.holder.address, pm.noMint);
+  const yes = i.yes ?? (await read.tokenAmount(holderYes));
+  const no = i.no ?? (await read.tokenAmount(holderNo));
+  const coll = await ensureAtaIx(i.holder, i.holder.address, pm.collateralMint);
+  const ix = marketsIx.getRefundVoidInstruction({
+    holder: i.holder, link: i.link, authority: l.authority, pmMarket: l.pmMarket, collateralMint: pm.collateralMint, yesMint: pm.yesMint, noMint: pm.noMint, pmVault: pm.vault,
+    stage: l.stage, lpYes: await pda.markets.lpYes(i.link), lpNo: await pda.markets.lpNo(i.link), lpPosition: await pda.pmAmm.lp(l.pmMarket, l.authority),
+    holderYes: yes > 0n ? holderYes : undefined, holderNo: no > 0n ? holderNo : undefined, holderCollateral: coll.ata, pmAmmProgram: pda.programIds().pmAmm, tokenProgram: TOKEN_PROGRAM,
+    yes, no,
+  }, { programAddress: pda.programIds().markets });
+  return { ixs: [coll.ix, ix], yes, no, payout: (yes + no) / 2n };
 }
 
 // ------------------------------------------------------------------ Show Coins (DBC)

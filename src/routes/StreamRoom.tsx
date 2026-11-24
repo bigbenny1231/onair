@@ -3,7 +3,8 @@ import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, compact, fmt, money, perps, segmentMarkets, streams, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { api, compact, DATA_SOURCE, fmt, money, perps, segmentMarkets, streams, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { RefundButton, refundNote } from "@/components/markets/RefundButton";
 import type { SegmentMarket, Stream } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
 import { CoachStrip, HouseBadge } from "@/components/house";
@@ -123,9 +124,12 @@ export default function StreamRoom() {
 }
 
 function MoreMarkets({ streamId }: { streamId: string }) {
-  const list = segmentMarkets.filter((m) => m.streamId === streamId);
-  const fallback = segmentMarkets.slice(0, 3);
-  const items = list.length ? list : fallback;
+  const mode = useUI((s) => s.mode);
+  // On chain: this stream's cataloged markets with live odds (none means none on chain). Mock: the samples.
+  const { items: all } = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets);
+  const list = all.filter((m) => m.streamId === streamId);
+  const items = list.length || DATA_SOURCE === "solana" ? list : segmentMarkets.slice(0, 3);
+  if (!items.length) return null;
   return (
     <section className="mt-10">
       <div className="flex items-end justify-between"><div><h2 className="text-h2">More on this stream</h2><p className="mt-1 text-[14px] text-fg-3">Longer markets settle at the end of the segment, stream or season.</p></div><Link to="/markets" className="text-[13.5px] font-semibold text-fg-2 hover:text-fg-1">Odds perps →</Link></div>
@@ -159,10 +163,10 @@ function MarketRow({ m }: { m: SegmentMarket }) {
         <div className="mt-1.5 text-[15px] font-semibold">{m.question}</div>
         <div className="mt-2 flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-32" /><span className="num text-[12px] text-fg-2">{m.yes}% chance</span></div>
       </div>
-      <div className="grid grid-cols-2 gap-2 md:w-[220px]">
+      {m.voided ? <div className="md:w-[220px]"><div className="mb-1.5 text-[12px] text-fg-3">{refundNote(m)}</div><RefundButton m={m} /></div> : <div className="grid grid-cols-2 gap-2 md:w-[220px]">
         <button disabled={mine === "NO"} onClick={() => buy("YES")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "YES" ? "bg-yes text-ink-0 ring-yes" : "bg-yes-soft text-yes ring-yes/20 hover:bg-yes/25")}>{mine === "YES" ? "✓ Sell YES" : `Yes ${m.yes}¢`}</button>
         <button disabled={mine === "YES"} onClick={() => buy("NO")} className={cn("num h-10 rounded-[11px] text-[13.5px] font-semibold ring-1 transition active:scale-[.97] disabled:opacity-40", mine === "NO" ? "bg-no text-white ring-no" : "bg-no-soft text-no ring-no/20 hover:bg-no/25")}>{mine === "NO" ? "✓ Sell NO" : `No ${100 - m.yes}¢`}</button>
-      </div>
+      </div>}
     </div>
   );
 }

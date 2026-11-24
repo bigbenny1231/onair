@@ -5,7 +5,7 @@
  */
 import { AccountRole, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
 import type { Reader } from "./accounts";
-import { CALL_DISCRIMINATOR, getCallDecoder } from "./generated/calls/accounts";
+import { CALL_DISCRIMINATOR, getCallDecoder, getStreamDecoder, STREAM_DISCRIMINATOR } from "./generated/calls/accounts";
 import { getMarketLinkDecoder, MARKET_LINK_DISCRIMINATOR } from "./generated/markets/accounts";
 import { OnairTxError } from "./client";
 import { friendlyError } from "./errors";
@@ -56,7 +56,7 @@ export function withRemaining<T extends Instruction>(ix: T, extra: Address[]): T
 }
 
 /**
- * Earliest unix second a verdict may be written for `subject` (wave 1f): a Call's `lock_at`, a MarketLink's
+ * Earliest unix second a verdict may be written for `subject` (wave 1f; wave 1g for creator calls): a house Call's `lock_at`, a creator Call's `watch_ends_at`, a MarketLink's
  * `end_ts`; null for a subject the program does not time (anything else that exists). Every verdict writer
  * (settle_feed, reveal, post_ai_verdict, Void included) is refused before it (SubjectNotReady), and for a subject
  * that does not exist (WrongSubject), which this reports by throwing.
@@ -64,7 +64,13 @@ export function withRemaining<T extends Instruction>(ix: T, extra: Address[]): T
 export async function subjectReadyAt(read: Pick<Reader, "raw">, subject: Address): Promise<number | null> {
   const raw = await read.raw(subject);
   if (!raw || raw.data.length === 0 || raw.owner === SYSTEM_PROGRAM) throw new OnairTxError(friendlyError("WrongSubject")!, [], "WrongSubject");
-  if (eq8(raw.data, CALL_DISCRIMINATOR)) return Number(getCallDecoder().decode(raw.data).lockAt);
+  if (eq8(raw.data, CALL_DISCRIMINATOR)) {
+    // Wave 1g: a creator (non-house) call takes no verdict before its watch window ends; house calls at lock.
+    const c = getCallDecoder().decode(raw.data);
+    const s = await read.raw(c.stream);
+    const house = !s || !eq8(s.data, STREAM_DISCRIMINATOR) || getStreamDecoder().decode(s.data).isHouse;
+    return Number(house ? c.lockAt : c.watchEndsAt);
+  }
   if (raw.owner === pda.programIds().markets && eq8(raw.data, MARKET_LINK_DISCRIMINATOR)) return Number(getMarketLinkDecoder().decode(raw.data).endTs);
   return null;
 }

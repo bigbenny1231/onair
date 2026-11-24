@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { fmt, money, onChain, streams, useWallet, vaults } from "@/data";
+import { api, fmt, money, onChain, streams, useApiList, useWallet, vaults } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
 import { Chip, Glow, Sparkline, Stat, Tabs } from "@/components/ui";
@@ -102,12 +102,14 @@ function ActivityRow({ p }: { p: Position }) {
 
 function VaultsTab() {
   const { open, mode } = useUI();
+  // On chain: TVL, NAV and quorum read from quorum_vaults through the indexer; mock: the samples.
+  const { items: list } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
   return (
     <div className="mt-6">
       <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged on Solana devnet.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
-        {vaults.map((v, i) => (
-          <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
+        {list.map((v, i) => (
+          <motion.button key={v.id} data-vault={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
             <Glow className="rounded-[22px] p-5 transition-transform duration-300 hover:-translate-y-0.5">
               <div className="relative z-[2]">
                 <div className="flex items-start gap-4"><VaultMark risk={v.risk} size={48} /><div className="min-w-0 flex-1"><div className="text-[16px] font-semibold">{v.name}</div><div className="text-[13px] text-fg-3">{v.tagline}</div></div><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "play" : "tally"}>{v.risk} risk</Chip></div>

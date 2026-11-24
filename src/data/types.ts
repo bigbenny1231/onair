@@ -61,7 +61,11 @@ export interface LiveCall {
   drandRound?: number;
 }
 
-export interface SegmentMarket { id: string; streamId: string; question: string; yes: number; volume: number; closesIn: string; kind: "Segment" | "Stream" | "Season" }
+export interface SegmentMarket {
+  id: string; streamId: string; question: string; yes: number; volume: number; closesIn: string; kind: "Segment" | "Stream" | "Season";
+  /** Voided (a VOID verdict, or no verdict 2 days after the end): each YES or NO share refunds 0.5 until refundEndsAt (ms). */
+  voided?: boolean; refundEndsAt?: number;
+}
 
 /** Bounded turbo perp on a market's odds. Mark is the YES price in cents. */
 export interface Perp {
@@ -120,6 +124,8 @@ export interface Proof {
   /** Grade R: replay bundle anyone can re-run in the browser. */
   replayUrl?: string;
   disputeEndsAt: number; slot: number; sig: string;
+  /** The verdict is VOID (refunds); with `provisional` it can still be disputed (a review panel with no seat majority). */
+  voided?: boolean; provisional?: boolean;
 }
 
 /** Result of Verify clip: frames re-hashed in the browser and checked against the on-chain root. */

@@ -144,7 +144,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async market(link) {
       const l = await read.marketLink(A(link)); if (!l) return undefined;
       const pm = await read.pmMarket(l.pmMarket); if (!pm) return undefined;
-      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome };
+      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt) };
     },
     tokenBalance: tokenBal,
     async verdict(subject) {
@@ -217,6 +217,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares }), owner, PM_AMM_CU));
       await unwrapIfReal(m);
       return { ...r, proceeds: delta };
+    },
+    async marketRefund({ link, mode: m }) {
+      const owner = signer();
+      const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
+      if (!pm) throw new Error("Market not found");
+      const rf = await actions.trade.refundVoidIxs(read, { holder: owner, link: A(link) });
+      if (rf.yes + rf.no === 0n) throw new Error("No shares of this market to refund");
+      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(rf.ixs, owner, PM_AMM_CU));
+      await unwrapIfReal(m);
+      return { ...r, payout: delta > 0n ? delta : rf.payout, yes: rf.yes, no: rf.no };
     },
     async perpOpen({ perp, side, collateral, leverage, mode: m }) {
       const owner = signer();

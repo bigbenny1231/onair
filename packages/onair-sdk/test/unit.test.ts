@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -209,6 +209,91 @@ describe("wave 1f clients", () => {
     expect(proofClient.ONAIR_PROOF_ERROR__SUBJECT_NOT_READY).toBe(6047);
     expect(callsClient.ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS).toBe(6044);
     expect(marketsClient.ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS).toBe(6019);
+  });
+});
+
+describe("wave 1g clients", () => {
+  it("deposit_liquidity and collect_liquidity carry the creator's Creator PDA, the markets caller auth and onair_core", async () => {
+    const k = await admin.marketKeys(42n);
+    const creator = await pda.core.creator(B);
+    const callerAuth = await pda.markets.callerAuth();
+    expect(callerAuth).toBe((await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.markets, seeds: ["onair_caller"] }))[0]);
+    const dep = await admin.depositLiquidityIx({ admin: signer(A), marketId: 42n, mode: 0, amount: 5n, creator: B });
+    expect(keysOf(dep).slice(-3)).toEqual([creator, callerAuth, PROGRAM_IDS.core]);
+    expect(dep.accounts!.at(-3)!.role).toBe(AccountRole.WRITABLE);
+    const col = await admin.collectLiquidityIx({ cranker: signer(A), marketId: 42n, mode: 0, creator: B });
+    expect(keysOf(col).slice(-4)).toEqual([await pda.core.config(), creator, callerAuth, PROGRAM_IDS.core]);
+    expect(keysOf(col)).toContain(await pda.markets.lpYes(k.link));
+    const stale = await admin.voidStaleIx({ cranker: signer(A), link: k.link, creator: B });
+    expect(keysOf(stale)).toEqual([A, k.link, await pda.proof.verdict(creator, k.link)]);
+    const res = await admin.resolveMarketIx({ cranker: signer(A), marketId: 42n, creator: B });
+    expect(keysOf(res)[4]).toBe(await pda.proof.verdict(creator, k.link));
+  });
+
+  it("refund_void passes holder YES / NO only for the side handed in and pays half of each", async () => {
+    const k = await admin.marketKeys(43n);
+    const pmMint = address("11111111111111111111111111111112");
+    const yesAta = await pda.ata(A, k.yesMint), noAta = await pda.ata(A, k.noMint);
+    const read = fakeReader({
+      [k.link]: { pmMarket: k.pmMarket, authority: k.authority, stage: k.stage },
+      [k.pmMarket]: { collateralMint: pmMint, yesMint: k.yesMint, noMint: k.noMint, vault: k.pmVault },
+      [yesAta]: 7n as never, [noAta]: 0n as never,
+    });
+    const r = await actions.trade.refundVoidIxs(read, { holder: signer(A), link: k.link });
+    expect([r.yes, r.no, r.payout]).toEqual([7n, 0n, 3n]);
+    const ix = r.ixs[1]!;
+    const keys = keysOf(ix);
+    expect(keys[12]).toBe(yesAta); // holder_yes
+    expect(keys[13]).toBe(PROGRAM_IDS.markets); // holder_no left out (Anchor's none)
+    expect(keys[14]).toBe(await pda.ata(A, pmMint)); // holder_collateral
+    const both = await actions.trade.refundVoidIxs(read, { holder: signer(A), link: k.link, yes: 4n, no: 6n });
+    expect(both.payout).toBe(5n);
+    expect(keysOf(both.ixs[1]!)[13]).toBe(noAta);
+    const st = actions.trade.voidRefundState({ status: MARKET_STATUS.VOID, endTs: 100n, voidAt: 500n });
+    expect(st).toEqual({ void: true, refundEndsAt: 500 + VOID_REFUND_SECS });
+    expect(MARKET_STALE_SECS).toBe(2 * 86_400);
+  });
+
+  it("market liquidity needs a creator bond of 125% at the 80% cap", async () => {
+    expect(bondFor(100n)).toBe(125n);
+    expect(bondFor(101n)).toBe(127n); // ceil: 126.25 -> 127 covers 101 at 80% (101.6)
+    const ok = bondCheck({ bond: [1250n, 0n], exposure: [0n, 0n] }, 0, 1000n);
+    expect(ok).toMatchObject({ ok: true, room: 1000n, short: 0n, need: 1250n });
+    const short = bondCheck({ bond: [1000n, 0n], exposure: [500n, 0n] }, "play", 1000n);
+    expect(short).toMatchObject({ ok: false, room: 300n, need: 1875n, short: 875n });
+    expect(bondShortMessage(short, "The house")).toMatch(/^The house's bond covers .* Post .* more bond first\.$/);
+    expect(bondShortMessage(ok)).toBe("");
+    expect(bondShortMessage(bondCheck(null, 0, 1n))).toMatch(/not a registered creator/);
+    const read = fakeReader({ [await pda.core.config()]: { exposureCapBps: 5000 }, [await pda.core.creator(A)]: { bond: [200n, 0n], exposure: [0n, 0n] } });
+    expect(await creatorBondCheck(read, { creator: A, mode: 0, amount: 100n })).toMatchObject({ ok: true, capBps: 5000, room: 100n });
+    void coreClient;
+  });
+
+  it("a creator call's verdict waits for watch_ends_at (raw 105); a house call's for lock_at", async () => {
+    const stream = address("SysvarS1otHashes111111111111111111111111111");
+    const call = new Uint8Array(callsClient.getCallSize()); call.set(callsClient.CALL_DISCRIMINATOR, 0);
+    call.set(ae.encode(stream), 8);
+    new DataView(call.buffer).setBigInt64(89, 1_700_000_012n, true);
+    new DataView(call.buffer).setBigInt64(105, 1_700_000_050n, true);
+    const sdata = (house: boolean) => { const d = new Uint8Array(callsClient.getStreamSize()); d.set(callsClient.STREAM_DISCRIMINATOR, 0); d[113] = house ? 1 : 0; return d; };
+    expect(callsClient.getStreamDecoder().decode(sdata(true)).isHouse).toBe(true);
+    for (const house of [true, false]) {
+      const read = fakeReader({ [A]: { owner: PROGRAM_IDS.calls, data: call }, [stream]: { owner: PROGRAM_IDS.calls, data: sdata(house) } });
+      expect(await subjectReadyAt(read, A)).toBe(house ? 1_700_000_012 : 1_700_000_050);
+    }
+  });
+
+  it("decodes MarketLink.void_at and VoidRefunded, and has copy for the new errors", () => {
+    const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
+    new DataView(link.buffer).setBigInt64(link.length - 8, 1_700_009_999n, true);
+    expect(marketsClient.getMarketLinkDecoder().decode(link).voidAt).toBe(1_700_009_999n);
+    const ev = marketsClient.getVoidRefundedEventEncoder().encode({ link: A, holder: B, yes: 10n, no: 4n, payout: 7n });
+    const line = `Program data: ${getBase64Decoder().decode(ev)}`;
+    expect(findEv<{ payout: bigint }>(parseEvents([line]), "VoidRefunded")?.payout).toBe(7n);
+    for (const code of ["RefundNotReady", "RefundWindowOpen", "NotStale", "VerdictInFlight", "ExposureCapExceeded"]) expect(friendlyError(code)).toBeTruthy();
+    expect(friendlyError("ExposureCapExceeded")).toMatch(/125%/);
+    expect(marketsClient.ONAIR_MARKETS_ERROR__REFUND_NOT_READY).toBe(6020);
+    expect(marketsClient.ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT).toBe(6023);
   });
 });
 
