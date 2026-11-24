@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   keyLamports: 80_000_000n,
   sessionToken: undefined as undefined | { expiresAt: bigint; spendCap: bigint; spent: bigint },
   trade: {} as Record<string, unknown>,
+  failSweeps: 0,
 }));
 const tokenAcct = (amount: bigint) => { const d = new Uint8Array(165); new DataView(d.buffer).setBigUint64(64, amount, true); return d; };
 
@@ -37,7 +38,9 @@ vi.mock("@onair/sdk", async (orig) => {
       if (h.simThrows) throw new Error("RPC cannot simulate");
       return { err: h.simErr ? { InstructionError: [0, "Custom"] } : null, logs: [], accounts: (opts?.accounts ?? []).map(() => h.simData ?? null) };
     }
-    async send(ixs: never[], payer: { address: string }) { h.sends.push({ ixs, payer: payer.address }); return { signature: "sig" + h.sends.length, events: [], logs: [], slot: 1 }; }
+    async send(ixs: never[], payer: { address: string }) {
+      if (h.failSweeps > 0 && (ixs as { programAddress: string }[]).some((x) => x.programAddress === "11111111111111111111111111111111")) { h.failSweeps--; throw new Error("InsufficientFundsForRent"); }
+      h.sends.push({ ixs, payer: payer.address }); return { signature: "sig" + h.sends.length, events: [], logs: [], slot: 1 }; }
   }
   return {
     ...a, Onair: FakeOnair,
@@ -75,7 +78,7 @@ const store = () => { const m = new Map<string, string>(); return { getItem: (k:
 let local: ReturnType<typeof store>, sess: ReturnType<typeof store>;
 beforeEach(() => {
   local = store(); sess = store(); vi.stubGlobal("localStorage", local); vi.stubGlobal("sessionStorage", sess);
-  h.sends.length = 0; h.simCalls.length = 0; h.simData = tokenAcct(5_000_000n); h.simErr = false; h.simThrows = false; h.internal = 0n; h.tokBal = 0n; h.keyLamports = 80_000_000n; h.sessionToken = undefined; h.trade = {};
+  h.sends.length = 0; h.simCalls.length = 0; h.simData = tokenAcct(5_000_000n); h.simErr = false; h.simThrows = false; h.internal = 0n; h.tokBal = 0n; h.keyLamports = 80_000_000n; h.sessionToken = undefined; h.trade = {}; h.failSweeps = 0;
   setSlippageBps(100);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -293,3 +296,73 @@ describe("the call sheet preview equals the Rust payout in both modes", () => {
   });
 });
 void modeMint;
+
+
+describe("RT-E-6 / 7 / 8 / 9 (red team): sessions, disclosure, quote-referenced floors, sweep retries", () => {
+  it("RT-E-6: a SessionToken already on chain for the derived key is revoked in the same approval that creates the session", async () => {
+    h.internal = 10_000_000_000n;
+    const fresh = await build(); await fresh.port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    const plain = h.sends[0]!.ixs.length;
+    local.clear(); h.sends.length = 0;
+    h.sessionToken = { expiresAt: BigInt(Math.floor(Date.now() / 1000) + 3000), spendCap: 10n ** 10n, spent: 0n };
+    const dev2 = await build(); await dev2.port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    expect(h.sends[0]!.ixs.length).toBeGreaterThan(plain); // revoke (+ sweep of the key) in front of create_session
+    expect(dev2.wallet.session).toBeDefined();
+  });
+  it("RT-E-6: each device derives its own key (own salt), so a second device never collides with the first", async () => {
+    h.internal = 10_000_000_000n;
+    const a = await build(); await a.port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    const keyA = a.wallet.session!.key.address;
+    local.clear();
+    const b = await build({ owner: a.owner }); await b.port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    expect(b.wallet.session!.key.address).not.toBe(keyA);
+  });
+  it("RT-E-7: the session's spend cap is its deposit, not 10 SOL, and the call sheet is told what the first approval does", async () => {
+    h.internal = 10_000_000_000n;
+    const { port, wallet } = await build();
+    const note = await port.approvalNote!({ amount: 50_000_000n, mode: "play" });
+    expect(note).toMatch(/one approval moves/); expect(note).toMatch(/0\.08 SOL/); expect(note).toMatch(/up to 10,000 pts|up to [\d,]+ pts/); expect(note).toMatch(/4 h/);
+    await port.placeCall({ stream: L, call: L, side: "YES", amount: 50_000_000n, mode: "play" });
+    expect(wallet.session!.cap).toBeLessThan(10_000_000_000n + 1n);
+    expect(wallet.session!.cap).toBe(5_000_000_000n); // SESSION_DEPOSIT (play), not the 10,000 pts config ceiling
+    expect(await port.approvalNote!({ amount: 1n, mode: "play" })).toBeUndefined(); // live session, key funded: nothing extra to say
+  });
+  it("RT-E-8: a price that moved against the user after the quote was shown is refused; the floor never rests on a better price than the one seen", async () => {
+    const { port } = await build({ burner: true });
+    await port.quoteRef!({ kind: "marketBuy", link: L, side: "YES", amount: 1_000_000_000n, mode: "real" }); // the user sees 5,000,000
+    h.simData = tokenAcct(3_000_000n); h.sends.length = 0;                                                  // a front-run moves it to 3,000,000
+    await expect(port.marketBuy({ link: L, side: "YES", amount: 1_000_000_000n, mode: "real" })).rejects.toThrow(/moved against you/);
+    expect(h.sends).toHaveLength(0);
+    // a small move inside the tolerance still trades, with the floor from the price SEEN
+    h.simData = tokenAcct(5_000_000n); await port.quoteRef!({ kind: "marketBuy", link: L, side: "NO", amount: 7n, mode: "real" });
+    h.simData = tokenAcct(4_980_000n);
+    await port.marketBuy({ link: L, side: "NO", amount: 7n, mode: "real" });
+    expect((h.trade.marketBuy as { minOut: bigint }).minOut).toBe((4_980_000n * 9_900n) / 10_000n);
+    // an improved price does not raise the floor above what the user saw
+    h.simData = tokenAcct(5_000_000n); await port.quoteRef!({ kind: "marketBuy", link: L, side: "YES", amount: 9n, mode: "real" });
+    h.simData = tokenAcct(6_000_000n); await port.marketBuy({ link: L, side: "YES", amount: 9n, mode: "real" });
+    expect((h.trade.marketBuy as { minOut: bigint }).minOut).toBe((5_000_000n * 9_900n) / 10_000n);
+  });
+  it("RT-E-9: the Withdraw lands even when the sweep fails (dust on the key), and the sweep is retried with a fresh balance", async () => {
+    h.internal = 100n;
+    const { port, wallet } = await build();
+    await port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    h.keyLamports = 12_345_679n; h.sends.length = 0; h.failSweeps = 2; // the first two sweeps fail as if 1 lamport of dust arrived
+    const r = await port.withdraw({ mode: "play" });
+    expect(r.signature).toBeTruthy();
+    expect(names(0)).toContain("withdraw");
+    expect(wallet.session).toBeUndefined();
+    const sweep = h.sends.at(-1)!.ixs.find((x) => x.programAddress === "11111111111111111111111111111111")!;
+    expect(new DataView(sweep.data.buffer, sweep.data.byteOffset).getBigUint64(4, true)).toBe(12_345_679n);
+  });
+  it("RT-E-9: a sweep that keeps failing never fails the Withdraw; the hint stays so the next connect sweeps", async () => {
+    h.internal = 100n;
+    const { port, wallet, owner } = await build();
+    await port.placeCall({ stream: L, call: L, side: "YES", amount: 1n, mode: "play" });
+    h.failSweeps = 99; h.sends.length = 0;
+    const r = await port.withdraw({ mode: "play" });
+    expect(r.signature).toBeTruthy();
+    expect(wallet.session).toBeDefined();
+    expect(loadHint(owner.address)).toBeDefined();
+  });
+});
