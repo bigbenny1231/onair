@@ -56,6 +56,24 @@ pub fn create_ata_ix(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey, prog: &Pubke
         data: vec![1],
     }
 }
+/// onair_coins init_config with the upgrade-authority gate accounts and the two DBC configs as remaining accounts.
+pub fn init_config_ix(admin: &Pubkey, p: ConfigParams, dbc_cfg: [Pubkey; 2]) -> Instruction {
+    ix_with(
+        COINS,
+        ca::InitConfig { config: config_pda(), admin: *admin, system_program: SYS, program: COINS, program_data: program_data_pda(&COINS) },
+        ci::InitConfig { params: p },
+        dbc_cfg.iter().map(|k| AccountMeta::new_readonly(*k, false)).collect(),
+    )
+}
+/// onair_coins set_config with the two DBC configs from the params as remaining accounts.
+pub fn set_config_ix(admin: &Pubkey, p: ConfigParams, new_admin: Option<Pubkey>) -> Instruction {
+    ix_with(
+        COINS,
+        ca::SetConfig { config: config_pda(), admin: *admin },
+        ci::SetConfig { params: p, new_admin },
+        p.dbc_config.iter().map(|k| AccountMeta::new_readonly(*k, false)).collect(),
+    )
+}
 pub fn config_pda() -> Pubkey {
     pda(&[seeds::CONFIG], &COINS)
 }
@@ -270,7 +288,18 @@ pub fn setup() -> T {
 
 /// DBC configs from the script (Play quote = `pts`, Real quote = wrapped SOL) and onair_coins
 /// init_config on an env whose onair_core is initialized and where `creator` is registered.
-pub fn setup_coins(mut env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T {
+pub fn setup_coins(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T {
+    let (mut env, screener, keeper, dbc_cfg) = prepare_coins(env, pts);
+    set_program_upgrade_authority(&mut env.svm, &COINS, &admin.pubkey());
+    let m = env.ok(&[init_config_ix(&admin.pubkey(), params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts), dbc_cfg)], &[&admin]);
+    assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
+    let prof: onair_core::Creator = env.fetch(&pda(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID));
+    assert_eq!(prof.authority, creator.pubkey());
+    T { env, admin, screener, keeper, creator, pts, dbc_cfg }
+}
+
+/// Everything before onair_coins init_config: screener and keeper keys and the two DBC configs.
+pub fn prepare_coins(mut env: Env, pts: Pubkey) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
     let screener = env.funded();
     let keeper = env.funded();
     let j = load_script_config();
@@ -281,18 +310,7 @@ pub fn setup_coins(mut env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) 
     let real = LAST_CFG.with(|c| *c.borrow());
     r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Real config from the script");
     let dbc_cfg = [play, real];
-    let m = env.ok(
-        &[ix(
-            COINS,
-            ca::InitConfig { config: config_pda(), admin: admin.pubkey(), system_program: SYS },
-            ci::InitConfig { params: params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts) },
-        )],
-        &[&admin],
-    );
-    assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
-    let prof: onair_core::Creator = env.fetch(&pda(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID));
-    assert_eq!(prof.authority, creator.pubkey());
-    T { env, admin, screener, keeper, creator, pts, dbc_cfg }
+    (env, screener, keeper, dbc_cfg)
 }
 
 impl T {

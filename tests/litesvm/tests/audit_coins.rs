@@ -31,7 +31,7 @@ fn pcv5_milestone_votes_before_deadline_must_not_settle() {
     let a = t.env.funded();
     let a_src = t.quote_account(&k, &a.pubkey(), 500 * PTS);
     t.contribute(&k, &fund, &a, a_src, 500 * PTS).unwrap();
-    let votes: Vec<Pubkey> = (0..4).map(|i| decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, i, 30_000 * TOK)).collect();
+    let votes: Vec<Pubkey> = (0..4).map(|i| decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, i, 30_000_000 * TOK)).collect();
     t.env.set_time(deadline);
     let ct = t.quote_account(&k, &creator.pubkey(), 0);
     let mut ok = 0;
@@ -77,7 +77,7 @@ fn pcv9_set_config_rejects_zero_admin() {
     let mut t = setup();
     let admin = t.admin.insecure_clone();
     let p = params(t.screener.pubkey(), t.keeper.pubkey(), t.dbc_cfg, t.pts);
-    let i = ix(COINS, ca::SetConfig { config: config_pda(), admin: admin.pubkey() }, ci::SetConfig { params: p, new_admin: Some(Pubkey::default().to_bytes().into()) });
+    let i = set_config_ix(&admin.pubkey(), p, Some(Pubkey::default()));
     let r = t.env.send(&[i], &[&admin]);
     let c: CoinsConfig = t.env.fetch(&config_pda());
     println!("set_config(admin = default) ok: {}, config.admin = {}", r.is_ok(), c.admin);
@@ -91,6 +91,195 @@ fn pcv9_set_config_rejects_bogus_dbc_config() {
     let admin = t.admin.insecure_clone();
     let mut p = params(t.screener.pubkey(), t.keeper.pubkey(), t.dbc_cfg, t.pts);
     p.dbc_config = [Pubkey::new_unique(), Pubkey::new_unique()];
-    let i = ix(COINS, ca::SetConfig { config: config_pda(), admin: admin.pubkey() }, ci::SetConfig { params: p, new_admin: None });
+    let i = set_config_ix(&admin.pubkey(), p, None);
     assert!(t.env.send(&[i], &[&admin]).is_err(), "nonexistent DBC config keys must be rejected");
+}
+
+// ----------------------------------------------------------------------------- fix tests
+
+use anchor_lang::pubkey;
+use onair_coins::{CoinsError, Vote, vote_status};
+use solana_instruction::AccountMeta;
+
+fn e(c: CoinsError) -> u32 {
+    c.into()
+}
+const POOL_AUTH: Pubkey = pubkey!("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
+const TOKEN_2022_PROG: Pubkey = pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+
+/// PROGRAMS-CROSS-1: only the program's upgrade authority can init the config.
+#[test]
+fn init_config_is_gated_on_the_upgrade_authority() {
+    let mut env = Env::new(&[("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)]);
+    let deployer = env.funded();
+    let attacker = env.funded();
+    let creator = env.funded();
+    let pts = core_init_and_register(&mut env, &deployer, &creator);
+    let (mut env, screener, keeper, dbc_cfg) = prepare_coins(env, pts);
+    set_program_upgrade_authority(&mut env.svm, &COINS, &deployer.pubkey());
+    let p = params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts);
+    let r = env.send(&[init_config_ix(&attacker.pubkey(), p, dbc_cfg)], &[&attacker]);
+    assert_eq!(err_code(&r), Some(e(CoinsError::NotUpgradeAuthority)), "attacker init");
+    env.ok(&[init_config_ix(&deployer.pubkey(), p, dbc_cfg)], &[&deployer]);
+    assert_eq!(env.fetch::<CoinsConfig>(&config_pda()).admin, deployer.pubkey());
+}
+
+/// PCV-9: init and set_config check the DBC configs (owner, quote mint, fee claimer = this program's PDA).
+#[test]
+fn config_must_name_real_dbc_configs_with_our_fee_claimer() {
+    let mut t = setup();
+    let admin = t.admin.insecure_clone();
+    let p = params(t.screener.pubkey(), t.keeper.pubkey(), t.dbc_cfg, t.pts);
+    // zero admin is refused with the right code
+    let r = t.env.send(&[set_config_ix(&admin.pubkey(), p, Some(Pubkey::default()))], &[&admin]);
+    assert_eq!(err_code(&r), Some(e(CoinsError::Unauthorized)));
+    // missing remaining accounts
+    let i = ix(COINS, ca::SetConfig { config: config_pda(), admin: admin.pubkey() }, ci::SetConfig { params: p, new_admin: None });
+    assert_eq!(err_code(&t.env.send(&[i], &[&admin])), Some(e(CoinsError::BadDbcAccount)));
+    // configs swapped (Play config in the Real slot): quote mint no longer matches
+    let mut q = p;
+    q.dbc_config = [t.dbc_cfg[1], t.dbc_cfg[0]];
+    assert_eq!(err_code(&t.env.send(&[set_config_ix(&admin.pubkey(), q, None)], &[&admin])), Some(e(CoinsError::BadDbcAccount)));
+    // a wallet is not a DBC config
+    let mut q = p;
+    q.dbc_config = [t.admin.pubkey(), t.dbc_cfg[1]];
+    assert_eq!(err_code(&t.env.send(&[set_config_ix(&admin.pubkey(), q, None)], &[&admin])), Some(e(CoinsError::BadDbcAccount)));
+    t.env.ok(&[set_config_ix(&admin.pubkey(), p, None)], &[&admin]);
+}
+
+/// PCV-5: a funded fund nobody releases for 30 days after the deadline stops being a trap, and a fund
+/// that did release once is on the same clock from that release.
+#[test]
+fn stalled_funded_fund_refunds_what_is_left_after_a_release() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let creator = t.creator.insecure_clone();
+    let deadline = t.env.now() + DAY;
+    let fund = t.create_fund(&k, &creator, 100 * PTS, deadline, vec![5_000, 5_000]).unwrap();
+    let a = t.env.funded();
+    let a_src = t.quote_account(&k, &a.pubkey(), 400 * PTS);
+    t.contribute(&k, &fund, &a, a_src, 400 * PTS).unwrap();
+    t.env.set_time(deadline);
+    let ct = t.quote_account(&k, &creator.pubkey(), 0);
+    let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK);
+    t.release(&k, &fund, &v0, ct).unwrap();
+    assert_eq!(t.env.balance(&ct), 200 * PTS);
+    let r = t.refund(&k, &fund, &a, a_src);
+    assert_eq!(err_code(&r), Some(e(CoinsError::NotRefundable)), "inside the stall window");
+    let released_at = t.env.now();
+    t.env.set_time(released_at + 30 * DAY);
+    let before = t.env.balance(&a_src);
+    t.refund(&k, &fund, &a, a_src).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&a_src) - before, 200 * PTS, "the unreleased half goes back");
+    assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::FAILED);
+}
+
+/// PCV-8: money votes carry a quorum floor of 1% of the base supply, and the proposer's own tokens
+/// do not count toward their own vote.
+#[test]
+fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let creator = t.creator.insecure_clone();
+    let dest = t.quote_account(&k, &creator.pubkey(), 0);
+    let supply = {
+        let a = t.env.account(&k.base).unwrap();
+        u64::from_le_bytes(a.data[36..44].try_into().unwrap())
+    };
+    let signal = t.create_vote(&k, &creator, action::SIGNAL, Pubkey::default(), 0, 0, 600, None).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&signal).quorum_floor, 0);
+    let spend = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 5, 0, 600, None).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&spend).quorum_floor, supply / 100);
+    // the creator holds tokens and votes yes with them: locked, but not counted
+    let (acct, _) = t.buy(&k, &creator, PTS / 100);
+    t.set_base_balance(&acct, 50_000_000 * TOK);
+    t.cast(&k, &spend, &creator, 0, 40_000_000 * TOK).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&spend).tally, [0, 0], "proposer tokens stay out of the tally");
+    // an outside holder under the floor (but over the config quorum) cannot pass it
+    let v = t.env.funded();
+    let (acct, _) = t.buy(&k, &v, PTS / 100);
+    t.set_base_balance(&acct, supply / 200);
+    t.cast(&k, &spend, &v, 0, supply / 200).unwrap();
+    t.env.warp(600);
+    t.execute(&spend).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&spend).status, vote_status::FAILED, "0.5% of supply is under the 1% floor");
+}
+
+/// PCV-9 / CROSS-7: base-side fees in holder_base leave only through a passed HolderBaseSpend vote.
+#[test]
+fn holder_base_spends_only_on_a_passed_vote() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    t.claim_fees(&k).map_err(|e| e.meta.logs.join("\n")).unwrap(); // creates holder_base
+    let hb = pda(&[onair_coins::seeds::HOLDER_BASE, k.coin.as_ref()], &COINS);
+    t.set_base_balance(&hb, 1_000 * TOK);
+    let owner = t.env.funded();
+    let dest = t.base_ata(&k, &owner.pubkey());
+    let creator = t.creator.insecure_clone();
+    let spend = |t: &mut T, vote: &Pubkey, destination: Pubkey| {
+        t.env.send(
+            &[ix(
+                COINS,
+                ca::HolderBaseSpend {
+                    coin: k.coin,
+                    vote: *vote,
+                    holder_base: hb,
+                    destination,
+                    base_mint: k.base,
+                    base_token_program: TOKEN_2022_PROG,
+                },
+                ci::HolderBaseSpend {},
+            )],
+            &[],
+        )
+    };
+    let open = t.create_vote(&k, &creator, action::HOLDER_BASE_SPEND, dest, 400 * TOK, 0, 600, None).unwrap();
+    assert_eq!(err_code(&spend(&mut t, &open, dest)), Some(e(CoinsError::VoteNotExecuted)));
+    let passed = decide(&mut t, &k, action::HOLDER_BASE_SPEND, dest, 400 * TOK, 0, 30_000_000 * TOK);
+    let before = t.env.balance(&dest);
+    spend(&mut t, &passed, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&dest) - before, 400 * TOK);
+    assert_eq!(err_code(&spend(&mut t, &passed, dest)), Some(e(CoinsError::VoteConsumed)));
+    // a fund-spend vote cannot move base tokens
+    let fs = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 1, 0, 30_000_000 * TOK);
+    assert_eq!(err_code(&spend(&mut t, &fs, dest)), Some(e(CoinsError::WrongVote)));
+}
+
+/// PCV-6: partner-side DBC claims are wired through the fee-claimer PDA into the holder fund. Before the
+/// pool migrates DBC itself refuses (no surplus), which proves the CPI reached DBC with our signer.
+#[test]
+fn partner_claims_reach_dbc_and_reject_foreign_accounts() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let build = |k: &CoinK, holder_fund: Pubkey, name: &str| {
+        let accts = ca::ClaimPartnerFunds {
+            config: config_pda(),
+            coin: k.coin,
+            fee_claimer: fee_claimer(),
+            pool_authority: POOL_AUTH,
+            dbc_config: k.dbc_cfg,
+            pool: k.pool,
+            holder_fund,
+            quote_vault: dbc_vault(&k.quote, &k.pool),
+            quote_mint: k.quote,
+            quote_token_program: TOKEN,
+            dbc_event_authority: dbc_event_authority(),
+            dbc_program: DBC_ID,
+        };
+        if name == "surplus" {
+            ix(COINS, accts, ci::ClaimPartnerSurplus {})
+        } else {
+            ix(COINS, accts, ci::ClaimMigrationFee {})
+        }
+    };
+    for name in ["surplus", "fee"] {
+        let r = t.env.send(&[build(&k, k.holder_fund, name)], &[]);
+        let logs = r.as_ref().err().map(|e| e.meta.logs.join("\n")).unwrap_or_default();
+        assert!(r.is_err(), "pool has not migrated");
+        assert!(logs.contains(&format!("Program {DBC_ID} invoke")), "{name}: CPI must reach DBC. logs:\n{logs}");
+        // the destination is pinned to the coin's holder fund
+        let other = t.quote_account(&k, &t.admin.pubkey(), 0);
+        let r = t.env.send(&[build(&k, other, name)], &[]);
+        assert_eq!(err_code(&r), Some(e(CoinsError::BadTokenAccount)));
+    }
 }

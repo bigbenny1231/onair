@@ -47,9 +47,18 @@ fn vault_pda(k: u8, mode: u8) -> Pubkey {
     pda(&[seeds::VAULT, &[k], &[mode]], &QV)
 }
 
+fn init_registry_ix(admin: &Keypair) -> Instruction {
+    ix(
+        QV,
+        qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS, program: QV, program_data: program_data_pda(&QV) },
+        qi::InitRegistry {},
+    )
+}
+
 fn init_registry(env: &mut Env, admin: &Keypair) -> TxResult {
+    set_program_upgrade_authority(&mut env.svm, &QV, &admin.pubkey());
     env.send(
-        &[ix(QV, qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS }, qi::InitRegistry {})],
+        &[init_registry_ix(admin)],
         &[admin],
     )
 }
@@ -80,7 +89,7 @@ fn setup(k: u8) -> V {
     let mut env = Env::new(&[("quorum_vaults", QV), ("mock_grantee", MOCK_GRANTEE_ID)]);
     let admin = env.funded();
     let mint = env.create_mint(&admin.pubkey(), 6);
-    env.ok(&[ix(QV, qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS }, qi::InitRegistry {})], &[&admin]);
+    init_registry(&mut env, &admin).map_err(|e| e.meta.logs.join("\n")).unwrap();
     let (_, n) = kind::quorum(k).unwrap();
     let signers: Vec<Keypair> = (0..n).map(|_| env.funded()).collect();
     init_vault(&mut env, &admin, k, 0, mint, signers.iter().map(|s| s.pubkey()).collect(), policy()).map_err(|e| e.meta.logs.join("\n")).unwrap();
@@ -256,6 +265,22 @@ impl V {
     fn cancel(&mut self, who: &Keypair, id: u64) -> TxResult {
         let i = ix(QV, qa::Cancel { vault: self.vault, signer: who.pubkey(), proposal: self.proposal_key(id) }, qi::Cancel {});
         self.env.send(&[i], &[who])
+    }
+    fn cancel_withdraw(&mut self, who: &User, request: Pubkey) -> TxResult {
+        let i = ix(
+            QV,
+            qa::CancelWithdraw {
+                vault: self.vault,
+                owner: who.kp.pubkey(),
+                share_mint: self.share_mint,
+                share_account: who.shares,
+                escrow: self.escrow,
+                request,
+                token_program: TOKEN,
+            },
+            qi::CancelWithdraw {},
+        );
+        self.env.send(&[i], &[&who.kp])
     }
     fn pause(&mut self, who: &Keypair) -> TxResult {
         let i = ix(QV, qa::Pause { vault: self.vault, signer: who.pubkey() }, qi::Pause { reason_hash: h("dispute opened") });
@@ -492,14 +517,17 @@ fn pcv2_approved_set_allowance_dies_on_rotation() {
     expect_err(v.set_allowance(&fresh[0], id, MOCK_GRANTEE_ID), e(VaultError::StaleSignerSet), "stale set_allowance");
 }
 
-/// PCV-3: head-of-line blocking (documented FIFO design). Passes only after a cancel/partial path exists.
+/// PCV-3: head-of-line blocking is the documented FIFO design (the queue stops at a request free funds
+/// cannot cover). The fix is a cancel path: a whale's request that cannot be served can be taken back and
+/// the queue then moves on.
 #[test]
-fn pcv3_small_payable_request_not_blocked_by_large_head() {
+fn pcv3_cancel_withdraw_unblocks_the_queue() {
     let mut v = setup(kind::SENTINEL);
     let whale = v.user(100_000 * PTS);
     let b = v.user(100_000 * PTS);
     v.deposit(&whale, 5_000 * PTS).unwrap();
     v.deposit(&b, 1_000 * PTS).unwrap();
+    let whale_shares = v.env.balance(&whale.shares);
     let (r, rw) = v.request(&whale, 3_000 * PTS);
     r.unwrap();
     let (r, rb) = v.request(&b, 10 * PTS);
@@ -511,6 +539,74 @@ fn pcv3_small_payable_request_not_blocked_by_large_head() {
     v.env.warp(3_601);
     let before = v.env.balance(&b.tokens);
     let _ = v.process(5, &[(rw, &whale), (rb, &b)]);
-    let _ = alw;
-    assert!(v.env.balance(&b.tokens) > before, "B's 10 PTS request (payable from free=1000) is blocked behind the whale");
+    assert_eq!(v.env.balance(&b.tokens), before, "FIFO: B waits behind the whale");
+    // only the owner can cancel
+    expect_fail(v.cancel_withdraw(&b, rw), "someone else cancels the whale's request");
+    v.cancel_withdraw(&whale, rw).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(v.env.balance(&whale.shares), whale_shares, "escrowed shares are back");
+    assert_eq!(v.vault().queued_shares, 10 * PTS);
+    expect_err(v.cancel_withdraw(&whale, rw), e(VaultError::ZeroAmount), "cancel twice");
+    // the emptied slot is closed and skipped by the crank; B is paid in the same call
+    v.process(5, &[(rw, &whale), (rb, &b)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(v.env.balance(&b.tokens) > before, "B's 10 PTS request is served once the whale cancelled");
+    assert!(!v.env.exists(&rw));
+    let vault = v.vault();
+    assert_eq!((vault.queue_head, vault.queued_shares), (2, 0));
+    v.check(&[alw]);
+}
+
+/// A cancelled request works while the vault is paused, and shares can be re-requested afterwards.
+#[test]
+fn cancel_withdraw_works_while_paused_and_shares_can_requeue() {
+    let mut v = setup(kind::HERALD);
+    let a = v.user(100_000 * PTS);
+    v.deposit(&a, 1_000 * PTS).unwrap();
+    let (r, ra) = v.request(&a, 400 * PTS);
+    r.unwrap();
+    let s0 = v.signers[0].insecure_clone();
+    v.pause(&s0).unwrap();
+    v.cancel_withdraw(&a, ra).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(v.env.balance(&a.shares), 1_000 * PTS);
+    let (r, _) = v.request(&a, 1_000 * PTS);
+    r.unwrap();
+    v.check(&[]);
+}
+
+/// PCV-1: a deposit or a withdrawal crank in the second a mark landed is refused, and marks are spaced.
+#[test]
+fn pcv1_no_deposit_or_crank_in_the_marks_second_and_marks_are_spaced() {
+    let mut v = setup(kind::TEMPO);
+    let a = v.user(100_000 * PTS);
+    v.deposit(&a, 10_000 * PTS).unwrap();
+    let dest = v.env.token_account(&v.mint.clone(), &Keypair::new().pubkey(), 0);
+    let id = v.propose(action::TRANSFER, 4_000 * PTS, dest, 0, 0);
+    v.quorum(id);
+    let s0 = v.signers[0].insecure_clone();
+    v.execute_transfer(&s0, id, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    let (r, ra) = v.request(&a, 100 * PTS);
+    r.unwrap();
+    v.env.warp(3_601);
+    let s1 = v.signers[1].insecure_clone();
+    v.mark(&s1, 100 * PTS as i64).unwrap();
+    expect_err(v.deposit(&a, 1 * PTS), e(VaultError::NavJustMarked), "deposit right after a mark");
+    expect_err(v.process(1, &[(ra, &a)]), e(VaultError::NavJustMarked), "crank right after a mark");
+    expect_err(v.mark(&s1, 150 * PTS as i64), e(VaultError::MarkTooSoon), "second mark inside the interval");
+    v.env.warp(2);
+    v.process(1, &[(ra, &a)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    v.deposit(&a, 1 * PTS).unwrap();
+    // beyond half of deployed (2000) needs a quorum proposal
+    v.env.warp(301);
+    expect_err(v.mark(&s1, 2_001 * PTS as i64), e(VaultError::MarkTooLarge), "solo mark over half of deployed");
+}
+
+/// PROGRAMS-CROSS-1: only the program's upgrade authority can create the registry.
+#[test]
+fn init_registry_is_gated_on_the_upgrade_authority() {
+    let mut env = Env::new(&[("quorum_vaults", QV), ("mock_grantee", MOCK_GRANTEE_ID)]);
+    let deployer = env.funded();
+    let attacker = env.funded();
+    set_program_upgrade_authority(&mut env.svm, &QV, &deployer.pubkey());
+    expect_err(env.send(&[init_registry_ix(&attacker)], &[&attacker]), e(VaultError::NotUpgradeAuthority), "attacker inits the registry");
+    env.ok(&[init_registry_ix(&deployer)], &[&deployer]);
+    assert_eq!(env.fetch::<quorum_vaults::Registry>(&registry()).admin, deployer.pubkey());
 }
