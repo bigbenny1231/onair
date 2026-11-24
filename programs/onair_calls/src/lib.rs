@@ -399,9 +399,13 @@ pub mod onair_calls {
             require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
             require_keys_eq!(v.creator, a.stream.creator, CallsError::BadVerdict);
         }
-        // A verdict under the wrong mode occupies the call's only verdict PDA and can never settle, be disputed
-        // (no pot can be recorded on it) or be replaced. The creator wrote it: void, refund everyone.
+        // A verdict under the wrong mode (onair_proof refuses one when the Call is passed, so this is a
+        // backstop) occupies the call's only verdict PDA and can never settle it. It stays disputable like any
+        // other; once it is FINAL (or overturned) the call voids and everyone is refunded. Until then it waits.
         let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode);
+        let bad_mode_final = verdict
+            .as_ref()
+            .is_some_and(|v| v.mode != mode && matches!(v.status, onair_proof::status::FINAL | onair_proof::status::OVERTURNED));
         // House: the window account must be passed, so a missing account is never read as "nothing sealed".
         // An absent commitment at the PDA is proven on chain: nothing was sealed, no Grade R verdict can match.
         let window = if is_house && !bad_mode {
@@ -426,10 +430,11 @@ pub mod onair_calls {
         };
 
         let followups = match (usable, house_err) {
-            _ if bad_mode => {
+            _ if bad_mode_final => {
                 let ride = ride_for(&a.call, &mut a.ride)?;
                 apply_void(call_key, &mut a.call, ride, void_reason::BAD_VERDICT, now)?
             }
+            _ if bad_mode => return err!(CallsError::VerdictNotReady),
             (Some(v), None) => {
                 // The pot sizes the dispute bond; record it once while the verdict is still disputable.
                 if v.pot == 0 && v.status == st::PROVISIONAL && pot > 0 {
