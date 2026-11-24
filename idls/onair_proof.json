@@ -990,6 +990,32 @@
               }
             ]
           }
+        },
+        {
+          "name": "disputer_lock",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "dispute.disputer",
+                "account": "Dispute"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -1414,6 +1440,31 @@
               }
             ]
           }
+        },
+        {
+          "name": "disputer_lock",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "disputer"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -1449,6 +1500,7 @@
         },
         {
           "name": "proof_config",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1843,6 +1895,7 @@
         },
         {
           "name": "proof_config",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2095,6 +2148,7 @@
         },
         {
           "name": "core_config",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2280,6 +2334,32 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "disputer_lock",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "dispute.disputer",
+                "account": "Dispute"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -2310,6 +2390,7 @@
         },
         {
           "name": "proof_config",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2906,6 +2987,117 @@
       "args": []
     },
     {
+      "name": "sweep_penalty_pool",
+      "docs": [
+        "Admin: move resolver penalties (`penalty_pool`, held in the stake vault and owed to nobody) to `to`. Bounded by",
+        "the counter, which only grows by penalties taken off a resolver's stake, so staked funds are never touched."
+      ],
+      "discriminator": [
+        132,
+        159,
+        181,
+        81,
+        232,
+        137,
+        127,
+        128
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "docs": [
+            "The treasury token account that receives the swept penalties (PTS)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "tally_panel",
       "docs": [
         "Close a Grade M review panel: a majority of all seats sets the outcome and the verdict becomes PROVISIONAL",
@@ -2926,6 +3118,7 @@
       "accounts": [
         {
           "name": "proof_config",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -3156,6 +3349,61 @@
               }
             ]
           }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
         }
       ],
       "args": [
@@ -3244,6 +3492,19 @@
         36,
         241,
         74
+      ]
+    },
+    {
+      "name": "DisputerLock",
+      "discriminator": [
+        76,
+        127,
+        145,
+        254,
+        146,
+        124,
+        3,
+        157
       ]
     },
     {
@@ -3467,6 +3728,19 @@
         11,
         136,
         169
+      ]
+    },
+    {
+      "name": "PenaltyPoolSwept",
+      "discriminator": [
+        128,
+        138,
+        139,
+        195,
+        17,
+        254,
+        118,
+        119
       ]
     },
     {
@@ -3853,6 +4127,26 @@
       "code": 6047,
       "name": "SubjectNotReady",
       "msg": "Subject not ready for a verdict (a call before it locks, a market before it ends)"
+    },
+    {
+      "code": 6048,
+      "name": "CommitTooLate",
+      "msg": "Grade C answers must be committed before the call locks (or the market ends)"
+    },
+    {
+      "code": 6049,
+      "name": "ResolversNeeded",
+      "msg": "Too few drawable resolvers would remain while a verdict is still disputable"
+    },
+    {
+      "code": 6050,
+      "name": "DisputerBusy",
+      "msg": "This wallet already has a dispute open"
+    },
+    {
+      "code": 6051,
+      "name": "CooldownBelowDisputeWindow",
+      "msg": "onair_core bond_cooldown must be at least the dispute window"
     }
   ],
   "types": [
@@ -4082,6 +4376,20 @@
           {
             "name": "vault_auth_bump",
             "type": "u8"
+          },
+          {
+            "name": "dispute_forfeited",
+            "docs": [
+              "Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with",
+              "`record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may",
+              "take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
           }
         ]
       }
@@ -4276,6 +4584,30 @@
           {
             "name": "reward",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputerLock",
+      "docs": [
+        "One open dispute per wallet: a free-to-spam wallet cannot lock many calls at once. Created by the wallet's",
+        "first open_dispute, cleared by rule_dispute / lapse_dispute."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "open",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }
@@ -4630,6 +4962,26 @@
       }
     },
     {
+      "name": "PenaltyPoolSwept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "to",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "penalty_pool",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "PotRecorded",
       "type": {
         "kind": "struct",
@@ -4758,6 +5110,15 @@
           {
             "name": "caller_bump",
             "type": "u8"
+          },
+          {
+            "name": "disputable_until",
+            "docs": [
+              "Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not",
+              "unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after",
+              "the creator authority, feed key and disputer are barred)."
+            ],
+            "type": "i64"
           }
         ]
       }
