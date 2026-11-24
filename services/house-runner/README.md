@@ -30,7 +30,10 @@ Window cycle: open 12 s (the call opens on chain first and the drand round comes
 | `COACH_MODEL`, `HEADLINE_WHITE_MODEL`, `HEADLINE_BLACK_MODEL` | `claude-haiku-5-5`, `claude-haiku-5-5`, `gemini-flash` | model names passed to the gateway |
 | `ENGINE_HEADLINE_UTC` | `01:00` | daily headline game start (needs the gateway) |
 | `HOUSE_CHANNELS` | `botball,engine-room,hilo` | which channels to run |
-| `HEADLINE_WINDOWS` | `false` | `true` opens calls on LLM headline games too. Off by default: the gateway picks the model's move after the window starts, so any legal move would verify. The game still airs live |
+| `HEADLINE_WINDOWS` | `true` | `false` cuts calls on LLM headline games. On, a Real-mode stream takes calls on the headline game only with the AI gateway's attestation key pinned in the config root (every model move gateway-signed, once per ply; `trust: gateway-attested`); a Play-mode stream always may (without attestation: `operator-trusted`). The game airs live either way |
+| `OPEN_TIMEOUT_MS` | `22000` | longest an open may take from bind to lock; committed in the config root (`timing.openTimeoutMs`) and the bound for verify()'s bind replay |
+| `VOID_CAP_MAX`, `VOID_CAP_OF`, `VOID_COOLDOWN_MS` | `3`, `20`, `3600000` | stop opening house calls when `MAX` of the last `OF` locked windows were voided after lock (ledger defaults of the on-chain cap, P1-04); voids age out after the cooldown. `/status` shows `voidRate`, `/voids` lists them |
+| `FEED_WORKER` | `true` | serve the feed and write the heartbeat from a worker thread (a busy sim never delays `/status`); `false` serves in-process |
 | `LOCAL_BEACON_SEED` | random per process | seed of the LOCAL TEST BEACON (`BEACON_MODE=local`, which is refused against a non-local RPC unless `ONAIR_CLUSTER=localnet`) |
 | `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
 
