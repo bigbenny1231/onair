@@ -1,0 +1,63 @@
+# Creates the devnet deploy wallet and the 7 program keypairs inside GitHub Actions, once.
+# The keys never leave the runner unencrypted: they are packed, encrypted with the
+# DEVNET_KEY_PASSPHRASE repo secret (AES-256, PBKDF2 600k), and committed as devnet/keys.enc.
+# Only public addresses are printed and committed (devnet/pubkeys.json).
+# Devnet only: these keys must never hold mainnet funds.
+#
+# Run: push a change to devnet/request-keys on build/onair-v1. Refuses to run if keys.enc exists.
+name: devnet-keys
+on:
+  push:
+    branches: [build/onair-v1]
+    paths: [devnet/request-keys]
+permissions:
+  contents: write
+concurrency: devnet-keys
+jobs:
+  keygen:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check preconditions
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          if [ -z "$PASS" ]; then echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; fi
+          if [ "${#PASS}" -lt 12 ]; then echo "::error::DEVNET_KEY_PASSPHRASE is shorter than 12 characters"; exit 1; fi
+          if [ -e devnet/keys.enc ]; then echo "::error::devnet/keys.enc already exists; refusing to replace keys"; exit 1; fi
+      - name: Generate and encrypt keys
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          K="$RUNNER_TEMP/k"; mkdir -p "$K"
+          names="deployer onair_core onair_calls onair_markets onair_perps onair_coins onair_proof quorum_vaults"
+          for n in $names; do
+            docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor:v1.0.2 \
+              solana-keygen new --no-bip39-passphrase --silent --force -o "/k/$n.json" >/dev/null
+          done
+          {
+            echo "{"
+            first=1
+            for n in $names; do
+              pk=$(docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor:v1.0.2 solana-keygen pubkey "/k/$n.json")
+              [ $first -eq 1 ] || echo ","
+              printf '  "%s": "%s"' "$n" "$pk"; first=0
+            done
+            echo; echo "}"
+          } > devnet/pubkeys.json
+          tar -C "$K" -cf "$RUNNER_TEMP/keys.tar" .
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS \
+            -in "$RUNNER_TEMP/keys.tar" -out devnet/keys.enc
+          # Prove it decrypts before anything is committed.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -t >/dev/null
+          shred -u "$RUNNER_TEMP/keys.tar" "$K"/*.json
+          echo "Public addresses:"; cat devnet/pubkeys.json
+      - name: Commit encrypted keys and public addresses
+        run: |
+          git config user.name "onair-devnet-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add devnet/keys.enc devnet/pubkeys.json
+          git commit -m "devnet: encrypted deploy and program keys, public addresses"
+          git push origin HEAD:build/onair-v1
