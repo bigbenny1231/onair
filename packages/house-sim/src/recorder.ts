@@ -3,6 +3,7 @@
  * exact byte layouts verify() checks. The house runner drives it live; tests drive it offline.
  */
 import { bytesToHex } from "./bytes.ts";
+import type { SignedAttestation } from "./attest.ts";
 import type { BundleInitial, BundleQuestion, LiveCheckpoint, ReplayBundle, SignedCheckpoint, SignedInput } from "./bundle.ts";
 import type { ConfigPart } from "./config.ts";
 import type { DrandChain } from "./drand.ts";
@@ -67,6 +68,7 @@ export class WindowRecorder {
   liveAnchor?: LiveCheckpoint;
   livePrefix: LiveCheckpoint[] = [];
   bind?: ReplayBundle["bind"];
+  attestations: SignedAttestation[] = [];
   initialStateHash?: Uint8Array;
   checkpoints: (SignedCheckpoint & { digest: Uint8Array })[] = [];
 
@@ -89,6 +91,11 @@ export class WindowRecorder {
   /** RT-C-1: record the pre-beacon world the window secret was derived from. */
   setBind(b: NonNullable<ReplayBundle["bind"]>): void {
     this.bind = structuredClone(b);
+  }
+
+  /** P4-01: a gateway attestation of an LLM move (from the bind tick on). */
+  addAttestation(a: SignedAttestation): void {
+    this.attestations.push({ ...a });
   }
 
   addInput(inp: WindowInput): SignedInput {
@@ -151,6 +158,7 @@ export class WindowRecorder {
       livePrefix: this.livePrefix,
       initial: this.initial,
       ...(this.bind ? { bind: this.bind } : {}),
+      ...(this.attestations.length ? { attestations: this.attestations } : {}),
       inputs: this.inputs,
       checkpoints: this.checkpoints.map(({ tick, stateHash, prevDigest, sig }) => ({ tick, stateHash, prevDigest, sig })),
       verdict: {

@@ -16,8 +16,11 @@ import {
   bytesToHex,
   CHECKPOINT_TICKS,
   CheckpointChain,
+  digest,
+  encodeCheckpoint,
   hexToBytes,
   lockRound,
+  openAnchorCommitment,
   OPEN_MS,
   randomBytes,
   bindSecret,
@@ -39,13 +42,23 @@ import {
   type LiveCheckpoint,
   type Outcome,
   type ReplayBundle,
+  type SignedAttestation,
   type WindowInput,
   type WindowRun,
 } from "@onair/house-sim";
 import type { BeaconSource, ChainAdapter, Clock, DiskStore } from "./infra.ts";
 
 /** "opening": open_call is in flight (the sim and the checkpoint stream keep running meanwhile). */
-export type Phase = "idle" | "opening" | "open" | "beacon" | "watch" | "verdict";
+export type Phase = "idle" | "opening" | "anchoring" | "open" | "beacon" | "watch" | "verdict";
+
+/** Who a window's play depends on (P4-07: one source for the trust label). */
+export type Trust = "deterministic" | "gateway-attested" | "operator-trusted";
+
+/** The open-anchor commitment (P4-02) must land on chain this soon after open_call, before bets are taken for long. */
+export const ANCHOR_TIMEOUT_MS = 6_000;
+
+/** P4-05 defaults, the ledger's values for the on-chain cap of P1-04 (HOUSE_VOID_RATE_MAX in OF calls); read from the runner config. */
+export const DEFAULT_VOID_CAP = { max: 3, of: 20, cooldownMs: 3_600_000 };
 
 /** open_call may take at most this long inside the channel (then the window is skipped and the call reconciled on chain). */
 export const OPEN_CALL_TIMEOUT_MS = 10_000;
@@ -69,6 +82,13 @@ export interface ChannelDeps {
   publicBaseUrl: string;
   /** HOUSE_CLOCK=chain only: delay a window's open to this time (see alignOpenToRound). */
   alignOpen?: (at: number) => number;
+  /**
+   * The longest an open may take from the bind to the lock (ms), committed in the config root part `timing` (P4-06). The chain's lock_at
+   * must land within it, and verify() derives its bind replay bound from the same number. Default OPEN_MS + OPEN_CALL_TIMEOUT_MS.
+   */
+  openTimeoutMs?: number;
+  /** P4-05: stop opening house calls when this many of the last `of` locked windows (within the cooldown) were voided after lock. */
+  voidCap?: { max: number; of: number; cooldownMs: number };
 }
 
 export interface CurrentWindow {
@@ -83,8 +103,10 @@ export interface CurrentWindow {
   /** The one tick the window may start at: fixed from (openTick, drand round) before the beacon exists. */
   startTick: number;
   recorder: WindowRecorder;
-  /** True when the window's play depends on the operator (an LLM headline game): Play mode only, labelled operator-trusted. */
-  operatorTrusted: boolean;
+  /** Who the window's play depends on (see Trust). */
+  trust: Trust;
+  /** P4-02: sha256(open message || bind checkpoint digest), hex: committed on chain right after open_call. */
+  openAnchor?: string;
   round?: number;
   beaconSig?: string;
   beaconError?: string;
@@ -102,6 +124,10 @@ export interface ChannelSave<S> {
   prevEntropy: string | null;
   checkpointPrev: string;
   savedAtMs: number;
+  /** P4-05: recent locked windows (played or voided after lock), newest last, for the rolling void rate. */
+  recent?: { windowId: number; at: number; postLockVoid: boolean }[];
+  /** The latest drand beacon this channel obtained at a lock (Higher or Lower seeds its packs from it). */
+  lastBeacon?: { round: number; sig: string } | null;
   sim: S;
 }
 
@@ -111,9 +137,16 @@ interface Opening {
   question: BundleQuestion;
   secret: Uint8Array;
   openAtMs: number;
-  operatorTrusted: boolean;
+  trust: Trust;
   bind: NonNullable<ReplayBundle["bind"]>;
   res?: { ok: true; value: void | { lockAtMs: number } } | { ok: false; error: string };
+}
+
+/** The open-anchor commit in flight. `res` is set when it has resolved or failed. */
+interface AnchorState {
+  o: Opening;
+  startedAt: number;
+  res?: { ok: true } | { ok: false; error: string };
 }
 
 interface Inflight {
@@ -169,6 +202,17 @@ export abstract class HouseChannel<S> {
   private opening: Opening | null = null;
   voidedWindows = 0;
   playedWindows = 0;
+  /** The open anchor commit in flight (phase "anchoring"). */
+  private anchor: AnchorState | null = null;
+  /** Attestations of plies played while open_call was in flight (cur is not set yet); flushed into the recorder at finishOpen. */
+  private attestBuf: SignedAttestation[] = [];
+  /** P4-05: recent locked windows for the rolling void rate. */
+  private recent: { windowId: number; at: number; postLockVoid: boolean }[] = [];
+  private voidCapNoted = false;
+  /** The latest drand beacon this channel obtained at a lock (round, signature): the public randomness a Higher or Lower pack is seeded from. */
+  protected lastBeacon: { round: number; sig: string } | null = null;
+  /** Played windows by trust label (P4-07), since this process started. */
+  protected trustCounts: Record<Trust, number> = { deterministic: 0, "gateway-attested": 0, "operator-trusted": 0 };
 
   constructor(name: ChannelName, deps: ChannelDeps) {
     this.name = name;
@@ -195,9 +239,15 @@ export abstract class HouseChannel<S> {
   protected canOpen(): boolean {
     return true;
   }
-  /** True while the window's play depends on the operator (Engine Room headline game): shown as operator-trusted. */
-  protected operatorTrusted(): boolean {
-    return false;
+  /** Who the window's play depends on right now (Engine Room headline game: gateway-attested or operator-trusted). */
+  protected trustLabel(): Trust {
+    return "deterministic";
+  }
+  /** Called when a window's bind is taken (before open_call): reset per-window state. */
+  protected onBind(): void {}
+  /** Extra fields for status() from the concrete channel. */
+  protected statusExtra(): Record<string, unknown> {
+    return {};
   }
   /** RT-C-5: a reason this window may not play on this stream (checked again when it starts), else null. */
   protected windowForbidden(): string | null {
@@ -242,6 +292,8 @@ export abstract class HouseChannel<S> {
         return this.phaseEndsAt;
       case "opening":
         return this.opening!.openAtMs + OPEN_CALL_TIMEOUT_MS;
+      case "anchoring":
+        return this.anchor!.startedAt + ANCHOR_TIMEOUT_MS;
       case "beacon": {
         const cur = this.cur!;
         // Nothing to time out once the beacon is in hand; otherwise give the relays until the window's start time and a second.
@@ -260,11 +312,15 @@ export abstract class HouseChannel<S> {
     try {
       let steps = 0;
       for (;;) {
-        if (this.phase === "opening") {
-          // open_call runs off the loop; look at its result between ticks (never block the sim or the checkpoint stream).
+        if (this.phase === "opening" || this.phase === "anchoring") {
+          // open_call and the open-anchor commit run off the loop; look at their result between ticks (never block the sim or the checkpoint stream).
           await new Promise<void>((r) => setImmediate(r));
-          if (this.opening!.res) {
+          if (this.phase === "opening" && this.opening!.res) {
             await this.finishOpen();
+            continue;
+          }
+          if (this.phase === "anchoring" && this.anchor!.res) {
+            await this.finishAnchor();
             continue;
           }
         }
@@ -296,6 +352,11 @@ export abstract class HouseChannel<S> {
       if (o.res) return this.finishOpen();
       this.opening = null;
       return this.skipOpen(o, `open_call did not answer within ${OPEN_CALL_TIMEOUT_MS / 1000} s`, at);
+    }
+    if (this.phase === "anchoring") {
+      const a = this.anchor!;
+      if (a.res) return this.finishAnchor();
+      return this.abortAnchor(a, `the open anchor was not committed within ${ANCHOR_TIMEOUT_MS / 1000} s`, at);
     }
     if (this.phase === "open") return this.lock(at);
     if (this.phase === "beacon") {
@@ -341,6 +402,9 @@ export abstract class HouseChannel<S> {
       const cur = this.cur!;
       const run = cur.run!;
       const c = await run.step();
+      // A move nobody can verify (an unattested LLM move on a Real-mode stream) ends the window: it cannot settle trustlessly.
+      const forbidden = this.windowForbidden();
+      if (forbidden) return this.voidWindow(at, forbidden);
       if (c) this.signCheckpoint(cur.windowId, c, cur);
       this.afterStep(cur);
       if (run.done()) await this.finish(at);
@@ -392,20 +456,37 @@ export abstract class HouseChannel<S> {
       this.phaseEndsAt = at + VERDICT_MS;
       return;
     }
+    // P4-05: near the on-chain void-rate cap (P1-04) the house stops opening calls instead of running into the refusal.
+    const vr = this.voidRate(at);
+    if (vr.atCap) {
+      if (!this.voidCapNoted) {
+        this.voidCapNoted = true;
+        this.deps.log(`[${this.name}] not opening: ${vr.postLockVoids} of the last ${vr.locked} locked windows were voided after lock (cap ${vr.cap.max} in ${vr.cap.of})`);
+        this.deps.emit({ type: "fault", channel: this.name, kind: "void_cap", windowId: Math.max(0, this.nextWindowId - 1), at: Math.round(at), reason: `post-lock void rate at its cap (${vr.postLockVoids} of ${vr.locked}); opening paused until the cooldown passes` });
+      }
+      this.phaseEndsAt = at + VERDICT_MS;
+      return;
+    }
+    this.voidCapNoted = false;
     const windowId = this.nextWindowId++;
     const question = this.drawQuestion(windowId);
     // RT-C-1: the secret is derived from the live world NOW (before open_call, so before the drand round exists); the
     // on-chain window commitment therefore pins the world the window will start from. verify() re-derives both.
     const nonce = randomBytes(32);
     const bindTick = this.simTick();
-    const bind = { nonce: bytesToHex(nonce), tick: bindTick, state: this.bindState() };
+    // P4-02: a signed live checkpoint AT the bind tick, so the bound world hangs off the public checkpoint stream (verify() requires its
+    // state hash to be the bound state's hash; sha256(open message || its digest) is committed on chain right after open_call).
+    this.attestBuf = [];
+    this.onBind();
+    const bindCkpt = this.signLive();
+    const bind = { nonce: bytesToHex(nonce), tick: bindTick, state: this.bindState(), checkpoint: bindCkpt };
     const secret = bindSecret({ channel: this.name, windowId, configRoot: this.deps.configRoot, bindTick, bindStateHash: this.liveStateHash(), nonce });
     const openAtMs = Math.round(at);
     const lockGuess = openAtMs + OPEN_MS;
     this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs: lockGuess, bind } satisfies Inflight);
     // The call opens on chain first: open_call fixes lock_at from the block time, and the drand round (and so the start
     // tick) come from that lock_at, never from this process's clock. Nothing is signed before the chain answers.
-    const o: Opening = { windowId, question, secret, openAtMs, operatorTrusted: this.operatorTrusted(), bind };
+    const o: Opening = { windowId, question, secret, openAtMs, trust: this.trustLabel(), bind };
     this.opening = o;
     this.phase = "opening";
     const secretHashHex = bytesToHex(sealSecret(secret));
@@ -437,8 +518,9 @@ export abstract class HouseChannel<S> {
       // Bound the chain's lock_at by the local clock: a validator clock a few seconds off would fix a drand round that is
       // already public at true time (or leave a 0 s / minutes-long betting phase).
       const skew = chainLock - o.openAtMs;
-      if (skew < LOCK_MIN_AFTER_OPEN_MS || skew > LOCK_MAX_AFTER_OPEN_MS) {
-        return this.skipOpen(o, `the chain's lock time is ${skew} ms after the open, outside ${LOCK_MIN_AFTER_OPEN_MS} to ${LOCK_MAX_AFTER_OPEN_MS} ms (clock skew)`, at, true);
+      const maxSkew = this.deps.openTimeoutMs ?? LOCK_MAX_AFTER_OPEN_MS;
+      if (skew < LOCK_MIN_AFTER_OPEN_MS || skew > maxSkew) {
+        return this.skipOpen(o, `the chain's lock time is ${skew} ms after the open, outside ${LOCK_MIN_AFTER_OPEN_MS} to ${maxSkew} ms (clock skew)`, at, true);
       }
       lockAtMs = chainLock;
     } else if (onChain) {
@@ -448,17 +530,55 @@ export abstract class HouseChannel<S> {
     const { windowId, question, secret, openAtMs } = o;
     const recorder = new WindowRecorder({ channel: this.name, windowId, signer: this.deps.signer, configRoot: this.deps.configRoot, configParts: this.deps.configParts, drandChain: this.deps.beacon.chain, sim: this.simInfo() });
     const openTick = this.simTick();
-    const { sig } = recorder.sealOpen({ openAtMs, lockAtMs, openTick, question, secret });
+    const { msg: openMsg, sig } = recorder.sealOpen({ openAtMs, lockAtMs, openTick, question, secret });
     recorder.setBind(o.bind);
+    for (const a of this.attestBuf) if (a.windowId === windowId) recorder.addAttestation(a);
+    this.attestBuf = [];
+    const bc = o.bind.checkpoint!;
+    const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) }))));
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
     const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
-    this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, operatorTrusted: o.operatorTrusted, round, inputs: [], display: o.operatorTrusted ? { trust: "operator-trusted" } : {} };
-    this.phase = "open";
-    this.phaseEndsAt = lockAtMs;
+    this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, trust: o.trust, openAnchor, round, inputs: [], display: o.trust !== "deterministic" ? { trust: o.trust } : {} };
     this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs, bind: o.bind } satisfies Inflight);
-    const open = recorder.open!;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, openTick, startTick, sig: bytesToHex(sig), ...(o.operatorTrusted ? { trust: "operator-trusted" } : {}) });
-    this.onOpen(this.cur);
+    this.sealedSig = bytesToHex(sig);
+    // P4-02: commit sha256(open message || bind checkpoint digest) on chain before the window opens to bets for long; no commit, no window.
+    if (!this.deps.chain.commitOpenAnchor) return this.startOpenPhase(o);
+    const a: AnchorState = { o, startedAt: this.deps.clock.now() };
+    this.anchor = a;
+    this.phase = "anchoring";
+    void Promise.resolve()
+      .then(() => this.deps.chain.commitOpenAnchor!({ channel: this.name, windowId, hash: openAnchor }))
+      .then(
+        () => { a.res = { ok: true }; },
+        (e: unknown) => { a.res = { ok: false, error: e instanceof Error ? e.message : String(e) }; },
+      );
+  }
+
+  private sealedSig = "";
+
+  private async finishAnchor(): Promise<void> {
+    const a = this.anchor!;
+    this.anchor = null;
+    if (!a.res!.ok) return this.abortAnchor(a, `the open anchor commitment failed (${(a.res as { error: string }).error})`, a.o.openAtMs);
+    this.startOpenPhase(a.o);
+  }
+
+  /** The anchor did not land: the call is open on chain and not yet locked, so it is voided now (refunds at once); no window plays. */
+  private async abortAnchor(a: AnchorState, reason: string, at: number): Promise<void> {
+    this.anchor = null;
+    this.cur = null;
+    return this.skipOpen(a.o, reason, at, true);
+  }
+
+  /** The window is open to bets: lock_at is fixed on chain, the open message is sealed and its anchor is committed. */
+  private startOpenPhase(o: Opening): void {
+    const cur = this.cur!;
+    const { windowId, question, openAtMs } = o;
+    this.phase = "open";
+    this.phaseEndsAt = cur.lockAtMs;
+    const open = cur.recorder.open!;
+    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs: cur.lockAtMs, openTick: cur.openTick, startTick: cur.startTick, sig: this.sealedSig, ...(cur.openAnchor ? { openAnchor: cur.openAnchor } : {}), ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}) });
+    this.onOpen(cur);
   }
 
   /**
@@ -497,7 +617,7 @@ export abstract class HouseChannel<S> {
     // A live checkpoint signed now is before the drand round (>= BEACON_MIN_DELAY_MS after lock): the window's pre-beacon anchor.
     this.signLive();
     this.sinceCkpt = 0;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at) });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at), ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}) });
     await this.deps.chain.lockCall({ channel: this.name, windowId: cur.windowId, drandRound: cur.round!, lockAtMs: cur.lockAtMs });
   }
 
@@ -516,19 +636,18 @@ export abstract class HouseChannel<S> {
     if (first < 0) return this.voidWindow(at, "no live checkpoint was signed before the drand round's time");
     const prefix = before.slice(first);
     cur.recorder.setBeacon(cur.round!, cur.beaconSig!);
+    this.lastBeacon = { round: cur.round!, sig: cur.beaconSig! };
     const entropy = windowEntropy(hexToBytes(cur.beaconSig!), cur.secret);
     const { run, initial } = this.makeRun(cur, entropy, cur.inputs);
     if (bytesToHex(run.initialStateHash) !== anchor.stateHash) throw new Error(`window #${cur.windowId}: the initial state hash differs from the live state at the start tick (sim restore mismatch)`);
     cur.run = run;
     cur.recorder.start(run, initial, anchor, prefix);
-    if (this.operatorTrusted()) {
-      cur.operatorTrusted = true;
-      cur.display.trust = "operator-trusted";
-    }
+    cur.trust = this.trustLabel();
+    if (cur.trust !== "deterministic") cur.display.trust = cur.trust;
     this.phase = "watch";
     this.prevEntropy = entropy;
     const call = this.deps.chain.callFor?.(this.name, cur.windowId);
-    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}), ...(cur.operatorTrusted ? { trust: "operator-trusted" } : {}) });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}), ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}) });
     const c0 = await run.begin();
     this.signCheckpoint(cur.windowId, c0, cur);
     this.sinceCkpt = 0;
@@ -546,6 +665,8 @@ export abstract class HouseChannel<S> {
     const path = this.deps.store.writeBundle(bundle);
     const bundleUrl = `${this.deps.publicBaseUrl}/bundles/${this.name}/${cur.windowId}.json`;
     this.playedWindows += 1;
+    this.trustCounts[cur.trust] += 1;
+    this.noteLocked(cur.windowId, at, false);
     this.settled.push({ windowId: cur.windowId, outcome, path });
     if (this.settled.length > 50) this.settled.shift();
     // The window's last checkpoint was 2 s before its end: sign the final state now to keep the cadence.
@@ -567,7 +688,7 @@ export abstract class HouseChannel<S> {
       sig: bundle.verdict.sig,
       bundleUrl,
       ...(reveal ? { reveal } : {}),
-      ...(cur.operatorTrusted ? { trust: "operator-trusted" } : {}),
+      ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}),
       summary: display.summary,
       ...(this.deps.chain.callFor?.(this.name, cur.windowId) ? { call: this.deps.chain.callFor!(this.name, cur.windowId) } : {}),
     });
@@ -591,6 +712,8 @@ export abstract class HouseChannel<S> {
     this.phaseEndsAt = at + VERDICT_MS;
     this.cur = null;
     this.voidedWindows += 1;
+    if (cur.beaconSig && cur.round !== undefined) this.lastBeacon = { round: cur.round, sig: cur.beaconSig };
+    this.noteLocked(cur.windowId, at, true);
     this.deps.emit({ type: "verdict", channel: this.name, windowId: cur.windowId, at: Math.round(at), outcome: "VOID", reason: `${reason}. Entries are refunded on chain: before lock at once, after lock when the reveal deadline passes.`, advisory: true, secret: bytesToHex(cur.secret), question: { id: cur.question.id, text: cur.question.text } });
     this.writeVoid({
       windowId: cur.windowId, at, reason, kind: "post_lock", question: { id: cur.question.id, text: cur.question.text },
@@ -622,6 +745,37 @@ export abstract class HouseChannel<S> {
     if (p.kind === "post_lock") this.fault("post_lock_void", p.windowId, p.at, p.reason);
   }
 
+  /* ---- void rate (P4-05) and attestations (P4-01) ---- */
+
+  private noteLocked(windowId: number, at: number, postLockVoid: boolean): void {
+    this.recent.push({ windowId, at: Math.round(at), postLockVoid });
+    if (this.recent.length > 100) this.recent.splice(0, this.recent.length - 100);
+  }
+
+  /** The rolling post-lock void rate: the last `of` locked windows no older than the cooldown. */
+  voidRate(now: number): { locked: number; postLockVoids: number; rate: number; cap: { max: number; of: number; cooldownMs: number }; atCap: boolean } {
+    const cap = this.deps.voidCap ?? DEFAULT_VOID_CAP;
+    const live = this.recent.filter((r) => now - r.at < cap.cooldownMs).slice(-cap.of);
+    const postLockVoids = live.filter((r) => r.postLockVoid).length;
+    return { locked: live.length, postLockVoids, rate: live.length ? postLockVoids / live.length : 0, cap, atCap: cap.max > 0 && postLockVoids >= cap.max };
+  }
+
+  /** The window id a ply played right now belongs to (the window being opened or played), or null outside any window. */
+  protected attestWindowId(): number | null {
+    return this.cur?.windowId ?? this.opening?.windowId ?? null;
+  }
+
+  /** Keep a gateway attestation for the window it belongs to (it goes into that window's bundle). */
+  protected noteAttestation(a: SignedAttestation): void {
+    if (this.cur && this.cur.windowId === a.windowId) this.cur.recorder.addAttestation(a);
+    else if (this.opening && this.opening.windowId === a.windowId) this.attestBuf.push(a);
+  }
+
+  /** Recent voids, for /status and the public /voids list. */
+  recentWindows(): { windowId: number; at: number; postLockVoid: boolean }[] {
+    return this.recent.slice(-50);
+  }
+
   /* ---- persistence ---- */
 
   commit(): void {
@@ -632,6 +786,8 @@ export abstract class HouseChannel<S> {
       prevEntropy: this.prevEntropy ? bytesToHex(this.prevEntropy) : null,
       checkpointPrev: bytesToHex(this.ck.prev),
       savedAtMs: Math.round(this.deps.clock.now()),
+      recent: this.recent.slice(-100),
+      lastBeacon: this.lastBeacon,
       sim: this.saveSim(),
     };
     this.deps.store.writeJson(`state/${this.name}.json`, save);
@@ -650,6 +806,8 @@ export abstract class HouseChannel<S> {
       this.nextWindowId = save.nextWindowId;
       this.prevEntropy = save.prevEntropy ? hexToBytes(save.prevEntropy) : null;
       this.ck = new CheckpointChain(this.name, this.deps.signer, hexToBytes(save.checkpointPrev));
+      this.recent = save.recent ?? [];
+      this.lastBeacon = save.lastBeacon ?? null;
     }
     if (inflight) {
       this.nextWindowId = Math.max(this.nextWindowId, inflight.windowId + 1);
@@ -661,6 +819,7 @@ export abstract class HouseChannel<S> {
       try {
         const secret = inflight.bind && locked ? bindSecret({ channel: this.name, windowId: inflight.windowId, configRoot: this.deps.configRoot, bindTick: inflight.bind.tick, bindStateHash: this.bindHashOf(inflight.bind.state), nonce: hexToBytes(inflight.bind.nonce) }) : null;
         this.writeVoid({ windowId: inflight.windowId, at: this.deps.clock.now(), reason, kind: locked ? "post_lock" : "pre_lock", ...(secret && inflight.bind ? { secret: bytesToHex(secret), bind: inflight.bind } : {}) });
+        if (locked) this.noteLocked(inflight.windowId, this.deps.clock.now(), true);
       } catch (e) {
         this.deps.log(`[${this.name}] void #${inflight.windowId}: could not write the void record (${e instanceof Error ? e.message : String(e)}); voiding on chain anyway`);
         try {
@@ -693,6 +852,9 @@ export abstract class HouseChannel<S> {
       playedWindows: this.playedWindows,
       faults: this.faults.slice(-10),
       postLockVoids: this.faults.filter((f) => f.kind === "post_lock_void").length,
+      voidRate: this.voidRate(this.deps.clock.now()),
+      trust: { current: this.cur?.trust ?? this.trustLabel(), played: { ...this.trustCounts } },
+      ...this.statusExtra(),
       fatal: this.fatal?.message ?? null,
     };
   }

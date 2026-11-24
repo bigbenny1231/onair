@@ -3,6 +3,7 @@
  * trusted by them beyond the Ed25519 signatures (checkpoints, verdicts, bundles).
  *
  * HTTP:  GET /health  GET /status  GET /feed-key  GET /bundles/<channel>/<windowId>.json  GET /voids/<channel>/<windowId>.json
+ *        GET /voids  GET /voids/<channel>   the public list of voided windows (post-lock voids are faults), newest first
  *        GET /packs/<packId>.json
  * WS:    server -> { type: "hello", ... } once, then { type: "batch", t, events: [...] } every 100 ms
  *        client -> { type: "sub", channels: ["botball", ...] } to filter (default: all)
@@ -209,6 +210,25 @@ export class FeedServer {
         () => send(500, JSON.stringify({ error: "read failed" })),
       );
       return;
+    }
+    // P4-05: the list of voids. Summaries only; the full record (secret, bind, beacon) is at /voids/<channel>/<windowId>.json.
+    m = /^\/voids(?:\/(botball|engine-room|hilo))?$/.exec(url.pathname);
+    if (m) {
+      const channels = m[1] ? [m[1]] : [...CHANNELS];
+      const out: { channel: string; windowId: number; at: number; kind: string; reason: string }[] = [];
+      try {
+        for (const ch of channels) {
+          const ids = this.deps.store.list(`voids/${ch}`).map((f) => /^(\d{1,15})\.json$/.exec(f)?.[1]).filter((x): x is string => !!x).map(Number).sort((a, b) => b - a).slice(0, 100);
+          for (const id of ids) {
+            const rec = this.deps.store.readJson<{ at?: number; kind?: string; reason?: string } | null>(`voids/${ch}/${id}.json`);
+            if (rec) out.push({ channel: ch, windowId: id, at: rec.at ?? 0, kind: rec.kind ?? "pre_lock", reason: rec.reason ?? "" });
+          }
+        }
+      } catch {
+        return send(500, JSON.stringify({ error: "read failed" }));
+      }
+      out.sort((a, b) => b.at - a.at);
+      return send(200, JSON.stringify({ voids: out.slice(0, 200), postLock: out.filter((v) => v.kind === "post_lock").length }));
     }
     // RT-C-13: the public void record (secret, bind, beacon) anyone can replay. Channel and id are fixed-shape, so no path can leave voids/.
     m = /^\/voids\/(botball|engine-room|hilo)\/(\d{1,15})\.json$/.exec(url.pathname);

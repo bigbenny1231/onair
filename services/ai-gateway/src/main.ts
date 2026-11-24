@@ -8,7 +8,7 @@ try {
   console.error(JSON.stringify({ level: "error", msg: e instanceof Error ? e.message : String(e) }));
   process.exit(1);
 }
-const { gateway, token, logger, dryRun, missing } = built;
+const { gateway, token, logger, dryRun, missing, release } = built;
 if (dryRun) logger.log("warn", "DRY RUN: every answer is canned stub output. Never post it on chain.", {});
 if (!token && process.env.GATEWAY_ALLOW_NO_AUTH !== "true") {
   logger.log("error", "GATEWAY_TOKEN is required (set GATEWAY_ALLOW_NO_AUTH=true only for local development)");
@@ -31,6 +31,7 @@ setInterval(() => { try { gateway.ledger.flushFree(); } catch { /* disk trouble 
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, () => {
     try { gateway.ledger.flushFree(true); } catch { /* nothing more to do */ }
+    release();
     server.close(() => process.exit(0));
   });
 }

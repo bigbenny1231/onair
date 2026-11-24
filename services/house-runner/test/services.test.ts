@@ -106,7 +106,7 @@ describe("AI coach", () => {
 
 describe("WebSocket feed and HTTP routes", () => {
   it("sends hello, batched signed events filtered by subscription, and serves bundles", async () => {
-    const env = await makeEnv({ channels: ["hilo", "botball"], overrides: { noServer: false } });
+    const env = await makeEnv({ channels: ["hilo", "botball"], overrides: { noServer: false }, cfg: { feedWorker: false } });
     const base = `http://127.0.0.1:${env.runner.port}`;
     const ws = new WebSocket(`ws://127.0.0.1:${env.runner.port}/feed`);
     const msgs: { type: string; events?: { type: string; channel: string }[]; [k: string]: unknown }[] = [];

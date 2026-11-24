@@ -1,5 +1,6 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { acquireLease, type Lease } from "./lease.js";
 import type { JobName, LedgerEntry, Price, Usage } from "./types.js";
 
 /** Dollar cost of one call from its token usage. */
@@ -69,6 +70,13 @@ export class Ledger {
   private pendingFree = new Map<string, LedgerEntry & { count: number }>();
   private reservations = new Map<number, Reservation>();
   private nextId = 1;
+  private lease: Lease | null = null;
+
+  /** Gives up the single-writer lease (shutdown). */
+  releaseLease(): void {
+    this.lease?.release();
+    this.lease = null;
+  }
 
   constructor(
     public capUsd: number,
@@ -81,7 +89,13 @@ export class Ledger {
      * otherwise read as $0 spent; the floor lets the operator restate what the provider already billed.
      */
     private readonly minSpentUsd = 0,
+    /**
+     * P4-08: take the single-writer lease on the ledger file; a second writer refuses to start (LeaseError) instead of doubling the cap.
+     * Off for unit tests that stand in for a restart, on in the gateway (app.ts).
+     */
+    useLease: boolean | Parameters<typeof acquireLease>[1] = false,
   ) {
+    if (path && useLease) this.lease = acquireLease(path, useLease === true ? undefined : useLease);
     this.agg = newAgg(monthKey(this.now()));
     if (path && existsSync(path)) {
       const month = monthKey(this.now());

@@ -8,6 +8,8 @@ import type { ChessState } from "./chess/sim.ts";
 import type { DrandChain } from "./drand.ts";
 import type { MerkleStep, Outcome } from "./feed.ts";
 import type { HiloQuestion, PackEntry } from "./hilo/pack.ts";
+import type { PackSeed } from "./hilo/dataset.ts";
+import type { SignedAttestation } from "./attest.ts";
 import type { BotballPredicate, EnginePredicate } from "./questions.ts";
 import type { ChannelName } from "./timing.ts";
 import type { HiloState } from "./window.ts";
@@ -41,7 +43,7 @@ export interface SignedCheckpoint {
 export type BundleQuestion =
   | { channel: "botball"; id: number; text: string; pred: BotballPredicate }
   | { channel: "engine-room"; id: number; text: string; pred: EnginePredicate }
-  | { channel: "hilo"; id: number; text: string; entry: PackEntry; proof: MerkleStep[]; packRoot: string };
+  | { channel: "hilo"; id: number; text: string; entry: PackEntry; proof: MerkleStep[]; packRoot: string; seed?: PackSeed };
 
 export type BundleInitial =
   | { channel: "botball"; snapshot: BotballSnapshot }
@@ -84,7 +86,21 @@ export interface ReplayBundle {
    * RT-C-1: the pre-beacon live world the window secret is derived from (see bindSecret): secret = bindSecret(nonce, tick, hash(state)).
    * verify() re-derives the secret from it and re-steps the live sim from `state` to startTick, which must land on the anchor.
    */
-  bind?: { nonce: string; tick: number; state: BundleInitial };
+  bind?: {
+    nonce: string;
+    tick: number;
+    state: BundleInitial;
+    /**
+     * P4-02: the signed live checkpoint taken AT the bind tick (the public anchor of the bound world). verify() requires its state hash to
+     * be the bound state's hash, so a fictitious world cannot be bound; sha256(open message || its digest) is committed on chain at open.
+     */
+    checkpoint?: LiveCheckpoint;
+  };
+  /**
+   * P4-01: gateway attestations of every LLM move from the bind tick to the window's end (Engine Room headline games). Pinned by the
+   * `gateway.attest.key` config part; without it LLM moves are operator-trusted.
+   */
+  attestations?: SignedAttestation[];
   inputs: SignedInput[];
   checkpoints: SignedCheckpoint[];
   /** Higher or Lower only: the revealed answer and salt. */

@@ -30,6 +30,8 @@ export interface LoadedConfig {
   perUserPaidPerHour: Record<string, number>;
   /** Paid calls per hour one authenticated caller (service token) may cause per job, whatever userIds it sends. */
   perCallerPaidPerHour: Record<string, number>;
+  /** Per-call worst-case cost ceiling per job (absent = only the caps apply). */
+  perCallMaxUsd: Record<string, number>;
   /** "auto" follows the date window; "on"/"off" force it (GATEWAY_JUDGING_WEEK). */
   judgingWeekMode: "auto" | "on" | "off";
 }
@@ -111,6 +113,9 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
   const perCallerPaidPerHour: Record<string, number> = {};
   for (const [j, n2] of Object.entries(raw.budgets?.perCallerPaidPerHour ?? {})) perCallerPaidPerHour[j] = num(n2, `perCallerPaidPerHour.${j}`);
 
+  const perCallMaxUsd: Record<string, number> = {};
+  for (const [j, n2] of Object.entries(raw.budgets?.perCallMaxUsd ?? {})) perCallMaxUsd[j] = num(n2, `perCallMaxUsd.${j}`);
+
   return {
     raw,
     monthlyCapUsd: cap,
@@ -118,6 +123,7 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
     groupCeilingShare,
     perUserPaidPerHour,
     perCallerPaidPerHour,
+    perCallMaxUsd,
     models,
     judgingWeek: { start, end },
     judgingWeekMode: jw as LoadedConfig["judgingWeekMode"],

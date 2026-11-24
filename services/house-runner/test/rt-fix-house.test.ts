@@ -55,12 +55,14 @@ class SlowOpenChain extends LoggingChainAdapter {
 describe("RT-C-5: no LLM headline pairing while a Real-mode window is in flight (including open_call in flight)", () => {
   it("the pairing is not queued while opening, and the window never plays with input players", async () => {
     const chain = new SlowOpenChain();
-    const fetchImpl = async (_u: string, init: { body: string }) => {
+    const fetchImpl = async (_u: string, init: { body?: string }) => {
+      if (!init.body) return { ok: false, status: 503, json: async () => ({}) };
       const b = JSON.parse(init.body) as { input: { legalMoves: string[] } };
       return { ok: true, status: 200, json: async () => ({ status: "ok", output: { move: b.input.legalMoves[b.input.legalMoves.length - 1] } }) };
     };
     const gateway = new AiGateway({ url: "http://gateway.test", deadlineMs: 2000, fetchImpl });
-    const env = await makeEnv({ channels: ["engine-room"], overrides: { engine, chain, gateway }, cfg: { headlineUtc: "16:00" } });
+    // The headline hour starts well after this window (a schedule that overlaps a window keeps Real-mode windows from opening at all: see zr-p4).
+    const env = await makeEnv({ channels: ["engine-room"], overrides: { engine, chain, gateway }, cfg: { headlineUtc: "16:03" } });
     const ch = env.runner.engineRoom!;
     await env.runUntil(T0 + 2_500, 250);
     expect((ch as unknown as { phase: string }).phase).toBe("opening");

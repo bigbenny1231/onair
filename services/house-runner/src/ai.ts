@@ -10,9 +10,9 @@
  * Only status "ok" (a model answered and its output passed the gateway's schema check) is used; any other status
  * falls back to the house's own scripted coach / engine, which are part of the committed config.
  */
-import { CARD_IDS, coachPrompt, isCardId, scriptedPick, type Coach, type CoachContext, type CoachPick, type UciClient } from "@onair/house-sim";
+import { CARD_IDS, coachPrompt, isCardId, scriptedPick, type Coach, type CoachContext, type CoachPick, type SignedAttestation, type UciClient } from "@onair/house-sim";
 
-type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export class AiGateway {
   readonly url: string;
@@ -25,6 +25,55 @@ export class AiGateway {
     this.token = opts.token ?? "";
     this.deadlineMs = opts.deadlineMs ?? 2000;
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  }
+
+  /** The attestation public key the gateway reported (hex), set by loadFingerprint(); null when it signs nothing. */
+  attestKey: string | null = null;
+  /** The gateway fingerprint hash (routes, prompts, models, screens), set by loadFingerprint(). */
+  fingerprintHash: string | null = null;
+
+  /**
+   * P4-04 / P4-01: reads GET /v1/fingerprint. The hash and the attestation key go into the house config root, so the AI behind the coach
+   * picks and the headline moves is the one committed on chain before air. Resolves false when the gateway cannot be read (then nothing is
+   * pinned and headline moves are operator-trusted).
+   */
+  async loadFingerprint(deadlineMs = 3000): Promise<boolean> {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(new Error("fingerprint deadline")), deadlineMs);
+    try {
+      const headers: Record<string, string> = {};
+      if (this.token) headers.authorization = `Bearer ${this.token}`;
+      const res = await this.fetchImpl(`${this.url}/v1/fingerprint`, { method: "GET", headers, signal: ctl.signal });
+      if (!res.ok) return false;
+      const body = (await res.json()) as { hash?: unknown; attestKey?: unknown };
+      if (typeof body.hash !== "string" || !/^[0-9a-f]{64}$/i.test(body.hash)) return false;
+      this.fingerprintHash = body.hash.toLowerCase();
+      this.attestKey = typeof body.attestKey === "string" && /^[0-9a-f]{64}$/i.test(body.attestKey) ? body.attestKey.toLowerCase() : null;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** P4-01: asks the gateway for its single-shot, signed model move at a position (POST /v1/attest/headline_move). Rejects on any failure. */
+  async attestMove(p: { configRoot: string; windowId: number; ply: number; gameId: string; fen: string; side: "white" | "black"; legalMoves: string[]; history: string[]; deadlineMs?: number }): Promise<{ attestation: SignedAttestation; key: string }> {
+    const ctl = new AbortController();
+    const ms = p.deadlineMs ?? this.deadlineMs;
+    const timer = setTimeout(() => ctl.abort(new Error(`AI gateway deadline ${ms} ms`)), ms);
+    try {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (this.token) headers.authorization = `Bearer ${this.token}`;
+      const { deadlineMs: _d, ...rest } = p;
+      const res = await this.fetchImpl(`${this.url}/v1/attest/headline_move`, { method: "POST", headers, body: JSON.stringify({ ...rest, deadlineMs: ms }), signal: ctl.signal });
+      if (!res.ok) throw new Error(`AI gateway HTTP ${res.status}`);
+      const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown };
+      if (!body.attestation || typeof body.key !== "string") throw new Error("AI gateway reply has no attestation");
+      return { attestation: body.attestation, key: body.key.toLowerCase() };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Runs one gateway job. Resolves with the job's output when a model answered (status "ok"); rejects otherwise or past `deadlineMs`. */

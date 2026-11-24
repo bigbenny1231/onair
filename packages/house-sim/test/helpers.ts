@@ -3,14 +3,17 @@ import { bytesToHex, sha256, utf8ToBytes } from "../src/bytes.ts";
 import type { BundleInitial, BundleQuestion, ReplayBundle } from "../src/bundle.ts";
 import { ChessSim } from "../src/chess/sim.ts";
 import { UciClient } from "../src/chess/uci.ts";
-import { ENGINE_VERSION, PHYSICS_VERSION, SIM_VERSION } from "../src/config.ts";
+import { ENGINE_VERSION, PHYSICS_VERSION, SIM_VERSION, timingPartValue } from "../src/config.ts";
 import { LocalTestBeacon } from "../src/drand-local.ts";
 import { lockRound, roundTimeMs } from "../src/drand.ts";
 import { bindSecret, signerFromSeed, windowEntropy } from "../src/feed.ts";
+import { ATTEST_DECLINE, ATTEST_KEY_PART, attestationMsg, engineFallbackMove, positionHashOf, type SignedAttestation } from "../src/attest.ts";
 import { hexToBytes } from "../src/bytes.ts";
-import { buildPack, packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
+import { packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
 import { SAMPLE_FACT_SETS } from "../src/hilo/facts.ts";
-import { clockPartKey, clockPartValue, START_GRACE_MS, TICK_HZ, type ChannelName, type HouseClock } from "../src/timing.ts";
+import { CHECKPOINT_MS, clockPartKey, clockPartValue, OPEN_MS, START_GRACE_MS, TICK_HZ, VERDICT_MS, WATCH_MS, type ChannelName, type HouseClock } from "../src/timing.ts";
+import { datasetRootHex, derivePack, HILO_DATASET_PART, type PackSeed } from "../src/hilo/dataset.ts";
+import { tableHash } from "../src/questions.ts";
 import { houseConfigRoot, type ConfigPart } from "../src/config.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS } from "../src/questions.ts";
 import { CheckpointChain, WindowRecorder } from "../src/recorder.ts";
@@ -28,27 +31,38 @@ export function clockFor(channel: ChannelName, startTick: number): HouseClock {
   return { epochMs: roundAt + START_GRACE_MS - Math.floor((startTick * 1000) / TICK_HZ[channel]), baseTick: 0 };
 }
 
-export function partsFor(channel: ChannelName, clock: HouseClock): ConfigPart[] {
+export function partsFor(channel: ChannelName, clock: HouseClock, extra: ConfigPart[] = [], openTimeoutMs = 22_000): ConfigPart[] {
+  const perChannel: ConfigPart[] =
+    channel === "botball"
+      ? [{ key: "sim.physics", value: PHYSICS_VERSION }, { key: "questions.botball", value: bytesToHex(tableHash(BOTBALL_QUESTIONS)) }]
+      : channel === "engine-room"
+        ? [{ key: "sim.engine", value: ENGINE_VERSION }, { key: "questions.engine-room", value: bytesToHex(tableHash(ENGINE_QUESTIONS)) }]
+        : [{ key: HILO_DATASET_PART, value: datasetRootHex(SAMPLE_FACT_SETS) }];
   return [
     { key: "sim.version", value: SIM_VERSION },
+    { key: "timing", value: timingPartValue({ OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs }) },
+    ...perChannel,
     { key: clockPartKey(channel), value: clockPartValue(channel, clock) },
+    ...extra,
   ];
 }
-export const rootFor = (channel: ChannelName, clock: HouseClock) => houseConfigRoot(partsFor(channel, clock));
+export const rootFor = (channel: ChannelName, clock: HouseClock, extra: ConfigPart[] = [], openTimeoutMs = 22_000) => houseConfigRoot(partsFor(channel, clock, extra, openTimeoutMs));
 
 /** RT-C-1: the window secret is derived from the live world at `tick` (before lock), as the runner does it. */
-export function makeBind(channel: ChannelName, windowId: number, clock: HouseClock, tick: number, state: BundleInitial, stateHash: Uint8Array, nonceSeed = "nonce"): { secret: Uint8Array; bind: NonNullable<ReplayBundle["bind"]> } {
+export function makeBind(channel: ChannelName, windowId: number, clock: HouseClock, tick: number, state: BundleInitial, stateHash: Uint8Array, nonceSeed = "nonce", extra: ConfigPart[] = [], openTimeoutMs = 22_000): { secret: Uint8Array; bind: NonNullable<ReplayBundle["bind"]> } {
   const nonce = seed(`${nonceSeed} ${windowId}`);
-  const secret = bindSecret({ channel, windowId, configRoot: houseConfigRoot(partsFor(channel, clock)), bindTick: tick, bindStateHash: stateHash, nonce });
-  return { secret, bind: { nonce: bytesToHex(nonce), tick, state } };
+  const secret = bindSecret({ channel, windowId, configRoot: houseConfigRoot(partsFor(channel, clock, extra, openTimeoutMs)), bindTick: tick, bindStateHash: stateHash, nonce });
+  // P4-02: the signed live checkpoint taken at the bind tick (the public anchor of the bound world).
+  const c = new CheckpointChain(channel, signer).sign(windowId, { tick, stateHash });
+  return { secret, bind: { nonce: bytesToHex(nonce), tick, state, checkpoint: { windowId, tick: c.tick, stateHash: c.stateHash, prevDigest: c.prevDigest, sig: c.sig } } };
 }
 
-async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, clockOverride?: HouseClock, bind?: ReplayBundle["bind"]): Promise<ReplayBundle> {
+export async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, clockOverride?: HouseClock, bind?: ReplayBundle["bind"], extra: ConfigPart[] = [], openTimeoutMs = 22_000, attestations: () => NonNullable<ReplayBundle["attestations"]> = () => []): Promise<ReplayBundle> {
   const clock = clockOverride ?? clockFor(run.channel, run.startTick);
-  const parts = partsFor(run.channel, clock);
+  const parts = partsFor(run.channel, clock, extra, openTimeoutMs);
   const configRoot = houseConfigRoot(parts);
   const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, configParts: parts, drandChain: beacon.chain, sim: { version: SIM_VERSION, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
-  rec.sealOpen({ openAtMs: LOCK_AT - 12_000, lockAtMs: LOCK_AT, openTick: 0, question, secret });
+  rec.sealOpen({ openAtMs: LOCK_AT - 12_000, lockAtMs: LOCK_AT, openTick: bind ? bind.tick : 0, question, secret });
   if (bind) rec.setBind(bind);
   const round = lockRound(beacon.chain, LOCK_AT);
   rec.setBeacon(round, beacon.sign(round));
@@ -65,6 +79,7 @@ async function record(run: WindowRun, initial: BundleInitial, question: BundleQu
   }
   // Inputs are signed as they happen live; here, sign them all once the run is done.
   for (const i of inputs) rec.addInput(i);
+  for (const a of attestations()) rec.addAttestation(a);
   if (run instanceof HiloWindow && reveal) run.reveal(reveal.answer);
   const last = run.checkpoints[run.checkpoints.length - 1]!;
   return rec.finish({ outcome: run.outcome(), finalStateHash: last.stateHash, ...(reveal ? { reveal } : {}) }).bundle;
@@ -138,28 +153,85 @@ export async function engineBundle(opts: { windowId?: number; warmTicks?: number
   return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, undefined, bind);
 }
 
-export function testPack(): { pack: Pack; secrets: PackSecrets } {
-  return buildPack({ packId: "test-pack-1", title: "Test pack", sets: SAMPLE_FACT_SETS, count: 40, seed: seed("pack"), salt: (i) => seed(`salt ${i}`) });
+export const PACK_SEED_ROUND = lockRound(beacon.chain, LOCK_AT) - 30;
+export function testPackSeed(): PackSeed {
+  return { round: PACK_SEED_ROUND, signature: beacon.sign(PACK_SEED_ROUND), packId: "test-pack-1", count: 40 };
 }
 
-export async function hiloBundle(index = 3, windowId = 21): Promise<ReplayBundle> {
-  const { pack, secrets } = testPack();
+/** P4-03: a pack derived from the committed dataset and a drand beacon (no operator authorship). */
+export function testPack(): { pack: Pack; secrets: PackSecrets; seed: PackSeed } {
+  const sd = testPackSeed();
+  return { ...derivePack(SAMPLE_FACT_SETS, sd, "Test pack"), seed: sd };
+}
+
+export async function hiloBundle(index = 3, windowId = 21, o: { gap?: number; openTimeoutMs?: number } = {}): Promise<ReplayBundle> {
+  const { pack, secrets, seed: packSeed } = testPack();
   const entry = pack.entries[index]!;
   const state = { v: 1 as const, tick: 500, packRoot: pack.root, cursor: index };
   const run = new HiloWindow(state, entry.question, null);
-  const bindState = { ...state, tick: 490 };
-  const { secret, bind } = makeBind("hilo", windowId, clockFor("hilo", state.tick), 490, { channel: "hilo", state: bindState }, hiloStateHash(bindState));
+  const bindTick = state.tick - (o.gap ?? 10);
+  const bindState = { ...state, tick: bindTick };
+  const { secret, bind } = makeBind("hilo", windowId, clockFor("hilo", state.tick), bindTick, { channel: "hilo", state: bindState }, hiloStateHash(bindState), "nonce", [], o.openTimeoutMs ?? 22_000);
   return record(
     run,
     { channel: "hilo", state },
-    { channel: "hilo", id: index, text: entry.question.text, entry, proof: packProof(pack, index), packRoot: pack.root },
+    { channel: "hilo", id: index, text: entry.question.text, entry, proof: packProof(pack, index), packRoot: pack.root, seed: packSeed },
     windowId,
     secret,
     [],
     secrets.answers[index]!,
     undefined,
     bind,
+    [],
+    o.openTimeoutMs ?? 22_000,
   );
+}
+
+export const gatewaySigner = signerFromSeed(seed("gateway attest key"));
+export const attestParts = (): ConfigPart[] => [{ key: ATTEST_KEY_PART, value: bytesToHex(gatewaySigner.publicKey) }];
+
+/**
+ * P4-01: an Engine Room window with an LLM headline game (input players) whose every move (bind to end) is attested by the gateway key.
+ * `tamper` lets a test change the attestation list before the bundle is assembled.
+ */
+export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; tamper?: (a: SignedAttestation[]) => SignedAttestation[] } = {}): Promise<ReplayBundle> {
+  const windowId = opts.windowId ?? 31;
+  const warm = opts.warmTicks ?? 8;
+  const e = engine();
+  const extra = opts.pinKey === false ? [] : attestParts();
+  const clock = clockFor("engine-room", warm);
+  const configRoot = houseConfigRoot(partsFor("engine-room", clock, extra));
+  const atts: SignedAttestation[] = [];
+  const attest = (ply: number, fen: string, uci: string): void => {
+    const a = { windowId, ply, positionHash: bytesToHex(positionHashOf(fen)), illegal: 1, modelId: "claude-haiku-5-5", move: uci };
+    atts.push({ ...a, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, a))) });
+  };
+  const sim = await ChessSim.create(e, { seed: seed("engine attested warm"), players: [{ kind: "input", name: "Claude Haiku 5.5" }, { kind: "input", name: "Gemini Flash-Lite" }] });
+  const bindState = sim.snapshot();
+  const bindHash = sim.stateHash();
+  let declined = false;
+  const llm = async (_color: "w" | "b", s: ChessSim) => {
+    if (opts.decline && !declined && s.state.tick > warm) {
+      // The gateway had no legal model move: it attests a decline and the move is the deterministic engine fallback.
+      declined = true;
+      attest(s.state.tick, s.fen(), ATTEST_DECLINE);
+      return { uci: await engineFallbackMove(e, s.state.moves, s.legalMoves()), illegal: 1 };
+    }
+    const best = (await e.search({ moves: s.state.moves, nodes: 800 })).best;
+    attest(s.state.tick, s.fen(), best);
+    return { uci: best, illegal: 1 };
+  };
+  for (let t = 0; t < warm; t++) await sim.step(e, llm);
+  const state = sim.snapshot();
+  const q = ENGINE_QUESTIONS[0]!;
+  const { secret, bind } = makeBind("engine-room", windowId, clock, 0, { channel: "engine-room", state: bindState }, bindHash, "nonce", extra);
+  const inputs: WindowInput[] = [];
+  const run = new EngineWindow(state, e, entropyFor(secret), inputs, q.pred, async (color, s) => {
+    const got = await llm(color, s);
+    inputs.push({ offset: s.state.tick - state.tick, actor: color === "w" ? 0 : 1, payload: `move:${got.uci} ill:1` });
+    return got;
+  });
+  return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, clock, bind, extra, 22_000, () => (opts.tamper ? opts.tamper(atts) : atts));
 }
 
 /** Reference run: Node and every browser must produce the same three hashes. */

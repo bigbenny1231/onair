@@ -53,10 +53,12 @@ describe("Engine Room channel", () => {
     let calls = 0;
     // Mock gateway: the first try at each move is illegal, the second is a legal move of the live position.
     const envRef: { env?: Awaited<ReturnType<typeof makeEnv>> } = {};
-    const fetchImpl = async (url: string, init: { body: string }) => {
+    const fetchImpl = async (url: string, init: { body?: string }) => {
+      // The fingerprint read at start (this mock gateway signs nothing, so headline moves stay operator-trusted).
+      if (url.endsWith("/v1/fingerprint")) return { ok: false, status: 503, json: async () => ({}) };
       calls += 1;
       expect(url).toBe("http://gateway.test/v1/run");
-      const body = JSON.parse(init.body) as { job: string; requestId: string; input: { legalMoves: string[]; side: string } };
+      const body = JSON.parse(init.body!) as { job: string; requestId: string; input: { legalMoves: string[]; side: string } };
       expect(body.job).toBe("headline_chess");
       const attempt = Number(/-(\d+)$/.exec(body.requestId)![1]);
       const legal = envRef.env!.runner.engineRoom!.sim.legalMoves();

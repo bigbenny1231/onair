@@ -42,8 +42,9 @@ describe("RT-C-13: GET /voids/<channel>/<id>.json is served", () => {
 });
 
 describe("headline hour starting while a Play window is open", () => {
-  it("the pairing waits for the window: every honest window verifies, and the pairing still lands afterwards", async () => {
-    const fetchImpl = async (_u: string, init: { body: string }) => {
+  it("nothing in the sim changes at the hour: pairing happens at a game boundary, every honest window verifies and the announcement still lands", async () => {
+    const fetchImpl = async (_u: string, init: { body?: string }) => {
+      if (!init.body) return { ok: false, status: 503, json: async () => ({}) };
       const b = JSON.parse(init.body) as { input: { legalMoves: string[] } };
       return { ok: true, status: 200, json: async () => ({ status: "ok", output: { move: b.input.legalMoves[b.input.legalMoves.length - 1] } }) };
     };
@@ -51,18 +52,12 @@ describe("headline hour starting while a Play window is open", () => {
     // 15:59:20 start; the first window is open when 16:00:00 passes.
     const env = await makeEnv({ channels: ["engine-room"], overrides: { engine, gateway }, cfg: { headlineUtc: "16:00" }, clockAt: T0 - 6_000 });
     const ch = env.runner.engineRoom!;
-    let sawWindowOpenAcrossHour = false;
-    let heldNext: string | undefined;
     const origNow = env.clock.now.bind(env.clock);
     while (origNow() < T0 + 80_000) {
       await env.runUntil(origNow() + 250, 250);
-      const active = (ch as unknown as { windowActive(): boolean }).windowActive();
-      const nextNow = JSON.stringify(ch.sim.state.next ?? null);
-      if (active && heldNext === "null") expect(nextNow, "state.next must not change while a window is active").toBe(heldNext);
-      if (active && origNow() >= T0 && heldNext === JSON.stringify(null)) sawWindowOpenAcrossHour = true;
-      heldNext = active ? (heldNext ?? nextNow) : undefined;
+      // P4-11: the pairing is never an operator action on the sim state; nothing queues a game mid-window.
+      expect(ch.sim.state.next ?? null).toBeNull();
     }
-    expect(sawWindowOpenAcrossHour).toBe(true);
     const dir = join(env.dataDir, "bundles", "engine-room");
     const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
     expect(files.length).toBeGreaterThan(0);

@@ -1,5 +1,7 @@
 import { resolve } from "node:path";
 import { loadConfig, DEFAULT_ROUTES_PATH, type Env } from "./config.js";
+import { readFileSync } from "node:fs";
+import { Attestor, parseSeed } from "./attest.js";
 import { Gateway } from "./gateway.js";
 import { Ledger } from "./ledger.js";
 import { JsonLogger, type Logger } from "./log.js";
@@ -34,7 +36,8 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
     // would let stub verdicts and approvals look like real model answers.
     throw new Error("GATEWAY_DRY_RUN=true is refused while ANTHROPIC_API_KEY or GEMINI_API_KEY is set: remove the keys or turn dry run off");
   }
-  const ledger = new Ledger(config.monthlyCapUsd, ledgerPath === "none" ? null : ledgerPath, undefined, dryRun, undefined, Number(env.GATEWAY_MIN_SPENT_USD ?? 0) || 0);
+  // P4-08: one writer per ledger file (a second gateway instance would double the spend cap), so the gateway holds a lease on it.
+  const ledger = new Ledger(config.monthlyCapUsd, ledgerPath === "none" ? null : ledgerPath, undefined, dryRun, undefined, Number(env.GATEWAY_MIN_SPENT_USD ?? 0) || 0, ledgerPath !== "none");
 
   const providers: Partial<Record<ProviderKind, Provider>> = {};
   if (dryRun) {
@@ -56,11 +59,24 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
       },
     });
   }
-  const gateway = new Gateway({ config, ledger, providers, logger: log, dryRun });
+  // P4-01: the attestation key (an Ed25519 seed in a mounted file, never an env value) is loaded only for a real, non-dry-run gateway.
+  let gateway!: Gateway;
+  let attestor: Attestor | undefined;
+  const attestKeyFile = env.GATEWAY_ATTEST_KEY_FILE?.trim();
+  if (attestKeyFile && !dryRun) {
+    attestor = new Attestor(
+      parseSeed(readFileSync(attestKeyFile, "utf8")),
+      (input, requestId, deadlineMs) => gateway.run("headline_chess", input, { requestId, ...(deadlineMs ? { deadlineMs } : {}), caller: "attest" }),
+      (alias) => (alias ? config.models[alias]?.id ?? alias : "none"),
+      env.GATEWAY_ATTEST_CACHE_PATH ?? (ledgerPath === "none" ? null : resolve(dataDir, "attest.jsonl")),
+    );
+  }
+  gateway = new Gateway({ config, ledger, providers, logger: log, dryRun, ...(attestor ? { attestor } : {}) });
   const missing = [
     !dryRun && !anthropicKey ? "ANTHROPIC_API_KEY (Claude jobs will use their cap policy)" : null,
     !dryRun && !geminiKey ? "GEMINI_API_KEY (second vision model off: grade M goes to the panel)" : null,
     !config.models["gemini-vision"]?.id ? "GEMINI_VISION_MODEL" : null,
+    !attestor ? "GATEWAY_ATTEST_KEY_FILE (headline moves are not attested: Real-mode streams open no calls on LLM headline games)" : null,
   ].filter(Boolean);
-  return { gateway, token, logger: log, dryRun, missing };
+  return { gateway, token, logger: log, dryRun, missing, release: () => { ledger.releaseLease(); attestor?.release(); } };
 }

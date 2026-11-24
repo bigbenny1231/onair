@@ -14,6 +14,7 @@ export const TAG_VERDICT = "ONAIR/HOUSE/VERDICT/v1";
 export const TAG_SECRET = "ONAIR/HOUSE/SECRET/v1";
 export const TAG_BIND = "ONAIR/HOUSE/BIND/v1";
 export const TAG_CONFIG = "ONAIR/HOUSE/CONFIG/v1";
+export const TAG_OPEN_ANCHOR = "ONAIR/HOUSE/OPENANCHOR/v1";
 
 export const OUTCOME = { YES: 1, NO: 2, VOID: 3 } as const;
 export type OutcomeCode = (typeof OUTCOME)[keyof typeof OUTCOME];
@@ -131,6 +132,15 @@ export function secretHash(secret: Uint8Array): Uint8Array {
 export function bindSecret(p: { channel: ChannelName; windowId: number; configRoot: Uint8Array; bindTick: number; bindStateHash: Uint8Array; nonce: Uint8Array }): Uint8Array {
   if (p.nonce.length !== 32) throw new Error("bind nonce must be 32 bytes");
   return sha256(new ByteWriter().ascii(TAG_BIND).u8(CHANNEL_ID[p.channel]).u64(p.windowId).bytes(p.configRoot, 32).u64(p.bindTick).bytes(p.bindStateHash, 32).bytes(p.nonce, 32).finish());
+}
+
+/**
+ * P4-02: the extra commitment posted right after open_call: sha256(TAG || open message || digest of the bind-time live checkpoint). It pins the
+ * open message (so it cannot be re-signed with another lock, question or openTick) and the public checkpoint the bound world hangs off.
+ * On chain: onair_proof commit_questions(kind CONFIG_ROOT, subject = base58(this hash), hash = this hash) under the house creator.
+ */
+export function openAnchorCommitment(openMsg: Uint8Array, bindCheckpointDigest: Uint8Array): Uint8Array {
+  return sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest);
 }
 
 /** Window entropy = sha256(drand round signature || window secret). */
