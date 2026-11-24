@@ -209,7 +209,7 @@ mod tests {
         let a = |s: f64| if s <= 1.0 { s } else { 1.0 + (s.powf(2.6) - 1.0) / 2.6 };
         0.01 * (a(s1) - a(s0))
     }
-    /// The front end's quote (src/data/mock/index.ts): a 0.05M-step left sum. Returns whole tokens.
+    /// The front end's quote (src/data/mock/index.ts): a 0.05M-step left sum. Gives whole tokens.
     fn fe_quote(s0: f64, sol: f64) -> f64 {
         let (mut s, mut left, step) = (s0, sol, 0.05);
         while left > 0.0 && s < 800.0 {
