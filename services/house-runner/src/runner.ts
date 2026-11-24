@@ -143,6 +143,7 @@ export class HouseRunner {
       beacon: this.beacon.label,
       channels: this.channels.map((c) => c.name),
       status: this.channels.map((c) => c.status()),
+      ...(this.chain instanceof SolanaHouseChain && this.chain.bond.length ? { bond: this.chain.bond } : {}),
     };
   }
 

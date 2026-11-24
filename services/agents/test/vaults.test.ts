@@ -56,6 +56,14 @@ describe("deterministic strategies", () => {
     ]);
   });
 
+  it("Oracle caps a deposit at what the market creator's bond still covers (wave 1g)", () => {
+    const capped = oracle(snap(), ctx({ markets: [{ ...thinMarket, bondRoom: 1_000_000_000n }] }), P.oracle);
+    expect(capped).toHaveLength(1);
+    expect(capped[0]).toMatchObject({ action: "deposit_liquidity", amount: 1_000_000_000n, reasonCodes: ["depth_below_target", "creator_bond_short"], metrics: { bondRoom: "1000000000" } });
+    expect(oracle(snap(), ctx({ markets: [{ ...thinMarket, bondRoom: 0n }] }), P.oracle)).toEqual([]);
+    expect(oracle(snap(), ctx({ markets: [{ ...thinMarket, bondRoom: 10_000_000_000_000n }] }), P.oracle)[0]!.reasonCodes).toEqual(["depth_below_target"]);
+  });
+
   it("Tempo lowers the busiest cap above the band and raises a pressed cap below it", () => {
     const perps = [
       { market: "BOTS-SWEEP", reserved: 30_000_000_000n, cap: 40_000_000_000n, openInterest: 39_000_000_000n },

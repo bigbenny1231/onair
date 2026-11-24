@@ -34,6 +34,9 @@ Every decision is made from fresh chain reads in that pass, in this order:
 | perps | subject's verdict FINAL with an outcome | `settle_outcome` (perps latch only on FINAL) |
 | perps | cut_ts passed | `settle_cut` |
 | perps | mark crossed the position's knock-out | `knockout` |
+| markets | OPEN, the creator's verdict FINAL or OVERTURNED | `resolve` (a VOID verdict voids the market and opens the 7-day YES / NO refund) |
+| markets | OPEN, no verdict account, now >= end_ts + 2 days (wave 1g) | `void_stale` |
+| marks | own loop every 5 s (`KEEPER_POKE_MS`, 0 = off): unsettled perp, now < cut_ts, last sample 5 s old or more | `poke_mark` (wave 1g) |
 
 The keeper never voids a call whose verdict account exists (void_forward refuses with
 VerdictInFlight; the call settles from the verdict instead), and never voids a call before it is
@@ -55,6 +58,15 @@ market link at or after `end_ts` (`SubjectNotReady` before that, `WrongSubject` 
 missing). The house runner locks before it settles, and the AI verdict service waits for the subject before
 it posts, so no keeper retry is needed for either. `open_dispute` is refused (`NotEnoughResolvers`, no bond
 taken) when fewer than 3 resolvers could be drawn, so the keeper only ever lapses disputes that opened.
+
+Wave 1g: a creator's (non-house) call waits for its `watch_ends_at`, not `lock_at`, before any verdict
+(house calls keep `lock_at`); `OnairIx.subjectNotBefore` reads the stream's `is_house` to pick. A sample of
+the perp mark weighs at most 5 s and `settle_cut` needs the whole window covered, so the keeper pokes every
+open perp every 5 s with no trades needed, and stops at `cut_ts` (`PastCut` after). A voided market
+refunds each YES or NO token at 0.5 through `refund_void` (holders call it from the app) for 7 days from
+`max(end_ts, void_at)`; `collect_liquidity` is refused (`RefundWindowOpen`) until then. Market liquidity
+counts against the market creator's core bond (125% of it at the 80% cap): the house runner checks the
+house bond against `HOUSE_MARKET_LIQUIDITY` at start and shows any shortfall on `/status`.
 
 ## Safe to run twice
 
@@ -78,8 +90,8 @@ keeper's clock moved past it both lapses are sent and refused `LapseTooEarly` by
 
 ## Not covered
 
-- Market link resolution (`onair_markets` resolve) and coin votes (`execute_vote`): no keeper action yet.
-- Perps mark updates (`poke_mark`) come from the perps feed, not the keeper.
+- Coin votes (`execute_vote`) and `collect_liquidity` after a market resolves or its refund window ends:
+  no keeper action yet.
 - Successful panel draws need registered resolvers (Silver rep, a pass, 10,000 points staked); the e2e
   test only reaches the refused draw. A completed lapse needs 6 h of real validator clock; the
   programs' LiteSVM tests cover it with a warped clock.

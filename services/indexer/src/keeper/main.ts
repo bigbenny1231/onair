@@ -1,6 +1,9 @@
-/** Keeper process: KEEPER_KEYPAIR signs; one pass every KEEPER_INTERVAL_MS. The key is never logged. */
+/**
+ * Keeper process: KEEPER_KEYPAIR signs; one pass every KEEPER_INTERVAL_MS, and perp mark pokes every KEEPER_POKE_MS
+ * (default 5000, 0 turns them off). The key is never logged.
+ */
 import { loadKeypairFile, OnairClient, type ProgramIds } from "../chain/onair-client.ts";
-import { Keeper, runKeeper } from "./keeper.ts";
+import { Keeper, runKeeper, runPokes } from "./keeper.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
 const env = process.env;
@@ -13,4 +16,5 @@ const keeper = new Keeper({ client, signer, log });
 const ac = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => ac.abort());
 log("keeper running", { signer: signer.address, everyMs: Number(env.KEEPER_INTERVAL_MS ?? 2000) });
-await runKeeper(keeper, Number(env.KEEPER_INTERVAL_MS ?? 2000), ac.signal, log);
+const pokeMs = Number(env.KEEPER_POKE_MS ?? 5000);
+await Promise.all([runKeeper(keeper, Number(env.KEEPER_INTERVAL_MS ?? 2000), ac.signal, log), pokeMs > 0 ? runPokes(keeper, pokeMs, ac.signal, log) : Promise.resolve()]);

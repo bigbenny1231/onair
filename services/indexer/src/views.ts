@@ -12,6 +12,9 @@ export type Side = "YES" | "NO";
 const MODES: Mode[] = ["play", "real"];
 const DEFAULT_KEY = "11111111111111111111111111111111";
 const VERDICT_STATUS = ["pending", "provisional", "final", "disputed", "overturned"] as const;
+const MARKET_STATUS_NAMES = ["open", "resolved", "void", "collected"] as const;
+/** onair_markets VOID_REFUND_SECS: a void market refunds YES / NO for 7 days from max(end_ts, void_at). */
+const VOID_REFUND_SECS = 7 * 24 * 3600;
 const GRADES = ["F", "C", "R", "M"] as const;
 const VAULT_NAMES = ["Sentinel", "Oracle", "Tempo", "Herald"] as const;
 const VAULT_TAGLINES = ["Seeds both sides of new calls", "Liquidity for segment markets", "Counterparty for turbo perps", "Holder funds and fee sweeps"];
@@ -300,18 +303,31 @@ export class Views {
       "SELECT data->>'link' AS link, sum((data->>'amount')::numeric)::text AS v FROM events WHERE name = 'LiquidityDeposited' GROUP BY 1",
     );
     const vm = new Map(vol.map((x) => [x.link, Number(x.v)]));
+    // Wave 1g: VoidRefunded per link (YES / NO handed back at 0.5 each).
+    const refunds = await this.db.q<{ link: string; c: number; p: string }>(
+      "SELECT data->>'link' AS link, count(*)::int AS c, sum((data->>'payout')::numeric)::text AS p FROM events WHERE name = 'VoidRefunded' GROUP BY 1",
+    );
+    const rm = new Map(refunds.map((x) => [x.link, x]));
     return rows.map((r) => {
       const d = r.data;
       const m = meta.get(r.address);
+      const status = n(d.status);
+      const voided = status === 2 || (status === 3 && n(d.outcome) === 3);
+      const voidAt = n(d.void_at);
+      const rf = rm.get(r.address);
       return {
         id: r.address,
         streamId: String(d.stream),
         question: (m?.question as string) ?? `Segment ${d.segment}`,
-        yes: n(m?.yes ?? (n(d.status) === 1 ? (n(d.outcome) === 1 ? 1 : 0) : 0.5)),
+        yes: voided ? 0.5 : n(m?.yes ?? (status === 1 || status === 3 ? (n(d.outcome) === 1 ? 1 : 0) : 0.5)),
         volume: sol(vm.get(r.address) ?? 0, n(d.mode)),
         closesIn: closesIn(ms(d.end_ts), nowMs),
         kind: ["Segment", "Stream", "Season"][n(d.kind)] ?? "Segment",
-        resolved: n(d.status) !== 0,
+        resolved: status !== 0,
+        status: MARKET_STATUS_NAMES[status] ?? "open",
+        ...(voided ? { voided: true, refundEndsAt: (Math.max(n(d.end_ts), voidAt) + VOID_REFUND_SECS) * 1000 } : {}),
+        ...(voidAt ? { voidAt: voidAt * 1000 } : {}),
+        ...(rf ? { refunds: rf.c, refunded: sol(Number(rf.p), n(d.mode)) } : {}),
       };
     });
   }
@@ -450,6 +466,8 @@ export class Views {
     const vd = v?.data;
     const grade = GRADES[n(vd?.grade ?? (stream?.data.is_house ? 2 : 0))] ?? "F";
     const status = vd ? VERDICT_STATUS[n(vd.status)] : "pending";
+    // Wave 1g: a review panel without a majority of all its seats ends VOID PROVISIONAL (disputable), not FINAL.
+    const voidProvisional = !!vd && n(vd.outcome) === 3 && n(vd.status) === 1;
     const resolvers: Json[] = [];
     for (const p of panels) {
       const votes = Buffer.from(String(p.data.votes), "hex");
@@ -463,7 +481,7 @@ export class Views {
       { key: "commit", label: grade === "R" ? "Window sealed" : "Question committed", detail: win ? `hash ${String(win.data.hash).slice(0, 12)}…` : "question hash on chain", state: win || call ? "done" : "todo" },
       { key: "lock", label: "Calls locked", detail: drand ? `drand round ${drand}` : "", state: call && n(call.data.phase) >= 1 ? "done" : "active" },
       { key: "evidence", label: grade === "R" ? "Checkpoint root" : "Frame root", detail: vd ? `root ${String(vd.evidence_root).slice(0, 12)}…` : frames ? `root ${String(frames.data.root).slice(0, 12)}…` : "", state: vd || frames ? "done" : "todo" },
-      { key: "verdict", label: grade === "M" ? "AI verdict and panel" : "Signed verdict", detail: lapsed ? `${status} (lapsed: no ${n(lapsed.data.kind) === 0 ? "review" : "dispute"} panel drawn)` : status, state: vd && n(vd.status) !== 0 ? "done" : vd ? "active" : "todo" },
+      { key: "verdict", label: grade === "M" ? "AI verdict and panel" : "Signed verdict", detail: lapsed ? `${status} (lapsed: no ${n(lapsed.data.kind) === 0 ? "review" : "dispute"} panel drawn)` : voidProvisional ? "void, provisional (no seat majority on the panel; still disputable)" : status, state: vd && n(vd.status) !== 0 ? "done" : vd ? "active" : "todo" },
       { key: "final", label: "Dispute window", detail: vd ? `ends ${new Date(ms(vd.dispute_ends_at)).toISOString()}` : "", state: vd && n(vd.status) === 2 ? "done" : vd ? "active" : "todo" },
     ];
     return {
@@ -485,6 +503,7 @@ export class Views {
       ...(lapsed ? { lapsed: true } : {}),
       // A VOID outcome (a lapsed review or dispute, or a VOID verdict) refunds the subject; `outcome` stays a side.
       ...(vd && n(vd.outcome) === 3 ? { voided: true } : {}),
+      ...(voidProvisional ? { voidProvisional: true } : {}),
       mode: mode === 0 ? "play" : "real",
     };
   }

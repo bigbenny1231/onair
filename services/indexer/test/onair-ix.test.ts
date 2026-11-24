@@ -3,8 +3,10 @@ import { generateKeyPairSigner } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import { ChainError, OnairClient } from "../src/chain/onair-client.ts";
 import { OnairIx, REAL_MIN_RESOLVERS } from "../src/chain/onair-ix.ts";
+import { pubkeyBytes } from "../src/chain/idl-codec.ts";
 
 /** An OnairClient whose chain reads come from a map (no RPC), with a settable clock. */
+type S = Awaited<ReturnType<typeof generateKeyPairSigner>>;
 function fakeChain(accounts: Record<string, { owner: string; data: Uint8Array }>, clock: { t: number }) {
   const client = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
   client.fetchRaw = async (a: string) => (accounts[a] ? { ...accounts[a]!, lamports: 1n } : null);
@@ -55,6 +57,48 @@ describe("wave 1f: shared instruction builders", () => {
     setTimeout(() => (clock.t = 1_002), 150);
     await ixs.whenSubjectReady(call, 5_000, 50);
     await ixs.whenSubjectReady(other, 0);
+  });
+
+  it("wave 1g: a creator call's verdict waits for watch_ends_at (is_house false), a house call's for lock_at", async () => {
+    const clock = { t: 1_000 };
+    const base = fakeChain({}, clock);
+    const [house, creator, hcall, ccall] = (await Promise.all([1, 2, 3, 4].map(() => generateKeyPairSigner()))).map((k) => k.address as string) as [string, string, string, string];
+    const codec = base.client.codec("onair_calls");
+    const stream = (isHouse: boolean) => {
+      const d = new Uint8Array(400);
+      d.set(codec.accountDiscriminator("Stream"), 0);
+      d[codec.fieldOffset("Stream", "is_house")] = isHouse ? 1 : 0;
+      return d;
+    };
+    const call = (s: string) => {
+      const d = account(base.client, "onair_calls", "Call", { lock_at: 1_002n, watch_ends_at: 1_040n });
+      d.set(pubkeyBytes(s), 8);
+      return d;
+    };
+    expect(codec.fieldOffset("Call", "watch_ends_at")).toBe(105);
+    expect(codec.fieldOffset("Stream", "is_house")).toBe(113);
+    const { ixs } = fakeChain({
+      [house]: { owner: base.client.ids.onair_calls, data: stream(true) },
+      [creator]: { owner: base.client.ids.onair_calls, data: stream(false) },
+      [hcall]: { owner: base.client.ids.onair_calls, data: call(house) },
+      [ccall]: { owner: base.client.ids.onair_calls, data: call(creator) },
+    }, clock);
+    expect(await ixs.subjectNotBefore(hcall)).toBe(1_002);
+    expect(await ixs.subjectNotBefore(ccall)).toBe(1_040);
+  });
+
+  it("wave 1g: poke_mark, resolve and void_stale builders", async () => {
+    const { client, ixs } = fakeChain({}, { t: 0 });
+    const [cranker, perp, pm, link, auth, wallet] = (await Promise.all([1, 2, 3, 4, 5, 6].map(() => generateKeyPairSigner()))) as [S, S, S, S, S, S];
+    const poke = await ixs.pokeMark(perp.address, pm.address);
+    expect(poke.accounts!.map((a) => a.address)).toEqual([perp.address, pm.address]);
+    const market = { pm_market: pm.address, authority: auth.address, creator: wallet.address } as never;
+    const verdict = await client.pdas.proof.verdict(await client.pdas.core.creator(wallet.address), link.address);
+    const stale = await ixs.voidStale({ cranker, link: link.address, market });
+    expect(stale.accounts!.map((a) => a.address)).toEqual([cranker.address, link.address, verdict]);
+    const res = await ixs.resolveMarket({ cranker, link: link.address, market });
+    expect(res.accounts![4]!.address).toBe(verdict);
+    expect(res.accounts![3]!.address).toBe(pm.address);
   });
 
   it("appends the resolver registry to Real open_call only", async () => {

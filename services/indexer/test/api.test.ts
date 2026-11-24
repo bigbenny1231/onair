@@ -22,6 +22,8 @@ const COIN = A("C");
 const MINT = A("M");
 const OTHER_MINT = A("N");
 const VAULT = A("V");
+const VOID_LINK = A("Q");
+const VOID_CALL = A("K");
 
 const rows: AccountRow[] = [
   { address: HOUSE, program: "onair_core", name: "Creator", lamports: 1, slot: 1, data: { authority: WALLET, feed_key: A("F"), is_house: true, bond: ["0", "0"], exposure: ["0", "0"] } },
@@ -32,6 +34,8 @@ const rows: AccountRow[] = [
   { address: PERP, program: "onair_perps", name: "PerpMarket", lamports: 1, slot: 1, data: { sym: hexUtf8("BOTS-SWEEP"), mode: 1, last_mark: "580000", kind: 1 } },
   { address: COIN, program: "onair_coins", name: "Coin", lamports: 1, slot: 1, data: { base_mint: MINT, mode: 0, creator: HOUSE } },
   { address: VAULT, program: "quorum_vaults", name: "Vault", lamports: 1, slot: 1, data: { kind: 2, mode: 0, threshold: 2, signer_count: 3, free: "0", reserved: "0", outstanding: "0", deployed: "0", nav_adjust: "0", total_loss: "0" } },
+  { address: VOID_LINK, program: "onair_markets", name: "MarketLink", lamports: 1, slot: 1, data: { stream: STREAM_PLAY, mode: 0, status: 2, outcome: 3, kind: 0, segment: "2", end_ts: "1000", void_at: "2000" } },
+  { address: A("Z"), program: "onair_proof", name: "Verdict", lamports: 1, slot: 1, data: { subject: VOID_CALL, mode: 0, grade: 3, status: 1, outcome: 3, evidence_root: "ab".repeat(32), dispute_ends_at: "5000", confidence_bps: 0 } },
   { address: A("R"), program: "onair_proof", name: "Resolver", lamports: 1, slot: 1, data: { wallet: WALLET, stake: "1000000000", votes_correct: "1", votes_wrong: "0", votes_missed: "0" } },
 ];
 const question = "Does Blue score in the next 30 seconds?";
@@ -59,8 +63,11 @@ const db = {
   async events() {
     return [];
   },
-  async q() {
-    return [];
+  async q(sql: string) {
+    return sql.includes("VoidRefunded") ? [{ link: VOID_LINK, c: 2, p: "150000000" }] : [];
+  },
+  async feedSig() {
+    return null;
   },
 } as unknown as Db;
 
@@ -113,5 +120,24 @@ describe("indexer API: catalog, questions, badges", () => {
     expect(creators[0]).toMatchObject({ id: HOUSE, authority: WALLET, feedKey: A("F"), house: true });
     const vaults = (await get("/v1/vaults")).body as unknown as Record<string, unknown>[];
     expect(vaults[0]).toMatchObject({ id: VAULT, kind: 2, mode: "play", quorum: [2, 3] });
+  });
+});
+
+describe("indexer API: wave 1g markets and verdicts", () => {
+  it("shows a voided market at 0.5 with its void time, refund window and VoidRefunded totals", async () => {
+    const all = (await get("/v1/markets")).body as unknown as Record<string, unknown>[];
+    expect(all.find((m) => m.id === LINK)).toMatchObject({ status: "open", resolved: false });
+    expect(all.find((m) => m.id === LINK)!.voided).toBeUndefined();
+    expect(all.find((m) => m.id === VOID_LINK)).toMatchObject({
+      status: "void", resolved: true, voided: true, yes: 0.5, voidAt: 2_000_000, refundEndsAt: (2000 + 7 * 86_400) * 1000, refunds: 2, refunded: 1.5,
+    });
+  });
+
+  it("marks a VOID verdict that is still PROVISIONAL (a panel without a seat majority) as disputable", async () => {
+    const { status, body } = await get(`/v1/proofs/${VOID_CALL}`);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ status: "provisional", voided: true, voidProvisional: true, grade: "M" });
+    const step = (body.steps as unknown as { key: string; detail: string }[]).find((x) => x.key === "verdict")!;
+    expect(step.detail).toMatch(/void, provisional/);
   });
 });

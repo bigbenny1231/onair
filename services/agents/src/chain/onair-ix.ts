@@ -126,7 +126,8 @@ export class OnairIx {
   }
 
   /**
-   * Earliest unix second a verdict may be written for `subject` (wave 1f): a Call's lock_at, a MarketLink's end_ts;
+   * Earliest unix second a verdict may be written for `subject` (wave 1f/1g): a house Call's lock_at, a creator
+   * Call's watch_ends_at, a MarketLink's end_ts;
    * null for a subject the program does not time. Every verdict writer (settle_feed, reveal, post_ai_verdict, Void
    * included) is refused before it (SubjectNotReady) and for a subject that does not exist (WrongSubject, thrown here).
    */
@@ -139,7 +140,15 @@ export class OnairIx {
       const disc = this.client.codec(program).accountDiscriminator(name);
       return raw.data.length >= 8 && disc.every((b, i) => raw.data[i] === b);
     };
-    if (isAcc("onair_calls", "Call")) return Number(this.client.codec("onair_calls").decodeAccount(raw.data, "Call")!.data.lock_at as bigint);
+    if (isAcc("onair_calls", "Call")) {
+      const calls = this.client.codec("onair_calls");
+      const c = calls.decodeAccount(raw.data, "Call")!.data;
+      // Wave 1g: a creator's (non-house) call waits for watch_ends_at, so the outcome has been watched; a house call keeps lock_at.
+      const sraw = await this.client.fetchRaw(base58Encode(raw.data.slice(8, 40)));
+      const sdisc = calls.accountDiscriminator("Stream");
+      const stream = sraw && sraw.data.length >= 8 && sdisc.every((b, i) => sraw.data[i] === b) ? calls.decodeAccount(sraw.data, "Stream")!.data : null;
+      return Number((stream && !stream.is_house ? c.watch_ends_at : c.lock_at) as bigint);
+    }
     if (raw.owner === this.client.ids.onair_markets && isAcc("onair_markets", "MarketLink")) {
       return Number(this.client.codec("onair_markets").decodeAccount(raw.data, "MarketLink")!.data.end_ts as bigint);
     }
@@ -497,7 +506,125 @@ export class OnairIx {
     }
     return this.client.ix("onair_perps", kind, {}, acc);
   }
+
+  /* ---------------- marks and markets (wave 1g) ---------------- */
+
+  /** poke_mark: one mark sample for a perp (a sample weighs at most 5 s; refused at or after cut_ts: PastCut). */
+  async pokeMark(perpMarket: string, pmMarket?: string): Promise<Instruction> {
+    const pm = pmMarket ?? (await this.client.account<{ pm_market: string }>("onair_perps", perpMarket, "PerpMarket"))?.pm_market;
+    if (!pm) throw new Error(`perp market ${perpMarket} does not exist`);
+    return this.client.ix("onair_perps", "poke_mark", {}, { perp_market: perpMarket, pm_market: pm });
+  }
+
+  /** resolve: an OPEN market from its creator's FINAL (or OVERTURNED) verdict; a VOID verdict voids it. */
+  async resolveMarket(o: { cranker: TransactionSigner; link: string; market?: MarketLinkAccount }): Promise<Instruction> {
+    const l = o.market ?? (await this.marketLink(o.link));
+    return this.client.ix("onair_markets", "resolve", {}, {
+      cranker: o.cranker, link: o.link, authority: l.authority, pm_market: l.pm_market,
+      verdict: await this.client.pdas.proof.verdict(await this.client.pdas.core.creator(l.creator), o.link),
+    });
+  }
+
+  /** void_stale: an OPEN market with no verdict account MARKET_STALE_SECS (2 days) after end_ts voids. */
+  async voidStale(o: { cranker: TransactionSigner; link: string; market?: MarketLinkAccount }): Promise<Instruction> {
+    const l = o.market ?? (await this.marketLink(o.link));
+    return this.client.ix("onair_markets", "void_stale", {}, {
+      cranker: o.cranker, link: o.link, verdict: await this.client.pdas.proof.verdict(await this.client.pdas.core.creator(l.creator), o.link),
+    });
+  }
+
+  /**
+   * Wave 1g: market liquidity counts against the market creator's core bond (exposure may reach exposure_cap_bps,
+   * 80% by default, of the bond). How the creator `authority` stands for `amount` more liquidity in `mode`.
+   */
+  async creatorBond(authority: string, mode: number, amount: bigint): Promise<BondCheck> {
+    const [cfg, c] = await Promise.all([
+      this.client.account<{ exposure_cap_bps: number }>("onair_core", await this.client.pdas.core.config(), "Config"),
+      this.client.account<{ bond: bigint[]; exposure: bigint[] }>("onair_core", await this.client.pdas.core.creator(authority), "Creator"),
+    ]);
+    return bondCheck(c, mode, amount, cfg?.exposure_cap_bps ?? DEFAULT_EXPOSURE_CAP_BPS);
+  }
+
+  async marketLink(link: string): Promise<MarketLinkAccount> {
+    const l = await this.client.account<MarketLinkAccount>("onair_markets", link, "MarketLink");
+    if (!l) throw new Error(`market link ${link} does not exist`);
+    return l;
+  }
 }
+
+/** The MarketLink fields the market builders and cranks read (wave 1g adds void_at). */
+export interface MarketLinkAccount {
+  pm_market: string;
+  authority: string;
+  creator: string;
+  stream: string;
+  mode: number;
+  status: number;
+  outcome: number;
+  end_ts: bigint;
+  void_at: bigint;
+  lp_deposited: bigint;
+}
+
+/** MarketLink.status (onair_markets::status). */
+export const MARKET_STATUS = { OPEN: 0, RESOLVED: 1, VOID: 2, COLLECTED: 3 } as const;
+/** An open market with no verdict this long after end_ts can be voided (void_stale). */
+export const MARKET_STALE_SECS = 2 * 24 * 3600;
+/** A voided market refunds YES / NO for this long from max(end_ts, void_at). */
+export const VOID_REFUND_SECS = 7 * 24 * 3600;
+/** Perp mark pokes: a sample weighs at most this long, so the keeper pokes this often until cut_ts. */
+export const POKE_EVERY_SECS = 5;
 
 /** Grade codes the house and creators settle with (re-exported for callers of this module). */
 export { GRADE, DEFAULT_PUBKEY };
+
+/** onair_core's default exposure cap: exposure may reach 80% of the bond. */
+export const DEFAULT_EXPOSURE_CAP_BPS = 8000;
+
+/** Bond that covers `exposure` at the cap: ceil(exposure * 10000 / capBps), i.e. 125% at 80%. */
+export function bondFor(exposure: bigint, capBps = DEFAULT_EXPOSURE_CAP_BPS): bigint {
+  return (exposure * 10_000n + BigInt(capBps) - 1n) / BigInt(capBps);
+}
+
+export interface BondCheck {
+  mode: number;
+  capBps: number;
+  bond: bigint;
+  exposure: bigint;
+  /** bond * capBps / 10000 */
+  cap: bigint;
+  /** cap - exposure: liquidity that still fits */
+  room: bigint;
+  amount: bigint;
+  /** bond needed for exposure + amount */
+  need: bigint;
+  /** need - bond when short, else 0 */
+  short: bigint;
+  ok: boolean;
+  registered: boolean;
+}
+
+export function bondCheck(c: { bond: (bigint | number | string)[]; exposure: (bigint | number | string)[] } | null, mode: number, amount: bigint, capBps = DEFAULT_EXPOSURE_CAP_BPS): BondCheck {
+  const bond = c ? BigInt(c.bond[mode] ?? 0) : 0n;
+  const exposure = c ? BigInt(c.exposure[mode] ?? 0) : 0n;
+  const cap = (bond * BigInt(capBps)) / 10_000n;
+  const room = cap > exposure ? cap - exposure : 0n;
+  const need = bondFor(exposure + amount, capBps);
+  const short = need > bond ? need - bond : 0n;
+  return { mode, capBps, bond, exposure, cap, room, amount, need, short, ok: !!c && exposure + amount <= cap, registered: !!c };
+}
+
+/** Plain copy for a short bond ("" when it covers the amount). Play in pts, Real in SOL. */
+export function bondShortMessage(b: BondCheck, who = "The market creator"): string {
+  if (b.ok) return "";
+  if (!b.registered) return `${who} is not a registered creator, so it cannot hold market liquidity.`;
+  const unit = (v: bigint) => (b.mode === 0 ? `${fmtUnits(v, 6)} pts` : `${fmtUnits(v, 9)} SOL`);
+  return `${who}'s bond covers ${unit(b.room)} more market liquidity; adding ${unit(b.amount)} needs a bond of ${unit(b.need)} (${Math.ceil(1_000_000 / b.capBps)}% of the liquidity at stake). Post ${unit(b.short)} more bond first.`;
+}
+
+function fmtUnits(v: bigint, decimals: number): string {
+  const d = 10n ** BigInt(decimals);
+  const whole = v / d;
+  const frac = (v % d).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}

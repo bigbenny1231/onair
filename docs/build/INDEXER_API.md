@@ -80,8 +80,11 @@ wallet and `feedKey` the Ed25519 key that signs its feed (base58); the app pins 
 nextStep, callId, status: "active" | "busted" | "ended" }`. `index` is the ride index (1.0 at start).
 
 `SegmentMarket`: `{ id, streamId, question, yes, volume, closesIn, kind: "Segment" | "Stream" |
-"Season", resolved }`. `yes` comes from meta while the market is open (the pm-AMM reserves are not
-indexed), 1 or 0 once resolved.
+"Season", resolved, status: "open" | "resolved" | "void" | "collected", voided?, voidAt?, refundEndsAt?,
+refunds?, refunded? }`. `yes` comes from meta while the market is open (the pm-AMM reserves are not
+indexed), 1 or 0 once resolved, 0.5 when voided. Wave 1g: `voidAt` is `MarketLink.void_at` (ms);
+`refundEndsAt` (ms) is 7 days after `max(end_ts, void_at)`, while each YES or NO token refunds 0.5;
+`refunds` and `refunded` (SOL-equivalent) total the market's `VoidRefunded` events.
 
 `Perp`: `{ sym, id, title, streamId, mark, change24h, oi, borrowPerHour, moment, series: [{ time,
 value }], settled }`. `mark` and `series[].value` are cents (ppm / 10 000); `series[].time` is unix
@@ -104,8 +107,10 @@ status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?
 `lapsed: true` (and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed`
 event exists for the verdict; a lapsed review or (since wave 1e) a lapsed dispute is `final` with
 outcome VOID. `voided: true` whenever the verdict's outcome is VOID (the subject refunds; `outcome`
-stays a side for the contract type, so read `voided` first). Since wave 1f no verdict exists for a call before its
-lock or for a market before its end (the program refuses the write). The verdict is
+stays a side for the contract type, so read `voided` first). Wave 1g: a review panel without a majority of all
+its seats ends VOID PROVISIONAL, which is still disputable: `voidProvisional: true`, `status: "provisional"`, and
+the verdict step says so. Since wave 1f no verdict exists for a call before its
+lock (since wave 1g, a creator call before its watch end) or for a market before its end (the program refuses the write). The verdict is
 found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
 
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.

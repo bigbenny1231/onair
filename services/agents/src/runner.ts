@@ -69,7 +69,7 @@ export function parseContext(w: any, now: Date): StrategyContext {
   return {
     now,
     openSeeds: c.openSeeds,
-    markets: c.markets?.map((m: any) => ({ marketId: str(m.marketId, "marketId"), depth: big(m.depth, "depth"), secondsToEnd: Number(m.secondsToEnd), resolved: Boolean(m.resolved), oracleShare: big(m.oracleShare ?? "0", "oracleShare") })),
+    markets: c.markets?.map((m: any) => ({ marketId: str(m.marketId, "marketId"), depth: big(m.depth, "depth"), secondsToEnd: Number(m.secondsToEnd), resolved: Boolean(m.resolved), oracleShare: big(m.oracleShare ?? "0", "oracleShare"), ...(m.bondRoom !== undefined ? { bondRoom: big(m.bondRoom, "bondRoom") } : {}) })),
     perps: c.perps?.map((p: any) => ({ market: str(p.market, "market"), reserved: big(p.reserved, "reserved"), cap: big(p.cap, "cap"), openInterest: big(p.openInterest, "openInterest") })),
     milestones: c.milestones?.map((m: any) => ({ coin: str(m.coin, "coin"), milestoneId: str(m.milestoneId, "milestoneId"), approvedByVote: Boolean(m.approvedByVote), requested: big(m.requested, "requested"), released: Boolean(m.released) })),
     feeSweeps: c.feeSweeps?.map((f: any) => ({ coin: str(f.coin, "coin"), accrued: big(f.accrued, "accrued") })),

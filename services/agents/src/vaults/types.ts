@@ -62,7 +62,14 @@ export interface StrategyContext {
   /** Sentinel: seed utilisation (open seeds and their total). */
   openSeeds?: number;
   /** Oracle: pm-AMM markets the vault can provide liquidity to. */
-  markets?: { marketId: string; depth: bigint; secondsToEnd: number; resolved: boolean; oracleShare: bigint }[];
+  markets?: {
+    marketId: string; depth: bigint; secondsToEnd: number; resolved: boolean; oracleShare: bigint;
+    /**
+     * Wave 1g: liquidity the market creator's core bond still covers (cap - exposure; the bond must be 125% of the
+     * liquidity at the 80% cap). Deposits are capped at it; undefined = not checked.
+     */
+    bondRoom?: bigint;
+  }[];
   /** Tempo: perp markets backed by the vault. */
   perps?: { market: string; reserved: bigint; cap: bigint; openInterest: bigint }[];
   /** Herald: holder-voted milestones and accrued LP fees per coin. */
