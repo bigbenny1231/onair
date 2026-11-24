@@ -1,4 +1,6 @@
 import { createPublicKey, verify } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
 import bs58 from "bs58";
 import { EventError } from "./runner.js";
 
@@ -20,23 +22,72 @@ export interface StudioRequest<P> {
   ts: number;
 }
 
+/**
+ * Signatures already used. Kept in memory and, with `file`, in an append-only file (`<128 hex> <unix s>` per line, fsynced
+ * before the request is accepted) so a restart does not reopen the replay window. A torn last line is cut off on load;
+ * expired entries are dropped on load and whenever the file has grown past twice the live entries (atomic rewrite).
+ */
+const COMPACT_MIN = 2000;
 export class ReplayGuard {
   /** Insertion order is time order (entries arrive with a rising clock), so pruning only walks the expired front. */
   private readonly seen = new Map<string, number>();
+  private lines = 0;
+  private dirty = false;
   constructor(
     private readonly windowS = 300,
     /** Hard bound on memory. Evicted entries are older than any signature that still passes the clock window, unless flooded. */
     private readonly maxEntries = 100_000,
-  ) {}
-  /** False when this signature was already used inside the window. */
+    private readonly file?: string,
+  ) {
+    if (file && existsSync(file)) {
+      const cut = Math.floor(Date.now() / 1000) - 2 * windowS;
+      const buf = readFileSync(file);
+      const text = buf.toString("utf8");
+      const lastNl = text.lastIndexOf("\n");
+      if (lastNl + 1 < text.length) truncateSync(file, Buffer.byteLength(text.slice(0, lastNl + 1)));
+      for (const line of text.slice(0, lastNl + 1).split("\n")) {
+        const m = /^([0-9a-f]{128}) (\d{1,12})$/.exec(line);
+        if (m && Number(m[2]) >= cut) this.seen.set(m[1]!, Number(m[2]));
+      }
+      this.rewrite();
+    } else if (file) mkdirSync(dirname(file), { recursive: true });
+  }
+  private rewrite(): void {
+    const file = this.file!;
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, [...this.seen].map(([k, t]) => `${k} ${t}\n`).join(""), { mode: 0o600 });
+    const fd = openSync(tmp, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, file);
+    this.lines = this.seen.size;
+  }
+  /** False when this signature was already used inside the window. A failed append throws (the request is refused). */
   use(sig: string, nowS: number): boolean {
     for (const [k, t] of this.seen) {
       if (t >= nowS - 2 * this.windowS) break;
       this.seen.delete(k);
     }
     if (this.seen.has(sig)) return false;
+    if (this.file) {
+      if (this.dirty) {
+        const buf = readFileSync(this.file);
+        if (buf.length && buf[buf.length - 1] !== 0x0a) truncateSync(this.file, buf.lastIndexOf(0x0a) + 1);
+        this.dirty = false;
+      }
+      const fd = openSync(this.file, "a", 0o600);
+      try {
+        this.dirty = true;
+        writeSync(fd, `${sig} ${nowS}\n`);
+        fsyncSync(fd);
+        this.dirty = false;
+      } finally {
+        closeSync(fd);
+      }
+      this.lines += 1;
+    }
     this.seen.set(sig, nowS);
     while (this.seen.size > this.maxEntries) this.seen.delete(this.seen.keys().next().value as string);
+    if (this.file && this.lines > Math.max(COMPACT_MIN, 2 * this.seen.size)) this.rewrite();
     return true;
   }
   get size() {
@@ -99,14 +150,16 @@ export class DailyCap {
   }
 }
 
-export function verifyStudioRequest<P>(body: unknown, action: string, nowS: number, guard: ReplayGuard, windowS = 300): StudioRequest<P> {
+export function verifyStudioRequest<P>(body: unknown, action: string, nowS: number, guard: ReplayGuard, windowS = 300, audience?: string): StudioRequest<P> {
   const b = body as { message?: unknown; signature?: unknown } | null;
   if (!b || typeof b.message !== "string" || typeof b.signature !== "string") throw new EventError("message and signature are required");
   if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new EventError("signature must be 64 bytes of hex");
-  let m: { domain?: unknown; action?: unknown; authority?: unknown; ts?: unknown; payload?: unknown };
+  let m: { domain?: unknown; action?: unknown; aud?: unknown; authority?: unknown; ts?: unknown; payload?: unknown };
   try { m = JSON.parse(b.message); } catch { throw new EventError("message is not JSON"); }
   if (m.domain !== STUDIO_DOMAIN) throw new EventError("wrong domain");
   if (m.action !== action) throw new EventError(`message is for ${String(m.action)}, not ${action}`);
+  // With an audience configured (AGENTS_STUDIO_AUDIENCE) a request signed for another deployment is refused.
+  if (audience !== undefined && m.aud !== audience) throw new EventError("message is for another service (aud)");
   if (typeof m.authority !== "string") throw new EventError("authority is required");
   if (typeof m.ts !== "number" || Math.abs(nowS - m.ts) > windowS) throw new EventError("message is too old or from the future");
   let pub: Uint8Array;
@@ -125,9 +178,20 @@ export interface CreatorFacts {
 }
 export type CreatorFactsReader = (authority: string) => Promise<CreatorFacts>;
 
+/** What the chain says about a mint a creator wants screened (read from onair_coins and the token program). */
+export interface MintStatus {
+  /** A token mint account already exists at this address (a launched or foreign token): it can never be a fresh register_coin mint. */
+  exists: boolean;
+  /** The creator of the registered Coin for this mint, when the coin is registered. */
+  coinCreator: string | null;
+  /** The current Screening attestation for the mint, when there is one. */
+  screening: { creator: string; expiresAtS: number; used: boolean } | null;
+}
+export type MintStatusReader = (mint: string) => Promise<MintStatus>;
+
 /** CORS for the Studio page: an allow-list from AGENTS_STUDIO_ORIGINS, or any origin when it is "*". */
 export function corsHeaders(origin: string | undefined, allowed: string[]): Record<string, string> {
   if (!origin || !allowed.length) return {};
   if (!allowed.includes("*") && !allowed.includes(origin)) return {};
-  return { "access-control-allow-origin": allowed.includes("*") ? "*" : origin, "access-control-allow-methods": "POST, OPTIONS", "access-control-allow-headers": "content-type", vary: "origin" };
+  return { "access-control-allow-origin": allowed.includes("*") ? "*" : origin, "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type", vary: "origin" };
 }

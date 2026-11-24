@@ -31,6 +31,10 @@ export interface RtmpGateOptions {
   /** Pre-publish sockets allowed at once, in all and per remote address. */
   maxPreAuth?: number;
   maxPreAuthPerIp?: number;
+  /** A socket that has not sent a valid RTMP C0/C1 handshake within this time is dropped, ms (default 5000). */
+  handshakeTimeoutMs?: number;
+  /** A socket that finished the handshake but has not sent `connect` within this time is dropped, ms (default 5000). */
+  connectTimeoutMs?: number;
 }
 
 const MAX_COMMAND = 64 * 1024;
@@ -210,25 +214,51 @@ function scriptData(p: Buffer): Buffer {
 export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; close(): Promise<void> }> {
   const want = Buffer.from(o.streamName, "utf8");
   const sockets = new Set<Socket>();
-  /** Sockets that have not published yet, oldest first. When full, the OLDEST is dropped, so a newcomer (the real publisher) always gets in. */
+  /** Sockets that have not published yet, oldest first (address per socket). */
   const preAuth = new Map<Socket, string>();
+  /** Pre-publish sockets that sent a valid RTMP handshake (C0/C1): never evicted to make room for someone else. */
+  const handshaken = new Set<Socket>();
   let publisher: Socket | null = null;
   const maxPre = o.maxPreAuth ?? 64;
   const maxPerIp = o.maxPreAuthPerIp ?? 16;
+
+  /** Oldest evictable (not handshaken) socket matching the predicate. */
+  const oldestEvictable = (pred: (ip: string) => boolean): Socket | null => {
+    for (const [s, sip] of preAuth) if (!handshaken.has(s) && pred(sip)) return s;
+    return null;
+  };
+  const dropOne = (s: Socket, why: string) => { o.onReject?.(why); s.destroy(); preAuth.delete(s); handshaken.delete(s); };
 
   const server = createServer((client) => {
     sockets.add(client);
     client.once("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
     const ip = client.remoteAddress ?? "?";
-    const evict = (pred: (ip: string) => boolean) => {
-      for (const [s, sip] of preAuth) if (pred(sip)) { o.onReject?.("too many connections waiting to publish; dropping the oldest"); s.destroy(); preAuth.delete(s); return; }
-    };
-    if ([...preAuth.values()].filter((x) => x === ip).length >= maxPerIp) evict((x) => x === ip);
-    if (preAuth.size >= maxPre) evict(() => true);
+    // Admission is by fairness, never by age: one address cannot push another's socket out, and a socket that has
+    // already shown a valid handshake is never the one dropped. A newcomer is refused only when nothing can be evicted.
+    const perIp = new Map<string, number>();
+    for (const sip of preAuth.values()) perIp.set(sip, (perIp.get(sip) ?? 0) + 1);
+    if ((perIp.get(ip) ?? 0) >= maxPerIp) {
+      const v = oldestEvictable((x) => x === ip);
+      if (!v) { o.onReject?.("too many connections from this address"); client.destroy(); return; }
+      dropOne(v, "too many connections from this address; dropping its oldest");
+    }
+    if (preAuth.size >= maxPre) {
+      let heavy = ""; let n = -1;
+      for (const [sip, c] of perIp) if (c > n && oldestEvictable((x) => x === sip)) { heavy = sip; n = c; }
+      const own = perIp.get(ip) ?? 0;
+      // The newcomer's own address is as heavy as the heaviest (or heavier): it pays, not a lighter address.
+      const v = n < 0 ? null : own >= n ? oldestEvictable((x) => x === ip) : oldestEvictable((x) => x === heavy);
+      if (!v) { o.onReject?.("too many connections waiting to publish"); client.destroy(); return; }
+      dropOne(v, "too many connections waiting to publish; dropping the heaviest address's oldest");
+    }
     preAuth.set(client, ip);
-    const uncount = () => { preAuth.delete(client); };
+    const uncount = () => { preAuth.delete(client); handshaken.delete(client); };
     client.once("close", uncount);
+    const hsTimer = setTimeout(() => { if (!handshaken.has(client) && !client.destroyed) { o.onReject?.("no handshake before the timeout"); client.destroy(); } }, o.handshakeTimeoutMs ?? 5000);
+    hsTimer.unref?.();
+    let connTimer: NodeJS.Timeout | null = null;
+    client.once("close", () => { clearTimeout(hsTimer); if (connTimer) clearTimeout(connTimer); });
 
     let state: "c0c1" | "c2" | "chunks" = "c0c1";
     let hs: Buffer = Buffer.alloc(0);
@@ -260,6 +290,7 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
         const head = commandHead(payload);
         if (!head) throw new Drop("malformed command");
         if (head.name === "connect") {
+          if (connTimer) { clearTimeout(connTimer); connTimer = null; }
           send(Buffer.concat([
             control(5, u32(2_500_000)),
             control(6, Buffer.concat([u32(2_500_000), Buffer.from([2])])),
@@ -327,6 +358,10 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
               const c1 = hs.subarray(1, 1537);
               const s1 = Buffer.concat([Buffer.alloc(8), randomBytes(1528)]);
               send(Buffer.concat([Buffer.from([0x03]), s1, c1]));
+              handshaken.add(client);
+              clearTimeout(hsTimer);
+              connTimer = setTimeout(() => { if (!published && !client.destroyed) { o.onReject?.("no connect before the timeout"); client.destroy(); } }, o.connectTimeoutMs ?? 5000);
+              connTimer.unref?.();
               rest = hs.subarray(1537);
               hs = Buffer.alloc(0);
               state = "c2";

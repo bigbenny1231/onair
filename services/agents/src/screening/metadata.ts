@@ -31,10 +31,15 @@ export class MetadataError extends Error {}
 export interface FetchLimits {
   maxJsonBytes: number;
   maxImageBytes: number;
+  /** Per request: idle time AND total wall-clock time (a server that drips bytes cannot hold a request longer). */
   timeoutMs: number;
   maxRedirects: number;
+  /** Wall-clock budget for the whole fetch: the JSON, every redirect hop and the image. */
+  totalMs: number;
+  /** Absolute deadline (ms since epoch) of the fetch in progress; set per call from totalMs. */
+  deadline?: number;
 }
-export const DEFAULT_LIMITS: FetchLimits = { maxJsonBytes: 64 * 1024, maxImageBytes: 1_000_000, timeoutMs: 6000, maxRedirects: 2 };
+export const DEFAULT_LIMITS: FetchLimits = { maxJsonBytes: 64 * 1024, maxImageBytes: 1_000_000, timeoutMs: 6000, maxRedirects: 2, totalMs: 12_000 };
 
 function blockedV4(a: number, b: number, c: number): boolean {
   return (
@@ -145,6 +150,9 @@ export function httpsGet(url: URL, accept: string, maxBytes: number, timeoutMs: 
     if (url.username || url.password) return reject(new MetadataError("credentials in a URI are refused"));
     const host = url.hostname.replace(/^\[|\]$/g, "");
     if (isIP(host) && isBlockedIp(host)) return reject(new MetadataError("address is not public"));
+    // An overall deadline for this request: the idle timeout below only fires when the socket goes quiet.
+    const total = setTimeout(() => req.destroy(new MetadataError("timed out (total deadline)")), timeoutMs);
+    total.unref?.();
     const req = request(
       { protocol: "https:", hostname: host, port: url.port || 443, path: `${url.pathname}${url.search}`, method: "GET", headers: { accept, "user-agent": "onair-screening/1" }, ...tlsOptions, lookup: (lookupOverride ?? checkedLookup) as never, timeout: timeoutMs },
       (res) => {
@@ -158,12 +166,13 @@ export function httpsGet(url: URL, accept: string, maxBytes: number, timeoutMs: 
           }
           chunks.push(c);
         });
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
-        res.on("error", reject);
+        res.on("end", () => { clearTimeout(total); resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }); });
+        res.on("error", (e) => { clearTimeout(total); reject(e); });
       },
     );
     req.on("timeout", () => req.destroy(new MetadataError("timed out")));
-    req.on("error", reject);
+    req.on("error", (e) => { clearTimeout(total); reject(e); });
+    req.on("close", () => clearTimeout(total));
     req.end();
   });
 }
@@ -171,7 +180,9 @@ export function httpsGet(url: URL, accept: string, maxBytes: number, timeoutMs: 
 async function getWithRedirects(raw: string, accept: string, maxBytes: number, l: FetchLimits) {
   let url = new URL(raw);
   for (let hop = 0; hop <= l.maxRedirects; hop++) {
-    const r = await httpsGet(url, accept, maxBytes, l.timeoutMs);
+    const left = l.deadline === undefined ? l.timeoutMs : Math.min(l.timeoutMs, l.deadline - Date.now());
+    if (left <= 0) throw new MetadataError("timed out (total deadline)");
+    const r = await httpsGet(url, accept, maxBytes, left);
     if ([301, 302, 303, 307, 308].includes(r.status)) {
       const loc = r.headers.location;
       if (typeof loc !== "string") throw new MetadataError("redirect without a location");
@@ -193,8 +204,10 @@ function sniffImage(b: Buffer): "image/jpeg" | "image/png" | "image/webp" | null
 
 /** Real fetcher. `limits` and the transport are injectable for tests. */
 export function createMetaFetcher(limits: Partial<FetchLimits> = {}, get: typeof getWithRedirects = getWithRedirects): MetaFetcher {
-  const l = { ...DEFAULT_LIMITS, ...limits };
+  const base = { ...DEFAULT_LIMITS, ...limits };
   return async (uri) => {
+    // One wall-clock budget for the JSON, its redirects and the image together.
+    const l: FetchLimits = { ...base, deadline: Date.now() + base.totalMs };
     const r = await get(uri, "application/json", l.maxJsonBytes, l);
     let json: CoinMetadata["json"];
     try {

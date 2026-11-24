@@ -26,6 +26,11 @@ server.listen(port, host, () => {
     notConfigured: missing,
   });
 });
+// Free local calls are written as one aggregate row per minute; push the finished minutes out even when traffic stops.
+setInterval(() => { try { gateway.ledger.flushFree(); } catch { /* disk trouble never stops the gateway */ } }, 60_000).unref();
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
-  process.on(sig, () => server.close(() => process.exit(0)));
+  process.on(sig, () => {
+    try { gateway.ledger.flushFree(true); } catch { /* nothing more to do */ }
+    server.close(() => process.exit(0));
+  });
 }

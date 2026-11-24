@@ -1,4 +1,5 @@
 import type { ChainAdapter } from "./chain/adapter.js";
+import type { MintStatus } from "./studio.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
 import { SolanaChainReader } from "./chain/reader.js";
 import { SolanaChainAdapter } from "./chain/solana.js";
@@ -27,6 +28,7 @@ const chainMode = env.AGENTS_CHAIN ?? "logging";
 let chain: ChainAdapter;
 let chainReader: SolanaChainReader | undefined;
 let creatorFacts: ((a: string) => Promise<{ bonded: boolean; excluded: boolean }>) | undefined;
+let mintStatus: ((m: string) => Promise<MintStatus>) | undefined;
 if (chainMode === "logging") chain = new LoggingChainAdapter(logger);
 else if (chainMode === "solana") {
   if (!env.SOLANA_RPC_URL) {
@@ -42,6 +44,7 @@ else if (chainMode === "solana") {
   });
   const sol = chain as SolanaChainAdapter;
   creatorFacts = (a) => sol.creatorFacts(a);
+  mintStatus = (m) => sol.mintStatus(m);
   const idxUrl = env.INDEXER_URL?.trim().replace(/\/$/, "");
   chainReader = new SolanaChainReader(
     sol.client,
@@ -90,12 +93,30 @@ const runner = new Runner({
 const port = Number(env.PORT ?? 8788);
 // Studio coin screening (wallet-signed, public): AGENTS_STUDIO_ORIGINS is a comma list of page origins, or "*".
 const studioOrigins = (env.AGENTS_STUDIO_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-const server = createAgentsServer(runner, token, logger, { creatorFacts, origins: studioOrigins, trustProxy: env.STUDIO_TRUST_PROXY === "true" });
+const studioAudience = env.AGENTS_STUDIO_AUDIENCE?.trim() || undefined;
+if (!studioAudience) logger.log("warn", "AGENTS_STUDIO_AUDIENCE is not set: a signed Studio message is accepted whatever audience it names (set it to this service's public URL)", {});
+const dataDir = env.AGENTS_DATA_DIR?.trim();
+const server = createAgentsServer(runner, token, logger, {
+  creatorFacts,
+  mintStatus,
+  origins: studioOrigins,
+  trustProxy: env.STUDIO_TRUST_PROXY === "true",
+  audience: studioAudience,
+  replayFile: dataDir ? `${dataDir}/studio-replay.log` : undefined,
+  claimTtlS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : undefined,
+});
 // The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the
 // proof worker, host packs from the house runner. Off when none of its sources is configured.
 const feeder = new EventFeeder(
   { indexerUrl, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
-  { handle: (e) => runner.handle(e), chain: chainReader, logger },
+  {
+    handle: (e) => runner.handle(e),
+    chain: chainReader,
+    logger,
+    // Which frames the models see is chosen with the verdict key's signature over (call, committed root): unpredictable to the
+    // creator, yet reproducible from the signature by anyone who audits it.
+    sampleSeed: (subject, root) => keys.verdict.sign(new TextEncoder().encode(`onair-frame-sample-v1|${subject}|${root}`)),
+  },
 );
 if (!env.AGENTS_DATA_DIR?.trim()) logger.log("warn", "AGENTS_DATA_DIR is not set: the feeder cursor and seen set are in memory only and a restart re-reads recent events", {});
 if (env.FEED_TRUST_INDEXER === "true") logger.log("warn", "FEED_TRUST_INDEXER=true: question text and house flag are NOT checked against the chain (development only)", {});

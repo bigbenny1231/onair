@@ -24,6 +24,7 @@ import { DEFAULT_PUBKEY, fromHex, pubkeyBytes } from "./idl-codec.ts";
 import { ChainError, OUTCOME, OnairClient, VERDICT_STATUS, signerFromEd25519, type ProgramIds } from "./onair-client.ts";
 import { bondShortMessage, OnairIx } from "./onair-ix.ts";
 import type { AgentKey } from "../keys.js";
+import type { MintStatus } from "../studio.js";
 import {
   MODE_CODE,
   VAULT_KIND_CODE,
@@ -162,6 +163,29 @@ export class SolanaChainAdapter implements ChainAdapter {
       bonded = v.getBigUint64(73, true) > 0n || v.getBigUint64(81, true) > 0n;
     }
     return { bonded, excluded: !!x && x.owner === this.client.ids.onair_core };
+  }
+
+  /**
+   * What the chain says about a mint someone asks the screener to attest: a token mint already at that address, a registered
+   * Coin, or the current Screening attestation (creator, expiry, used). A fresh register_coin mint has none of the three.
+   */
+  async mintStatus(mint: string): Promise<MintStatus> {
+    const [scrAddr, coinAddr] = await Promise.all([
+      this.client.pda("onair_coins", ["screening", pubkeyBytes(mint)]),
+      this.client.pda("onair_coins", ["coin", pubkeyBytes(mint)]),
+    ]);
+    const [raw, hasScr, hasCoin] = await Promise.all([
+      this.client.fetchRaw(mint),
+      this.client.existsOwned("onair_coins", scrAddr),
+      this.client.existsOwned("onair_coins", coinAddr),
+    ]);
+    const coin = hasCoin ? await this.client.account<{ creator: unknown }>("onair_coins", coinAddr, "Coin") : null;
+    const scr = hasScr ? await this.client.account<{ creator: unknown; expires_at: unknown; used: unknown }>("onair_coins", scrAddr, "Screening") : null;
+    return {
+      exists: !!raw && raw.owner !== "11111111111111111111111111111111",
+      coinCreator: coin ? String(coin.creator) : null,
+      screening: scr ? { creator: String(scr.creator), expiresAtS: Number(scr.expires_at), used: Boolean(scr.used) } : null,
+    };
   }
 
   /** The kit signer for the key that signed the intent (it also pays the fee). */

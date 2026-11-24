@@ -4,11 +4,12 @@ import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "./log.js";
 import type { BlobStore, CallRecord } from "./store.js";
 import type { StudioSessions } from "./studio.js";
+import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
 
-function json(res: ServerResponse, status: number, body: unknown) {
+function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   const text = JSON.stringify(body ?? null);
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "access-control-allow-origin": "*" });
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "access-control-allow-origin": "*", ...extra });
   res.end(text);
 }
 
@@ -73,7 +74,9 @@ export function callView(rec: CallRecord, base = "") {
  *   POST   /calls            {callId, streamId, openAt, lockAt?, watchEndsAt?}   (unix ms)
  *   POST   /calls/:id/close  close now (tests and operators)
  */
-export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions } = {}): Server {
+export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions; trustProxy?: boolean; studioIpLimit?: { burst: number; refillS: number }; now?: () => number } = {}): Server {
+  // Studio POSTs are cheap to send and costly to serve (signature check, chain reads, ingest ports): bound them per client address.
+  const ipBucket = new RateLimiter(opts.studioIpLimit?.burst ?? 30, opts.studioIpLimit?.refillS ?? 2);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://proof");
@@ -134,6 +137,10 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       // ---- Studio (wallet-signed; see studio.ts)
       if (opts.studio && path.startsWith("/studio/")) {
         const st = opts.studio;
+        if (method === "POST") {
+          const wait = ipBucket.take(clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], opts.trustProxy ?? false), opts.now?.() ?? Date.now());
+          if (wait) return json(res, 429, { error: "too many requests" }, { "retry-after": String(wait) });
+        }
         if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
