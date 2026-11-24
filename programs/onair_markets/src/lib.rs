@@ -32,6 +32,8 @@ pub mod seeds {
     pub const LP_NO: &[u8] = b"lp_no";
     /// Grantee-owned token account the Oracle vault pulls repayments from.
     pub const RET: &[u8] = b"ret";
+    /// This program's CALLER_AUTH PDA: signs onair_core add/release exposure (wave 1g).
+    pub const CALLER_AUTH: &[u8] = onair_core::seeds::CALLER_AUTH;
     /// pm-AMM's own seeds.
     pub const PM_MARKET: &[u8] = b"market";
     pub const PM_LP: &[u8] = b"lp";
@@ -46,8 +48,8 @@ pub mod kind {
 pub mod status {
     pub const OPEN: u8 = 0;
     pub const RESOLVED: u8 = 1;
-    /// Verdict was void: pm-AMM is left unresolved (it has no void side); holders and LPs
-    /// redeem YES+NO pairs at 1 each.
+    /// Verdict was void (or the market went stale): pm-AMM is left unresolved (it has no void side) and every
+    /// holder hands YES or NO in through `refund_void` for 0.5 each (wave 1g), until the liquidity is collected.
     pub const VOID: u8 = 2;
     /// Resolved and the Oracle vault's LP position was collected back.
     pub const COLLECTED: u8 = 3;
@@ -55,6 +57,11 @@ pub mod status {
 
 /// pm-AMM minimum duration is "end_ts > now + 300".
 pub const MIN_DURATION_SECS: i64 = 300;
+/// Wave 1g: a void market refunds YES and NO at 0.5 each for at least this long after it voided (and ended)
+/// before its liquidity can be collected.
+pub const VOID_REFUND_SECS: i64 = 7 * 24 * 3600;
+/// Wave 1g: an open market with no verdict this long after its end can be voided by anyone (`void_stale`).
+pub const MARKET_STALE_SECS: i64 = 2 * 24 * 3600;
 /// Lamports reserved per Metaplex metadata account pm-AMM creates (rent for 679 bytes plus
 /// headroom for Metaplex's creation fee).
 pub const METADATA_ALLOWANCE: u64 = 25_000_000;
@@ -94,6 +101,16 @@ pub struct MarketLink {
     pub fees_to_oracle: u64,
     pub auth_bump: u8,
     pub bump: u8,
+    // ---- appended (wave 1g) ----
+    /// When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at).
+    pub void_at: i64,
+}
+
+impl MarketLink {
+    /// Earliest time a void market's liquidity can be collected (the refund window has run).
+    pub fn refund_ends_at(&self) -> Option<i64> {
+        self.end_ts.max(self.void_at).checked_add(VOID_REFUND_SECS)
+    }
 }
 
 #[event]
@@ -127,6 +144,15 @@ pub struct FeesRouted {
     pub link: Pubkey,
     pub to_creator: u64,
     pub to_oracle: u64,
+}
+/// Wave 1g: a holder handed `yes` YES and `no` NO in to a void market and was paid `payout` (half of each).
+#[event]
+pub struct VoidRefunded {
+    pub link: Pubkey,
+    pub holder: Pubkey,
+    pub yes: u64,
+    pub no: u64,
+    pub payout: u64,
 }
 #[event]
 pub struct LiquidityCollected {
@@ -179,6 +205,14 @@ pub enum MarketsError {
     VoidBeforeEnd,
     #[msg("Real-mode markets need the onair_proof resolver registry with enough staked resolvers")]
     TooFewResolvers,
+    #[msg("not enough paired collateral yet to refund this much; try a smaller amount or later")]
+    RefundNotReady,
+    #[msg("the void refund window is still open")]
+    RefundWindowOpen,
+    #[msg("the market is not stale yet")]
+    NotStale,
+    #[msg("a verdict exists for this market; it resolves through resolve")]
+    VerdictInFlight,
 }
 
 /// onair_core Creator PDA of a creator wallet: the key a market's verdict is written under.
@@ -227,6 +261,171 @@ fn auth_transfer<'info>(
         CpiContext::new_with_signer(token_program.key(), Transfer { from, to, authority }, signer),
         amount,
     )
+}
+
+/// The pm-AMM accounts a void refund or a collection touches, all signed for by the market authority.
+struct PmCpi<'info> {
+    program: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    market: AccountInfo<'info>,
+    collateral_mint: AccountInfo<'info>,
+    yes_mint: AccountInfo<'info>,
+    no_mint: AccountInfo<'info>,
+    vault: AccountInfo<'info>,
+    lp_position: AccountInfo<'info>,
+    lp_yes: AccountInfo<'info>,
+    lp_no: AccountInfo<'info>,
+    stage: AccountInfo<'info>,
+    token_program: AccountInfo<'info>,
+}
+
+impl<'info> PmCpi<'info> {
+    /// Withdraw the authority's whole LP position (if any) into lp_yes / lp_no.
+    fn withdraw_lp(&self, signer: &[&[&[u8]]]) -> Result<()> {
+        let shares = if self.lp_position.data_len() > 0 {
+            let data = self.lp_position.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            pm_amm::accounts::LpPosition::try_deserialize(&mut slice)?.shares
+        } else {
+            0
+        };
+        if shares == 0 {
+            return Ok(());
+        }
+        pm_amm::cpi::withdraw_liquidity(
+            CpiContext::new_with_signer(
+                self.program.key(),
+                pm_amm::cpi::accounts::WithdrawLiquidity {
+                    signer: self.authority.clone(),
+                    market: self.market.clone(),
+                    collateral_mint: self.collateral_mint.clone(),
+                    yes_mint: self.yes_mint.clone(),
+                    no_mint: self.no_mint.clone(),
+                    lp_position: self.lp_position.clone(),
+                    user_yes: self.lp_yes.clone(),
+                    user_no: self.lp_no.clone(),
+                    token_program: self.token_program.clone(),
+                },
+                signer,
+            ),
+            shares,
+        )
+    }
+
+    /// Redeem `pairs` YES+NO from lp_yes / lp_no into the stage at 1 each.
+    fn redeem_pairs(&self, signer: &[&[&[u8]]], pairs: u64) -> Result<()> {
+        if pairs == 0 {
+            return Ok(());
+        }
+        pm_amm::cpi::redeem_pair(
+            CpiContext::new_with_signer(
+                self.program.key(),
+                pm_amm::cpi::accounts::RedeemPair {
+                    signer: self.authority.clone(),
+                    market: self.market.clone(),
+                    collateral_mint: self.collateral_mint.clone(),
+                    yes_mint: self.yes_mint.clone(),
+                    no_mint: self.no_mint.clone(),
+                    vault: self.vault.clone(),
+                    user_yes: self.lp_yes.clone(),
+                    user_no: self.lp_no.clone(),
+                    user_collateral: self.stage.clone(),
+                    token_program: self.token_program.clone(),
+                },
+                signer,
+            ),
+            pairs,
+        )
+    }
+
+    fn resolve(&self, signer: &[&[&[u8]]], side: pm_amm::types::Side) -> Result<()> {
+        pm_amm::cpi::resolve_market(
+            CpiContext::new_with_signer(
+                self.program.key(),
+                pm_amm::cpi::accounts::ResolveMarket { signer: self.authority.clone(), market: self.market.clone() },
+                signer,
+            ),
+            side,
+        )
+    }
+
+    fn claim_winnings(&self, signer: &[&[&[u8]]]) -> Result<()> {
+        pm_amm::cpi::claim_winnings(
+            CpiContext::new_with_signer(
+                self.program.key(),
+                pm_amm::cpi::accounts::ClaimWinnings {
+                    signer: self.authority.clone(),
+                    market: self.market.clone(),
+                    collateral_mint: self.collateral_mint.clone(),
+                    yes_mint: self.yes_mint.clone(),
+                    no_mint: self.no_mint.clone(),
+                    vault: self.vault.clone(),
+                    user_yes: self.lp_yes.clone(),
+                    user_no: self.lp_no.clone(),
+                    user_collateral: self.stage.clone(),
+                    token_program: self.token_program.clone(),
+                },
+                signer,
+            ),
+            0,
+        )
+    }
+}
+
+/// Token account balance read straight from its data (an initialized SPL token account).
+fn token_amount(info: &AccountInfo) -> Result<u64> {
+    let d = info.try_borrow_data()?;
+    let b: [u8; 8] = d.get(64..72).and_then(|x| x.try_into().ok()).ok_or(MarketsError::WrongTokenAccount)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// Wave 1g: the YES mint, NO mint and vault passed beside a pm-AMM market must be that market's (raw reads of
+/// its yes_mint, no_mint and vault fields, so the escrow and the void resolution can never use a wrong mint).
+fn check_pm_keys(market: &AccountInfo, yes_mint: &Pubkey, no_mint: &Pubkey, vault: &Pubkey) -> Result<()> {
+    const YES: usize = 8 + 32 + 8 + 32;
+    let d = market.try_borrow_data()?;
+    let key = |o: usize| -> Result<Pubkey> {
+        let b: [u8; 32] = d.get(o..o + 32).and_then(|x| x.try_into().ok()).ok_or(MarketsError::WrongPmMarket)?;
+        Ok(Pubkey::new_from_array(b))
+    };
+    require_keys_eq!(key(YES)?, *yes_mint, MarketsError::WrongTokenAccount);
+    require_keys_eq!(key(YES + 32)?, *no_mint, MarketsError::WrongTokenAccount);
+    require_keys_eq!(key(YES + 64)?, *vault, MarketsError::WrongTokenAccount);
+    Ok(())
+}
+
+/// Mint supply read straight from its data (fresh after CPIs that minted or burned).
+fn mint_supply(info: &AccountInfo) -> Result<u64> {
+    let d = info.try_borrow_data()?;
+    let b: [u8; 8] = d.get(36..44).and_then(|x| x.try_into().ok()).ok_or(MarketsError::WrongTokenAccount)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// onair_core add/release exposure for the market creator, signed by this program's CALLER_AUTH PDA (wave 1g).
+fn exposure_cpi<'info>(
+    add: bool,
+    core_program: AccountInfo<'info>,
+    config: AccountInfo<'info>,
+    creator: AccountInfo<'info>,
+    caller_auth: AccountInfo<'info>,
+    caller_bump: u8,
+    mode: u8,
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &[caller_bump]]];
+    let ctx = CpiContext::new_with_signer(
+        core_program.key(),
+        onair_core::cpi::accounts::Exposure { config, creator, caller_auth },
+        signer,
+    );
+    if add {
+        onair_core::cpi::add_exposure(ctx, mode, amount)
+    } else {
+        onair_core::cpi::release_exposure(ctx, mode, amount)
+    }
 }
 
 #[program]
@@ -338,7 +537,8 @@ pub mod onair_markets {
 
     /// Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)
     /// into the market's stage account, then deposit as the market authority. The LP position
-    /// belongs to the authority and comes back to the vault through `collect_liquidity`.
+    /// belongs to the authority and comes back to the vault through `collect_liquidity`. Wave 1g: the amount
+    /// is added to the market creator's onair_core exposure (so the creator needs a bond covering it).
     pub fn deposit_liquidity(ctx: Context<DepositLiquidity>, amount: u64) -> Result<()> {
         require!(amount > 0, MarketsError::ZeroAmount);
         require!(ctx.accounts.link.status == status::OPEN, MarketsError::NotOpen);
@@ -385,6 +585,18 @@ pub mod onair_markets {
             ),
             amount,
         )?;
+        // Wave 1g: the Oracle liquidity at stake sits on the creator's bond, like a call's pot (onair_core
+        // add_exposure: refused past exposure_cap_bps of the bond), until collect_liquidity releases it.
+        exposure_cpi(
+            true,
+            ctx.accounts.onair_core_program.to_account_info(),
+            ctx.accounts.core_config.to_account_info(),
+            ctx.accounts.core_creator.to_account_info(),
+            ctx.accounts.caller_auth.to_account_info(),
+            ctx.bumps.caller_auth,
+            ctx.accounts.link.mode,
+            amount,
+        )?;
         let link = &mut ctx.accounts.link;
         link.lp_deposited = link.lp_deposited.checked_add(amount).ok_or(MarketsError::Overflow)?;
         emit!(LiquidityDeposited { link: link.key(), amount, total: link.lp_deposited });
@@ -393,7 +605,7 @@ pub mod onair_markets {
 
     /// Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose
     /// subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM
-    /// unresolved and marks the link. A verdict under the wrong mode, or written before `end_ts` (onair_proof
+    /// unresolved and marks the link (wave 1g: holders then refund through `refund_void`). A verdict under the wrong mode, or written before `end_ts` (onair_proof
     /// refuses both when the link is passed; this is a backstop), can never resolve the market, so once it is
     /// FINAL it voids the market.
     pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
@@ -433,6 +645,7 @@ pub mod onair_markets {
             link.status = status::RESOLVED;
         } else {
             link.status = status::VOID;
+            link.void_at = Clock::get()?.unix_timestamp;
         }
         link.outcome = outcome;
         emit!(MarketResolved { link: link.key(), pm_market: link.pm_market, outcome, verdict: v.key() });
@@ -480,112 +693,75 @@ pub mod onair_markets {
     }
 
     /// After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand
-    /// everything back to the Oracle vault. A void market (pm-AMM stays unresolved) collects after
-    /// its end time instead: withdraw the whole LP position and redeem the YES+NO pairs at 1 each;
-    /// unpaired tokens are worth nothing in a void, so that part is the loss.
+    /// everything back to the Oracle vault. Wave 1g, a void market: only once its refund window has run
+    /// (`RefundWindowOpen`); the LP comes out and every YES+NO pair the escrow holds is redeemed, then pm-AMM is
+    /// resolved to the side the holders still outside hold on net (the side opposite the escrow's unpaired
+    /// tokens; on a tie, the larger supply). Late holders then claim from pm-AMM, which backs the winning side 1:1
+    /// (nothing is left stranded there), and together they get at least the 0.5 refund they skipped: the Oracle,
+    /// not the late holders, carries the difference. The whole stage (what the refunds left) goes back to the
+    /// Oracle vault.
     /// `repay(principal - loss, loss)` closes the drawn principal exactly (amount + loss ==
-    /// principal); anything above principal is booked with `book_gain`. Permissionless.
+    /// principal); anything above principal is booked with `book_gain`. The creator's exposure is released.
+    /// Permissionless.
     pub fn collect_liquidity(ctx: Context<CollectLiquidity>) -> Result<()> {
         let st = ctx.accounts.link.status;
         require!(st == status::RESOLVED || st == status::VOID, MarketsError::NotResolved);
+        let a = &ctx.accounts;
+        check_pm_keys(&a.pm_market, &a.yes_mint.key(), &a.no_mint.key(), &a.pm_vault.key())?;
         let pm_key = ctx.accounts.pm_market.key();
         let auth_bump = ctx.accounts.link.auth_bump;
         let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[auth_bump]]];
-        let before = ctx.accounts.stage.amount;
+        let a = &ctx.accounts;
+        let pm = PmCpi {
+            program: a.pm_amm_program.to_account_info(),
+            authority: a.authority.to_account_info(),
+            market: a.pm_market.to_account_info(),
+            collateral_mint: a.collateral_mint.to_account_info(),
+            yes_mint: a.yes_mint.to_account_info(),
+            no_mint: a.no_mint.to_account_info(),
+            vault: a.pm_vault.to_account_info(),
+            lp_position: a.lp_position.to_account_info(),
+            lp_yes: a.lp_yes.to_account_info(),
+            lp_no: a.lp_no.to_account_info(),
+            stage: a.stage.to_account_info(),
+            token_program: a.token_program.to_account_info(),
+        };
         if st == status::VOID {
-            require!(Clock::get()?.unix_timestamp >= ctx.accounts.link.end_ts, MarketsError::VoidBeforeEnd);
-            let shares = if ctx.accounts.lp_position.data_len() > 0 {
-                let data = ctx.accounts.lp_position.try_borrow_data()?;
-                let mut slice: &[u8] = &data;
-                pm_amm::accounts::LpPosition::try_deserialize(&mut slice)?.shares
-            } else {
-                0
-            };
-            if shares > 0 {
-                pm_amm::cpi::withdraw_liquidity(
-                    CpiContext::new_with_signer(
-                        ctx.accounts.pm_amm_program.key(),
-                        pm_amm::cpi::accounts::WithdrawLiquidity {
-                            signer: ctx.accounts.authority.to_account_info(),
-                            market: ctx.accounts.pm_market.to_account_info(),
-                            collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
-                            yes_mint: ctx.accounts.yes_mint.to_account_info(),
-                            no_mint: ctx.accounts.no_mint.to_account_info(),
-                            lp_position: ctx.accounts.lp_position.to_account_info(),
-                            user_yes: ctx.accounts.lp_yes.to_account_info(),
-                            user_no: ctx.accounts.lp_no.to_account_info(),
-                            token_program: ctx.accounts.token_program.to_account_info(),
-                        },
-                        signer,
-                    ),
-                    shares,
-                )?;
-            }
-            ctx.accounts.lp_yes.reload()?;
-            ctx.accounts.lp_no.reload()?;
-            let pairs = core::cmp::min(ctx.accounts.lp_yes.amount, ctx.accounts.lp_no.amount);
-            if pairs > 0 {
-                pm_amm::cpi::redeem_pair(
-                    CpiContext::new_with_signer(
-                        ctx.accounts.pm_amm_program.key(),
-                        pm_amm::cpi::accounts::RedeemPair {
-                            signer: ctx.accounts.authority.to_account_info(),
-                            market: ctx.accounts.pm_market.to_account_info(),
-                            collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
-                            yes_mint: ctx.accounts.yes_mint.to_account_info(),
-                            no_mint: ctx.accounts.no_mint.to_account_info(),
-                            vault: ctx.accounts.pm_vault.to_account_info(),
-                            user_yes: ctx.accounts.lp_yes.to_account_info(),
-                            user_no: ctx.accounts.lp_no.to_account_info(),
-                            user_collateral: ctx.accounts.stage.to_account_info(),
-                            token_program: ctx.accounts.token_program.to_account_info(),
-                        },
-                        signer,
-                    ),
-                    pairs,
-                )?;
-            }
-        } else if ctx.accounts.lp_position.data_len() > 0 {
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= a.link.end_ts, MarketsError::VoidBeforeEnd);
+            require!(now >= a.link.refund_ends_at().ok_or(MarketsError::Overflow)?, MarketsError::RefundWindowOpen);
+            pm.withdraw_lp(signer)?;
+            let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
+            pm.redeem_pairs(signer, y.min(n))?;
+            let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
+            // The escrow's leftover tokens offset the holders' net side, so that side wins (the escrow's leftover
+            // is then worth 0); with no leftover, the side with more supply out.
+            let yes_wins = if y != n { n > y } else { mint_supply(&pm.yes_mint)? >= mint_supply(&pm.no_mint)? };
+            let side = if yes_wins { pm_amm::types::Side::Yes } else { pm_amm::types::Side::No };
+            pm.resolve(signer, side)?;
+        } else if a.lp_position.data_len() > 0 {
             pm_amm::cpi::claim_lp_residuals(CpiContext::new_with_signer(
-                ctx.accounts.pm_amm_program.key(),
+                a.pm_amm_program.key(),
                 pm_amm::cpi::accounts::ClaimLpResiduals {
-                    signer: ctx.accounts.authority.to_account_info(),
-                    market: ctx.accounts.pm_market.to_account_info(),
-                    yes_mint: ctx.accounts.yes_mint.to_account_info(),
-                    no_mint: ctx.accounts.no_mint.to_account_info(),
-                    lp_position: ctx.accounts.lp_position.to_account_info(),
-                    user_yes: ctx.accounts.lp_yes.to_account_info(),
-                    user_no: ctx.accounts.lp_no.to_account_info(),
-                    token_program: ctx.accounts.token_program.to_account_info(),
+                    signer: pm.authority.clone(),
+                    market: pm.market.clone(),
+                    yes_mint: pm.yes_mint.clone(),
+                    no_mint: pm.no_mint.clone(),
+                    lp_position: pm.lp_position.clone(),
+                    user_yes: pm.lp_yes.clone(),
+                    user_no: pm.lp_no.clone(),
+                    token_program: pm.token_program.clone(),
                 },
                 signer,
             ))?;
         }
-        ctx.accounts.lp_yes.reload()?;
-        ctx.accounts.lp_no.reload()?;
-        if st == status::RESOLVED && (ctx.accounts.lp_yes.amount > 0 || ctx.accounts.lp_no.amount > 0) {
-            pm_amm::cpi::claim_winnings(
-                CpiContext::new_with_signer(
-                    ctx.accounts.pm_amm_program.key(),
-                    pm_amm::cpi::accounts::ClaimWinnings {
-                        signer: ctx.accounts.authority.to_account_info(),
-                        market: ctx.accounts.pm_market.to_account_info(),
-                        collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
-                        yes_mint: ctx.accounts.yes_mint.to_account_info(),
-                        no_mint: ctx.accounts.no_mint.to_account_info(),
-                        vault: ctx.accounts.pm_vault.to_account_info(),
-                        user_yes: ctx.accounts.lp_yes.to_account_info(),
-                        user_no: ctx.accounts.lp_no.to_account_info(),
-                        user_collateral: ctx.accounts.stage.to_account_info(),
-                        token_program: ctx.accounts.token_program.to_account_info(),
-                    },
-                    signer,
-                ),
-                0,
-            )?;
+        if st == status::RESOLVED && (token_amount(&pm.lp_yes)? > 0 || token_amount(&pm.lp_no)? > 0) {
+            pm.claim_winnings(signer)?;
         }
+        drop(pm);
         ctx.accounts.stage.reload()?;
-        let returned = ctx.accounts.stage.amount.checked_sub(before).ok_or(MarketsError::Overflow)?;
+        // Everything in the stage is this market's: LP pairs, winnings and, after a void, what the refunds left.
+        let returned = ctx.accounts.stage.amount;
         let principal = ctx.accounts.link.lp_deposited;
         let back = core::cmp::min(returned, principal);
         let loss = principal - back;
@@ -614,10 +790,102 @@ pub mod onair_markets {
         if gain > 0 {
             quorum_vaults::cpi::book_gain(CpiContext::new_with_signer(qv, accs(), gsigner), gain)?;
         }
+        exposure_cpi(
+            false,
+            ctx.accounts.onair_core_program.to_account_info(),
+            ctx.accounts.core_config.to_account_info(),
+            ctx.accounts.core_creator.to_account_info(),
+            ctx.accounts.caller_auth.to_account_info(),
+            ctx.bumps.caller_auth,
+            ctx.accounts.link.mode,
+            principal,
+        )?;
         let link = &mut ctx.accounts.link;
         link.lp_returned = returned;
         link.status = status::COLLECTED;
         emit!(LiquidityCollected { link: link.key(), returned, principal, loss, gain });
+        Ok(())
+    }
+
+    /// Wave 1g: a void market refunds every holder half a unit per YES or NO token. The holder hands `yes` YES
+    /// and `no` NO in to the market's escrow (lp_yes / lp_no); the first call also withdraws the Oracle's LP
+    /// into it. Every YES+NO pair the escrow then holds is redeemed at 1 into the stage, and the holder is paid
+    /// (yes + no) / 2 from it. The Oracle's paired LP collateral and its unpaired LP tokens (which offset the
+    /// holders' net side exactly) are the float, so a refund only waits (`RefundNotReady`, nothing moves) when
+    /// the escrow is short of the other side; a smaller amount or a later try goes through. Open from the end
+    /// of trading (pm-AMM refuses swaps after end_ts) until the liquidity is collected, at least
+    /// `VOID_REFUND_SECS` after the void. Permissionless for the holder's own tokens.
+    pub fn refund_void(ctx: Context<RefundVoid>, yes: u64, no: u64) -> Result<()> {
+        let a = &ctx.accounts;
+        require!(a.link.status == status::VOID, MarketsError::NotResolved);
+        require!(Clock::get()?.unix_timestamp >= a.link.end_ts, MarketsError::VoidBeforeEnd);
+        let total = yes.checked_add(no).ok_or(MarketsError::Overflow)?;
+        require!(total > 0, MarketsError::ZeroAmount);
+        check_pm_keys(&a.pm_market, &a.yes_mint.key(), &a.no_mint.key(), &a.pm_vault.key())?;
+        let pm_key = a.pm_market.key();
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[a.link.auth_bump]]];
+        let pm = PmCpi {
+            program: a.pm_amm_program.to_account_info(),
+            authority: a.authority.to_account_info(),
+            market: a.pm_market.to_account_info(),
+            collateral_mint: a.collateral_mint.to_account_info(),
+            yes_mint: a.yes_mint.to_account_info(),
+            no_mint: a.no_mint.to_account_info(),
+            vault: a.pm_vault.to_account_info(),
+            lp_position: a.lp_position.to_account_info(),
+            lp_yes: a.lp_yes.to_account_info(),
+            lp_no: a.lp_no.to_account_info(),
+            stage: a.stage.to_account_info(),
+            token_program: a.token_program.to_account_info(),
+        };
+        pm.withdraw_lp(signer)?;
+        let tp = a.token_program.key();
+        let holder = a.holder.to_account_info();
+        for (amount, from, to) in [(yes, &a.holder_yes, &pm.lp_yes), (no, &a.holder_no, &pm.lp_no)] {
+            if amount == 0 {
+                continue;
+            }
+            let from = from.as_ref().ok_or(MarketsError::WrongTokenAccount)?;
+            token::transfer(
+                CpiContext::new(tp, Transfer { from: from.to_account_info(), to: to.clone(), authority: holder.clone() }),
+                amount,
+            )?;
+        }
+        let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
+        pm.redeem_pairs(signer, y.min(n))?;
+        let payout = total / 2;
+        require!(token_amount(&pm.stage)? >= payout, MarketsError::RefundNotReady);
+        auth_transfer(
+            &a.token_program,
+            pm.stage.clone(),
+            a.holder_collateral.to_account_info(),
+            pm.authority.clone(),
+            signer,
+            payout,
+        )?;
+        emit!(VoidRefunded { link: a.link.key(), holder: a.holder.key(), yes, no, payout });
+        Ok(())
+    }
+
+    /// Wave 1g: an open market with no verdict at all `MARKET_STALE_SECS` after its end voids, so its
+    /// collateral never sits in pm-AMM forever (holders then refund through `refund_void`). A market with a
+    /// verdict in any state resolves through `resolve` instead (`VerdictInFlight`). Permissionless.
+    pub fn void_stale(ctx: Context<VoidStale>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let link = &mut ctx.accounts.link;
+        require!(link.status == status::OPEN, MarketsError::NotOpen);
+        require!(now >= link.end_ts.checked_add(MARKET_STALE_SECS).ok_or(MarketsError::Overflow)?, MarketsError::NotStale);
+        let v = ctx.accounts.verdict.key();
+        let (want, _) = Pubkey::find_program_address(
+            &[onair_proof::seeds::VERDICT, creator_pda(&link.creator).as_ref(), link.key().as_ref()],
+            &onair_proof::ID,
+        );
+        require_keys_eq!(v, want, MarketsError::WrongVerdict);
+        require!(ctx.accounts.verdict.data_is_empty(), MarketsError::VerdictInFlight);
+        link.status = status::VOID;
+        link.outcome = onair_proof::outcome::VOID;
+        link.void_at = now;
+        emit!(MarketResolved { link: link.key(), pm_market: link.pm_market, outcome: link.outcome, verdict: Pubkey::default() });
         Ok(())
     }
 }
@@ -704,6 +972,13 @@ pub struct DepositLiquidity<'info> {
     pub pm_amm_program: Program<'info, PmAmm>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+    /// Wave 1g: the market creator's onair_core Creator (its bond carries the market's exposure).
+    #[account(mut, seeds = [onair_core::seeds::CREATOR, link.creator.as_ref()], bump = core_creator.bump, seeds::program = onair_core::ID)]
+    pub core_creator: Box<Account<'info, CoreCreator>>,
+    /// CHECK: this program's CALLER_AUTH PDA; signs onair_core add/release exposure.
+    #[account(seeds = [seeds::CALLER_AUTH], bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    pub onair_core_program: Program<'info, onair_core::program::OnairCore>,
 }
 
 #[derive(Accounts)]
@@ -764,16 +1039,19 @@ pub struct CollectLiquidity<'info> {
     /// CHECK: market authority PDA.
     #[account(mut)]
     pub authority: SystemAccount<'info>,
-    /// CHECK: pm-AMM market; pm-AMM checks mints and vault against it.
-    #[account(mut)]
+    /// CHECK: pm-AMM market, matched to the link; its mints and vault are checked against it in the handler
+    /// (wave 1g; raw reads keep this context within the BPF stack).
+    #[account(mut, owner = pm_amm::ID)]
     pub pm_market: UncheckedAccount<'info>,
     #[account(address = link.mint)]
     pub collateral_mint: Box<Account<'info, Mint>>,
+    /// CHECK: pm-AMM YES mint, checked against the market in the handler.
     #[account(mut)]
-    pub yes_mint: Box<Account<'info, Mint>>,
+    pub yes_mint: UncheckedAccount<'info>,
+    /// CHECK: pm-AMM NO mint, checked against the market in the handler.
     #[account(mut)]
-    pub no_mint: Box<Account<'info, Mint>>,
-    /// CHECK: pm-AMM vault.
+    pub no_mint: UncheckedAccount<'info>,
+    /// CHECK: pm-AMM vault, checked against the market in the handler.
     #[account(mut)]
     pub pm_vault: UncheckedAccount<'info>,
     #[account(mut)]
@@ -802,4 +1080,71 @@ pub struct CollectLiquidity<'info> {
     pub pm_amm_program: Program<'info, PmAmm>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+    /// CHECK: onair_core Config PDA (address checked here; onair_core deserializes it in release_exposure).
+    #[account(seeds = [onair_core::seeds::CONFIG], bump, seeds::program = onair_core::ID)]
+    pub core_config: UncheckedAccount<'info>,
+    /// CHECK: wave 1g: the market creator's onair_core Creator PDA (its bond carries the market's exposure);
+    /// address checked here, deserialized by onair_core. Unchecked to keep this context within the BPF stack.
+    #[account(mut, seeds = [onair_core::seeds::CREATOR, link.creator.as_ref()], bump, seeds::program = onair_core::ID)]
+    pub core_creator: UncheckedAccount<'info>,
+    /// CHECK: this program's CALLER_AUTH PDA; signs onair_core add/release exposure.
+    #[account(seeds = [seeds::CALLER_AUTH], bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    pub onair_core_program: Program<'info, onair_core::program::OnairCore>,
+}
+
+#[derive(Accounts)]
+pub struct RefundVoid<'info> {
+    #[account(mut)]
+    pub holder: Signer<'info>,
+    #[account(has_one = pm_market, has_one = authority, has_one = stage)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority.
+    #[account(mut)]
+    pub authority: SystemAccount<'info>,
+    /// CHECK: pm-AMM market, matched to the link; its mints and vault are checked against it in the handler
+    /// (wave 1g; raw reads keep this context within the BPF stack).
+    #[account(mut, owner = pm_amm::ID)]
+    pub pm_market: UncheckedAccount<'info>,
+    #[account(address = link.mint)]
+    pub collateral_mint: Box<Account<'info, Mint>>,
+    /// CHECK: pm-AMM YES mint, checked against the market in the handler.
+    #[account(mut)]
+    pub yes_mint: UncheckedAccount<'info>,
+    /// CHECK: pm-AMM NO mint, checked against the market in the handler.
+    #[account(mut)]
+    pub no_mint: UncheckedAccount<'info>,
+    /// CHECK: pm-AMM vault, checked against the market in the handler.
+    #[account(mut)]
+    pub pm_vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub stage: Box<Account<'info, TokenAccount>>,
+    #[account(init_if_needed, payer = holder, seeds = [seeds::LP_YES, link.key().as_ref()], bump, token::mint = yes_mint, token::authority = authority)]
+    pub lp_yes: Box<Account<'info, TokenAccount>>,
+    #[account(init_if_needed, payer = holder, seeds = [seeds::LP_NO, link.key().as_ref()], bump, token::mint = no_mint, token::authority = authority)]
+    pub lp_no: Box<Account<'info, TokenAccount>>,
+    /// CHECK: pm-AMM LP position of the authority.
+    #[account(mut, seeds = [seeds::PM_LP, pm_market.key().as_ref(), authority.key().as_ref()], bump, seeds::program = pm_amm::ID)]
+    pub lp_position: UncheckedAccount<'info>,
+    /// The holder's YES (needed when `yes` > 0).
+    #[account(mut, token::mint = yes_mint, token::authority = holder)]
+    pub holder_yes: Option<Box<Account<'info, TokenAccount>>>,
+    /// The holder's NO (needed when `no` > 0).
+    #[account(mut, token::mint = no_mint, token::authority = holder)]
+    pub holder_no: Option<Box<Account<'info, TokenAccount>>>,
+    /// Receives the refund (any account of the market's collateral mint).
+    #[account(mut, token::mint = collateral_mint)]
+    pub holder_collateral: Box<Account<'info, TokenAccount>>,
+    pub pm_amm_program: Program<'info, PmAmm>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct VoidStale<'info> {
+    pub cranker: Signer<'info>,
+    #[account(mut)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: the link's verdict PDA under the market creator (address checked in the handler); must be empty.
+    pub verdict: UncheckedAccount<'info>,
 }

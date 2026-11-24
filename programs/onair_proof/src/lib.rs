@@ -1187,7 +1187,10 @@ pub mod onair_proof {
     /// nor the disputer is proven right and a subject that has not paid out refunds everyone. A call that
     /// already settled on the PROVISIONAL verdict is unaffected (calls never re-read a verdict after settle and
     /// nothing is clawed back), so its winners keep the payout. The disputer's bond goes back in full and the
-    /// creator's dispute hold is released.
+    /// creator's dispute hold is released. Wave 1g: a MarketLink subject lapses to VOID too, not to
+    /// `original_outcome`: a market void is now a fair 0.5 refund for every holder (onair_markets refund_void),
+    /// while keeping the creator's outcome would let a wrong verdict win whenever its dispute goes unheard (a draw
+    /// is permissionless and only needs MIN_PANEL drawable resolvers, so a lapse means nobody acted for 6 h).
     pub fn lapse_dispute(ctx: Context<LapseDispute>) -> Result<()> {
         let t = now()?;
         require!(ctx.accounts.verdict.status == status::DISPUTED, ProofError::BadStatus);
