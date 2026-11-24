@@ -20,6 +20,8 @@
  * the shared payer. See deploy/README.md for mainnet guidance.
  * settle_call itself is cranked by the keeper once the verdict exists.
  */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { address, type TransactionSigner } from "@solana/kit";
 import { base58Decode, base58Encode, ChainError, DEFAULT_PUBKEY, OnairClient, type CallAccount, type StreamAccount } from "../chain/onair-client.ts";
 import { OnairIx } from "../chain/onair-ix.ts";
@@ -53,7 +55,12 @@ export interface SettlerOptions {
   balance?: () => Promise<bigint>;
   /** Verdicts one creator may have landed per UTC day by this settler; 0 = unlimited (default 200). */
   dailyPerCreator?: number;
+  /** Directory for budget.json (P5-03): the per-creator daily counters survive a restart. Unset: kept in memory only. */
+  dataDir?: string;
 }
+
+/** On-disk shape of budget.json: only the current UTC day's counters are kept. */
+interface BudgetFile { day: number; counts: Record<string, number> }
 
 interface Entry {
   msg: SettleMsg;
@@ -84,6 +91,41 @@ export class Settler {
   constructor(o: SettlerOptions) {
     this.o = o;
     this.ixs = new OnairIx(o.client);
+    this.loadBudget();
+  }
+
+  private get budgetPath(): string | null {
+    return this.o.dataDir ? join(this.o.dataDir, "budget.json") : null;
+  }
+
+  /** Restores today's counters (UTC day) from budget.json; a missing, old-day or corrupt file starts from zero. */
+  private loadBudget(): void {
+    const path = this.budgetPath;
+    if (!path || !existsSync(path)) return;
+    try {
+      const f = JSON.parse(readFileSync(path, "utf8")) as BudgetFile;
+      const day = Math.floor(this.now() / 86_400_000);
+      if (f.day !== day || typeof f.counts !== "object" || f.counts === null) return;
+      for (const [creator, n] of Object.entries(f.counts)) if (Number.isSafeInteger(n) && n > 0) this.spent.set(creator, { day, n });
+    } catch (e) {
+      this.log("budget.json unreadable; counting from zero", { error: String(e) });
+    }
+  }
+
+  /** Atomic write (temp file + rename) of today's counters; a failure is logged, never thrown (the settle already landed). */
+  private saveBudget(day: number): void {
+    const path = this.budgetPath;
+    if (!path) return;
+    try {
+      mkdirSync(this.o.dataDir!, { recursive: true });
+      const counts: Record<string, number> = {};
+      for (const [creator, u] of this.spent) if (u.day === day) counts[creator] = u.n;
+      const tmp = `${path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ day, counts } satisfies BudgetFile), { mode: 0o600 });
+      renameSync(tmp, path);
+    } catch (e) {
+      this.log("could not write budget.json", { error: String(e) });
+    }
   }
 
   private log(msg: string, extra?: Record<string, unknown>) {
@@ -264,6 +306,7 @@ export class Settler {
       const u = this.spent.get(stream.creator);
       this.spent.set(stream.creator, u && u.day === day ? { day, n: u.n + 1 } : { day, n: 1 });
       if (this.spent.size > 5000) this.spent.delete(this.spent.keys().next().value!);
+      this.saveBudget(day);
       return settled(sent.signature);
     } catch (err) {
       const ce = err instanceof ChainError ? err : null;

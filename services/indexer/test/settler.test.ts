@@ -2,6 +2,9 @@
  * Settler (OFF-INDEX-RELAY-1): a mocked connection stands in for the chain. Checks what is built, who signs, when the
  * relay is told, and that a repeat or a crash cannot settle twice.
  */
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { generateKeyPairSigner, type Instruction } from "@solana/kit";
 import { base58Encode, ChainError, ED25519_PROGRAM, OnairClient, settleMessage } from "../src/chain/onair-client.ts";
@@ -228,6 +231,39 @@ describe("Settler round 2 (judge-off-a)", () => {
     await pass(t.settler);
     expect(t.c.sent).toHaveLength(2);
     wall.t = 0;
+  });
+
+  it("P5-03: the daily counters survive a restart (budget.json, atomic, UTC-day keyed)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "settler-budget-"));
+    try {
+      wall.t = 7 * 86_400_000 + 5000;
+      const t = await setup({ settler: { dailyPerCreator: 1, dataDir: dir } });
+      t.settler.accept(t.delivery);
+      await pass(t.settler);
+      expect(t.c.sent).toHaveLength(1);
+      expect(JSON.parse(readFileSync(join(dir, "budget.json"), "utf8"))).toEqual({ day: 7, counts: { [t.creator]: 1 } });
+      // "restart": a fresh Settler over the same dir and the same creator; its second call must still wait
+      const c2 = t.c;
+      const payer = await generateKeyPairSigner();
+      const again = new Settler({ client: c2, payer, report: () => undefined, retryMs: 1, maxBackoffMs: 2, now: () => wall.t, balance: async () => 10n ** 9n, dailyPerCreator: 1, dataDir: dir });
+      (again as any).ixs.subjectNotBefore = async () => null;
+      const subject2 = (await generateKeyPairSigner()).address;
+      c2.calls.set(subject2, { stream: [...c2.streams.keys()][0], phase: 1 });
+      const root = bytes(32, 9);
+      again.accept({ ...t.delivery, frame: { ...t.delivery.frame, subject: subject2, settleMsg: hex(settleMessage(c2.ids.onair_proof, 0, 0, subject2, 1, root, 0n)) } });
+      await pass(again);
+      expect(c2.sent).toHaveLength(1); // still just the first: the budget of 1 was remembered
+      // next UTC day: the counters are not carried over
+      wall.t += 86_400_000;
+      const nextDay = new Settler({ client: c2, payer, report: () => undefined, retryMs: 1, maxBackoffMs: 2, now: () => wall.t, balance: async () => 10n ** 9n, dailyPerCreator: 1, dataDir: dir });
+      expect((nextDay as any).spent.size).toBe(0);
+      // a corrupt file starts from zero instead of crashing
+      writeFileSync(join(dir, "budget.json"), "{not json");
+      expect(() => new Settler({ client: c2, payer, report: () => undefined, now: () => wall.t, dataDir: dir })).not.toThrow();
+    } finally {
+      wall.t = 0;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("settles of different feed keys for the same subject are separate: one's refusal does not answer the other", async () => {
