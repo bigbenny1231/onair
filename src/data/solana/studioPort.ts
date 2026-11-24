@@ -57,6 +57,8 @@ export interface StudioPort {
   commitment(subject: string): Promise<CommitmentView | undefined>;
 
   commitPack(i: { subject: string; root: Uint8Array }): Promise<TxResult>;
+  /** What this creator committed on chain (newest first): the pack backup is found again from these hashes. Optional: absent = no recovery. */
+  commitmentsOf?(): Promise<{ subject: string; hash: string; committedAt: number }[]>;
   /** commit_questions for the next call's subject and open_call in one transaction. */
   openQuestion(i: { stream: string; questionHash: Uint8Array; answer: number; salt: Uint8Array }): Promise<TxResult & { call: string; commitment: string }>;
   /** lock_call when still open, reveal (Grade C), and settle_call once the watch window is over. */
@@ -171,6 +173,11 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return c ? { hash: hex(c.hash), committedAt: Number(c.committedAt), revealed: c.revealed, answer: c.answer } : undefined;
     },
 
+    async commitmentsOf() {
+      const owner = wallet.owner; if (!owner) return [];
+      const rows = await list.commitmentsOf(await creatorPda(owner));
+      return rows.filter((r) => r.data.kind === COMMIT_KIND.QUESTION).map((r) => ({ subject: String(r.data.subject), hash: hex(r.data.hash), committedAt: Number(r.data.committedAt) })).sort((a, b) => b.committedAt - a.committedAt);
+    },
     async commitPack({ subject, root }) {
       const s = signer();
       return send([await actions.proof.commitQuestionIx({ payer: s, signer: s, creatorAuthority: s.address, subject: A(subject), hash: root })]);

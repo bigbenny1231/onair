@@ -144,7 +144,7 @@ describe("audience binding", () => {
     expect(aud("/studio/streams")).toEqual(["https://proof.example"]);
     expect(aud("/studio/calls")).toEqual(["https://proof.example"]);
     expect(aud("/studio/streams/stop")).toEqual(["https://proof.example"]);
-    expect(port.st.signed.every((m) => JSON.parse(m).domain !== STUDIO_DOMAIN || JSON.parse(m).aud === "https://proof.example")).toBe(true);
+    expect(port.st.signed.filter((m) => m.startsWith("{")).every((m) => JSON.parse(m).domain !== STUDIO_DOMAIN || JSON.parse(m).aud === "https://proof.example")).toBe(true);
   });
   it("omits aud when the worker has no audience configured", async () => {
     const { http, studio } = setup();
@@ -495,5 +495,58 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
   });
   it("mock mode has no launch (the tab keeps its sample toast)", () => {
     expect((mock.shows as { launch?: unknown }).launch).toBeUndefined();
+  });
+});
+
+describe("pack secrets (P6-05)", () => {
+  const mk = (storage: ReturnType<typeof memStorage>, backups: Map<string, any>, port = fakePort()) => {
+    const http = fakeHttp({
+      "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
+      "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+      "/v1/pack-backups/": (b, url) => {
+        const hash = url.split("/").pop()!;
+        if (b) { backups.set(hash, b); return { body: { ok: true } }; }
+        return backups.has(hash) ? { body: { ciphertext: backups.get(hash).ciphertext } } : { status: 404, body: { error: "none" } };
+      },
+    });
+    const calls = http.calls;
+    const f = (async (url: string, init?: RequestInit) => (init?.method === "PUT" || init?.method === undefined) ? http.f(url, init) : http.f(url, init)) as typeof fetch;
+    const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], indexerUrl: "http://indexer.test", fetch: f, storage, now: () => port.nowSecs() * 1000, pollMs: 60_000 });
+    return { port, calls, ...s };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  it("keeps no answer or salt in plain storage, yet reopens after a reload", async () => {
+    const storage = memStorage(); const backups = new Map();
+    const a = mk(storage, backups);
+    await a.studio.goLive();
+    await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }, { q: "Second?", answer: "NO" }] });
+    await settle();
+    const raw = storage.getItem(`onair.studio.pack.${a.port.owner()}`)!;
+    const plain = JSON.parse(raw);
+    expect(plain.questions[0].answer).toBeUndefined();
+    expect(plain.questions[0].salt).toBeUndefined();
+    expect(plain.sealed).toBeTruthy();
+    expect(backups.size).toBe(1);
+    // a fresh page: only the stored copy remains
+    const b = mk(storage, backups, a.port);
+    expect(b.shows.pack()?.questions[0]?.salt).toBeUndefined();
+    await b.shows.open(0);
+    expect(b.port.openQuestion).toHaveBeenCalledOnce();
+  });
+  it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
+    const backups = new Map();
+    const a = mk(memStorage(), backups);
+    await a.studio.goLive();
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    await settle();
+    a.port.commitmentsOf = async () => [{ subject: "S", hash: p.root, committedAt: 1 }];
+    const fresh = mk(memStorage(), backups, a.port);
+    const r = await fresh.shows.recoverPack!();
+    expect(r?.root).toBe(p.root);
+    expect(r?.questions[0]?.answer).toBe("YES");
+    // the same blob under another root is not trusted
+    const other = new Map([["f".repeat(64), backups.get(p.root)]]);
+    a.port.commitmentsOf = async () => [{ subject: "S", hash: "f".repeat(64), committedAt: 1 }];
+    expect(await mk(memStorage(), other, a.port).shows.recoverPack!()).toBeUndefined();
   });
 });

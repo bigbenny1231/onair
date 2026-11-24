@@ -143,6 +143,8 @@ export function lister(rpc: RpcT) {
     withdrawRequestsOf: (owner: Address) => list(rpc, ids().vaults, V.WITHDRAW_REQUEST_DISCRIMINATOR, V.getWithdrawRequestDecoder(), [byAddress(40, owner)]),
     resolvers: () => list(rpc, ids().proof, P.RESOLVER_DISCRIMINATOR, P.getResolverDecoder()),
     disputes: () => list(rpc, ids().proof, P.DISPUTE_DISCRIMINATOR, P.getDisputeDecoder()),
+    /** Commitment: subject @8, creator @40 (what one creator committed: a show pack's root sits under its pack subject). */
+    commitmentsOf: (creator: Address) => list(rpc, ids().proof, P.COMMITMENT_DISCRIMINATOR, P.getCommitmentDecoder(), [byAddress(40, creator)]),
     verdictsBy: (creator: Address) => list(rpc, ids().proof, P.VERDICT_DISCRIMINATOR, P.getVerdictDecoder()).then((xs) => xs.filter((x) => x.data.creator === creator)),
   };
 }

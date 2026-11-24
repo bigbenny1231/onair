@@ -543,7 +543,10 @@ function ShowPackScreen() {
             <div className="num mt-2 space-y-1 text-[11.5px] text-fg-3">{pack.questions.map((q, i) => <div key={i} className="truncate">#{i + 1} {q.hash?.slice(0, 24)}…</div>)}</div>
             <Button variant="primary" className="mt-4 w-full" onClick={() => nav("/studio/host")}><Icon name="tv" size={15} />Open the host console</Button>
           </div>
-        ) : <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>}
+        ) : <>
+          <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>
+          {api.shows.recoverPack && <Button variant="secondary" className="mt-3 w-full" onClick={async () => { try { const r = await api.shows.recoverPack!(); toast({ title: r ? "Pack recovered" : "No backup found", body: r ? "Your answers are back" : "Nothing was committed from this wallet", tone: r ? "yes" : "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Recover pack</Button>}
+        </>}
       </div>
     </div>
   );

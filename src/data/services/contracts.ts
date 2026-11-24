@@ -246,6 +246,8 @@ export interface ShowService {
   /** Salts and hashes every answer, then posts the pack's root before air. */
   commitPack(input: { title: string; questions: { q: string; answer: Side; /** Bridge-judged question: the game template and params published with the text. */ template?: string; params?: Record<string, unknown> }[] }): Promise<ShowPack>;
   pack(): ShowPack | undefined;
+  /** Solana mode: find this wallet's newest pack again from its encrypted backup (the browser copy was lost). Undefined when there is none. */
+  recoverPack?(): Promise<ShowPack | undefined>;
   /**
    * Solana mode: open ONE call whose question is a Bridge template's canonical sentence (sha256 of it goes on chain) and publish template and params
    * with it, so the creator's Bridge pins the call and judges it from the signed game feed (Grade F). Absent in mock mode.
