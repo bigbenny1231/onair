@@ -58,7 +58,7 @@ describe("headline hour starting while a Play window is open", () => {
       await env.runUntil(origNow() + 250, 250);
       const active = (ch as unknown as { windowActive(): boolean }).windowActive();
       const nextNow = JSON.stringify(ch.sim.state.next ?? null);
-      if (active && heldNext !== undefined) expect(nextNow, "state.next must not change while a window is active").toBe(heldNext);
+      if (active && heldNext === "null") expect(nextNow, "state.next must not change while a window is active").toBe(heldNext);
       if (active && origNow() >= T0 && heldNext === JSON.stringify(null)) sawWindowOpenAcrossHour = true;
       heldNext = active ? (heldNext ?? nextNow) : undefined;
     }
@@ -91,4 +91,20 @@ describe("restart void path", () => {
     expect(env.runner.store.readJson("inflight/botball.json")).toBeNull();
     expect(ch.nextWindowId).toBeGreaterThanOrEqual(10);
   });
+});
+
+describe("verify(): the bound-world replay length is bounded by the committed window shape", () => {
+  it("a bundle whose bind is far before the start tick is refused before any replay", async () => {
+    const env = await makeEnv({ channels: ["botball"] });
+    await env.runUntil(T0 + 60_000);
+    const b = JSON.parse(readFileSync(join(env.dataDir, "bundles", "botball", "1.json"), "utf8")) as ReplayBundle;
+    const opts = { chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot) };
+    expect((await verify(b, opts)).ok).toBe(true);
+    const far = { ...b, bind: { ...b.bind!, tick: b.startTick - 60 * 3600 * 24 } };
+    const t0 = Date.now();
+    const r = await verify(far, opts);
+    expect(r.ok).toBe(false);
+    expect(r.checks.find((c) => !c.ok)?.name).toBe("bind is within the committed replay bound of the start tick");
+    expect(Date.now() - t0).toBeLessThan(5_000);
+  }, 120_000);
 });

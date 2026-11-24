@@ -28,7 +28,7 @@ import {
 } from "./feed.ts";
 import { verifyPackEntry, verifyReveal } from "./hilo/pack.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS, findQuestion } from "./questions.ts";
-import { checkpointOffsets, clockPartKey, parseClockPart, startTickFor, tickAtMs, type ChannelName } from "./timing.ts";
+import { BEACON_MAX_DELAY_MS, checkpointOffsets, clockPartKey, OPEN_MS, parseClockPart, START_GRACE_MS, startTickFor, tickAtMs, ticksFor, type ChannelName } from "./timing.ts";
 import { BotballWindow, EngineWindow, HiloWindow, hiloStateHash, type WindowRun } from "./window.ts";
 
 export interface VerifyOptions {
@@ -63,6 +63,12 @@ export interface VerifyOptions {
 const WINDOW_DOMAIN = utf8ToBytes("ONAIR_WINDOW_V1\0");
 /** Largest number of live checkpoints between the pre-beacon one and the anchor (START_GRACE_MS spans at most 3 cadences). */
 const MAX_LIVE_PREFIX = 4;
+/**
+ * R2: the replay from the bound world to the start tick is bounded by the committed window shape, not by the bundle. An honest
+ * bind is taken at open time, at most a few open windows before the start (open_call latency, OPEN_MS, the beacon's delay and the
+ * start grace); anything longer is a bundle trying to make the verifier replay without limit.
+ */
+const MAX_BIND_REPLAY_MS = 5 * OPEN_MS + BEACON_MAX_DELAY_MS + START_GRACE_MS;
 
 export interface VerifyCheck {
   name: string;
@@ -275,6 +281,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       check("bind state is for this channel", bind.state.channel === ch);
       check("bind nonce is 32 bytes", /^[0-9a-f]{64}$/i.test(bind.nonce));
       check("bind was taken no later than the call's lock time", Number.isSafeInteger(bind.tick) && bind.tick <= tickAtMs(ch, clock!, bundle.open.lockAtMs) && bind.tick <= bundle.startTick, `${bind.tick}`);
+      check("bind is within the committed replay bound of the start tick", bundle.startTick - bind.tick <= ticksFor(ch, MAX_BIND_REPLAY_MS), `${bundle.startTick - bind.tick} ticks vs ${ticksFor(ch, MAX_BIND_REPLAY_MS)}`);
       const wanted = new Set<number>([bundle.startTick]);
       const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine);
       check("bound live state replays", !!ev);
