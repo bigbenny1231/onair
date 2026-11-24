@@ -176,6 +176,12 @@ impl Env {
                 exposure_cap_bps: 8000,
                 paused: false,
                 bump,
+                pass_mint: Pubkey::default(),
+                calls_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_calls::ID).0,
+                proof_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_proof::ID).0,
+                bond_cooldown: 900,
+                mint_auth_bump: 0,
+                vault_auth_bump: 0,
             },
         );
         let recips = [kp(&env.recipients[0]), kp(&env.recipients[1]), kp(&env.recipients[2])];
@@ -302,6 +308,8 @@ impl Env {
                 slashed: [0, 0],
                 rep: 0,
                 bump,
+                last_exposure_at: 0,
+                disputes_open: 0,
             },
         );
         k
@@ -572,6 +580,14 @@ impl Env {
                 settled_at: now,
                 dispute_ends_at: now + 600,
                 bump,
+                creator: Pubkey::default(),
+                mode: 0,
+                pot: 0,
+                models_agree: false,
+                confidence_bps: 0,
+                ai_outcome: 0,
+                original_outcome: 0,
+                settled_by: Pubkey::default(),
             },
         );
     }

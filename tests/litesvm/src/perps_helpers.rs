@@ -118,6 +118,12 @@ impl Env {
             exposure_cap_bps: 8000,
             paused: false,
             bump: Pubkey::find_program_address(&[onair_core::seeds::CONFIG], &onair_core::ID).1,
+                pass_mint: Pubkey::default(),
+                calls_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_calls::ID).0,
+                proof_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_proof::ID).0,
+                bond_cooldown: 900,
+                mint_auth_bump: 0,
+                vault_auth_bump: 0,
         };
         env.set_anchor(core_config(), onair_core::ID, &config, 8 + onair_core::Config::INIT_SPACE);
         let creator_pk = env.creator.pubkey();
@@ -131,6 +137,8 @@ impl Env {
             slashed: [0; 2],
             rep: 0,
             bump: cb,
+                last_exposure_at: 0,
+                disputes_open: 0,
         };
         env.set_anchor(creator_pda, onair_core::ID, &creator, 8 + onair_core::Creator::INIT_SPACE);
 
@@ -271,6 +279,14 @@ impl Env {
             settled_at: now,
             dispute_ends_at: now + 600,
             bump,
+                creator: Pubkey::default(),
+                mode: 0,
+                pot: 0,
+                models_agree: false,
+                confidence_bps: 0,
+                ai_outcome: 0,
+                original_outcome: 0,
+                settled_by: Pubkey::default(),
         };
         self.set_anchor(v, onair_proof::ID, &verdict, 8 + onair_proof::Verdict::INIT_SPACE);
         v
