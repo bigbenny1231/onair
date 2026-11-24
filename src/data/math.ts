@@ -17,13 +17,15 @@ export const FEE_SPLIT = { creator: 0.008, protocol: 0.007, holders: 0.003, reso
  * Parimutuel multiplier for the winning side: stake back plus a share of 98% of the losing pool.
  * Never below 1, so a winner never gets back less than their stake. No floor beyond that.
  */
-export function payoutMultiplier(yesPool: number, noPool: number, side: Side) {
-  const win = side === "YES" ? yesPool : noPool, lose = side === "YES" ? noPool : yesPool;
+export function payoutMultiplier(yesPool: number, noPool: number, side: Side, newStake = 1) {
+  // A stake joins the winning pool (onair_math::calls::payout has it inside), so a NEW stake of `newStake` (1 unit by default)
+  // dilutes its own share. Pass 0 for a stake that is already inside the pools.
+  const win = (side === "YES" ? yesPool : noPool) + newStake, lose = side === "YES" ? noPool : yesPool;
   if (win <= 0) return 1;
   return 1 + ((1 - FEE) * Math.max(0, lose)) / win;
 }
-/** Payout for a stake that wins, in the stake's own unit. */
-export const winPayout = (stake: number, yesPool: number, noPool: number, side: Side) => stake * payoutMultiplier(yesPool, noPool, side);
+/** Payout for a stake that wins and is already inside the pools, in the stake's own unit. */
+export const winPayout = (stake: number, yesPool: number, noPool: number, side: Side) => stake * payoutMultiplier(yesPool, noPool, side, 0);
 /**
  * What a NEW stake would pay if its side wins, at today's pools. The stake joins the winning pool, so it dilutes
  * its own share (onair_math::calls::payout takes the stake inside the winning pool): stake + stake x 0.98 x L / (W + stake).

@@ -4,6 +4,8 @@
  */
 import { useUI } from "@/state/ui";
 import type { Services } from "../services/contracts";
+import { staticBase } from "./staticBase";
+import type { BaseServices } from "./services";
 import { solanaConfig } from "./config";
 import { Indexer, loadCatalog } from "./indexer";
 import { sdkPort } from "./sdkPort";
@@ -14,7 +16,7 @@ import { sdkStudioPort } from "./studioPort";
 import { WalletManager } from "./wallet";
 import { streams } from "../fixtures";
 
-export function createSolanaApi(base: Services): Services {
+export function createSolanaApi(base: BaseServices = staticBase): Services {
   const cfg = solanaConfig();
   const wallet = new WalletManager(cfg);
   const port = sdkPort(cfg, wallet);

@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, compact, DATA_SOURCE, fmt, money, perps, segmentMarkets, streams, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { api, compact, DATA_SOURCE, fmt, money, onChain, perps, segmentMarkets, streams, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
 import type { SegmentMarket, Stream } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
@@ -14,6 +14,7 @@ import { CallPanel } from "@/components/flows/CallPanel";
 import { Bar, Button, Chip, Segmented, Tabs } from "@/components/ui";
 import { Ticker } from "@/components/ui/Ticker";
 import { Page } from "@/components/layout/Shell";
+import { NotFound } from "@/components/layout/NotFound";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -56,14 +57,19 @@ const Corner = ({ pos }: { pos: string }) => (
 
 export default function StreamRoom() {
   const { id = "botball" } = useParams();
-  const s = streams.find((x) => x.id === id) ?? streams[0];
+  const s = streams.find((x) => x.id === id);
+  return s ? <Room s={s} /> : <NotFound what="stream" back="/live" label="Live" />;
+}
+
+function Room({ s }: { s: Stream }) {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id);
   const ride = useRide(s.bust ? s.id : undefined);
-  const { open, toast } = useUI();
+  const { open, toast, mode } = useUI();
+  const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const [following, setFollowing] = useState(false);
   const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
-  const ticker = perps.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
+  const ticker = perpL.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
   useBroadcastBuild(root, s.id);
   return (
@@ -79,7 +85,7 @@ export default function StreamRoom() {
               <Corner pos="left-4 top-4 border-l-2 border-t-2 rounded-tl-[6px] md:left-6 md:top-6" /><Corner pos="right-4 top-4 border-r-2 border-t-2 rounded-tr-[6px] md:right-6 md:top-6" />
               <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
               <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
-              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream"}</button>
+              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? "Demo stream" : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
               <div data-b="lower" className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
                 <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
                 <LiveCallGraphic call={call} compactMode={false} ride={ride} />
@@ -97,10 +103,10 @@ export default function StreamRoom() {
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "We'll ping you when they go live", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Saved on this device. Live alerts aren't available yet", tone: "neutral" }); }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
+              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
@@ -138,7 +144,7 @@ function MoreMarkets({ streamId }: { streamId: string }) {
   );
 }
 /** One line on how this stream's calls are proven (by grade). */
-const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : "Stream verified. Proof of Moment commits a frame hash every 2 seconds.";
+const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : onChain ? "Proof of Moment: the stream's frames are hashed every 2 seconds and their root is committed to Solana. A call is proven once that root is on chain." : "Demo stream. With a live creator, Proof of Moment commits a frame hash every 2 seconds.";
 
 function MarketRow({ m }: { m: SegmentMarket }) {
   const { toast, mode } = useUI();
@@ -172,6 +178,7 @@ function MarketRow({ m }: { m: SegmentMarket }) {
 }
 
 function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
+  const toast = useUI((s) => s.toast);
   const [tab, setTab] = useState<"chat" | "coin" | "challenges">("chat");
   const msgs = useChat(streamId);
   const ref = useRef<HTMLDivElement>(null);
@@ -182,7 +189,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
   const flairOf = (who: string, holder?: boolean) => { if (holder !== undefined) return who === "you" ? v?.lvl.idx ?? (holder ? 0 : -1) : holder ? 0 : -1; if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
-      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges", l: "Challenges" }]} />
+      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), ...(onChain ? [] : [{ v: "challenges" as const, l: "Challenges" }])]} />
       {tab === "chat" && <>
         {v && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
@@ -213,7 +220,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
         {[["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
           <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
-        <Button variant="secondary" className="w-full"><Icon name="gift" size={15} />Fund a challenge</Button>
+        <Button variant="secondary" className="w-full" onClick={() => toast({ title: "Challenges aren't open yet", body: onChain ? "Nothing was funded" : "Demo · nothing was funded", tone: "neutral" })}><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
     </div>
   );
@@ -238,7 +245,7 @@ function BondCard({ creatorId }: { creatorId: string }) {
   const c = api.streams.creator(creatorId)!;
   return (
     <div className="surface rounded-[22px] p-5">
-      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
+      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">{onChain ? "Sample figures" : "Healthy"}</Chip></div>
       <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bond} format={(v) => fmt(v, 1)} /> <span className="num text-[13px] text-fg-3">SOL</span></div>
       <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to 80% of this bond. Rigging a moment always costs more than it pays.</p>
       <Bar value={(c.exposure / c.exposureCap) * 100} className="mt-4" />

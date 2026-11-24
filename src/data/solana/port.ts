@@ -6,7 +6,11 @@
 import type { Mode, Side } from "../types";
 
 export type Unsub = () => void;
-export interface TxResult { signature: string; events: { name: string; data: Record<string, unknown> }[] }
+export interface TxResult {
+  signature: string; events: { name: string; data: Record<string, unknown> }[];
+  /** Real mode, after a sale: false when the wSOL account could not be closed (the proceeds sit there as wSOL until Withdraw). */
+  unwrapped?: boolean;
+}
 
 export interface StreamView { address: string; mode: Mode; isHouse: boolean; nextCall: number; activeRide?: string; creator: string }
 export interface CallView {
@@ -18,19 +22,22 @@ export interface CallView {
   yesPool: bigint; noPool: bigint; ride?: string; surviveSide: number; riderPool: bigint;
 }
 export interface RideView { address: string; stream: string; id: number; status: number; surviveSide: number; questionHash: string; index: bigint; totalShares: bigint; balance: bigint; rungCall?: string; rungs: number; riders: number }
-export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint }
-export interface RiderView { shares: bigint; stake: bigint; entryIndex: bigint; cashedOut: boolean; payout: bigint }
+export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint; disputeClaimed?: boolean }
+export interface RiderView { shares: bigint; stake: bigint; entryIndex: bigint; cashedOut: boolean; payout: bigint; disputeClaimed?: boolean }
 export interface PerpView { address: string; mode: Mode; lastMark: bigint; lastMarkTs: number; borrowBpsHour: number; maxLeverage: number; gainCapK: number; settled: boolean }
 export interface PerpPositionView { address: string; market: string; side: "LONG" | "SHORT"; leverage: number; collateral: bigint; notional: bigint; entry: bigint; koYes: bigint; reserve: bigint; openFee: bigint; openedAt: number }
 export interface MarketView {
   link: string; mode: Mode; reserveYes: bigint; reserveNo: bigint; resolved: boolean; outcome: number;
   /** MarketLink.status (0 open, 1 resolved, 2 void, 3 collected), end_ts and void_at (unix s, 0 = never) */
   status: number; endTs: number; voidAt: number;
+  /** pm-AMM liquidity parameter L0, raw I80F48 bits like the reserves (the price is Phi((y - x) / (L0 sqrt(T - t)))). */
+  lZero?: bigint;
 }
-export interface VerdictView { subject: string; grade: number; status: number; outcome: number; evidenceRoot: string; drandRound: number; settledAt: number; disputeEndsAt: number; confidenceBps: number; modelsAgree: boolean; pot: bigint; mode: Mode }
+export interface VerdictView { subject: string; grade: number; status: number; outcome: number; originalOutcome?: number; settledBy?: string; evidenceRoot: string; drandRound: number; settledAt: number; disputeEndsAt: number; confidenceBps: number; modelsAgree: boolean; pot: bigint; mode: Mode }
 export interface FrameRootView { subject: string; root: string; frameCount: number; firstTs: number; lastTs: number; committedAt: number }
 export interface CreatorView { bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; feedKey: string }
 export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number }
+export interface WithdrawRequestView { address: string; vault: string; kind: number; mode: Mode; seq: number; shares: bigint; requestedAt: number; readyAt: number }
 export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 
 export interface ChainPort {
@@ -50,14 +57,20 @@ export interface ChainPort {
   callPosition(call: string, owner: string): Promise<CallPositionView | undefined>;
   rider(ride: string, owner: string): Promise<RiderView | undefined>;
   balances(owner: string): Promise<Record<Mode, bigint>>;
+  /** Only what the internal onair_calls Wallet holds per mode (what Withdraw sends back). */
+  appBalances(owner: string): Promise<Record<Mode, bigint>>;
   eligible(owner: string): Promise<boolean>;
   perp(address: string): Promise<PerpView | undefined>;
   perpPosition(address: string): Promise<PerpPositionView | undefined>;
   market(link: string): Promise<MarketView | undefined>;
   tokenBalance(owner: string, mint: string): Promise<bigint>;
+  /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
+  coinPool(mint: string): Promise<{ quoteReserve: bigint } | undefined>;
   verdict(subject: string): Promise<VerdictView | undefined>;
   frameRoot(subject: string): Promise<FrameRootView | undefined>;
   creator(authority: string): Promise<CreatorView | undefined>;
+  /** The feed key of a Creator account (by the account's own address, as a Stream carries it), read over RPC. */
+  feedKey(creatorAccount: string): Promise<string | undefined>;
   resolvers(): Promise<ResolverView[]>;
   disputes(): Promise<DisputeView[]>;
   /** Websocket accountSubscribe; cb fires on every change. */
@@ -80,4 +93,22 @@ export interface ChainPort {
   openDispute(i: { subject: string; claimedOutcome: number }): Promise<TxResult>;
   vote(i: { subject: string; uphold: boolean }): Promise<TxResult>;
   postBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
+
+  /** Leave the app's wallet: the internal onair_calls Wallet balance (all of it by default) back to the owner's own account (Real: as SOL), and end any session key. */
+  withdraw(i: { mode: Mode; amount?: bigint }): Promise<TxResult & { amount: bigint }>;
+  /** Revoke the session key and sweep its lamports back to the owner (no-op without a session). */
+  endSession(): Promise<TxResult | undefined>;
+  /** True when the next quick action will not open a wallet popup (burner, or a live session key). */
+  canSignSilently(): boolean;
+  /** onair_core / onair_proof parameters the UI quotes from the chain. */
+  proofConfig(): Promise<{ resolverStake: bigint; disputeUnit: Record<Mode, bigint> } | undefined>;
+  profile(owner: string): Promise<{ rep: number; tier: number } | undefined>;
+  /** After an overturned verdict: a wronged call position / ride rider takes its share of the dispute pool into the Wallet. */
+  claimDisputePayout(i: { call: string; owner: string }): Promise<TxResult>;
+  claimRideDisputePayout(i: { ride: string; call: string; owner: string }): Promise<TxResult>;
+  /** Vault exits: shares held, queued requests, request_withdraw and cancel_withdraw. */
+  vaultShares(i: { kind: number; mode: Mode; owner: string }): Promise<bigint>;
+  vaultRequests(owner: string): Promise<WithdrawRequestView[]>;
+  vaultRequestWithdraw(i: { kind: number; mode: Mode; shares: bigint }): Promise<TxResult>;
+  vaultCancelWithdraw(i: { kind: number; mode: Mode; request: string }): Promise<TxResult>;
 }

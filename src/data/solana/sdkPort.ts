@@ -4,11 +4,12 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, toBase, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
-import { createSolanaRpcSubscriptions, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { actions, admin, endSessionIxs, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { AccountRole, createSolanaRpcSubscriptions, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
-import type { CallView, ChainPort, TxResult } from "./port";
+import type { CallView, ChainPort, TxResult, WithdrawRequestView } from "./port";
+import { slippageBps } from "../settings";
 import type { WalletManager } from "./wallet";
 
 const DEFAULT = "11111111111111111111111111111111";
@@ -17,6 +18,19 @@ const mOf = (code: number): Mode => modeName(code as 0 | 1);
 const code = (m: Mode) => (m === "play" ? MODE.PLAY : MODE.REAL);
 const opt = (a: string) => (a === DEFAULT ? undefined : a);
 const ws = (rpc: string, wsUrl: string) => wsUrl || rpc.replace(/^http/, "ws");
+const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+/** System program transfer, so the owner can top a session key up inside the approval of the action it signs. */
+const transferLamports = (from: TransactionSigner, to: Address, lamports: bigint): Instruction => {
+  const data = new Uint8Array(12); const dv = new DataView(data.buffer); dv.setUint32(0, 2, true); dv.setBigUint64(4, lamports, true);
+  return { programAddress: SYSTEM_PROGRAM, accounts: [{ address: from.address, role: AccountRole.WRITABLE_SIGNER, signer: from } as never, { address: to, role: AccountRole.WRITABLE }], data };
+};
+/** A session key pays the fee and the Position rent (107 bytes, 1,635,600 lamports) of every distinct call it places. */
+const SESSION_KEY_LAMPORTS = 80_000_000n;
+const PER_CALL_LAMPORTS = 1_700_000n;
+/** What a first session approval moves into the app's wallet at most (the rest of the cap only bounds what the key may spend). */
+const SESSION_DEPOSIT: Record<Mode, bigint> = { play: 5_000_000_000n, real: 500_000_000n };
+const DEFAULT_DISPUTE_UNIT: Record<Mode, bigint> = { play: 1_000_000n, real: 10_000_000n };
+const TOKEN_AMOUNT_OFFSET = 64;
 
 export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   const onair = new Onair({ rpcUrl: cfg.rpcUrl });
@@ -52,10 +66,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return { creator, verdict: await pda.proof.verdict(creator, A(subject)), frames: await pda.proof.frames(creator, A(subject)) };
   }
   const A = (s: string) => s as Address;
+  const safe = async <T,>(f: () => Promise<T>): Promise<T | undefined> => { try { return await f(); } catch { return undefined; } };
 
   async function tokenBal(owner: string, mint: string) {
     const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
     return onair.client.tokenBalance(await pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM));
+  }
+  async function tokenAddr(owner: string, mint: string) {
+    const prog = (await read.ownerOf(A(mint))) ?? TOKEN_PROGRAM;
+    return pda.ata(A(owner), A(mint), prog === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM);
   }
   async function internal(owner: string, m: Mode) { return (await read.wallet(await pda.calls.wallet(A(owner), code(m))))?.balance ?? 0n; }
 
@@ -76,20 +95,33 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     const owner = signer();
     if (!wallet.wantsSession) return { s: owner, pre: await topUp(owner, m, amount) };
     const live = wallet.liveSession(nowSecs(), amount);
+    if (!live && wallet.session) await endSessionQuiet(); // expired or cap used up: revoke it and take its lamports back
     if (live) {
       const pre = await topUp(owner, m, amount);
+      // The key pays rent and fees for each distinct call: when it runs low the owner signs this action and tops it up in the same approval.
+      const keyBalance = await onair.client.lamports(live.key.address).catch(() => SESSION_KEY_LAMPORTS);
+      if (keyBalance < 3n * PER_CALL_LAMPORTS) return { s: owner, pre: [...pre, transferLamports(owner, live.key.address, SESSION_KEY_LAMPORTS)] };
       if (pre.length) await send(pre, owner);
       return { s: live.key, pre: [] };
     }
-    const held = m === "play" ? await tokenBal(owner.address, await modeMint(0)) : (await onair.client.lamports(owner.address)) - 80_000_000n; // keep fees + session funding
+    const held = m === "play" ? await tokenBal(owner.address, await modeMint(0)) : (await onair.client.lamports(owner.address)) - (SESSION_KEY_LAMPORTS + 20_000_000n); // keep fees + the key's funds
     const have = await internal(owner.address, m);
     const avail = have + (held > 0n ? held : 0n);
-    const target = amount > avail ? amount : avail < cfg.sessionCap ? avail : cfg.sessionCap;
-    const { plan, ixs } = await planSession({ owner, nowSecs: nowSecs(), ttlSecs: cfg.sessionTtlSecs, spendCap: cfg.sessionCap });
+    // Move only what the user's quick actions need: the bet itself, topped up to a modest session budget (Withdraw gives it back).
+    const budget = avail < SESSION_DEPOSIT[m] ? avail : SESSION_DEPOSIT[m];
+    const target = amount > budget ? amount : budget;
+    const { plan, ixs } = await planSession({ owner, nowSecs: nowSecs(), ttlSecs: cfg.sessionTtlSecs, spendCap: cfg.sessionCap, feeLamports: SESSION_KEY_LAMPORTS });
     await send([...(await topUp(owner, m, target)), ...ixs], owner); // the one approval
     wallet.session = { key: plan.signer, expiresAt: Number(plan.expiresAt), cap: plan.spendCap, spent: 0n };
     return { s: plan.signer, pre: [] };
   }
+  /** Revoke the session token and sweep what is left on the key back to the owner. */
+  async function endSessionIxsFor(): Promise<Instruction[]> {
+    const s = wallet.session; if (!s) return [];
+    const left = await onair.client.lamports(s.key.address).catch(() => 0n);
+    return endSessionIxs({ owner: signer(), session: s.key, leftoverLamports: left });
+  }
+  async function endSessionQuiet() { try { await send(await endSessionIxsFor(), signer()); } catch { /* the token expires on its own */ } wallet.session = undefined; }
   const spend = (amount: bigint) => { if (wallet.session) wallet.session.spent += amount; };
 
   async function callView(address: string): Promise<CallView | undefined> {
@@ -108,7 +140,28 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     const r = await run();
     return { r, delta: (await tokenBal(owner, mint)) - before };
   }
-  const unwrapIfReal = async (m: Mode) => { if (m === "real") await send(await unwrapSolIxs(signer())); };
+  /** Real mode closes the wSOL account so proceeds land as SOL. The swap already confirmed: a rejected or failed unwrap must not turn the sale into an error. */
+  const unwrapIfReal = async (m: Mode): Promise<boolean> => {
+    if (m !== "real") return true;
+    try { await send(await unwrapSolIxs(signer())); return true; } catch { return false; }
+  };
+  /** Slippage floor: the quoted output less the user's tolerance, never zero (a zero would accept any fill). */
+  const withSlip = (out: bigint) => { const v = (out * BigInt(10_000 - slippageBps())) / 10_000n; return v > 0n ? v : 1n; };
+  /**
+   * The program's own quote: dry-run the swap and read how much the output token account would gain. Falls back to a
+   * 1 base unit floor (which still refuses a zero fill) only when the RPC cannot simulate.
+   */
+  async function minOutFor(ixs: Instruction[], payer: TransactionSigner, watch: string, before: bigint, computeUnits: number): Promise<bigint> {
+    try {
+      const r = await onair.simulate(ixs, payer, { computeUnits, accounts: [A(watch)] });
+      const d = r.err ? undefined : r.accounts[0];
+      if (d && d.length >= TOKEN_AMOUNT_OFFSET + 8) {
+        const after = new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true);
+        return after > before ? withSlip(after - before) : 1n;
+      }
+    } catch { /* cannot simulate here */ }
+    return 1n;
+  }
 
   return {
     owner: () => wallet.owner,
@@ -135,13 +188,14 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const r = await read.ride(A(address));
       return r ? { address, stream: r.stream, id: Number(r.id), status: r.status, surviveSide: r.surviveSide, questionHash: hex(r.questionHash), index: r.index, totalShares: r.totalShares, balance: r.balance, rungCall: opt(r.rungCall), rungs: r.rungs, riders: r.riders } : undefined;
     },
-    async callPosition(call, owner) { const p = await read.position(await pda.calls.position(A(call), A(owner))); return p ? { yes: p.yesAmount, no: p.noAmount, claimed: p.claimed, payout: p.payout } : undefined; },
-    async rider(ride, owner) { const p = await read.rider(await pda.calls.rider(A(ride), A(owner))); return p ? { shares: p.shares, stake: p.stake, entryIndex: p.entryIndex, cashedOut: p.cashedOut, payout: p.payout } : undefined; },
+    async callPosition(call, owner) { const p = await read.position(await pda.calls.position(A(call), A(owner))); return p ? { yes: p.yesAmount, no: p.noAmount, claimed: p.claimed, payout: p.payout, disputeClaimed: p.disputeClaimed } : undefined; },
+    async rider(ride, owner) { const p = await read.rider(await pda.calls.rider(A(ride), A(owner))); return p ? { shares: p.shares, stake: p.stake, entryIndex: p.entryIndex, cashedOut: p.cashedOut, payout: p.payout, disputeClaimed: p.disputeClaimed } : undefined; },
     async balances(owner) {
       // Spendable per mode: the internal calls Wallet plus what the owner holds (PTS token account; SOL + wSOL).
       const [ip, ir, pts, lam, wsol] = await Promise.all([internal(owner, "play"), internal(owner, "real"), tokenBal(owner, await modeMint(0)), onair.client.lamports(A(owner)), tokenBal(owner, await modeMint(1))]);
       return { play: ip + pts, real: ir + lam + wsol };
     },
+    async appBalances(owner) { const [play, real] = await Promise.all([internal(owner, "play"), internal(owner, "real")]); return { play, real }; },
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
       const p = await read.perpMarket(A(address));
@@ -154,13 +208,18 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async market(link) {
       const l = await read.marketLink(A(link)); if (!l) return undefined;
       const pm = await read.pmMarket(l.pmMarket); if (!pm) return undefined;
-      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt) };
+      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt), lZero: pm.lZero };
     },
     tokenBalance: tokenBal,
+    async coinPool(mint) {
+      const coin = await read.coin(await pda.coins.coin(A(mint)));
+      const pool = coin && (await read.virtualPool(coin.pool));
+      return pool ? { quoteReserve: pool.poolState.quoteReserve } : undefined;
+    },
     async verdict(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;
       const v = await read.verdict(k.verdict);
-      return v ? { subject, grade: v.grade, status: v.status, outcome: v.outcome, evidenceRoot: hex(v.evidenceRoot), drandRound: Number(v.drandRound), settledAt: Number(v.settledAt), disputeEndsAt: Number(v.disputeEndsAt), confidenceBps: v.confidenceBps, modelsAgree: v.modelsAgree, pot: v.pot, mode: mOf(v.mode) } : undefined;
+      return v ? { subject, grade: v.grade, status: v.status, outcome: v.outcome, originalOutcome: v.originalOutcome, settledBy: v.settledBy, evidenceRoot: hex(v.evidenceRoot), drandRound: Number(v.drandRound), settledAt: Number(v.settledAt), disputeEndsAt: Number(v.disputeEndsAt), confidenceBps: v.confidenceBps, modelsAgree: v.modelsAgree, pot: v.pot, mode: mOf(v.mode) } : undefined;
     },
     async frameRoot(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;
@@ -171,6 +230,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const c = await read.creator(await pda.core.creator(A(authority)));
       return c ? { bond: { play: c.bond[0] ?? 0n, real: c.bond[1] ?? 0n }, exposure: { play: c.exposure[0] ?? 0n, real: c.exposure[1] ?? 0n }, feedKey: c.feedKey } : undefined;
     },
+    async feedKey(creatorAccount) { return (await read.creator(A(creatorAccount)))?.feedKey; },
     async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed })); },
     async disputes() {
       const ds = await list.disputes();
@@ -217,16 +277,20 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const owner = signer();
       const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
       if (!pm) throw new Error("Market not found");
-      const { r, delta } = await withDelta(owner.address, side === "YES" ? pm.yesMint : pm.noMint, async () => send(await actions.trade.marketBuyIxs(read, { trader: owner, link: A(link), side, amount, wrapLamports: m === "real" ? amount : undefined }), owner, PM_AMM_CU));
+      const out = side === "YES" ? pm.yesMint : pm.noMint;
+      const buy = (minOut: bigint) => actions.trade.marketBuyIxs(read, { trader: owner, link: A(link), side, amount, wrapLamports: m === "real" ? amount : undefined, minOut });
+      const minOut = await minOutFor(await buy(0n), owner, out, await tokenBal(owner.address, out), PM_AMM_CU);
+      const { r, delta } = await withDelta(owner.address, out, async () => send(await buy(minOut), owner, PM_AMM_CU));
       return { ...r, shares: delta };
     },
     async marketSell({ link, side, shares, mode: m }) {
       const owner = signer();
       const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
       if (!pm) throw new Error("Market not found");
-      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares }), owner, PM_AMM_CU));
-      await unwrapIfReal(m);
-      return { ...r, proceeds: delta };
+      const sell = (minOut: bigint) => actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares, minOut });
+      const minOut = await minOutFor(await sell(0n), owner, pm.collateralMint, await tokenBal(owner.address, pm.collateralMint), PM_AMM_CU);
+      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await sell(minOut), owner, PM_AMM_CU));
+      return { ...r, proceeds: delta, unwrapped: await unwrapIfReal(m) };
     },
     async marketRefund({ link, mode: m }) {
       const owner = signer();
@@ -235,14 +299,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const rf = await actions.trade.refundVoidIxs(read, { holder: owner, link: A(link) });
       if (rf.yes + rf.no === 0n) throw new Error("No shares of this market to refund");
       const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(rf.ixs, owner, PM_AMM_CU));
-      await unwrapIfReal(m);
-      return { ...r, payout: delta > 0n ? delta : rf.payout, yes: rf.yes, no: rf.no };
+      return { ...r, payout: delta > 0n ? delta : rf.payout, yes: rf.yes, no: rf.no, unwrapped: await unwrapIfReal(m) };
     },
     async perpOpen({ perp, side, collateral, leverage, mode: m }) {
       const owner = signer();
       const pm = await read.perpMarket(A(perp)); if (!pm) throw new Error("Perp not found");
       const fee = (collateral * BigInt(leverage) * BigInt(pm.openFeeBps)) / 10_000n;
-      const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
+      // Worst acceptable mark: the current one moved by the user's slippage tolerance (LONG opens at or below it, SHORT at or above).
+      const bps = BigInt(slippageBps()); const mark = typeof pm.lastMark === "bigint" ? pm.lastMark : undefined;
+      const limitMark = side === "LONG" ? (mark === undefined ? 1_000_000n : mark * (10_000n + bps) / 10_000n > 1_000_000n ? 1_000_000n : mark * (10_000n + bps) / 10_000n) : mark === undefined ? 0n : (mark * (10_000n - bps)) / 10_000n;
+      const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
       // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
       return { ...(await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]))), position };
     },
@@ -250,21 +316,23 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const owner = signer();
       const p = await read.perpPosition(A(position)); const pm = p && (await read.perpMarket(p.market));
       if (!pm) throw new Error("Position not found");
-      const { r, delta } = await withDelta(owner.address, pm.mint, async () => retryLagging(async () => send([await actions.trade.pokeMarkIx(read, p.market), await actions.trade.closePerpIx(read, { owner, position: A(position) })])));
-      await unwrapIfReal(m);
-      return { ...r, out: delta };
+      const { r, delta } = await withDelta(owner.address, pm.mint, async () => retryLagging(async () => send([await actions.trade.pokeMarkIx(read, p.market), ...(await actions.trade.closePerpIx(read, { owner, position: A(position) }))])));
+      return { ...r, out: delta, unwrapped: await unwrapIfReal(m) };
     },
     async coinBuy({ mint, amount, mode: m }) {
       const owner = signer();
-      const { r, delta } = await withDelta(owner.address, mint, async () => send(await actions.trade.coinBuyIxs(read, { trader: owner, baseMint: A(mint), amountIn: amount, wrapLamports: m === "real" ? amount : undefined })));
+      const buy = (minOut: bigint) => actions.trade.coinBuyIxs(read, { trader: owner, baseMint: A(mint), amountIn: amount, wrapLamports: m === "real" ? amount : undefined, minOut });
+      const minOut = await minOutFor(await buy(0n), owner, await tokenAddr(owner.address, mint), await tokenBal(owner.address, mint), 400_000);
+      const { r, delta } = await withDelta(owner.address, mint, async () => send(await buy(minOut)));
       return { ...r, tokens: delta };
     },
     async coinSell({ mint, tokens, mode: m }) {
       const owner = signer();
       const quote = await modeMint(code(m));
-      const { r, delta } = await withDelta(owner.address, quote, async () => send(await actions.trade.coinSellIxs(read, { trader: owner, baseMint: A(mint), amountIn: tokens })));
-      await unwrapIfReal(m);
-      return { ...r, out: delta };
+      const sell = (minOut: bigint) => actions.trade.coinSellIxs(read, { trader: owner, baseMint: A(mint), amountIn: tokens, minOut });
+      const minOut = await minOutFor(await sell(0n), owner, await tokenAddr(owner.address, quote), await tokenBal(owner.address, quote), 400_000);
+      const { r, delta } = await withDelta(owner.address, quote, async () => send(await sell(minOut)));
+      return { ...r, out: delta, unwrapped: await unwrapIfReal(m) };
     },
     async vaultDeposit({ kind, amount, mode: m }) {
       const owner = signer();
@@ -275,9 +343,18 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async openDispute({ subject, claimedOutcome }) {
       const k = await proofKeys(subject); if (!k) throw new Error("No verdict for this yet");
       const v = await read.verdict(k.verdict);
-      const unit = toBase(mOf(v?.mode ?? 0), 1);
-      const bond = v ? (v.pot / 10n < 5n * unit ? 5n * unit : v.pot / 10n > 50n * unit ? 50n * unit : v.pot / 10n) : 0n;
-      return send(await actions.proof.openDisputeIxs(read, { disputer: signer(), subject: A(subject), creator: k.creator, claimedOutcome, wrapLamports: v?.mode === 1 ? bond : undefined }));
+      const md = mOf(v?.mode ?? 0);
+      // The program's bond: 10% of max(the call's live pools, the verdict's pot), at least 5 and at most 50 dispute units
+      // (ProofConfig.dispute_unit: 0.01 SOL in Real, 1 point in Play). Wrap exactly that, less any wSOL already held.
+      const cfgDoc = await safe(async () => read.proofConfig(await pda.proof.config()));
+      const unit = cfgDoc?.disputeUnit?.[v?.mode ?? 0] ?? DEFAULT_DISPUTE_UNIT[md];
+      const call = await safe(() => read.call(A(subject)));
+      const livePot = call ? call.yesPool + call.noPool : 0n;
+      const pot = v ? (livePot > v.pot ? livePot : v.pot) : 0n;
+      const tenth = pot / 10n;
+      const bond = tenth < 5n * unit ? 5n * unit : tenth > 50n * unit ? 50n * unit : tenth;
+      const wsolHeld = md === "real" ? await tokenBal(signer().address, await modeMint(1)) : 0n;
+      return send(await actions.proof.openDisputeIxs(read, { disputer: signer(), subject: A(subject), creator: k.creator, claimedOutcome, wrapLamports: md === "real" ? (bond > wsolHeld ? bond - wsolHeld : 0n) || undefined : undefined }));
     },
     async vote({ subject, uphold }) {
       const k = await proofKeys(subject); if (!k) throw new Error("Dispute closed");
@@ -288,6 +365,51 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return send([await actions.proof.voteIx(read, { voter: signer(), subject: A(subject), creator: k.creator, kind: PANEL_KIND.DISPUTE, choice })]);
     },
     async postBond({ amount, mode: m }) { return send(await actions.core.postBondIxs(signer(), code(m), amount)); },
+
+    async withdraw({ mode: m, amount }) {
+      const owner = signer();
+      const have = await internal(owner.address, m);
+      const amt = amount === undefined ? have : amount;
+      if (amt > have) throw new Error("That is more than the app wallet holds");
+      const ixs: Instruction[] = [];
+      if (amt > 0n) {
+        ixs.push((await ensureAtaIx(owner, owner.address, await modeMint(code(m)))).ix);
+        ixs.push(await actions.calls.withdrawIx({ owner, mode: code(m), amount: amt }));
+        if (m === "real") ixs.push(...(await unwrapSolIxs(owner))); // proceeds arrive as wSOL: close it so they are plain SOL
+      }
+      const ending = await endSessionIxsFor(); // leaving also revokes the session key and takes its lamports back
+      ixs.push(...ending);
+      if (!ixs.length) throw new Error("Nothing to withdraw");
+      const r = await send(ixs, owner);
+      if (ending.length) wallet.session = undefined;
+      return { ...r, amount: amt };
+    },
+    async endSession() {
+      if (!wallet.session) return undefined;
+      const r = await send(await endSessionIxsFor(), signer());
+      wallet.session = undefined;
+      return r;
+    },
+    canSignSilently: () => wallet.kind === "burner" || !!wallet.liveSession(nowSecs(), 0n),
+    async proofConfig() {
+      const c = await safe(async () => read.proofConfig(await pda.proof.config()));
+      return c ? { resolverStake: c.resolverStake, disputeUnit: { play: c.disputeUnit[0] ?? 0n, real: c.disputeUnit[1] ?? 0n } } : undefined;
+    },
+    async profile(owner) { const p = await read.profile(await pda.core.profile(A(owner))); return p ? { rep: Number(p.rep), tier: Number(p.tier) } : undefined; },
+    async claimDisputePayout({ call, owner }) { return send([await actions.calls.claimDisputePayoutIx(read, { call: A(call), owner: A(owner) })], wallet.liveSession(nowSecs(), 0n)?.key ?? signer()); },
+    async claimRideDisputePayout({ ride, call, owner }) { return send([await actions.calls.claimRideDisputePayoutIx(read, { ride: A(ride), call: A(call), owner: A(owner) })], wallet.liveSession(nowSecs(), 0n)?.key ?? signer()); },
+
+    async vaultShares({ kind, mode: m, owner }) { return tokenBal(owner, await pda.vaults.shares(await pda.vaults.vault(kind, code(m)))); },
+    async vaultRequests(owner) {
+      const byVault = new Map<string, { kind: number; mode: Mode }>();
+      for (const kind of Object.values(VAULT_KIND)) for (const m of ["play", "real"] as Mode[]) byVault.set(await pda.vaults.vault(kind, code(m)), { kind, mode: m });
+      return (await list.withdrawRequestsOf(A(owner))).flatMap(({ address, data: r }): WithdrawRequestView[] => {
+        const v = byVault.get(r.vault);
+        return v && r.shares > 0n ? [{ address, vault: r.vault, kind: v.kind, mode: v.mode, seq: Number(r.seq), shares: r.shares, requestedAt: Number(r.requestedAt), readyAt: Number(r.readyAt) }] : [];
+      });
+    },
+    async vaultRequestWithdraw({ kind, mode: m, shares }) { return send([await admin.requestWithdrawIx(read, { owner: signer(), kind, mode: code(m), shares })]); },
+    async vaultCancelWithdraw({ kind, mode: m, request }) { return send([await admin.cancelWithdrawIx({ owner: signer(), kind, mode: code(m), request: A(request) })]); },
   };
 
   async function waitSig(sig: string) {

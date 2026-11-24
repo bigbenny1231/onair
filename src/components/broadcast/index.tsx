@@ -16,7 +16,7 @@ export function OnAirBug({ viewers, segment, className }: { viewers: number; seg
   const [v, setV] = useState(viewers);
   // Mock mode drifts the sample count so the demo feels alive; on chain the number is exactly what the relay reports.
   useEffect(() => { setV(viewers); }, [viewers]);
-  useEffect(() => { if (DATA_SOURCE !== "mock") return; const i = setInterval(() => setV((x) => Math.max(100, x + Math.round((Math.random() - 0.45) * x * 0.004))), 2200); return () => clearInterval(i); }, []);
+  useEffect(() => { if (DATA_SOURCE !== "mock") return; const i = setInterval(() => setV((x) => Math.max(100, Math.round(x + (Math.random() - 0.45) * x * 0.004))), 2200); return () => clearInterval(i); }, []);
   return (
     <motion.div initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.15 }} className={cn("flex items-center gap-1.5", className)}>
       <span className="flex h-7 items-center gap-2 rounded-[8px] bg-black/55 pl-2 pr-2.5 backdrop-blur-md ring-1 ring-white/10">

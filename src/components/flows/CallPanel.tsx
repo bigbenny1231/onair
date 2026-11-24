@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { compact, copy, money, multiplier, onChain, realFunds, toUnit, useWallet, yesShare } from "@/data";
+import { compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -16,8 +16,10 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const mode = useUI((s) => s.mode);
   const w = useWallet();
   const mine = call ? w.positions.find((p) => p.callId === call.id && p.kind === "call") : undefined;
-  const pick = (side: Side) => { if (call && call.status === "open" && !mine) open({ k: "call", streamId, callId: call.id, side }); };
-  useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys]);
+  // A house channel is decided by its live feed: with the feed offline there is nothing real to call on.
+  const feedUp = useHouseOnline(streams.find((x) => x.id === streamId)?.kind === "house" ? streamId : undefined);
+  const pick = (side: Side) => { if (call && call.status === "open" && !mine && feedUp) open({ k: "call", streamId, callId: call.id, side }); };
+  useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys, feedUp]);
   if (!call) return <div className="skeleton h-[260px] rounded-xl" />;
   const yes = yesShare(call);
   const pool = (v: number) => (mode === "play" ? `${compact(toUnit(v, mode))} pts` : `${toUnit(v, mode).toFixed(2)} SOL`);
@@ -48,6 +50,11 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
               <div className="text-[13px] text-fg-2">{mine.status === "pending" ? "Confirming…" : isOpen ? "Pays if right" : call.status === "resolved" ? (call.voided ? "Refunded" : call.outcome === mine.side ? "You called it" : "Settled") : call.status === "watch" ? "Watching · 30 s" : "Locked · verifying"}</div>
               <div className="num text-[17px] font-semibold">{money(mine.size * multiplier(call, mine.side as Side), mine.mode)}</div>
             </div>
+          </motion.div>
+        ) : isOpen && !feedUp ? (
+          <motion.div key="offline" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mt-5 rounded-[16px] border border-line-1 bg-white/[.025] px-4 py-3.5">
+            <div className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="lock" size={15} className="text-fg-2" />House feed offline</div>
+            <p className="mt-1 text-[12.5px] text-fg-3">Calls on this channel are closed until the live feed is back.</p>
           </motion.div>
         ) : isOpen ? (
           <motion.div key="btns" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mt-5 grid grid-cols-2 gap-2.5">

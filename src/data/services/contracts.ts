@@ -60,7 +60,7 @@ export interface MarketService {
   quote(input: { id: string; side: Side; amount: number }): { shares: number; avg: number; after: number };
   buy(input: { id: string; side: Side; amount: number; mode: Mode }): Promise<Receipt>;
   /** Sell outcome shares back to the pool before the market resolves. */
-  sell(positionId: string): Promise<{ proceeds: number }>;
+  sell(positionId: string): Promise<{ proceeds: number; note?: string }>;
   /** A voided market: hand back every YES and NO share held for 0.5 each (7 days from the void). */
   refund(input: { id: string; mode: Mode }): Promise<{ refunded: number; tx: string }>;
 }
@@ -71,7 +71,7 @@ export interface PerpService {
   subscribeMark(sym: string, cb: (p: { time: number; value: number }) => void): Unsub;
   quote(input: { sym: string; side: "LONG" | "SHORT"; collateral: number; lev: number }): PerpQuote;
   open(input: { sym: string; side: "LONG" | "SHORT"; collateral: number; lev: number; mode: Mode }): Promise<Receipt>;
-  close(positionId: string): Promise<{ pnl: number }>;
+  close(positionId: string): Promise<{ pnl: number; note?: string }>;
   /** Live PnL for an open position at today's mark (capped at max gain, floored at the collateral). */
   pnl(position: Position, mark?: number): number;
 }
@@ -85,7 +85,7 @@ export interface CoinService {
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number };
   held(sym: string, mode: Mode): number;
   buy(input: { sym: string; sol: number; mode: Mode }): Promise<Receipt>;
-  sell(input: { sym: string; tokens: number; mode: Mode }): Promise<{ sol: number; tx: string }>;
+  sell(input: { sym: string; tokens: number; mode: Mode }): Promise<{ sol: number; tx: string; note?: string }>;
 }
 
 export interface VaultService {
@@ -94,6 +94,10 @@ export interface VaultService {
   /** Live agent log across vaults: every move with its signers and transaction. */
   subscribeLog(cb: (e: VaultLogEntry) => void): Unsub;
   log(): VaultLogEntry[];
+  /** Solana mode: the exit queue. `mine` is the owner's shares and queued withdraw requests; request / cancel move shares in and out of the queue. */
+  mine?(id: string, mode: Mode): Promise<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>;
+  requestWithdraw?(input: { id: string; mode: Mode; fraction: number }): Promise<{ tx: string }>;
+  cancelWithdraw?(input: { id: string; mode: Mode; request: string }): Promise<{ tx: string }>;
 }
 
 export interface ProofService {
@@ -104,16 +108,18 @@ export interface ProofService {
    * no check can run (mock data), and the UI must not show a verified result.
    */
   verifyClip(callId: string): Promise<ClipCheck | undefined>;
+  /** Solana mode: the latest settled calls across the catalog's streams (indexer), newest first, for the Home proof band. */
+  recent?(limit: number): Promise<{ id: string; question: string; outcome?: Side; voided?: boolean }[]>;
 }
 
 export interface ResolverService {
   list(): Promise<Resolver[]>;
   disputes(): Promise<Dispute[]>;
   subscribe(cb: () => void): Unsub;
-  /** Joining takes Silver rep and a stake (10,000 points in Play). */
+  /** Joining takes Silver rep and a stake. The stake is paid in points (PTS) in both modes (10,000 by default, read from the chain on solana). */
   requirements(mode: Mode): { stake: number; tier: "Silver"; yourTier: "Bronze" | "Silver" | "Gold" };
   join(input: { stake: number; mode: Mode }): Promise<{ tx: string }>;
-  /** Bond is 10% of the pot, min 5, max 50 (SOL-equivalent). */
+  /** Bond is 10% of the pot, at least 0.05 and at most 0.5 SOL-equivalent (5 to 50 dispute units: 0.01 SOL in Real, 1 point in Play). */
   disputeBond(callId: string): number;
   openDispute(input: { callId: string; mode: Mode }): Promise<Dispute>;
   vote(input: { disputeId: string; uphold: boolean }): Promise<{ tx: string }>;
@@ -209,6 +215,8 @@ export interface HouseService {
   subscribeTicks(streamId: string, cb: (t: HouseTick) => void): Unsub;
   coaches(streamId: string): CoachCard[];
   subscribeCoaches(streamId: string, cb: (c: CoachCard[]) => void): Unsub;
+  /** Solana mode: whether the live house feed is flowing for this channel. Without it there is nothing to show and calls on the channel are closed. Mock: always true. */
+  online?(streamId: string): boolean;
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */
@@ -219,6 +227,10 @@ export interface WalletState {
   balance: Record<Mode, number>; positions: Position[]; address: string; eligible: boolean; pnl30: Record<Mode, number>;
   /** Solana mode: 30-day leaderboard rank in the active mode (indexer), when ranked. */
   rank?: number;
+  /** Solana mode: settled calls waiting for a claim into the app wallet, and wrongly settled ones owed a dispute payout (counts). */
+  claimable?: { wins: number; disputes: number };
+  /** Solana mode: what the app wallet (the internal balance) holds per mode, SOL-equivalent, as opposed to the owner's own tokens. */
+  appWallet?: Record<Mode, number>;
 }
 export interface WalletService {
   get(): WalletState;
@@ -226,6 +238,10 @@ export interface WalletService {
   checkEligibility(): AsyncGenerator<{ step: string; ok: boolean }, boolean>;
   /** Solana mode: connect a Wallet Standard wallet (or the devnet Play burner). Mock has no wallet to connect. */
   connect?(): Promise<string>;
+  /** Solana mode: send the app wallet balance in `mode` back to the owner's own wallet (Real: as SOL) and end any session key. */
+  withdraw?(input: { mode: Mode }): Promise<{ tx: string; amount: number }>;
+  /** Solana mode: claim settled wins and overturned-verdict dispute payouts into the app wallet (one approval each when no session key is live). */
+  claimDue?(): Promise<{ claimed: number }>;
 }
 
 export interface Services {

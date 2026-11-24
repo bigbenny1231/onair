@@ -9,6 +9,7 @@ import { CurveChart } from "@/components/charts/CurveChart";
 import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { Page, PageHead } from "@/components/layout/Shell";
+import { NotFound } from "@/components/layout/NotFound";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -41,8 +42,12 @@ export default function Coins() {
 }
 
 export function CoinDetail() {
-  const { sym = "NOVA" } = useParams();
-  const c = coins.find((x) => x.sym === sym) ?? coins[0];
+  const { sym } = useParams();
+  const c = coins.find((x) => x.sym === sym);
+  return c ? <CoinView c={c} /> : <NotFound what="Show Coin" back="/coins" label="Show Coins" />;
+}
+
+function CoinView({ c }: { c: Coin }) {
   const v = useShowCoin(c.sym)!;
   const { cr, held, lvl, mode } = v;
   const s = v.stream;

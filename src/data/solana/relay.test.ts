@@ -113,7 +113,7 @@ function baseHouse(): HouseService & { emit(t: HouseTick): void } {
 }
 
 describe("solana house service", () => {
-  it("draws the relay feed while it is live and the local sim otherwise", () => {
+  it("draws the relay feed while it is live; nothing (no local sim) while it is not", () => {
     let t = 0;
     const feed = new HouseFeed("", WebSocket, () => t);
     const base = baseHouse();
@@ -121,12 +121,13 @@ describe("solana house service", () => {
     const seen: string[] = [];
     house.subscribeTicks("botball", (x) => seen.push(x.kind === "botball" ? `t${x.t}` : x.kind));
     base.emit({ kind: "botball", t: -1, ball: [0, 0], cars: [], score: { red: 0, blue: 0 } });
-    expect(seen).toEqual(["t-1"]);
-    expect(house.coaches("botball")[0]!.card).toBe("Sim");
+    expect(seen).toEqual([]); // the simulated feed never stands in for the real one
+    expect(house.coaches("botball")).toEqual([]);
+    expect(house.online?.("botball")).toBe(false);
     feed.onMessage(JSON.stringify({ type: "batch", t: 1, events: [{ type: "frames", channel: "botball", frames: [{ tick: 7, ball: { x: 0, y: 0, a: 0 }, cars: [], score: [0, 0] }] }] }));
     base.emit({ kind: "botball", t: -2, ball: [0, 0], cars: [], score: { red: 0, blue: 0 } });
-    expect(seen).toEqual(["t-1", "t7"]);
-    expect(house.coaches("botball")).toEqual([]);
+    expect(seen).toEqual(["t7"]);
+    expect(house.online?.("botball")).toBe(true);
   });
 
   it("fetches the window's bundle and checks Engine Room checkpoints against the house key and the on-chain root", async () => {
@@ -145,7 +146,7 @@ describe("solana house service", () => {
     const root = bytesToHex(merkleRoot(digests));
     const bundle = { v: 1, channel: "engine-room", windowId: 5, feedKey: feedKeyHex, drandChain: {}, drand: { round: 9, signature: "" }, checkpoints, verdict: { outcome: "YES", initialStateHash: "", finalStateHash: checkpoints[2]!.stateHash, checkpointRoot: root, sig: "" }, display: { pbp: [{ tick: 20, line: "e4" }] } };
     const fetchFn = vi.fn(async (u: string) => (u === "http://relay/house/bundle/CallEng" ? new Response(JSON.stringify(bundle)) : new Response("{}", { status: 404 })));
-    const port = { call: async () => ({ stream: "SEng" }), stream: async () => ({ creator: "HouseCreator" }), verdict: async () => ({ evidenceRoot: root }) } as unknown as ChainPort;
+    const port = { call: async () => ({ stream: "SEng" }), stream: async () => ({ creator: "HouseCreator" }), feedKey: async (c: string) => (c === "HouseCreator" ? feedKeyB58 : undefined), verdict: async () => ({ evidenceRoot: root }) } as unknown as ChainPort;
     const indexer = new Indexer("http://ix", async (u) => (u.endsWith("/v1/creators/HouseCreator") ? { ok: true, status: 200, json: async () => ({ id: "HouseCreator", authority: "A", feedKey: feedKeyB58 }) } : { ok: false, status: 404, json: async () => ({}) }));
     const house = solanaHouse({ base: baseHouse(), relayUrl: "http://relay", port, indexer, cluster: "localnet", resolve: (id) => (id === "#5·SEng" ? { address: "CallEng", streamId: "engine-room" } : undefined), fetch: fetchFn as unknown as typeof fetch });
     const b = (await house.replay("#5·SEng"))!;
