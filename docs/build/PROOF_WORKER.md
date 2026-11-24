@@ -9,7 +9,7 @@ sign state checkpoints in the house runner instead.
    RTSP or HLS URL (local files only with `PROOF_ALLOW_FILE_INPUTS=true`). `{kind:"livekit", room, identity}`
    finds the creator's camera (else screen share) track and starts a LiveKit track-composite egress that
    pushes RTMP into an ffmpeg listener on this box (`PROOF_RTMP_PUSH_URL`, ports from 1935). LiveKit has no
-   server-side frame tap, so egress is the server SDK route. Both yield the same frames.
+   server-side frame tap, so egress is the server SDK route. Both give the same frames.
 2. **Frames.** One frame every 2 s, scaled to 1280 wide, mjpeg (`-q:v 4`). The JPEG is split out of the
    pipe byte for byte, stored under `sha256(bytes)` (`/data/frames/ab/<hash>.jpg`) and re-hashed on every
    read. The same ffmpeg writes rolling 2 s MPEG-TS segments for the clip.

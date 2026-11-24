@@ -14,7 +14,7 @@ export interface FrameSource {
   readonly kind: string;
   /** Directory of rolling 2 s segments for the Verify clip, if this source records them. */
   readonly segmentsDir?: string;
-  /** Yields frames until the stream ends or close() is called; throws if the source fails. */
+  /** Hands out frames until the stream ends or close() is called; throws if the source fails. */
   frames(): AsyncIterable<CapturedFrame>;
   close(): Promise<void>;
 }
