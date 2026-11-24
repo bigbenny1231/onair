@@ -1026,3 +1026,128 @@ fn settle_feed_and_settle_call_in_one_transaction() {
     ok(env.claim(&call, &kp(&n)));
     env.check_conservation();
 }
+
+// ------------------------------------------------------------------ wave 1d regressions
+
+/// N1: a losing caller cannot force a refund on a house call by leaving the optional window account out.
+/// A house settle without it is refused (WindowRequired), even past the reveal deadline with a FINAL Grade R
+/// verdict that would otherwise have read as "no window sealed"; with it the call settles on the verdict.
+#[test]
+fn house_settle_without_window_account_is_refused_not_voided() {
+    let mut env = Env::new();
+    let (house, stream) = house_setup(&mut env);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&house, &stream, args);
+    ok(env.place(&y, &call, YES, 100 * UNIT));
+    ok(env.place(&n, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::FINAL, c.drand_round);
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).grade, onair_proof::grade::REPLAY);
+    env.set_time(c.reveal_deadline + 1);
+
+    let keeper = env.keeper.insecure_clone();
+    let mut no_window = env.ix_settle(&call);
+    let w = no_window.accounts.iter().position(|m| m.pubkey == env.wpda(&call)).unwrap();
+    no_window.accounts[w] = solana_instruction::AccountMeta::new_readonly(onair_calls::ID, false);
+    assert_err(env.send(&[no_window], &keeper, &[]), E::WindowRequired);
+    assert_eq!(env.call(&call).phase, phase::LOCKED);
+    // Another account in the window slot is refused by its seeds.
+    let mut wrong = env.ix_settle(&call);
+    wrong.accounts[w].pubkey = env.vpda(&call);
+    assert!(env.send(&[wrong], &keeper, &[]).is_err());
+
+    let meta = ok(env.settle(&call));
+    assert!(events::<events::CallVoided>(&meta.logs).is_empty());
+    assert_eq!(env.call(&call).phase, phase::SETTLED);
+    ok(env.claim(&call, &kp(&y)));
+    ok(env.claim(&call, &kp(&n)));
+    env.check_conservation();
+}
+
+/// N2: a verdict the creator wrote under the wrong mode can never settle the call, be disputed (no pot can
+/// be recorded on it) or be replaced. It voids the call at once instead of locking it forever.
+#[test]
+fn wrong_mode_verdict_voids_the_call() {
+    let mut env = Env::new();
+    let (creator, stream) = creator_setup(&mut env);
+    assert_eq!(env.stream(&stream).mode, 0);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call, YES, 100 * UNIT));
+    ok(env.place(&n, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at);
+    let auth = kp(&creator);
+    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 1, outcome::YES, 0));
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).mode, 1);
+    assert!(env.record_pot(&call).is_err());
+
+    let meta = ok(env.settle(&call));
+    assert_eq!(events::<events::CallVoided>(&meta.logs)[0].reason, onair_calls::state::void_reason::BAD_VERDICT);
+    assert_eq!(env.call(&call).phase, phase::VOIDED);
+    ok(env.claim(&call, &kp(&y)));
+    ok(env.claim(&call, &kp(&n)));
+    env.check_conservation();
+}
+
+/// N4: a losing caller's dispute with no panel to hear it (fewer than 3 resolvers) no longer freezes the
+/// call. After LAPSE_SECS anyone lapses it: the original verdict stands and the call settles on it, and the
+/// disputer gets the bond back. A Grade M verdict nobody could review lapses to VOID and the call voids.
+#[test]
+fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_settles() {
+    let mut env = Env::new();
+    let (creator, stream) = creator_setup(&mut env);
+    let auth = kp(&creator);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call, YES, 100 * UNIT));
+    ok(env.place(&n, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    ok(env.record_pot(&call));
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    assert_eq!(h::token_balance(&env.svm, &dtoken), 80 * UNIT);
+    assert_err(env.settle(&call), E::VerdictNotReady);
+    let r = env.stack.lapse_dispute(&mut env.svm, &call, &auth, 0, &dtoken);
+    assert_eq!(err_code(&r), Some(u32::from(onair_proof::ProofError::LapseTooEarly)));
+    env.warp(onair_proof::params::LAPSE_SECS);
+    h::ok(env.stack.lapse_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
+    assert_eq!(h::token_balance(&env.svm, &dtoken), 100 * UNIT);
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
+    assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES));
+    ok(env.settle(&call));
+    assert_eq!(env.call(&call).phase, phase::SETTLED);
+    ok(env.claim(&call, &kp(&y)));
+    ok(env.claim(&call, &kp(&n)));
+
+    // Grade M, too few resolvers to review it.
+    let args = env.args(&stream);
+    let call2 = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call2, YES, 10 * UNIT));
+    ok(env.place(&n, &call2, NO, 10 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call2));
+    let c2 = env.call(&call2);
+    env.set_time(c2.watch_ends_at);
+    env.set_verdict(&call2, outcome::YES, status::PENDING, 0);
+    assert_err(env.settle(&call2), E::VerdictNotReady);
+    env.warp(onair_proof::params::LAPSE_SECS);
+    h::ok(env.stack.lapse_review(&mut env.svm, &call2, &auth));
+    let meta = ok(env.settle(&call2));
+    assert_eq!(events::<events::CallVoided>(&meta.logs)[0].reason, onair_calls::state::void_reason::VERDICT);
+    ok(env.claim(&call2, &kp(&y)));
+    ok(env.claim(&call2, &kp(&n)));
+    env.check_conservation();
+}

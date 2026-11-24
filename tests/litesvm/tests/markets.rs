@@ -3,6 +3,7 @@
 #[path = "../src/perps_helpers.rs"]
 mod perps_helpers;
 use perps_helpers::*;
+use perps_helpers::stack::h;
 
 use anchor_lang::prelude::Pubkey;
 use anchor_lang::{InstructionData, ToAccountMetas};
@@ -347,4 +348,89 @@ fn no_verdict_resolves_no_side() {
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
     assert_eq!(ev.principal, 500 * UNIT);
     assert!(ev.loss <= 1, "rounding dust at most: {:?}", (ev.returned, ev.loss));
+}
+
+// ------------------------------------------------------------------ wave 1d regressions
+
+/// N2: a verdict the creator wrote under the wrong mode can never resolve the market, so resolve voids it
+/// (whatever its status) instead of failing forever; the Oracle principal then comes back.
+#[test]
+fn wrong_mode_verdict_voids_the_market_and_frees_oracle_principal() {
+    let mut env = Env::new();
+    let k = env.create_market(9_101, 400, 5000);
+    env.deposit(&k, 500 * UNIT);
+    let auth = env.creator.pubkey();
+    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 1, onair_proof::outcome::YES, 0));
+    let cr = env.keeper.insecure_clone();
+    let meta = env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    assert_eq!(events::<MarketResolved>(&meta.logs).pop().unwrap().outcome, onair_proof::outcome::VOID);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
+    assert!(!env.pm_market(&k).resolved);
+    env.warp(401);
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT);
+    assert_eq!(env.oracle.state(&env.svm).outstanding, 0);
+    env.check_vaults();
+}
+
+/// Market disputes: the bond is sized from the Oracle liquidity (onair_proof reads MarketLink.lp_deposited
+/// at its pinned offset), and an overturned verdict, which carries the panel's outcome, resolves the market
+/// (it used to need FINAL, which an overturned verdict never becomes).
+#[test]
+fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
+    use onair_proof::{outcome, panel_kind, status as vs};
+    let mut env = Env::new();
+    // The layout onair_proof reads raw.
+    assert_eq!(onair_proof::MARKETS_PROGRAM_ID, onair_markets::ID);
+    assert_eq!(&onair_proof::market_link_discriminator()[..], <MarketLink as anchor_lang::Discriminator>::DISCRIMINATOR);
+    let k = env.create_market(9_102, 1_200, 5000);
+    env.deposit(&k, 200 * UNIT);
+    let raw = env.svm.get_account(&k.link).unwrap().data;
+    let off = onair_proof::params::MARKET_LINK_LP_OFFSET;
+    assert_eq!(u64::from_le_bytes(raw[off..off + 8].try_into().unwrap()), 200 * UNIT);
+
+    let rs: Vec<_> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
+    let auth = env.creator.pubkey();
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
+    assert_eq!(disp.bond, 20 * UNIT, "10% of 200 liquidity");
+    h::ok(env.stack.draw_panel(&mut env.svm, &k.link, &auth, panel_kind::DISPUTE));
+    env.stack.vote_all(&mut env.svm, &k.link, panel_kind::DISPUTE, &rs, |_| outcome::NO);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &k.link, &auth, 0, &dtoken));
+    let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
+    assert_eq!((v.status, v.outcome), (vs::OVERTURNED, outcome::NO));
+    let cr = env.keeper.insecure_clone();
+    env.warp(1_201);
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    let m = env.pm_market(&k);
+    assert!(m.resolved);
+    assert_eq!(m.winning_side, 2);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!((link.status, link.outcome), (status::RESOLVED, outcome::NO));
+}
+
+/// N4 on a market: a dispute nobody can hear lapses after LAPSE_SECS, the original verdict stands and
+/// the market resolves on it.
+#[test]
+fn unheard_market_dispute_lapses_and_the_market_resolves() {
+    use onair_proof::{outcome, status as vs};
+    let mut env = Env::new();
+    let k = env.create_market(9_103, 1_200, 5000);
+    env.deposit(&k, 1_000 * UNIT);
+    env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
+    let auth = env.creator.pubkey();
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
+    assert_eq!(disp.bond, 50 * UNIT, "10% of 1,000 liquidity, capped at 50");
+    let cr = env.keeper.insecure_clone();
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    env.warp(onair_proof::params::LAPSE_SECS);
+    h::ok(env.stack.lapse_dispute(&mut env.svm, &k.link, &auth, 0, &dtoken));
+    assert_eq!(env.balance(&dtoken), 100 * UNIT);
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    assert_eq!(env.pm_market(&k).winning_side, 1);
 }

@@ -69,6 +69,7 @@ pub mod p {
     pub fn resolver(w: &Pubkey) -> Pubkey { pda(&[b"resolver", w.as_ref()], &PROOF_ID) }
     pub fn panel(verdict: &Pubkey, kind: u8) -> Pubkey { pda(&[b"panel", verdict.as_ref(), &[kind]], &PROOF_ID) }
     pub fn dispute(verdict: &Pubkey) -> Pubkey { pda(&[b"dispute", verdict.as_ref()], &PROOF_ID) }
+    pub fn snapshot(verdict: &Pubkey) -> Pubkey { pda(&[b"snapshot", verdict.as_ref()], &PROOF_ID) }
 }
 
 pub fn ix<A: ToAccountMetas, D: InstructionData>(program: Pubkey, accounts: A, data: D) -> Instruction {
@@ -496,6 +497,42 @@ pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
 
 /// Moves the clock past the verdict's committed panel slot and makes that slot's hash available, so
 /// draw_panel can run.
+/// Who paid for the verdict's DrawSnapshot (it gets the rent back when the panel is drawn or the wait lapses).
+pub fn snapshot_payer(svm: &LiteSVM, verdict: &Pubkey) -> Pubkey {
+    let a = svm.get_account(&p::snapshot(verdict)).expect("snapshot exists");
+    let mut s: &[u8] = &a.data;
+    onair_proof::DrawSnapshot::try_deserialize(&mut s).unwrap().payer
+}
+
+/// Ages the committed panel slot out of SlotHashes and runs recommit_panel_slot, which commits a new slot and
+/// re-reads the registry into the snapshot (e.g. after resolvers joined once the verdict was already waiting).
+pub fn refresh_snapshot(svm: &mut LiteSVM, verdict: &Pubkey) {
+    let v: onair_proof::Verdict = {
+        let a = svm.get_account(verdict).expect("verdict exists");
+        let mut s: &[u8] = &a.data;
+        onair_proof::Verdict::try_deserialize(&mut s).unwrap()
+    };
+    let mut clock: solana_clock::Clock = svm.get_sysvar();
+    if clock.slot <= v.panel_slot {
+        clock.slot = v.panel_slot + 1;
+        svm.set_sysvar(&clock);
+    }
+    set_slot_hashes(svm, &[(clock.slot, fake_slot_hash(clock.slot))]);
+    let i = ix(
+        PROOF_ID,
+        onair_proof::accounts::RecommitPanelSlot {
+            verdict: *verdict,
+            slot_hashes: p::SLOT_HASHES,
+            registry: p::registry(),
+            snapshot: p::snapshot(verdict),
+        },
+        onair_proof::instruction::RecommitPanelSlot {},
+    );
+    let payer = funded(svm);
+    ok(send(svm, &[i], &payer, &[]));
+    svm.expire_blockhash();
+}
+
 pub fn ready_panel_slot(svm: &mut LiteSVM, verdict: &Pubkey) {
     let v: onair_proof::Verdict = {
         let a = svm.get_account(verdict).expect("verdict exists");
