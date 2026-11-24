@@ -105,7 +105,7 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: string; indexer?: Route } = {}) {
+function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
@@ -119,8 +119,8 @@ function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: strin
     ...(o.indexer ? { "/v1/questions$": o.indexer } : {}),
   });
   const s = createSolanaStudio({
-    port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", agentsUrl: o.screen ? "http://agents.test" : undefined,
-    relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
+    port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen ? "http://agents.test" : undefined,
+    relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, agentsAudience: o.agentsAudience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
 }
@@ -249,6 +249,17 @@ describe("Bond", () => {
 describe("Launch coin", () => {
   const passed = (b: any) => ({ body: { status: "passed", checks: [{ id: "creator_bonded", pass: true }], signer: "Screen1111", tx: "attest-sig", reasons: [], echo: JSON.parse(b.message) } });
 
+  it("signs the agents audience into screen_coin when configured (409 and 503 answers reach the error toast as thrown messages)", async () => {
+    let seen: any;
+    const { studio } = setup({ agentsAudience: "https://agents.example", screen: (b) => { seen = JSON.parse(b.message); return passed(b); } });
+    await studio.goLive(); await studio.postBond({ amount: 1000, mode: "play" });
+    const it = studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" });
+    for (;;) { const r = await it.next(); if (r.done) break; }
+    expect(seen.aud).toBe("https://agents.example");
+    const busy = setup({ screen: () => ({ status: 503, body: { error: "The screening service is busy; try again in a minute" } }) });
+    await busy.studio.goLive(); await busy.studio.postBond({ amount: 1000, mode: "play" });
+    await expect((async () => { const g = busy.studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" }); for (;;) { const r = await g.next(); if (r.done) break; } })()).rejects.toThrow(/busy/);
+  });
   it("screens with a signed request, then registers the coin with the screened uri", async () => {
     let seen: any;
     const { port, studio } = setup({ screen: (b) => { seen = JSON.parse(b.message); return passed(b); } });
@@ -362,7 +373,7 @@ describe("Show pack and host console", () => {
   it("keeps the pack (salts included) on this device across reloads, per wallet", async () => {
     const storage = memStorage();
     const port = fakePort();
-    const mk = () => createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", fetch: fakeHttp({ "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY] } }), "/studio/streams$": () => ({ body: { streamKey: "k1234567", ingestUrl: "u", kind: "rtmp" } }) }).f, storage, now: () => port.nowSecs() * 1000 });
+    const mk = () => createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], fetch: fakeHttp({ "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY] } }), "/studio/streams$": () => ({ body: { streamKey: "k1234567", ingestUrl: "u", kind: "rtmp" } }) }).f, storage, now: () => port.nowSecs() * 1000 });
     const a = mk();
     await a.studio.goLive();
     const pack = await a.shows.commitPack({ title: "kept", questions: QS });

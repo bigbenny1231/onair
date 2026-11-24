@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
 import { api, callPayoutPreview, copy, realModeLine, money, streams, useLiveCall, useWallet, yesShare } from "@/data";
@@ -31,6 +31,9 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   const [state, setState] = useState<"idle" | "pending" | "done">("idle");
   const s = streams.find((x) => x.id === streamId)!;
   const confirmRef = useRef<() => void>();
+  // Solana mode: the first quick call's approval also funds a session budget and a key fee; say so before the hold (nothing in mock mode).
+  const [note, setNote] = useState<string | undefined>();
+  useEffect(() => { let live = true; const t = setTimeout(() => { void api.calls.approvalNote?.({ amount: amt, mode })?.then((n) => { if (live) setNote(n); }); }, 250); return () => { live = false; clearTimeout(t); }; }, [amt, mode, state]);
   useHotkeys({ enter: () => confirmRef.current?.() }, []);
   if (!call) return null;
   // Your stake joins the winning pool, so the payout is worked out with it inside; later calls before the lock dilute it further.
@@ -79,6 +82,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
         <Row k="Pays if right" v={<span className="text-yes">{money(payNow, mode)}</span>} />
         <Row k="Multiplier" v={`${mult.toFixed(2)}×`} />
         <div className="text-[11.5px] leading-snug text-fg-3">Includes your own stake in the pool. Calls placed before the lock can lower it.</div>
+        {note && <div className="text-[11.5px] leading-snug text-fg-3">{note}</div>}
         <Row k="Settles" v={copy.settles} />
       </div>
       <div className="mt-5">

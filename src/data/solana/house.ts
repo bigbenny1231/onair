@@ -19,6 +19,8 @@ type SimBundle = {
   v: number; channel: "botball" | "engine-room" | "hilo"; windowId: number; feedKey: string;
   drandChain: { hash: string; publicKey: string; genesis: number; period: number };
   drand: { round: number; signature: string };
+  configRoot?: string;
+  open?: { questionHash?: string; lockAtMs?: number };
   checkpoints: { tick: number; stateHash: string; prevDigest: string; sig: string }[];
   verdict: { outcome: string; initialStateHash: string; finalStateHash: string; checkpointRoot: string; sig: string };
   display?: { pbp?: { tick?: number; line?: string; kind?: string }[] };
@@ -32,6 +34,11 @@ export interface HouseDeps {
   port: ChainPort;
   indexer: Indexer;
   cluster: "devnet" | "localnet" | "mainnet";
+  /**
+   * Accept the drand chain key the relay sends in its hello (a LOCAL test beacon). Only for an explicit localnet cluster on a loopback RPC:
+   * anywhere else the relay would choose the key that signs the very randomness it is checked against (RT-E-5).
+   */
+  trustRelayDrand?: boolean;
   /** call key (as the UI knows it) → call address and app stream id */
   resolve(callId: string): { address: string; streamId: string } | undefined;
   fetch?: typeof fetch;
@@ -80,31 +87,53 @@ export function solanaHouse(d: HouseDeps): HouseService {
       const entry = raw.get(ui.callId);
       if (!entry) return { ok: false, hash: "", detail: "Fetch the replay bundle first" };
       const { bundle, address } = entry;
+      const fail = (detail: string) => ({ ok: false, hash: bundle.verdict.finalStateHash, detail });
       const sim = await import("../../../packages/house-sim/src/index.ts");
-      // Pin the feed key to the house creator on chain, and the root to the on-chain verdict.
+      // Everything the replay is checked against comes from the CHAIN (RT-E-4): the call, its stream and creator, the config-root commitment, the verdict.
       const call = await d.port.call(address).catch(() => undefined);
-      const stream = call ? await d.port.stream(call.stream).catch(() => undefined) : undefined;
+      if (!call) return fail("Could not read this call from chain");
+      const stream = await d.port.stream(call.stream).catch(() => undefined);
+      if (!stream) return fail("Could not read this call's stream from chain");
+      if (!stream.isHouse) return fail("This call is not on a house stream");
       // The pinned feed key comes from the Creator account over RPC (the indexer only serves it for display).
-      const feedKey = stream ? await d.port.feedKey(stream.creator).catch(() => undefined) : undefined;
+      const feedKey = await d.port.feedKey(stream.creator).catch(() => undefined);
       const expected = feedKey ? keyHex(feedKey) : undefined;
+      if (!expected) return fail("Could not read the house feed key from chain");
       const onChain = await d.port.verdict(address);
-      const chains = [sim.QUICKNET, ...(d.cluster === "localnet" && feed?.hello?.drandChain ? [feed.hello.drandChain as unknown as typeof sim.QUICKNET] : [])];
-      const pins: string[] = [];
-      if (!expected) return { ok: false, hash: bundle.verdict.finalStateHash, detail: "Could not read the house feed key from chain" };
-      if (!onChain) return { ok: false, hash: bundle.verdict.finalStateHash, detail: "No verdict on chain for this call yet" };
+      if (!onChain) return fail("No verdict on chain for this call yet");
+      const cfg = await d.port.configCommit?.(stream.creator, bundle.configRoot ?? "").catch(() => undefined);
+      if (!cfg || cfg.hash.toLowerCase() !== (bundle.configRoot ?? "").toLowerCase()) return fail("The house config this window ran under is not committed on chain");
+      const chains = [sim.QUICKNET, ...(d.trustRelayDrand && feed?.hello?.drandChain ? [feed.hello.drandChain as unknown as typeof sim.QUICKNET] : [])];
       const rootOk = onChain.evidenceRoot.toLowerCase() === bundle.verdict.checkpointRoot.toLowerCase();
-      pins.push(rootOk ? "root matches the on-chain verdict" : "root differs from the on-chain verdict");
+      const pins: string[] = [rootOk ? "root matches the on-chain verdict" : "root differs from the on-chain verdict"];
+      // The house's signed outcome must be the verdict it posted (an overturned verdict keeps the original outcome for this comparison).
+      const posted = onChain.originalOutcome || onChain.outcome;
+      const outcomeCode = (o: string | null | undefined) => (o === "YES" ? 1 : o === "NO" ? 2 : o === "VOID" ? 3 : 0);
 
       if (bundle.channel !== "engine-room") {
-        const r = await sim.verify(bundle as unknown as Parameters<typeof sim.verify>[0], { expectedFeedKey: expected, chains });
+        const r = await sim.verify(bundle as unknown as Parameters<typeof sim.verify>[0], {
+          expectedFeedKey: expected, chains,
+          expectedLockAtMs: call.lockAt * 1000, expectedDrandRound: call.drandRound, expectedQuestionHash: call.questionHash,
+          call: { pubkey: new Uint8Array(getAddressEncoder().encode(toAddress(address))), secretHash: call.secretHash ?? "" },
+          expectedConfigRoot: cfg.hash, configCommittedAtMs: cfg.committedAt * 1000, callOpenedAtMs: call.openedAt * 1000,
+        });
         const failed = r.checks.find((c) => !c.ok);
-        const ok = r.ok && rootOk;
-        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail: ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, ${pins[0]}` : failed ? `Check failed: ${failed.name}${failed.detail ? ` (${failed.detail})` : ""}` : pins[0] };
+        const outcomeOk = outcomeCode(r.outcome) === posted;
+        const ok = r.ok && r.pinned && rootOk && outcomeOk;
+        const detail = ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, matches this call's lock time, drand round, question and sealed secret, ${pins[0]}`
+          : failed ? `Check failed: ${failed.name}${failed.detail ? ` (${failed.detail})` : ""}`
+          : r.ok && !r.pinned ? "The replay is not tied to this call's on-chain fields"
+          : r.ok && !outcomeOk ? `The replay ends ${r.outcome}, but the verdict on chain is ${posted === 1 ? "YES" : posted === 2 ? "NO" : "VOID"}`
+          : pins[0]!;
+        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail };
       }
 
       // Engine Room: signatures, hash chain and Merkle root of the signed checkpoints.
       const pk = bundle.feedKey.toLowerCase();
-      if (pk !== expected) return { ok: false, hash: bundle.verdict.finalStateHash, detail: "Signed by a key that is not the house feed key" };
+      if (pk !== expected) return fail("Signed by a key that is not the house feed key");
+      const open = bundle.open;
+      if (!open || open.questionHash?.toLowerCase() !== call.questionHash.toLowerCase() || open.lockAtMs !== call.lockAt * 1000) return fail("The window is not this call's: question or lock time differ from chain");
+      if (outcomeCode(bundle.verdict.outcome) !== posted) return fail("The window's outcome is not the verdict on chain");
       const leaves: Uint8Array[] = [];
       // the first checkpoint links to the channel's previous one (zeros on a fresh channel); the rest chain here
       let prev: Uint8Array = bundle.checkpoints[0] ? sim.hexToBytes(bundle.checkpoints[0].prevDigest) : sim.ZERO32;

@@ -20,6 +20,8 @@ export interface CallView {
   questionHash: string;
   openedAt: number; lockAt: number; watchStartsAt: number; watchEndsAt: number; drandRound: number;
   yesPool: bigint; noPool: bigint; ride?: string; surviveSide: number; riderPool: bigint;
+  /** Call.secret_hash (hex): the window commitment a house replay is pinned to. */
+  secretHash?: string;
 }
 export interface RideView { address: string; stream: string; id: number; status: number; surviveSide: number; questionHash: string; index: bigint; totalShares: bigint; balance: bigint; rungCall?: string; rungs: number; riders: number }
 export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint; disputeClaimed?: boolean }
@@ -49,6 +51,21 @@ export interface ChainPort {
   signMessage?(message: Uint8Array): Promise<Uint8Array>;
   /** Seconds since epoch from the cluster clock (falls back to the local clock). */
   nowSecs(): number;
+  /**
+   * Is `address` really the program-owned account the catalog says it is? Owner program, Anchor discriminator and the PDA derived
+   * LOCALLY from the account's own fields must all agree, and the mode must match: an indexer or catalog host never decides where money goes.
+   * `house` additionally needs Stream.is_house (set by the program for the house creator). Absent: the check is skipped (fakes in tests).
+   */
+  pinCatalogAddress?(kind: "stream" | "market" | "perp" | "coin", address: string, mode: Mode, opts?: { house?: boolean }): Promise<boolean>;
+  /**
+   * Record the price a quote is showing, so the trade's floor is measured from what the user saw and not from the price after a front-run
+   * (RT-E-8). Fire and forget; never throws; the first sight wins for a couple of minutes.
+   */
+  quoteRef?(i: { kind: "marketBuy" | "marketSell"; link: string; side: Side; amount: bigint; mode: Mode } | { kind: "coinBuy" | "coinSell"; mint: string; amount: bigint; mode: Mode } | { kind: "perpOpen"; perp: string; mode: Mode } | { kind: "perpClose"; position: string; mode: Mode }): Promise<void>;
+  /** What the next quick call's approval will do beyond its stake (session budget, key fee, signing cap), in words; undefined when it needs no note. */
+  approvalNote?(i: { amount: bigint; mode: Mode }): Promise<string | undefined>;
+  /** The house config root's on-chain commitment (kind CONFIG_ROOT, program-owned) for `rootHex` under `creator`; undefined when there is none. */
+  configCommit?(creator: string, rootHex: string): Promise<{ hash: string; committedAt: number } | undefined>;
 
   stream(address: string): Promise<StreamView | undefined>;
   call(address: string): Promise<CallView | undefined>;

@@ -210,8 +210,12 @@ export class HouseFeed {
 export interface ChatSigner { wallet(): string | undefined; connect(): Promise<string>; signMessage?(msg: Uint8Array): Promise<Uint8Array> }
 export const CHAT_AUTH_TAG = "ONAIR/CHAT/AUTH/v1";
 export const chatAuthMessage = (wallet: string, nonceHex: string) => `${CHAT_AUTH_TAG}\nwallet: ${wallet}\nnonce: ${nonceHex}`;
+/** The relay's per-socket sign-in challenge: 32 random bytes in hex. Anything else is not signed (a wallet popup would show the relay's own words). */
+export const validChatNonce = (n: unknown): n is string => typeof n === "string" && /^[0-9a-f]{64}$/.test(n);
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
+/** A name from the relay is shown as a chat name, never as the app: "Onair" is reserved for the system lines made here. */
+const relayWho = (w: unknown): string => { const n = String(w ?? "").slice(0, 40); return /^\s*onair\s*$/i.test(n) ? "relay" : n; };
 interface RelayLine { type: string; room?: string; id?: string; wallet?: string; who?: string; text?: string; side?: string; amount?: number; mode?: Mode; badges?: { holder?: boolean } | null; message?: string; code?: string; nonce?: string }
 
 export class ChatClient {
@@ -253,19 +257,21 @@ export class ChatClient {
     try { m = JSON.parse(raw); } catch { return; }
     switch (m.type) {
       case "hello":
-        this.nonce = m.nonce ?? ""; this.open = true; this.backoff = 500;
+        this.nonce = validChatNonce(m.nonce) ? m.nonce : ""; this.open = true; this.backoff = 500;
         for (const r of this.rooms.keys()) this.ws!.send(JSON.stringify({ type: "join", room: r }));
         for (const s of this.queue.splice(0)) this.ws!.send(s);
         return;
-      case "authed": this.authed = m.wallet; this.nonce = m.nonce ?? ""; return;
+      case "authed": this.authed = m.wallet; this.nonce = validChatNonce(m.nonce) ? m.nonce : ""; return;
       case "msg": {
         const mine = !!m.wallet && m.wallet === this.signer.wallet();
-        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : String(m.who ?? ""), text: String(m.text ?? ""), kind: "msg", holder: !!m.badges?.holder });
+        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : relayWho(m.who), text: String(m.text ?? "").slice(0, 500), kind: "msg", holder: !!m.badges?.holder });
         return;
       }
       case "call": {
+        // A call line is the relay's word, not the chain's: an absurd size is dropped rather than shown as activity.
+        if (!Number.isFinite(Number(m.amount)) || Number(m.amount) < 0 || Number(m.amount) > 1_000_000) return;
         const mine = !!m.wallet && m.wallet === this.signer.wallet();
-        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : String(m.who ?? ""), text: "", kind: "call", side: m.side === "YES" ? "YES" : "NO", amount: Number(m.amount ?? 0), mode: m.mode });
+        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : relayWho(m.who), text: "", kind: "call", side: m.side === "YES" ? "YES" : "NO", amount: Number(m.amount ?? 0), mode: m.mode });
         return;
       }
       case "system": this.system(m.room, String(m.text ?? "")); return;
@@ -295,6 +301,7 @@ export class ChatClient {
       if (this.authed !== wallet) {
         if (!this.signer.signMessage) { this.system(room, "This wallet cannot sign messages, so it cannot chat here"); return; }
         if (!this.open) await new Promise<void>((r, j) => { this.ensure(); const t0 = Date.now(); const w = setInterval(() => { if (this.open) { clearInterval(w); r(); } else if (Date.now() - t0 > 8000) { clearInterval(w); j(new Error("Chat is not reachable")); } }, 50); });
+        if (!validChatNonce(this.nonce)) { this.system(room, "The chat server sent a sign-in challenge that does not look right, so nothing was signed"); return; }
         const sig = await this.signer.signMessage(new TextEncoder().encode(chatAuthMessage(wallet, this.nonce)));
         this.raw({ type: "auth", wallet, sig: hex(sig) });
       }

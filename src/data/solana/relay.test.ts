@@ -144,9 +144,9 @@ describe("solana house service", () => {
       prev = digest(msg); digests.push(prev);
     }
     const root = bytesToHex(merkleRoot(digests));
-    const bundle = { v: 1, channel: "engine-room", windowId: 5, feedKey: feedKeyHex, drandChain: {}, drand: { round: 9, signature: "" }, checkpoints, verdict: { outcome: "YES", initialStateHash: "", finalStateHash: checkpoints[2]!.stateHash, checkpointRoot: root, sig: "" }, display: { pbp: [{ tick: 20, line: "e4" }] } };
+    const bundle = { v: 1, channel: "engine-room", windowId: 5, feedKey: feedKeyHex, configRoot: "cc".repeat(32), open: { questionHash: "ab".repeat(32), lockAtMs: 1_800_000_012_000 }, drandChain: {}, drand: { round: 9, signature: "" }, checkpoints, verdict: { outcome: "YES", initialStateHash: "", finalStateHash: checkpoints[2]!.stateHash, checkpointRoot: root, sig: "" }, display: { pbp: [{ tick: 20, line: "e4" }] } };
     const fetchFn = vi.fn(async (u: string) => (u === "http://relay/house/bundle/CallEng" ? new Response(JSON.stringify(bundle)) : new Response("{}", { status: 404 })));
-    const port = { call: async () => ({ stream: "SEng" }), stream: async () => ({ creator: "HouseCreator" }), feedKey: async (c: string) => (c === "HouseCreator" ? feedKeyB58 : undefined), verdict: async () => ({ evidenceRoot: root }) } as unknown as ChainPort;
+    const port = { call: async () => ({ stream: "SEng", questionHash: "ab".repeat(32), lockAt: 1_800_000_012, openedAt: 1_800_000_000 }), stream: async () => ({ creator: "HouseCreator", isHouse: true }), feedKey: async (c: string) => (c === "HouseCreator" ? feedKeyB58 : undefined), verdict: async () => ({ evidenceRoot: root, outcome: 1 }), configCommit: async () => ({ hash: "cc".repeat(32), committedAt: 1_700_000_000 }) } as unknown as ChainPort;
     const indexer = new Indexer("http://ix", async (u) => (u.endsWith("/v1/creators/HouseCreator") ? { ok: true, status: 200, json: async () => ({ id: "HouseCreator", authority: "A", feedKey: feedKeyB58 }) } : { ok: false, status: 404, json: async () => ({}) }));
     const house = solanaHouse({ base: baseHouse(), relayUrl: "http://relay", port, indexer, cluster: "localnet", resolve: (id) => (id === "#5·SEng" ? { address: "CallEng", streamId: "engine-room" } : undefined), fetch: fetchFn as unknown as typeof fetch });
     const b = (await house.replay("#5·SEng"))!;

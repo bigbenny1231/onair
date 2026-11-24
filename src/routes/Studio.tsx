@@ -15,6 +15,8 @@ import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
 import { CreatorMark } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
+// The one source of Bridge question text (plain module, no imports): what is shown here is exactly what the Bridge pins and what is hashed on chain.
+import { canonicalQuestionText, QUESTION_TEMPLATES, questionTemplate } from "../../packages/onair-sdk/src/questions";
 
 const S = streams.find((s) => s.id === "night-run")!;
 const C = api.streams.creator(S.creatorId)!;
@@ -337,8 +339,27 @@ function Launch() {
   const [dur, setDur] = useState<"30s" | "5m" | "Segment" | "Stream">("30s");
   const [exp, setExp] = useState(1.5);
   const [live, setLive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A call judged by the creator's own Bridge: the text is the template's canonical sentence (what the chain hashes and the Bridge pins), never free text.
+  const [judge, setJudge] = useState<"own" | "bridge">("own");
+  const [tpl, setTpl] = useState(QUESTION_TEMPLATES[0]!.id);
+  const [params, setParams] = useState<Record<string, string>>({});
   const toast = useUI((s) => s.toast);
   const bond = bondFit(useStudio(), exp);
+  const bridged = t === "call" && judge === "bridge" && !!api.shows.openBridgeCall;
+  const bridgeText = bridged ? canonicalQuestionText(tpl, params) : null;
+  const shown = bridgeText ?? q;
+  const spec = questionTemplate(tpl)!;
+  const putOnAir = async () => {
+    if (bridged) {
+      setBusy(true);
+      try { const r = await api.shows.openBridgeCall!({ template: tpl, params }); setLive(true); toast({ title: "Call is on air", body: `Your Bridge judges: ${r.question}`, tone: "tally" }); setTimeout(() => setLive(false), 3500); }
+      catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+      setBusy(false);
+      return;
+    }
+    setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500);
+  };
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
@@ -351,27 +372,40 @@ function Launch() {
           ))}
         </div>
         <Micro className="mt-7">2 · Write the question</Micro>
-        <input value={q} onChange={(e) => setQ(e.target.value)} aria-label="Question" className="mt-3 h-14 w-full rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />
-        <p className="mt-2 text-[12px] text-fg-3">{t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
+        {t === "call" && api.shows.openBridgeCall && <Segmented className="mt-3" value={judge} onChange={setJudge} options={[{ v: "own", l: "Free question" }, { v: "bridge", l: "Judged by my Bridge" }]} />}
+        {bridged && (
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <select value={tpl} onChange={(e) => { setTpl(e.target.value); setParams({}); }} aria-label="Bridge question" className={cn(inputCls, "sm:col-span-2")}>
+              {QUESTION_TEMPLATES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            </select>
+            {Object.entries(spec.params).map(([k, vals]) => (
+              <select key={k} value={params[k] ?? vals[0]} onChange={(e) => setParams((p) => ({ ...p, [k]: e.target.value }))} aria-label={k} className={inputCls}>
+                {vals.map((v) => <option key={v} value={v}>{k}: {v}</option>)}
+              </select>
+            ))}
+          </div>
+        )}
+        <input value={shown} readOnly={bridged} onChange={(e) => setQ(e.target.value)} aria-label="Question" className="mt-3 h-14 w-full rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />
+        <p className="mt-2 text-[12px] text-fg-3">{bridged ? "This exact sentence goes on chain; your Bridge settles the call from your game's signed events." : t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
         <Micro className="mt-7">3 · Settings</Micro>
         <Segmented className="mt-3" value={dur} onChange={setDur} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
         <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn">You can influence this — counts against your bond</Chip></div>
         <div className="mt-5 flex items-center justify-between text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{exp.toFixed(1)} SOL</span></div>
         <input aria-label="Max exposure" type="range" min={0.5} max={9.5} step={0.5} value={exp} onChange={(e) => setExp(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${((exp - 0.5) / 9) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
         {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}
-        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : "idle"} disabled={bond.short} onConfirm={() => { setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500); }}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
+        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : busy ? "pending" : "idle"} disabled={bond.short || busy} onConfirm={putOnAir}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
       </div>
       <div>
         <Micro>What viewers will see</Micro>
         <div className="surface mt-3 overflow-hidden rounded-[24px]">
           <div className="vid-shade relative aspect-video"><StreamVideo src={S.video} poster={S.poster} />
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/55 px-2 py-1 backdrop-blur-md"><Lamp size={8} /><span className="text-[10px] font-bold tracking-[.16em]">ON AIR</span></div>
-            <AnimatePresence mode="wait"><motion.div key={q + dur} initial={{ clipPath: "inset(0 100% 0 0 round 10px)" }} animate={{ clipPath: "inset(0 0% 0 0 round 10px)" }} transition={{ duration: 0.6, ease: ease.broadcast }} className="absolute bottom-3 left-3 right-3 flex overflow-hidden rounded-[10px]">
+            <AnimatePresence mode="wait"><motion.div key={shown + dur} initial={{ clipPath: "inset(0 100% 0 0 round 10px)" }} animate={{ clipPath: "inset(0 0% 0 0 round 10px)" }} transition={{ duration: 0.6, ease: ease.broadcast }} className="absolute bottom-3 left-3 right-3 flex overflow-hidden rounded-[10px]">
               <div className="flex flex-col justify-center bg-tally px-2.5 text-white"><span className="text-[8.5px] font-bold tracking-[.18em]">LIVE CALL</span><span className="num text-[17px] font-bold">{dur === "30s" ? "0:12" : dur === "5m" ? "5:00" : "LIVE"}</span></div>
-              <div className="flex-1 bg-black/70 px-3 py-2 text-[13px] font-semibold leading-snug text-white backdrop-blur-xl">{q || "Your question"}</div>
+              <div className="flex-1 bg-black/70 px-3 py-2 text-[13px] font-semibold leading-snug text-white backdrop-blur-xl">{shown || "Your question"}</div>
             </motion.div></AnimatePresence>
           </div>
-          <div className="p-4"><div className="text-[16px] font-semibold">{q || "Your question"}</div><div className="mt-3 flex h-1.5 gap-1"><span className="flex-1 rounded-full bg-yes" /><span className="flex-1 rounded-full bg-no" /></div><div className="mt-3 grid grid-cols-2 gap-2"><span className="num grid h-10 place-items-center rounded-[11px] bg-yes text-[14px] font-semibold text-ink-0">Yes 50¢</span><span className="num grid h-10 place-items-center rounded-[11px] bg-no text-[14px] font-semibold text-white">No 50¢</span></div></div>
+          <div className="p-4"><div className="text-[16px] font-semibold">{shown || "Your question"}</div><div className="mt-3 flex h-1.5 gap-1"><span className="flex-1 rounded-full bg-yes" /><span className="flex-1 rounded-full bg-no" /></div><div className="mt-3 grid grid-cols-2 gap-2"><span className="num grid h-10 place-items-center rounded-[11px] bg-yes text-[14px] font-semibold text-ink-0">Yes 50¢</span><span className="num grid h-10 place-items-center rounded-[11px] bg-no text-[14px] font-semibold text-white">No 50¢</span></div></div>
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-[12px] text-fg-3"><Icon name="spark" size={13} />Calls open for 12 s, lock, then the next 30 seconds decide it. Quorum Sentinel seeds both sides.</p>
       </div>

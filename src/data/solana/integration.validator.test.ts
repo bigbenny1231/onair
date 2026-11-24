@@ -147,7 +147,7 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
       await send([await actions.core.claimDailyIx(user)], user);
       const tw = testWallet(user);
       const a = make([tw as unknown as Wallet]);
-      const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("reload?") });
+      const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32(questions["bullet-gauntlet"]![1]!) });
       await send([opened.ix], creator);
       let live: LiveCall | undefined;
       const off = a.api.streams.subscribeCall("bullet-gauntlet", (c) => { live = c; });
@@ -178,7 +178,7 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
     await api.wallet.connect!();
     expect(wm.kind).toBe("burner");
     await until(async () => api.wallet.get().balance.play >= 1000, 30_000, 300);
-    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("burner?") });
+    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32(questions["bullet-gauntlet"]![2]!) });
     await send([opened.ix], creator);
     let live: LiveCall | undefined;
     const off = api.streams.subscribeCall("bullet-gauntlet", (x) => { live = x; });
