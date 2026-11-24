@@ -17,6 +17,10 @@ solana-message = "*"
 solana-transaction = "*"
 solana-instruction = "*"
 solana-pubkey = "*"
+# onair_calls tests: token state packing, raw accounts, clock
+anchor-spl.workspace = true
+solana-account = "4"
+solana-clock = "3.2"
 onair-core = { path = "../../programs/onair_core", features = ["no-entrypoint"] }
 onair-calls = { path = "../../programs/onair_calls", features = ["no-entrypoint"] }
 onair-markets = { path = "../../programs/onair_markets", features = ["no-entrypoint"] }

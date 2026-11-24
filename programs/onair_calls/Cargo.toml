@@ -19,6 +19,8 @@ idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "onair-core/idl-bu
 custom-heap = []
 custom-panic = []
 anchor-debug = []
+# MagicBlock ephemeral rollup: delegate / undelegate / commit (see src/er.rs)
+er = []
 
 [dependencies]
 anchor-lang.workspace = true
