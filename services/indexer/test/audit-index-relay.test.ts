@@ -89,6 +89,7 @@ function fakeIngest(opts: { accounts: () => { pubkey: string }[]; sigs?: () => a
   const dbx = {
     async putAccount(a: AccountRow) { store.set(a.address, a); },
     async deleteAccount(a: string) { store.delete(a); },
+    async deleteMissingAccounts(_program: string, keep: string[]) { let n = 0; for (const k of [...store.keys()]) if (!keep.includes(k)) (store.delete(k), n++); return n; },
     async cursor() { return null; },
     async setCursor(p: string, s: string, slot: number) { cursors.push([p, s, slot]); },
     async hasTx() { return opts.hasTx ?? false; },

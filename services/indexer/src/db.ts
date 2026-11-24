@@ -131,6 +131,18 @@ export class Db {
     await this.q("DELETE FROM accounts WHERE address = $1", [address]);
   }
 
+  /**
+   * Removes a program's rows that a full getProgramAccounts snapshot (taken at `slot`) did not return: accounts closed
+   * while the indexer was down or its subscription was dropped. Rows written after the snapshot slot are kept.
+   */
+  async deleteMissingAccounts(program: string, keep: string[], slot: number): Promise<number> {
+    const rows = await this.q<{ address: string }>(
+      "DELETE FROM accounts WHERE program = $1 AND slot <= $2 AND NOT (address = ANY($3)) RETURNING address",
+      [program, slot, keep],
+    );
+    return rows.length;
+  }
+
   async cursor(program: string): Promise<{ signature: string; slot: number } | null> {
     return (await this.q<{ signature: string; slot: number }>("SELECT signature, slot FROM cursors WHERE program = $1", [program]))[0] ?? null;
   }

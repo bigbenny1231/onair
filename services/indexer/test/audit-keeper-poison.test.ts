@@ -26,7 +26,7 @@ class MockClient extends OnairClient {
   }
 }
 
-async function setup(n: number) {
+async function setup(n: number, phase = 2) {
   const c = new MockClient();
   const creator = (await generateKeyPairSigner()).address;
   c.stream.creator = creator;
@@ -34,21 +34,22 @@ async function setup(n: number) {
   for (let i = 0; i < n; i++) addrs.push((await generateKeyPairSigner()).address);
   c.calls = addrs.map((a) => ({
     address: a,
-    data: { phase: 2, stream: creator, yes_pool: 0n, no_pool: 0n, rider_pool: 0n, lock_at: 0n, watch_ends_at: 0n, reveal_deadline: 0n },
+    data: { phase, stream: creator, yes_pool: 0n, no_pool: 0n, rider_pool: 0n, lock_at: 0n, watch_ends_at: 0n, reveal_deadline: 0n },
   }));
   return { c, creator, addrs };
 }
 
 describe("OFF-HOUSE-KEEPERS-1: system-owned account at a Verdict PDA", () => {
   it("keeper.runOnce does not throw when one call's verdict PDA is pre-funded by System", async () => {
-    const { c, creator, addrs } = await setup(2);
-    c.poisoned.add(await c.verdictAddress(addrs[0], creator));
+    const { c, creator, addrs } = await setup(2, 1);
+    c.poisoned.add(await c.verdictAddress(addrs[0]!, creator));
     const k = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => 1_000 });
     await expect(k.runOnce()).resolves.toBeDefined();
   });
   it("later (healthy) calls are still visited after a poisoned one", async () => {
-    const { c, creator, addrs } = await setup(2);
-    c.poisoned.add(await c.verdictAddress(addrs[0], creator));
+    // Locked calls (a settled call with no pot needs no verdict read at all, see OFF-HOUSE-KEEPERS-5).
+    const { c, creator, addrs } = await setup(2, 1);
+    c.poisoned.add(await c.verdictAddress(addrs[0]!, creator));
     const k = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => 1_000 });
     await k.runOnce().catch(() => undefined);
     expect(c.rawCalls).toBeGreaterThanOrEqual(2); // verdict read for both calls
