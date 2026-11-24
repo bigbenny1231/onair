@@ -247,8 +247,8 @@ export class OnairIx {
   async releaseCallExposure(call: string): Promise<Instruction> {
     const acc = await this.client.callFollowupAccounts(call);
     return this.client.ix("onair_calls", "release_call_exposure", {}, {
-      stream: acc.stream, call, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call),
-      core_config: acc.core_config, creator: acc.creator, caller_auth: acc.caller_auth,
+      stream: acc.stream!, call, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call),
+      core_config: acc.core_config!, creator: acc.creator!, caller_auth: acc.caller_auth!,
     });
   }
 
