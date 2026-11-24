@@ -115,6 +115,8 @@ export interface BudgetsConfig {
   /** Paid (billed) calls one userId may cause per hour, per job. */
   perUserPaidPerHour?: Partial<Record<JobName, number>>;
   perCallerPaidPerHour?: Partial<Record<JobName, number>>;
+  /** Worst-case dollar cost (the reservation) one paid call of a job may have; above it the step is capped (P4-09: 8 frames stay bounded). */
+  perCallMaxUsd?: Partial<Record<JobName, number>>;
 }
 
 export interface RoutesConfig {
@@ -218,6 +220,8 @@ export interface RunResult {
   latencyMs: number;
   dryRun: boolean;
   requestId: string;
+  /** Set when the deterministic question screen (P4-09) or the chat pre-filter (P4-10) decided or shaped the answer. */
+  screen?: { matches: string[]; reasons: string[] };
 }
 
 export interface LedgerEntry {

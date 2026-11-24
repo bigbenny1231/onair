@@ -39,6 +39,12 @@ const RISK_FLAGS_COIN = [
 ];
 const RISK_FLAGS_QUESTION = ["ambiguous", "unresolvable", "subjective", "harmful", "insider_info", "too_long_window", "other"];
 
+/**
+ * P4-09: frames per verdict call. Creator-authored Grade M calls (a moment on a stream the creator picked) get more evidence than the 2 to 4 of
+ * the first version: up to 8, 6 by default. The per-call cost cap (budgets.perCallMaxUsd) still bounds every call.
+ */
+export const VERDICT_FRAMES = { min: 2, max: 8, defaultCreatorGradeM: 6 } as const;
+
 const verdictOut = obj({
   outcome: { type: "string", enum: ["yes", "no", "unclear"] },
   confidence: { type: "number", minimum: 0, maximum: 1 },
@@ -49,7 +55,7 @@ const verdictIn = obj(
   {
     subject: str(64),
     question: str(300),
-    frames: { type: "array", items: image, minItems: 2, maxItems: 4 },
+    frames: { type: "array", items: image, minItems: VERDICT_FRAMES.min, maxItems: VERDICT_FRAMES.max },
     context: str(500),
   },
   ["subject", "question", "frames"],

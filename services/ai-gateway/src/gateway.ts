@@ -6,6 +6,9 @@ import { moderationAction, parseGuardOutput, policyFallback } from "./fallbacks.
 import { costOf, type Ledger, type Reservation } from "./ledger.js";
 import { silentLogger, type Logger } from "./log.js";
 import { buildUser, SYSTEM_PROMPTS } from "./prompts.js";
+import { prefilterChat, prefilterFingerprint, type Prefilter } from "./prefilter.js";
+import { screenFingerprint, screenQuestion } from "./screen.js";
+import type { Attestor } from "./attest.js";
 import { RefusalError } from "./providers/anthropic.js";
 import { SCHEMAS, semanticCheck, toWireSchema } from "./schemas.js";
 import {
@@ -30,6 +33,8 @@ export interface GatewayDeps {
   logger?: Logger;
   now?: () => Date;
   dryRun?: boolean;
+  /** P4-01: the headline-chess move attestor (absent = the attestation route is off). */
+  attestor?: Attestor;
 }
 
 export interface RunOptions {
@@ -88,6 +93,11 @@ export class Gateway {
     return this.deps.ledger;
   }
 
+  /** P4-01: the headline-move attestor, when an attestation key is configured. */
+  get attestor(): Attestor | undefined {
+    return this.deps.attestor;
+  }
+
   get dryRun(): boolean {
     return Boolean(this.deps.dryRun);
   }
@@ -100,11 +110,15 @@ export class Gateway {
    * Fingerprint of everything that shapes AI behaviour: routes, model ids, prompts and schemas.
    * The house runner includes it in the config root it posts before air.
    */
-  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string> } {
+  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string>; screens: string; prefilter: string; attestKey: string | null } {
     const models = Object.fromEntries(Object.values(this.deps.config.models).map((m) => [m.alias, m.id]));
     const prompts = Object.fromEntries(JOB_NAMES.map((j) => [j, sha256Hex(SYSTEM_PROMPTS[j])]));
-    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS }));
-    return { hash, models, prompts };
+    const screens = screenFingerprint();
+    const prefilter = prefilterFingerprint();
+    // The deterministic screens (P4-09, P4-10) shape answers like a prompt does, so they are part of the hash the house commits (P4-04).
+    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS, screens, prefilter, perCallMaxUsd: this.deps.config.perCallMaxUsd }));
+    // attestKey is the public key the house pins in its own config part `gateway.attest.key`; it is reported, not part of the AI-behaviour hash.
+    return { hash, models, prompts, screens, prefilter, attestKey: this.deps.attestor?.publicKeyHex ?? null };
   }
 
   async run(job: string, input: unknown, opts: RunOptions = {}): Promise<RunResult> {
@@ -122,6 +136,29 @@ export class Gateway {
     let capped = false;
     let totalCost = 0;
     let escalated: { output: unknown; model: ModelSpec } | null = null;
+
+    // P4-09 / P4-10: deterministic screens run before any model is paid for.
+    let pre: Prefilter | null = null;
+    const anyInput = input as any;
+    if (j === "verdict_moment" || j === "verdict_moment_second") {
+      const sc = screenQuestion(String(anyInput.question ?? ""), typeof anyInput.context === "string" ? anyInput.context : undefined);
+      if (!sc.pass) {
+        // A question that addresses the grader is not judged by the grader: the staked panel decides.
+        const fb = policyFallback(j, "panel", input);
+        return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: sc.matches, reasons: sc.reasons } });
+      }
+    } else if (j === "question_check") {
+      const sc = screenQuestion(String(anyInput.question ?? ""), [anyInput.resolution, anyInput.source].filter((x) => typeof x === "string").join(" "));
+      if (!sc.pass) {
+        return this.finish({ status: "ok", job: j, output: { pass: false, reasons: sc.reasons, riskFlags: ["other"], rewrite: null }, model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: sc.matches, reasons: sc.reasons } });
+      }
+    } else if (j === "chat_moderation") {
+      pre = prefilterChat(String(anyInput.text ?? ""));
+      if (pre.verdict === "unsafe") {
+        return this.finish({ status: "ok", job: j, output: decorate(j, { verdict: "unsafe", categories: pre.categories.slice(0, 9) }), model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: pre.categories, reasons: ["pre-filter"] } });
+      }
+    }
+    const shape = (output: any) => (pre && pre.verdict === "controversial" && output?.verdict === "safe" ? { ...output, verdict: "controversial", categories: [...new Set([...(output.categories ?? []), ...pre.categories])].slice(0, 9) } : output);
 
     // Who may cause paid calls: a userId's paid escalations are bounded per hour (anonymous = shared bucket).
     // The userId is only as trustworthy as the service that sends it (the relay passes the verified wallet), so the key
@@ -171,6 +208,13 @@ export class Gateway {
           continue;
         }
         reserveUsd = estimateCost(model.price, system.length + prompt.userText.length, prompt.images.length, maxTokens);
+        const callCap = this.deps.config.perCallMaxUsd[j];
+        if (callCap !== undefined && reserveUsd > callCap) {
+          // P4-09: more frames never lift the per-call ceiling.
+          capped = true;
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0, detail: `per-call cost cap ($${callCap})` });
+          continue;
+        }
         reservation = this.deps.ledger.reserve(reserveUsd, j);
         if (!reservation) {
           capped = true;
@@ -250,7 +294,7 @@ export class Gateway {
           continue;
         }
         attempts.push({ model: model.alias, provider: model.provider, outcome: "ok", ms, costUsd: cost });
-        return this.finish({ status: "ok", job: j, output: decorate(j, output), model: model.alias, provider: model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+        return this.finish({ status: "ok", job: j, output: decorate(j, shape(output)), model: model.alias, provider: model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
       } catch (err) {
         const ms = Date.now() - t0;
         if (err instanceof RefusalError) {
@@ -319,10 +363,10 @@ export class Gateway {
 
     if (escalated && !capped) {
       // Every later step failed; keep the escalated answer (a controversial message is held).
-      return this.finish({ status: "ok", job: j, output: decorate(j, escalated.output), model: escalated.model.alias, provider: escalated.model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+      return this.finish({ status: "ok", job: j, output: decorate(j, shape(escalated.output)), model: escalated.model.alias, provider: escalated.model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
     }
     const fb = policyFallback(j, route.onCap, input);
-    return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+    return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId, ...(pre && pre.categories.length ? { screen: { matches: pre.categories, reasons: ["pre-filter"] } } : {}) });
   }
 
   private userMayPay(key: string, perHour: number): boolean {
