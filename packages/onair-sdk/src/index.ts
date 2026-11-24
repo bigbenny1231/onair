@@ -33,6 +33,7 @@ export * from "./subject";
 export * as settle from "./settle";
 export * from "./client";
 export * from "./lookup";
+export * from "./cosign";
 export * from "./errors";
 export * from "./bond";
 export * from "./perps";
