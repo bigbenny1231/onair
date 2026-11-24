@@ -9,7 +9,8 @@
     "typecheck": "tsc -b",
     "review": "node scripts/review.mjs",
     "test": "vitest run",
-    "test:e2e": "ONAIR_E2E=1 vitest run src/data/solana/integration.validator.test.ts"
+    "test:e2e": "ONAIR_E2E=1 vitest run src/data/solana/integration.validator.test.ts",
+    "test:e2e:studio": "ONAIR_E2E=1 ONAIR_SDK_RPC_PORT=39899 vitest run src/data/solana/studio.validator.test.ts"
   },
   "license": "UNLICENSED",
   "type": "module",

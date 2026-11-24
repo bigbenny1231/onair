@@ -1,8 +1,8 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, creatorExamples, fmt, GRADUATION_M, money, pxPer1K, streams } from "@/data";
+import { api, coins, copy, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
 import type { Side } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
@@ -64,12 +64,16 @@ export default function Studio() {
 /* ---------------- shared bits ---------------- */
 function BondSummary({ cta }: { cta?: boolean }) {
   const st = useStudio();
+  const mode = useUI((s) => s.mode);
+  const u = (v: number) => (st.source === "chain" ? toUnit(v, mode) : v);
+  const unit = st.source === "chain" && mode === "play" ? "pts" : "SOL";
+  const ratio = st.exposureCap > 0 ? st.exposure / st.exposureCap : 0;
   return (
     <div className="surface rounded-[24px] p-5 md:p-6">
-      <div className="flex items-center justify-between"><h2 className="flex items-center gap-2 text-h3"><Icon name="proof" size={17} className="text-yes" />Fair-play bond</h2><Chip tone={st.exposure / st.exposureCap < 0.85 ? "yes" : "warn"}>{st.exposure / st.exposureCap < 0.85 ? "Healthy" : "Near cap"}</Chip></div>
-      <div className="num mt-3 text-[34px] font-semibold tracking-[-0.04em]">{fmt(st.bond, 1)} <span className="text-[14px] text-fg-3">SOL</span></div>
-      <Bar value={(st.exposure / st.exposureCap) * 100} className="mt-3 h-2" />
-      <div className="num mt-1.5 flex justify-between text-[12px] text-fg-3"><span>exposure {fmt(st.exposure, 1)}</span><span>cap {fmt(st.exposureCap, 1)}</span></div>
+      <div className="flex items-center justify-between"><h2 className="flex items-center gap-2 text-h3"><Icon name="proof" size={17} className="text-yes" />Fair-play bond</h2>{st.source === "chain" && !st.registered ? <Chip>Not posted yet</Chip> : <Chip tone={ratio < 0.85 ? "yes" : "warn"}>{ratio < 0.85 ? "Healthy" : "Near cap"}</Chip>}</div>
+      <div className="num mt-3 text-[34px] font-semibold tracking-[-0.04em]">{fmt(u(st.bond), unit === "pts" ? 0 : 1)} <span className="text-[14px] text-fg-3">{unit}</span></div>
+      <Bar value={ratio * 100} className="mt-3 h-2" />
+      <div className="num mt-1.5 flex justify-between text-[12px] text-fg-3"><span>exposure {fmt(u(st.exposure), unit === "pts" ? 0 : 1)}</span><span>cap {fmt(u(st.exposureCap), unit === "pts" ? 0 : 1)}</span></div>
       <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Rig a moment and the bond is slashed to the pool. Bigger bond, bigger markets.</p>
       {cta && <Link to="/studio/bond"><Button variant="secondary" className="mt-4 w-full"><Icon name="plus" size={15} />Top up bond</Button></Link>}
     </div>
@@ -109,6 +113,7 @@ function Field({ label, value, mono, secret }: { label: string; value: string; m
 /* ---------------- Overview ---------------- */
 function Overview() {
   const st = useStudio();
+  const mode = useUI((s) => s.mode);
   const fees = st.fees30d.calls + st.fees30d.markets + st.fees30d.coin;
   const weeks = [0.6, 0.9, 0.8, 1.1, 1.3, 1.2, 1.5, 1.7];
   const top = Math.max(...weeks);
@@ -116,7 +121,7 @@ function Overview() {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {[["Creator fees · 30d", `${fmt(fees, 1)} SOL`, "calls, markets and coin", "yes"], ["Bond", `${fmt(st.bond, 1)} SOL`, `exposure cap ${fmt(st.exposureCap, 1)}`], [`$${C.coin} holders`, fmt(coin?.holders ?? 0), "from the coin's pool"], ["Proof grade", "M", "frames + two vision models"]].map(([l, v, s, t]) => (
+        {[["Creator fees · 30d", `${fmt(fees, 1)} SOL`, "calls, markets and coin", "yes"], ["Bond", st.source === "chain" ? money(toUnit(st.bond, mode), mode) : `${fmt(st.bond, 1)} SOL`, `exposure cap ${st.source === "chain" ? money(toUnit(st.exposureCap, mode), mode) : fmt(st.exposureCap, 1)}`], [`$${C.coin} holders`, fmt(coin?.holders ?? 0), "from the coin's pool"], ["Proof grade", "M", "frames + two vision models"]].map(([l, v, s, t]) => (
           <div key={l} className="surface rounded-[20px] p-5"><Stat label={l} value={v} sub={s} tone={t as "yes" | undefined} /></div>
         ))}
       </div>
@@ -160,21 +165,25 @@ function GoLive() {
   const st = useStudio();
   const toast = useUI((s) => s.toast);
   const [busy, setBusy] = useState<"idle" | "pending" | "done">("idle");
-  const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", "Onair picks up the feed and starts hashing frames every 2 s"];
+  const sample = st.source !== "chain";
+  const ing = st.ingest;
+  const hashing = sample || ing?.proof === "running";
+  const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
         <Micro>1 · Point your encoder here</Micro>
         <div className="mt-3 space-y-4">
-          <Field label="Server URL" value={st.ingestUrl} mono />
-          {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">Your stream key appears here when you go live. It's new every session.</div>}
+          {st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
+          {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono />}
+          {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
         </div>
         <Micro className="mt-7">2 · Then</Micro>
         <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
         <div className="mt-6">
-          {st.live && st.streamKey
-            ? <HoldButton tone="no" state={busy} onConfirm={async () => { setBusy("pending"); await api.studio.endLive(); setBusy("idle"); toast({ title: "You're off air", body: "Open calls finish, then markets pause", tone: "neutral" }); }}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
-            : <HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); await api.studio.goLive(); setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton>}
+          {st.streamKey
+            ? <HoldButton tone="no" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.endLive(); toast({ title: "You're off air", body: "Open calls finish, then markets pause", tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy("idle"); }}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
+            : <HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.goLive(); } catch (e) { setBusy("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton>}
         </div>
       </div>
       <div>
@@ -183,7 +192,11 @@ function GoLive() {
           <div className="vid-shade relative aspect-video"><StreamVideo src={S.video} poster={S.poster} className={cn(!st.live && "grayscale-[.6] brightness-75")} />
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/55 px-2 py-1 backdrop-blur-md"><Lamp size={8} /><span className="text-[10px] font-bold tracking-[.16em]">{st.live ? "ON AIR" : "OFF AIR"}</span></div>
           </div>
-          <div className="flex flex-wrap gap-2 p-4"><Chip><Icon name="live" size={12} />LiveKit ingress · RTMPS or WHIP</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />Grade M proofs</Chip></div>
+          <div className="flex flex-wrap gap-2 p-4">
+            {sample || !ing
+              ? <><Chip><Icon name="live" size={12} />LiveKit ingress · RTMPS or WHIP</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
+              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
+          </div>
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-[12px] text-fg-3"><Icon name="info" size={13} />Playing a supported game? Connect it for signed-feed (Grade F) calls.</p>
       </div>
@@ -192,24 +205,42 @@ function GoLive() {
 }
 
 /* ---------------- Connect your game ---------------- */
+const B58_KEY = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function bridgeLine(b: NonNullable<ReturnType<typeof api.studio.state>["bridgeStatus"]>) {
+  if (b.state === "connected") return { tone: "yes" as const, text: `Bridge online${b.game ? ` · ${b.game}` : ""}${b.via === "sample" ? " (sample)" : ""}` };
+  if (b.state === "offline") return { tone: "warn" as const, text: "Bridge offline" };
+  if (b.state === "key-on-chain") return { tone: "neutral" as const, text: "Key set on chain · start the Bridge to sign events" };
+  return { tone: "neutral" as const, text: "No Bridge key yet" };
+}
 function ConnectGame() {
   const st = useStudio();
   const toast = useUI((s) => s.toast);
-  const [busy, setBusy] = useState<string | null>(null);
+  const cleared = creatorExamples.filter((g) => g.cleared);
+  const [game, setGame] = useState(st.bridge?.game ?? cleared[0]?.game ?? "");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const valid = B58_KEY.test(key.trim());
+  const save = async () => {
+    setBusy(true);
+    try { await api.studio.connectGame({ game, key: key.trim() }); setKey(""); toast({ title: `${game} connected`, body: "Bridge key saved as your feed key. Your next calls can use the signed feed.", tone: "yes" }); }
+    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  };
+  const status = st.bridgeStatus && bridgeLine(st.bridgeStatus);
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
         <h2 className="text-h3">Connect your game</h2>
-        <p className="mt-1 text-[13px] text-fg-3">The Onair Bridge reads your game's own events and signs each one with a key tied to your bond. Calls on those events settle from the signed feed.</p>
+        <p className="mt-1 text-[13px] text-fg-3">The Onair Bridge runs on your PC, reads your game's own events and signs each one with a key that never leaves your PC. You paste its public key here; calls on those events settle from the signed feed.</p>
         <div className="mt-5 space-y-2">
           {creatorExamples.map((g) => {
-            const on = st.bridge?.game === g.game;
+            const on = st.bridge?.game === g.game; const picked = game === g.game;
             return (
-              <div key={g.title} className={cn("flex flex-wrap items-center gap-3 rounded-[16px] border p-4", on ? "border-yes/30 bg-yes-soft" : "border-line-1 bg-white/[.02]")}>
+              <div key={g.title} className={cn("flex flex-wrap items-center gap-3 rounded-[16px] border p-4", on ? "border-yes/30 bg-yes-soft" : picked ? "border-line-2 bg-white/[.04]" : "border-line-1 bg-white/[.02]")}>
                 <Coin sym={g.coin} size={36} />
                 <div className="min-w-0 flex-1"><div className="flex items-center gap-2 text-[14.5px] font-semibold">{g.game}<span className="text-[12px] font-normal text-fg-3">· {g.title}</span></div><div className="truncate text-[12.5px] text-fg-3">{g.feed}</div></div>
                 {g.cleared ? <Chip tone="yes">Cleared</Chip> : <Chip tone="warn">Not yet cleared</Chip>}
-                <Button size="sm" variant={on ? "ghost" : "secondary"} disabled={!g.cleared || busy !== null} onClick={async () => { setBusy(g.game); await api.studio.connectGame({ game: g.game }); setBusy(null); toast({ title: `${g.game} connected`, body: "Bridge key issued. Your next calls can use the signed feed.", tone: "yes" }); }}>{on ? <><Icon name="check" size={14} />Connected</> : busy === g.game ? "Connecting…" : "Connect"}</Button>
+                <Button size="sm" variant={on || picked ? "ghost" : "secondary"} disabled={!g.cleared || busy} onClick={() => setGame(g.game)}>{on ? <><Icon name="check" size={14} />Connected</> : picked ? "Selected" : "Select"}</Button>
               </div>
             );
           })}
@@ -218,8 +249,18 @@ function ConnectGame() {
       <div className="space-y-4">
         <div className="surface rounded-[24px] p-5">
           <Micro>Bridge key</Micro>
-          {st.bridge ? <div className="mt-3"><Field label={st.bridge.game} value={st.bridge.key} mono secret /><p className="mt-3 text-[12.5px] text-fg-3">Paste it into the Bridge app on the machine that runs your game. Revoking it pauses signed-feed calls.</p></div>
-            : <p className="mt-3 text-[13px] text-fg-3">Connect a cleared game to get a key.</p>}
+          <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-[12.5px] leading-relaxed text-fg-3">
+            <li>On the PC that runs your game, open the Bridge folder (apps/bridge, steps in its README) and run <span className="num text-fg-2">npm run bridge -- keygen</span>.</li>
+            <li>Run <span className="num text-fg-2">npm run bridge -- pubkey</span> and paste the public key below. Never paste anything else.</li>
+            <li>Save. Your wallet signs once and the key becomes your feed key on chain.</li>
+            <li>Start it with <span className="num text-fg-2">npm run bridge -- run --game {game ? game.toLowerCase().replace(/\s+/g, "-") : "lichess"}</span>.</li>
+          </ol>
+          <input value={key} onChange={(e) => setKey(e.target.value)} placeholder="Bridge public key" spellCheck={false} className={cn(inputCls, "num mt-4 text-[13.5px]")} />
+          <Button variant="primary" className="mt-3 w-full" disabled={!valid || !game || busy} onClick={save}>{busy ? "Saving…" : st.bridge ? "Replace key" : "Save key"}</Button>
+          {st.bridge && <div className="mt-4"><Field label={`${st.bridge.game} · feed key`} value={st.bridge.key} mono /></div>}
+          {!st.bridge && st.feedKey && st.bridgeStatus?.state !== "no-key" && <div className="mt-4"><Field label="Feed key on chain" value={st.feedKey} mono /></div>}
+          {status && <div className="mt-3"><Chip tone={status.tone}>{status.tone === "yes" && <Icon name="check" size={12} />}{status.text}</Chip></div>}
+          {st.bridgeStatus?.lastEventAt ? <p className="mt-2 text-[12px] text-fg-3">Last signed event {Math.max(0, Math.round((Date.now() - st.bridgeStatus.lastEventAt) / 1000))} s ago</p> : null}
         </div>
         <div className="surface rounded-[24px] p-5 text-[13px] leading-relaxed text-fg-3"><div className="mb-1.5 flex items-center gap-2 font-semibold text-fg-1"><Icon name="proof" size={15} className="text-yes" />Why "cleared"</div>A game is cleared once its publisher's terms allow third-party stats tools and its feed can't be edited by the player. Games that aren't cleared can still stream with frame-checked calls.</div>
       </div>
@@ -230,20 +271,40 @@ function ConnectGame() {
 /* ---------------- Bond ---------------- */
 function PostBond() {
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
+  const s = useStudio();
   const presets = mode === "play" ? [500, 1000, 2500, 5000] : [1, 2, 5, 10];
   const [amt, setAmt] = useState(presets[1]);
+  const [dir, setDir] = useState<"post" | "withdraw">("post");
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
+  const canWithdraw = !!api.studio.withdrawBond;
+  const bondUnit = toUnit(s.bond, mode);
+  const withdrawable = toUnit(s.withdrawable ?? 0, mode);
+  const cooldown = s.cooldownEndsAt && s.cooldownEndsAt > Date.now() ? Math.ceil((s.cooldownEndsAt - Date.now()) / 60_000) : 0;
+  const capAfter = Math.max(0, s.bond + (dir === "post" ? 1 : -1) * fromUnit(amt, mode)) * (s.exposureCap && s.bond ? s.exposureCap / s.bond : 0.8);
+  const run = async () => {
+    setSt("pending");
+    try {
+      if (dir === "post") await api.studio.postBond({ amount: amt, mode }); else await api.studio.withdrawBond!({ amount: amt, mode });
+      setSt("done"); toast({ title: dir === "post" ? `Bond topped up · ${money(amt, mode)}` : `Bond withdrawn · ${money(amt, mode)}`, tone: "yes" });
+    } catch (e) { setSt("idle"); toast({ title: (e as Error).message, tone: "no" }); return; }
+    setTimeout(() => setSt("idle"), 1200);
+  };
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
-        <h2 className="text-h3">Post bond</h2>
-        <p className="mt-1 text-[13px] text-fg-3">Your bond backs every market you can influence. Markets on your stream count against 80% of it.</p>
+        <div className="flex items-center justify-between gap-3"><h2 className="text-h3">{dir === "post" ? "Post bond" : "Withdraw bond"}</h2>{canWithdraw && <Segmented size="sm" value={dir} onChange={setDir} options={[{ v: "post", l: "Post" }, { v: "withdraw", l: "Withdraw" }]} />}</div>
+        <p className="mt-1 text-[13px] text-fg-3">{dir === "post" ? "Your bond backs every market you can influence. Markets on your stream count against 80% of it." : "Bond can leave once nothing on your stream is open, no dispute is pending and the cooldown after your last market is over."}</p>
         <div className="mt-5 grid grid-cols-4 gap-2">{presets.map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-11 rounded-[12px] text-[14px] font-semibold", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2")}>{p}</button>)}</div>
         <div className="mt-5 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
-          <div className="flex justify-between"><span className="text-fg-3">Adds</span><span className="num font-semibold">{money(amt, mode)}</span></div>
-          <div className="flex justify-between"><span className="text-fg-3">Exposure cap after</span><span className="num font-semibold">{fmt((api.studio.state().bond + (mode === "play" ? amt / 100 : amt)) * 0.8, 1)} SOL</span></div>
+          <div className="flex justify-between"><span className="text-fg-3">{dir === "post" ? "Adds" : "Takes out"}</span><span className="num font-semibold">{money(amt, mode)}</span></div>
+          <div className="flex justify-between"><span className="text-fg-3">Exposure cap after</span><span className="num font-semibold">{money(toUnit(capAfter, mode), mode)}</span></div>
+          {dir === "withdraw" && <>
+            <div className="flex justify-between"><span className="text-fg-3">Can leave now</span><span className="num font-semibold">{money(withdrawable, mode)}</span></div>
+            {cooldown > 0 && <div className="flex justify-between"><span className="text-fg-3">Cooldown</span><span className="num font-semibold">{cooldown} min left</span></div>}
+            {(s.disputesOpen ?? 0) > 0 && <div className="flex justify-between"><span className="text-fg-3">Open disputes</span><span className="num font-semibold">{s.disputesOpen}</span></div>}
+          </>}
         </div>
-        <div className="mt-5"><HoldButton tone="primary" state={st} onConfirm={async () => { setSt("pending"); try { await api.studio.postBond({ amount: amt, mode }); setSt("done"); toast({ title: `Bond topped up · ${money(amt, mode)}`, tone: "yes" }); } catch (e) { setSt("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setTimeout(() => setSt("idle"), 1200); }}>Hold to post {money(amt, mode)}</HoldButton></div>
+        <div className="mt-5"><HoldButton tone={dir === "post" ? "primary" : "no"} state={st} disabled={dir === "withdraw" && (amt > withdrawable || amt > bondUnit)} onConfirm={run}>Hold to {dir === "post" ? "post" : "withdraw"} {money(amt, mode)}</HoldButton></div>
         <p className="mt-3 text-[12px] text-fg-3">If a dispute shows you rigged a moment, the bond is slashed to that market's pool.</p>
       </div>
       <BondSummary />
@@ -352,6 +413,12 @@ function LaunchCoin() {
         </div>
         <label className="mt-3 block"><span className="text-[12.5px] text-fg-3">Why hold it</span><input value={pitch} onChange={(e) => setPitch(e.target.value)} className={cn(inputCls, "mt-1.5")} disabled={!!launched} /></label>
         <div className="mt-5"><StepRows steps={steps} done={launched ? steps.length : run === "pending" ? done.length : 0} /></div>
+        {st.screening && (
+          <div className="mt-4 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
+            <div className="flex items-center justify-between"><span className="font-semibold">Screening {st.screening.status}{st.screening.sample ? " (sample)" : ""}</span>{st.screening.signer && <span className="num text-[11.5px] text-fg-3">signed by {st.screening.signer.slice(0, 4)}…{st.screening.signer.slice(-4)}</span>}</div>
+            <div className="mt-2 space-y-1">{st.screening.checks.map((c) => <div key={c.id} className="flex items-center gap-2 text-[12.5px]"><Icon name={c.pass ? "check" : "close"} size={13} className={c.pass ? "text-yes" : "text-no"} /><span className="text-fg-2">{c.id}</span>{c.detail && <span className="truncate text-fg-3">· {c.detail}</span>}</div>)}</div>
+          </div>
+        )}
         <div className="mt-5"><HoldButton tone="tally" state={launched ? "done" : run} disabled={!!launched || sym.length < 3 || !name.trim()} onConfirm={go}>{launched ? `$${launched} launched` : `Hold to launch $${sym || "…"}`}</HoldButton></div>
         <p className="mt-3 text-[12px] text-fg-3">The screening swarm blocks names that copy another creator, brand or coin.</p>
       </div>
@@ -397,7 +464,7 @@ function ShowPackScreen() {
           ))}
         </div>
         <Button variant="secondary" className="mt-2 w-full" onClick={() => setQs((xs) => [...xs, { q: "", answer: "YES" }])}><Icon name="plus" size={15} />Add a question</Button>
-        <div className="mt-5"><HoldButton tone="primary" state={st} disabled={!qs.length || qs.some((x) => !x.q.trim())} onConfirm={async () => { setSt("pending"); await api.shows.commitPack({ title, questions: qs }); setSt("done"); toast({ title: "Pack committed", body: `${qs.length} answers sealed before air`, tone: "yes" }); setTimeout(() => setSt("idle"), 1200); }}>Hold to commit {qs.length} answers</HoldButton></div>
+        <div className="mt-5"><HoldButton tone="primary" state={st} disabled={!qs.length || qs.some((x) => !x.q.trim())} onConfirm={async () => { setSt("pending"); try { await api.shows.commitPack({ title, questions: qs }); } catch (e) { setSt("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setSt("done"); toast({ title: "Pack committed", body: `${qs.length} answers sealed before air`, tone: "yes" }); setTimeout(() => setSt("idle"), 1200); }}>Hold to commit {qs.length} answers</HoldButton></div>
       </div>
       <div className="surface h-fit rounded-[24px] p-5">
         <Micro>Committed pack</Micro>
@@ -415,34 +482,65 @@ function ShowPackScreen() {
 }
 
 /* ---------------- Host console ---------------- */
+const useHostCalls = () => {
+  const [v, setV] = useState(() => ({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: api.shows.disputes?.() ?? [] }));
+  useEffect(() => api.shows.subscribe(() => setV({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: [...(api.shows.disputes?.() ?? [])] })), []);
+  return v;
+};
 function HostConsole() {
   const pack = useShowPack();
+  const mode = useUI((s) => s.mode);
   const toast = useUI((s) => s.toast);
+  const live = useHostCalls();
   const [state, setState] = useState<Record<number, { callId?: string; ok?: boolean; answer?: Side }>>({});
-  const [busy, setBusy] = useState<number | null>(null);
+  const [busy, setBusy] = useState<number | string | null>(null);
+  const act = async <T,>(key: number | string, f: () => Promise<T>) => { setBusy(key); try { return await f(); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); return undefined; } finally { setBusy(null); } };
   if (!pack) return (
     <div className="grid place-items-center rounded-[24px] border border-dashed border-line-2 py-16 text-center">
       <Icon name="gameshow" size={28} className="text-fg-4" /><p className="mt-3 text-[15px] font-semibold">No pack committed</p><p className="mt-1 text-[13px] text-fg-3">Commit a show pack first. The console opens and reveals its questions one by one.</p>
       <Link to="/studio/show"><Button variant="secondary" className="mt-4">Write a show pack</Button></Link>
     </div>
   );
+  const disputes = live.disputes;
   return (
+    <div className="space-y-6">
     <div className="surface rounded-[24px] p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-h3">Host console</h2><p className="mt-1 text-[13px] text-fg-3">{pack.title} · open a question as a 30-second call, then reveal. The program re-hashes the answer before it pays.</p></div><Chip tone="yes"><Icon name="lock" size={12} />Pack sealed</Chip></div>
       <div className="mt-5 divide-y divide-line-1">
         {pack.questions.map((q, i) => {
-          const s = state[i] ?? {};
+          const h = live.calls[i];
+          const s = { ...state[i], ...(h ? { callId: h.callId, ...(h.revealed ? { ok: h.ok, answer: h.answer } : {}) } : {}) };
+          const pots = h && (h.yes > 0 || h.no > 0 || h.status !== "open") ? `${money(toUnit(h.yes, mode), mode)} yes · ${money(toUnit(h.no, mode), mode)} no · ${h.status}${h.verdict ? ` · ${h.verdict}` : ""}` : "";
+          const canSettle = !!api.shows.settle && h && h.revealed && h.status !== "settled" && h.status !== "void" && Date.now() >= h.watchEndsAt;
           return (
             <div key={i} className="flex flex-wrap items-center gap-3 py-3.5">
               <span className="num w-6 text-center text-[12px] text-fg-3">{i + 1}</span>
-              <div className="min-w-0 flex-1"><div className="text-[14px] font-semibold">{q.q}</div><div className="num truncate text-[11.5px] text-fg-3">{s.callId ? `${s.callId} · ` : ""}hash {q.hash?.slice(0, 20)}…</div></div>
+              <div className="min-w-0 flex-1"><div className="text-[14px] font-semibold">{q.q}</div><div className="num truncate text-[11.5px] text-fg-3">{s.callId ? `${s.callId.length > 16 ? `${s.callId.slice(0, 6)}…${s.callId.slice(-4)}` : s.callId} · ` : ""}{pots || `hash ${q.hash?.slice(0, 20)}…`}</div></div>
+              {canSettle && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => act(`s${i}`, async () => { await api.shows.settle!(i); toast({ title: `Question ${i + 1} settled`, tone: "yes" }); })}>{busy === `s${i}` ? "Settling…" : "Settle"}</Button>}
               {s.answer ? <Chip tone={s.ok ? (s.answer === "YES" ? "yes" : "no") : "warn"}>{s.ok ? <><Icon name="check" size={12} />{s.answer} · hash matches</> : "Hash mismatch"}</Chip>
-                : s.callId ? <Button size="sm" variant="primary" disabled={busy !== null} onClick={async () => { setBusy(i); const r = await api.shows.reveal(i); setBusy(null); setState((x) => ({ ...x, [i]: { ...s, ok: r.ok, answer: r.question.answer } })); toast({ title: r.ok ? `Revealed: ${r.question.answer}` : "Reveal rejected", body: r.ok ? "Answer and salt match the committed hash" : "The answer doesn't match its hash", tone: r.ok ? "yes" : "no" }); }}>{busy === i ? "Revealing…" : "Reveal"}</Button>
-                : <Button size="sm" variant="secondary" disabled={busy !== null} onClick={async () => { setBusy(i); const r = await api.shows.open(i); setBusy(null); setState((x) => ({ ...x, [i]: { callId: r.callId } })); toast({ title: `Question ${i + 1} is live`, body: "Calls open for 12 s", tone: "tally" }); }}><Icon name="live" size={14} />Open</Button>}
+                : s.callId ? <Button size="sm" variant="primary" disabled={busy !== null} onClick={() => act(i, async () => { const r = await api.shows.reveal(i); setState((x) => ({ ...x, [i]: { ...s, ok: r.ok, answer: r.question.answer } })); toast({ title: r.ok ? `Revealed: ${r.question.answer}` : "Reveal rejected", body: r.ok ? "Answer and salt match the committed hash" : "The answer doesn't match its hash", tone: r.ok ? "yes" : "no" }); })}>{busy === i ? "Revealing…" : "Reveal"}</Button>
+                : <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => act(i, async () => { const r = await api.shows.open(i); setState((x) => ({ ...x, [i]: { callId: r.callId } })); toast({ title: `Question ${i + 1} is live`, body: "Calls open for 12 s", tone: "tally" }); })}><Icon name="live" size={14} />Open</Button>}
             </div>
           );
         })}
       </div>
+    </div>
+    {api.shows.disputes && (
+      <div className="surface rounded-[24px] p-5 md:p-6">
+        <div className="flex items-center justify-between gap-3"><h2 className="text-h3">Disputes on your calls</h2><Chip tone={disputes.some((d) => d.status === "open") ? "warn" : "neutral"}>{disputes.filter((d) => d.status === "open").length} open</Chip></div>
+        {disputes.length ? (
+          <div className="mt-3 divide-y divide-line-1">
+            {disputes.map((d) => (
+              <div key={d.id} className="flex flex-wrap items-center gap-3 py-3.5">
+                <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{d.question ?? d.callId}</div><div className="num text-[12px] text-fg-3">opened by {d.opener} · bond {money(toUnit(d.bond, d.mode), d.mode)}{d.panel ? ` · panel ${d.panel.votes}/${d.panel.seats} voted` : d.lapseAt && Date.now() < d.lapseAt ? ` · lapses in ${Math.ceil((d.lapseAt - Date.now()) / 3_600_000)} h without a panel` : ""}</div></div>
+                <Chip tone={d.status === "open" ? "warn" : d.status === "upheld" || d.status === "lapsed" ? "yes" : "no"}>{d.status === "open" ? (d.lapseAt && Date.now() >= d.lapseAt ? "No panel in time" : "Open") : d.status === "upheld" ? "Your call stands" : d.status === "lapsed" ? "Lapsed · your call stands" : "Overturned"}</Chip>
+                {d.next && api.shows.advanceDispute && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => act(d.id, async () => { await api.shows.advanceDispute!(d.id); toast({ title: d.next === "draw" ? "Panel seated" : d.next === "lapse" ? "Dispute lapsed" : "Dispute ruled", tone: "neutral" }); })}>{busy === d.id ? "Sending…" : d.next === "draw" ? "Seat panel" : d.next === "lapse" ? "Lapse" : "Rule"}</Button>}
+              </div>
+            ))}
+          </div>
+        ) : <p className="mt-3 text-[13px] text-fg-3">No disputes against your calls.</p>}
+      </div>
+    )}
     </div>
   );
 }

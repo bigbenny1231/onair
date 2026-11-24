@@ -18,7 +18,7 @@
  *
  * Keys come from AGENT_KEYS_DIR (agent keypair files) and are never logged.
  */
-import { DEFAULT_PUBKEY, fromHex } from "./idl-codec.ts";
+import { DEFAULT_PUBKEY, fromHex, pubkeyBytes } from "./idl-codec.ts";
 import { ChainError, OUTCOME, OnairClient, VERDICT_STATUS, signerFromEd25519, type ProgramIds } from "./onair-client.ts";
 import { OnairIx } from "./onair-ix.ts";
 import type { AgentKey } from "../keys.js";
@@ -132,6 +132,24 @@ export class SolanaChainAdapter implements ChainAdapter {
     for (const k of o.keys) this.keys.set(k.address, k);
     this.ttl = BigInt(o.screeningTtlS ?? 86_400);
     this.panelWaitMs = o.panelWaitMs ?? 15_000;
+  }
+
+  /**
+   * Bond and exclusion for a creator wallet, read from onair_core (for Studio coin screening).
+   * Creator layout: 8 discriminator, authority 32, feed_key 32, is_house 1, bond [u64; 2].
+   */
+  async creatorFacts(authority: string): Promise<{ bonded: boolean; excluded: boolean }> {
+    const [creator, excluded] = await Promise.all([
+      this.client.pda("onair_core", ["creator", pubkeyBytes(authority)]),
+      this.client.pda("onair_core", ["excluded", pubkeyBytes(authority)]),
+    ]);
+    const [c, x] = await Promise.all([this.client.fetchRaw(creator), this.client.fetchRaw(excluded)]);
+    let bonded = false;
+    if (c && c.owner === this.client.ids.onair_core && c.data.length >= 89) {
+      const v = new DataView(c.data.buffer, c.data.byteOffset, c.data.byteLength);
+      bonded = v.getBigUint64(73, true) > 0n || v.getBigUint64(81, true) > 0n;
+    }
+    return { bonded, excluded: !!x && x.owner === this.client.ids.onair_core };
   }
 
   /** The kit signer for the key that signed the intent (it also pays the fee). */

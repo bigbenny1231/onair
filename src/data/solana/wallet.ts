@@ -11,8 +11,8 @@
 import { getWallets } from "@wallet-standard/app";
 import type { Wallet, WalletAccount } from "@wallet-standard/base";
 import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/features";
-import { SolanaSignMessage, SolanaSignTransaction, type SolanaSignMessageFeature, type SolanaSignTransactionFeature } from "@solana/wallet-standard-features";
-import { address, generateKeyPairSigner, getTransactionDecoder, getTransactionEncoder, type Address, type KeyPairSigner, type Transaction, type TransactionModifyingSigner, type TransactionSigner } from "@solana/kit";
+import { SolanaSignTransaction, type SolanaSignTransactionFeature } from "@solana/wallet-standard-features";
+import { address, generateKeyPairSigner, signBytes, getTransactionDecoder, getTransactionEncoder, type Address, type KeyPairSigner, type Transaction, type TransactionModifyingSigner, type TransactionSigner } from "@solana/kit";
 import type { SolanaConfig } from "./config";
 
 export const PREFERRED_WALLETS = ["Phantom", "Solflare", "Backpack"];
@@ -49,8 +49,8 @@ export class WalletManager {
   kind?: "standard" | "burner";
   name?: string;
   session?: Session;
+  /** The Wallet Standard wallet and account behind `signer` (for solana:signMessage). */
   private std?: { wallet: Wallet; account: WalletAccount };
-  private burner?: KeyPairSigner;
   private subs = new Set<() => void>();
   constructor(readonly cfg: SolanaConfig, private readonly listWallets: () => readonly Wallet[] = () => getWallets().get()) {}
 
@@ -68,11 +68,10 @@ export class WalletManager {
       const account = accounts[0];
       if (!account) throw new Error(`${w.name} did not share an account`);
       this.signer = walletStandardSigner(w, account, chainOf(this.cfg.cluster));
-      this.kind = "standard"; this.name = w.name; this.std = { wallet: w, account }; this.burner = undefined;
+      this.kind = "standard"; this.name = w.name; this.std = { wallet: w, account };
     } else {
       if (this.cfg.cluster === "mainnet") throw new Error("No Solana wallet found. Install Phantom, Solflare or Backpack.");
-      this.burner = await generateKeyPairSigner();
-      this.signer = this.burner;
+      this.signer = await generateKeyPairSigner();
       this.kind = "burner"; this.name = "Play burner"; this.std = undefined;
     }
     this.session = undefined;
@@ -80,19 +79,23 @@ export class WalletManager {
     return this.signer.address;
   }
 
-  /** Signs raw bytes (chat sign-in): solana:signMessage on an extension wallet, the burner key itself otherwise. */
-  get canSignMessage(): boolean { return !!this.burner || (!!this.std && SolanaSignMessage in this.std.wallet.features); }
+  /**
+   * Sign a UTF-8 message (not a transaction) with the connected key: Studio requests to the proof worker and
+   * the screening service prove they come from the creator this way. Burners sign locally; Wallet Standard
+   * wallets through solana:signMessage.
+   */
   async signMessage(message: Uint8Array): Promise<Uint8Array> {
-    if (this.burner) return new Uint8Array(await crypto.subtle.sign("Ed25519", this.burner.keyPair.privateKey, message as BufferSource));
-    if (this.std && SolanaSignMessage in this.std.wallet.features) {
-      const [out] = await (this.std.wallet.features as unknown as SolanaSignMessageFeature)[SolanaSignMessage].signMessage({ account: this.std.account, message });
-      if (!out) throw new Error(`${this.name} did not sign`);
-      return out.signature;
-    }
-    throw new Error("This wallet cannot sign messages");
+    const s = this.signer as (TransactionSigner & { keyPair?: CryptoKeyPair }) | undefined;
+    if (!s) throw new Error("Connect a wallet first");
+    if (s.keyPair) return new Uint8Array(await signBytes(s.keyPair.privateKey, message));
+    const f = this.std && (this.std.wallet.features as Record<string, { signMessage?: (...i: { account: WalletAccount; message: Uint8Array }[]) => Promise<{ signature: Uint8Array }[]> }>)["solana:signMessage"];
+    if (!f?.signMessage || !this.std) throw new Error(`${this.name ?? "This wallet"} cannot sign messages`);
+    const [out] = await f.signMessage({ account: this.std.account, message });
+    if (!out) throw new Error("The wallet did not sign");
+    return out.signature;
   }
 
-  disconnect() { this.std = undefined; this.burner = undefined; this.signer = undefined; this.kind = undefined; this.name = undefined; this.session = undefined; this.emit(); }
+  disconnect() { this.std = undefined; this.signer = undefined; this.kind = undefined; this.name = undefined; this.session = undefined; this.emit(); }
 
   /** Sessions only make sense for an extension wallet (a burner already signs locally). */
   get wantsSession() { return this.cfg.sessionKeys && this.kind === "standard"; }

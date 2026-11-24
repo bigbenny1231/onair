@@ -6,7 +6,9 @@ import { checkSourceUrl, loadConfig, type Config } from "./config.js";
 import { JsonLogger } from "./log.js";
 import { createProofServer } from "./server.js";
 import { FfmpegFrameSource } from "./sources/ffmpeg.js";
+import { IngressClient, IngressInput } from "livekit-server-sdk";
 import { LiveKitFrameSource, lkClients } from "./sources/livekit.js";
+import { livekitIngress, rtmpIngress, StudioSessions, type StudioIngress } from "./studio.js";
 import type { FrameSource } from "./sources/types.js";
 import { CallStore, LocalDiskBlobStore } from "./store.js";
 import { ProofWorker, type StreamSpec } from "./worker.js";
@@ -33,6 +35,7 @@ export function sourceFactory(cfg: Config) {
       return ffmpeg(spec.source.url, segmentsDir, {
         realtime: spec.source.realtime,
         timestamps: spec.source.timestamps ?? (isFile ? "stream" : "wallclock"),
+        ...(spec.source.listen ? { listen: true } : {}),
       });
     }
     if (!lk || !cfg.livekit) throw new Error("LiveKit is not configured (LIVEKIT_URL)");
@@ -101,7 +104,27 @@ async function main() {
   const repost = cfg.repostIntervalMs > 0 ? setInterval(() => void worker.retryFailed(), cfg.repostIntervalMs) : null;
   repost?.unref();
 
+  // Studio: the creator's browser starts its own ingest with a wallet signature (see studio.ts).
+  let studio: StudioSessions | undefined;
+  if (cfg.studio) {
+    let ingress: StudioIngress;
+    if (cfg.studio.ingest === "livekit") {
+      const lk = cfg.livekit!;
+      const ic = new IngressClient(lk.url, lk.apiKey, lk.apiSecret);
+      ingress = livekitIngress({
+        createIngress: async (input, o) => {
+          const i = await ic.createIngress(input === "whip" ? IngressInput.WHIP_INPUT : IngressInput.RTMP_INPUT, o);
+          return { ingressId: i.ingressId, url: i.url, streamKey: i.streamKey };
+        },
+        deleteIngress: (id) => ic.deleteIngress(id),
+      }, cfg.studio.livekitInput);
+    } else ingress = rtmpIngress(cfg.studio.rtmp);
+    const feedKeys = cfg.chain === "solana" ? (await Promise.all(cfg.feedKeypairs.map(loadKeypairFile))).map((k) => k.address as string) : [];
+    studio = new StudioSessions({ worker, ingress, feedKeys, coreProgram: address(cfg.studio.coreProgramId) });
+  }
+
   const server = createProofServer(worker, store, cfg.token, logger, {
+    studio,
     publicBase: cfg.publicBase,
     allowedSources: (src) => {
       const s = src as { kind: string; url?: string };
@@ -114,6 +137,7 @@ async function main() {
     logger.log("info", "proof worker stopping");
     if (repost) clearInterval(repost);
     server.close();
+    await studio?.shutdown();
     await worker.shutdown();
     process.exit(0);
   };

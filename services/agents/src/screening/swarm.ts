@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { rationaleHash } from "../canonical.js";
 import { signIntent, type ChainAdapter } from "../chain/adapter.js";
 import type { AiGateway } from "../gateway-client.js";
@@ -16,6 +17,8 @@ export interface CoinSubmission {
   creatorBonded: boolean;
   /** From onair_core: the creator wallet is on the excluded list. */
   creatorExcluded: boolean;
+  /** Appended (wave 3): metadata URI the coin will register with; with it the attestation carries meta_hash. */
+  uri?: string;
 }
 
 export interface Check {
@@ -145,7 +148,7 @@ export class ScreeningSwarm {
     const hash = rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, symbol: c.symbol, checks, model, status }).hex;
     const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash };
     if (status !== "held") {
-      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator };
+      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}) };
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
       } catch (err) {
@@ -187,4 +190,9 @@ export class ScreeningSwarm {
     const resultHash = rationaleHash({ v: 1, kind: "question_check", question: q, checks, model, status }).hex;
     return { status, checks, reasons, rewrite, resultHash };
   }
+}
+
+/** onair_coins meta_hash: sha256(name || 0 || symbol || 0 || uri), as 64 hex. register_coin checks it. */
+export function metaHashHex(name: string, symbol: string, uri: string): string {
+  return createHash("sha256").update(Buffer.concat([Buffer.from(name), Buffer.from([0]), Buffer.from(symbol), Buffer.from([0]), Buffer.from(uri)])).digest("hex");
 }

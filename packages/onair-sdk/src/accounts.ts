@@ -17,10 +17,10 @@ import { programIds } from "./pda";
 
 export type { Call, Position as CallPosition, RideRound, RidePosition, Stream, Wallet as CallWallet, SessionToken, Treasury, CallsConfig } from "./generated/calls/accounts";
 export type { Config as CoreConfig, Creator, Profile } from "./generated/core/accounts";
-export type { Verdict, Dispute, Panel, Resolver, ResolverRegistry, ProofConfig } from "./generated/proof/accounts";
+export type { Verdict, Dispute, Panel, Resolver, ResolverRegistry, ProofConfig, Commitment } from "./generated/proof/accounts";
 export type { MarketLink } from "./generated/markets/accounts";
 export type { PerpMarket, PerpPosition } from "./generated/perps/accounts";
-export type { Coin } from "./generated/coins/accounts";
+export type { Coin, CoinsConfig, Screening } from "./generated/coins/accounts";
 export type { Vault, Allowance } from "./generated/vaults/accounts";
 export type { Market as PmMarket } from "./generated/pmAmm/accounts";
 export type { VirtualPool, PoolConfig } from "./generated/dbc/accounts";
@@ -75,6 +75,9 @@ export function reader(rpc: RpcT) {
     perpMarket: (a: Address) => one(rpc, a, R.getPerpMarketDecoder()),
     perpPosition: (a: Address) => one(rpc, a, R.getPerpPositionDecoder()),
     coin: (a: Address) => one(rpc, a, O.getCoinDecoder()),
+    coinsConfig: (a: Address) => one(rpc, a, O.getCoinsConfigDecoder()),
+    screening: (a: Address) => one(rpc, a, O.getScreeningDecoder()),
+    commitment: (a: Address) => one(rpc, a, P.getCommitmentDecoder()),
     vault: (a: Address) => one(rpc, a, V.getVaultDecoder()),
     allowance: (a: Address) => one(rpc, a, V.getAllowanceDecoder()),
     pmMarket: (a: Address) => one(rpc, a, A.getMarketDecoder()),

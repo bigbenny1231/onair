@@ -1,0 +1,384 @@
+/**
+ * Studio and Show services on Solana (VITE_DATA=solana), over a StudioPort (studioPort.ts on @onair/sdk), the
+ * proof worker's Studio routes (ingest + frame hashing), the agents' screening route and, when configured,
+ * the Bridge relay's status route. Every write is a real transaction; nothing here is simulated.
+ *
+ * Studio requests to the proof worker and the agents are signed by the creator's wallet (signMessage over a
+ * JSON message with a domain, action, authority and timestamp), so neither service needs a shared secret in
+ * the browser. The routes and message format are documented in services/proof-worker/src/studio.ts and
+ * services/agents/src/studio.ts; the Bridge status this reads is GET {relay}/bridges/:feedKey ->
+ * { connected, game?, lastEventAt? }.
+ */
+import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import type { Address } from "@solana/kit";
+import type { CreatorDispute, HostCall, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
+import type { Mode, ShowPack, Side } from "../types";
+import type { StudioPort } from "./studioPort";
+
+export interface StudioDeps {
+  port: StudioPort;
+  mode: { get(): Mode; subscribe(cb: () => void): Unsub };
+  /** Proof worker base (its /studio routes). */
+  proofUrl: string;
+  /** Agents base (its /studio/screen-coin route); unset = coin launch is refused with a clear message. */
+  agentsUrl?: string;
+  /** Bridge relay HTTP base; unset = Bridge status comes from the chain only. */
+  relayUrl?: string;
+  /** Prefix for the coin metadata uri (the uri is screened and bound on chain; empty by default). */
+  coinUriBase?: string;
+  fetch?: typeof fetch;
+  now?: () => number;
+  pollMs?: number;
+  storage?: Pick<Storage, "getItem" | "setItem"> | null;
+}
+
+export const STUDIO_DOMAIN = "onair-studio-v1";
+const enc = new TextEncoder();
+const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const unhex = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
+const rand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+const sha = async (...parts: Uint8Array[]) => {
+  const buf = new Uint8Array(parts.reduce((a, p) => a + p.length, 0)); let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+};
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const outcomeOf = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
+const short = (a: string) => (a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** onair_proof (wave 1d): a dispute with no panel drawn this long after it opened can be lapsed by anyone. */
+const LAPSE_SECS = 6 * 3600;
+/** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
+const DISPUTE_LAPSED = 3;
+
+/** A Studio request body: the exact signed message and its Ed25519 signature (hex). */
+export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now()) {
+  const authority = port.owner();
+  if (!authority) throw new Error("Connect a wallet first");
+  const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, authority, ts: Math.floor(nowMs / 1000), payload });
+  const signature = hex(await port.signMessage(enc.encode(message)));
+  return { message, signature };
+}
+
+/** Pack leaf (no subject: calls do not exist before air): sha256(question_hash | answer | salt). */
+export async function packLeaf(qHash: Uint8Array, answer: number, salt: Uint8Array) { return sha(qHash, new Uint8Array([answer]), salt); }
+export async function packRoot(leaves: Uint8Array[]) { return sha(...leaves); }
+
+interface StoredPack extends ShowPack { subject: string; tx: string; calls: Record<number, { callId: string; tx: string; revealed?: boolean; ok?: boolean }> }
+
+export function createSolanaStudio(d: StudioDeps): { studio: StudioService; shows: ShowService; refresh(): Promise<void> } {
+  const { port, mode } = d;
+  const http = d.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const now = d.now ?? (() => Date.now());
+  const pollMs = d.pollMs ?? 4000;
+  const storage = d.storage === undefined ? (typeof localStorage !== "undefined" ? localStorage : null) : d.storage;
+
+  let st: StudioState = {
+    live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 },
+    source: "chain", registered: false, bridgeStatus: { state: "no-key", via: "chain" },
+  };
+  const subs = new Set<() => void>();
+  const emit = () => subs.forEach((cb) => cb());
+  const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; emit(); };
+  let workerKeys: string[] | undefined;
+  let streamKey: string | undefined;
+
+  async function json<T>(url: string, init?: RequestInit): Promise<T> {
+    const r = await http(url, init);
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((body as { error?: string }).error ?? `${url} answered ${r.status}`);
+    return body as T;
+  }
+  const post = <T>(url: string, body: unknown) => json<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  async function ensureOwner() { return port.owner() ?? (await port.connect()); }
+  async function workerConfig() {
+    if (!workerKeys) {
+      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/config`);
+      workerKeys = c.feedKeys;
+    }
+    return workerKeys;
+  }
+
+  async function bridgeStatus(feedKey: string | undefined): Promise<StudioState["bridgeStatus"]> {
+    const keys = workerKeys ?? [];
+    if (!feedKey || keys.includes(feedKey)) return { state: "no-key", via: "chain" };
+    if (!d.relayUrl) return { state: "key-on-chain", via: "chain" };
+    try {
+      const r = await json<{ connected: boolean; game?: string; lastEventAt?: number }>(`${d.relayUrl}/bridges/${feedKey}`);
+      return { state: r.connected ? "connected" : "offline", via: "relay", game: r.game, lastEventAt: r.lastEventAt };
+    } catch { return { state: "key-on-chain", via: "chain" }; }
+  }
+
+  async function refresh() {
+    const owner = port.owner(); if (!owner) return;
+    const md = mode.get();
+    const [c, params, stream] = await Promise.all([port.creator(owner), port.coreParams(), port.stream(owner, md)]);
+    if (!workerKeys) await workerConfig().catch(() => undefined);
+    if (!c) { set({ registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
+    const bond = toSolEq(md, c.bond[md]);
+    const exposure = toSolEq(md, c.exposure[md]);
+    const capBps = params?.exposureCapBps ?? 8000;
+    const cooldownEndsAt = (c.lastExposureAt + (params?.bondCooldown ?? 0)) * 1000;
+    const free = c.exposure[md] === 0n && c.disputesOpen === 0 && now() >= cooldownEndsAt;
+    set({
+      registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
+      withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(c.feedKey),
+      ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeys ?? []).includes(c.feedKey) } : st.ingest,
+    });
+  }
+  const quietRefresh = () => { void refresh().catch(() => undefined); };
+
+  // Poll while someone watches: Bridge status, encoder frames, bond cooldown.
+  let timer: ReturnType<typeof setInterval> | undefined;
+  async function tick() {
+    quietRefresh();
+    if (streamKey) {
+      try {
+        const s = await json<{ running: boolean; frames: number; lastFrameAt: number | null }>(`${d.proofUrl}/studio/streams/${streamKey}`);
+        const live = s.running && s.lastFrameAt !== null && now() - s.lastFrameAt < 15_000;
+        if (live !== st.live) set({ live });
+      } catch { /* worker restarting */ }
+    }
+  }
+  const watch = () => { if (!timer && subs.size) timer = setInterval(() => void tick(), pollMs); };
+  mode.subscribe(quietRefresh);
+  port.onOwner(quietRefresh);
+
+  const studio: StudioService = {
+    state: () => st,
+    subscribe(cb) { subs.add(cb); quietRefresh(); watch(); return () => { subs.delete(cb); if (!subs.size && timer) { clearInterval(timer); timer = undefined; } }; },
+
+    async goLive() {
+      const owner = await ensureOwner();
+      const md = mode.get();
+      const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
+      const c = await port.creator(owner);
+      if (!c) {
+        if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+        await port.registerCreator(keys[0]);
+      }
+      let stream = (await port.stream(owner, md))?.address;
+      if (!stream) stream = (await port.createStream(md)).stream;
+      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md }, now()));
+      streamKey = r.streamKey;
+      set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes((await port.creator(owner))?.feedKey ?? "") } });
+      await refresh().catch(() => undefined);
+      return { ingestUrl: r.ingestUrl, streamKey: r.streamKey };
+    },
+    async endLive() {
+      if (streamKey) await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now()));
+      streamKey = undefined;
+      set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off" } : undefined });
+    },
+    async connectGame({ game, key }) {
+      const k = (key ?? "").trim();
+      if (!B58.test(k)) throw new Error("Paste the public key the Bridge shows (npm run bridge -- pubkey)");
+      const owner = await ensureOwner();
+      const c = await port.creator(owner);
+      if (c?.feedKey === k) { set({ bridge: { game, key: k, at: now() } }); return { key: k }; }
+      if (c) await port.setFeedKey(k); else await port.registerCreator(k);
+      set({ bridge: { game, key: k, at: now() } });
+      await refresh();
+      return { key: k };
+    },
+    async postBond({ amount, mode: md }) {
+      await ensureOwner();
+      if (!st.registered && !(await port.creator(port.owner()!))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      const tx = await port.postBond({ amount: toBase(md, amount), mode: md });
+      await refresh();
+      return { tx: tx.signature };
+    },
+    async withdrawBond({ amount, mode: md }) {
+      const owner = await ensureOwner();
+      const c = await port.creator(owner);
+      if (!c) throw new Error("No bond posted yet");
+      if (c.exposure[md] > 0n) throw new Error("Markets on your stream still count against this bond");
+      if (c.disputesOpen > 0) throw new Error("A dispute is open against you; the bond stays until it is ruled");
+      const ready = (c.lastExposureAt + ((await port.coreParams())?.bondCooldown ?? 0)) * 1000;
+      if (now() < ready) throw new Error(`Cooldown: withdrawals open in ${Math.ceil((ready - now()) / 60_000)} min`);
+      const base = toBase(md, amount);
+      if (base > c.bond[md]) throw new Error("That is more than your bond");
+      const tx = await port.withdrawBond({ amount: base, mode: md });
+      await refresh();
+      return { tx: tx.signature };
+    },
+    async *launchCoin({ sym, name, pitch, mode: md }) {
+      if (!d.agentsUrl) throw new Error("Coin launch needs the screening service (set VITE_AGENTS_URL)");
+      const owner = await ensureOwner();
+      const c = await port.creator(owner);
+      if (!c || c.bond[md] === 0n) throw new Error("Post a bond first: screening checks it");
+      if (await port.coinOf(owner)) throw new Error("You already have a Show Coin (one per creator)");
+      yield { step: "Creator bond checked", ok: true };
+      const mint = await port.newMint();
+      const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
+      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[] }>(
+        `${d.agentsUrl}/studio/screen-coin`, await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now()),
+      );
+      set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
+      if (r.status === "failed") throw new Error(`Screening said no: ${r.checks.filter((x) => !x.pass).map((x) => x.detail ?? x.id).join("; ") || (r.reasons ?? []).join("; ") || "see the checks"}`);
+      if (r.status === "held" || !r.tx) throw new Error("Screening is holding this coin for review; nothing was launched");
+      yield { step: "Name and ticker screened", ok: true };
+      yield { step: `Screening attested on chain by ${short(r.signer ?? "")}`, ok: true };
+      const reg = await port.registerCoin({ mint, mode: md, name, symbol: sym, uri });
+      yield { step: "Coin registered with onair_coins", ok: true };
+      yield { step: "DBC pool opened", ok: true };
+      set({ coinLaunched: sym });
+      return { tx: reg.signature };
+    },
+  };
+
+  // ------------------------------------------------------------------ show pack + host console
+  const packKey = () => `onair.studio.pack.${port.owner() ?? ""}`;
+  let pack: StoredPack | undefined;
+  let packOwner: string | undefined;
+  const loadPack = () => {
+    const owner = port.owner();
+    if (owner === packOwner) return;
+    packOwner = owner; pack = undefined;
+    Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
+    if (!storage || !owner) return;
+    try { const raw = storage.getItem(packKey()); if (raw) pack = JSON.parse(raw) as StoredPack; } catch { /* storage blocked */ }
+  };
+  const savePack = () => { if (!storage || !pack) return; try { storage.setItem(packKey(), JSON.stringify(pack)); } catch { /* storage blocked */ } };
+  const showSubs = new Set<() => void>();
+  const showEmit = () => showSubs.forEach((cb) => cb());
+  const hostCalls: Record<number, HostCall> = {};
+  let disputes: CreatorDispute[] = [];
+  const watching = new Map<number, Unsub>();
+
+  async function refreshCall(i: number) {
+    const ref = pack?.calls[i]; if (!ref) return;
+    const md = mode.get();
+    const [c, v] = await Promise.all([port.call(ref.callId), port.verdict(ref.callId)]);
+    if (!c) return;
+    const q = pack!.questions[i]!;
+    hostCalls[i] = {
+      callId: ref.callId, tx: ref.tx,
+      status: c.phase === CALL_PHASE.OPEN ? "open" : c.phase === CALL_PHASE.LOCKED ? "locked" : c.phase === CALL_PHASE.SETTLED ? "settled" : "void",
+      yes: toSolEq(md, c.yesPool), no: toSolEq(md, c.noPool), lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000,
+      revealed: !!v || ref.revealed, answer: v ? (v.outcome === OUTCOME.YES ? "YES" : v.outcome === OUTCOME.NO ? "NO" : undefined) : ref.revealed ? q.answer : undefined, ok: v ? true : ref.ok,
+      verdict: v ? (v.status === VERDICT_STATUS.FINAL ? "final" : v.status === VERDICT_STATUS.DISPUTED ? "disputed" : v.status === VERDICT_STATUS.OVERTURNED ? "overturned" : "provisional") : undefined,
+      disputeEndsAt: v ? v.disputeEndsAt * 1000 : undefined,
+    };
+  }
+  async function refreshShows() {
+    loadPack();
+    if (!pack) return;
+    await Promise.all(Object.keys(pack.calls).map((k) => refreshCall(Number(k))));
+    const owner = port.owner();
+    if (owner) {
+      const ds = await port.disputes(owner);
+      const t = port.nowSecs();
+      disputes = ds.map((x) => {
+        const i = Object.entries(pack?.calls ?? {}).find(([, r]) => r.callId === x.subject)?.[0];
+        const p = x.panel;
+        const lapseAt = x.openedAt + LAPSE_SECS;
+        const next = x.status !== DISPUTE_STATUS.OPEN ? undefined : !p ? (t >= lapseAt && port.lapseDispute ? "lapse" : "draw") : !p.tallied && (t >= p.closesAt || p.votes === p.seats) ? "rule" : undefined;
+        return {
+          id: x.verdict, callId: x.subject, question: i !== undefined ? pack!.questions[Number(i)]?.q : undefined, bond: toSolEq(x.mode, x.bond), mode: x.mode, opener: short(x.disputer),
+          status: x.status === DISPUTE_STATUS.OPEN ? "open" : x.status === DISPUTE_STATUS.UPHELD ? "upheld" : x.status === DISPUTE_LAPSED ? "lapsed" : "overturned", openedAt: x.openedAt * 1000,
+          panel: p ? { closesAt: p.closesAt * 1000, votes: p.votes, seats: p.seats, tallied: p.tallied } : undefined, next,
+          lapseAt: x.status === DISPUTE_STATUS.OPEN && !p ? lapseAt * 1000 : undefined,
+        } as CreatorDispute;
+      });
+    }
+    showEmit();
+  }
+  let showTimer: ReturnType<typeof setInterval> | undefined;
+  const watchCall = (i: number, callId: string) => {
+    if (watching.has(i)) return;
+    watching.set(i, port.onAccount(callId, () => void refreshCall(i).then(showEmit).catch(() => undefined)));
+  };
+
+  const shows: ShowService = {
+    async commitPack({ title, questions }) {
+      const owner = await ensureOwner();
+      if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      const id = hex(rand(8));
+      const qs = await Promise.all(questions.map(async (q) => {
+        const salt = rand(32);
+        const leaf = await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(q.answer), salt);
+        return { q: q.q, answer: q.answer, salt: hex(salt), hash: hex(leaf) };
+      }));
+      const root = await packRoot(qs.map((q) => unhex(q.hash)));
+      const subject = await actions.proof.packSubject(owner as Address, id);
+      const tx = await port.commitPack({ subject, root });
+      pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: tx.signature, calls: {} };
+      packOwner = owner;
+      Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
+      savePack(); showEmit();
+      return pack;
+    },
+    pack: () => { loadPack(); return pack; },
+    async open(i) {
+      loadPack();
+      if (!pack) throw new Error("Commit a pack first");
+      const q = pack.questions[i]; if (!q) throw new Error("No such question");
+      if (pack.calls[i]) throw new Error("This question is already open");
+      const owner = await ensureOwner();
+      const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
+      if (!stream) throw new Error("Go live first: the host console opens calls on your stream");
+      const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(q.q), answer: outcomeOf(q.answer), salt: unhex(q.salt) });
+      pack.calls[i] = { callId: r.call, tx: r.signature };
+      savePack();
+      if (streamKey) {
+        const c = await port.call(r.call);
+        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now())).catch(() => undefined);
+      }
+      watchCall(i, r.call);
+      await refreshCall(i); showEmit();
+      return { callId: r.call, hash: r.commitment };
+    },
+    async reveal(i) {
+      loadPack();
+      if (!pack) throw new Error("Commit a pack first");
+      const q = pack.questions[i]!; const ref = pack.calls[i];
+      if (!ref) throw new Error("Open this question first");
+      let ok = true;
+      try {
+        const r = await port.revealAndSettle({ call: ref.callId, mode: mode.get(), questionHash: await actions.proof.questionHash(q.q), answer: outcomeOf(q.answer), salt: unhex(q.salt) });
+        if (!r.settled) {
+          // settle_call waits for the end of the watch window; crank it then.
+          const c = await port.call(ref.callId);
+          const wait = c ? Math.max(0, c.watchEndsAt * 1000 - now()) + 1500 : 0;
+          setTimeout(() => void port.settle(ref.callId).then(() => refreshCall(i)).then(showEmit).catch(() => undefined), wait);
+        }
+      } catch (e) {
+        if (!/CommitmentMismatch/.test(errText(e))) throw e;
+        ok = false;
+      }
+      ref.revealed = true; ref.ok = ok; savePack();
+      await refreshCall(i).catch(() => undefined); showEmit();
+      return { ok, question: q };
+    },
+    subscribe(cb) {
+      showSubs.add(cb);
+      loadPack();
+      if (pack) Object.entries(pack.calls).forEach(([k, r]) => watchCall(Number(k), r.callId));
+      void refreshShows().catch(() => undefined);
+      if (!showTimer) showTimer = setInterval(() => void refreshShows().catch(() => undefined), pollMs);
+      return () => {
+        showSubs.delete(cb);
+        if (!showSubs.size) { if (showTimer) clearInterval(showTimer); showTimer = undefined; watching.forEach((u) => u()); watching.clear(); }
+      };
+    },
+    calls: () => hostCalls,
+    async settle(i) {
+      const ref = pack?.calls[i]; if (!ref) throw new Error("Open this question first");
+      const tx = await port.settle(ref.callId);
+      await refreshCall(i); showEmit();
+      return { tx: tx.signature };
+    },
+    disputes: () => disputes,
+    async advanceDispute(id) {
+      const x = disputes.find((y) => y.id === id); if (!x) throw new Error("Dispute not found");
+      const tx = x.next === "draw" ? await port.drawPanel(id) : x.next === "rule" ? await port.ruleDispute(id) : x.next === "lapse" && port.lapseDispute ? await port.lapseDispute(id) : undefined;
+      if (!tx) throw new Error("Nothing to do yet: the panel is still voting");
+      await refreshShows();
+      return { tx: tx.signature };
+    },
+  };
+
+  return { studio, shows, refresh };
+}

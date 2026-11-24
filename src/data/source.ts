@@ -16,7 +16,7 @@ export const copy = onChain
       confirming: "Confirming on Solana…",
       programLine: "onair_calls · Solana devnet",
       frameTicks: "Green ticks = frame hashes on Solana",
-      launchSteps: ["Name and ticker screened", "Creator bond checked", "Screening swarm signed (3 of 3)", "Coin registered with onair_coins", "DBC pool opened"],
+      launchSteps: ["Creator bond checked", "Name and ticker screened", "Screening attested on chain", "Coin registered with onair_coins", "DBC pool opened"],
     }
   : {
       settledBy: "Demo data · Proof of Moment preview",

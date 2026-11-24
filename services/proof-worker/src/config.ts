@@ -26,6 +26,18 @@ export interface Config {
   commitment: "confirmed" | "finalized";
   /** LiveKit: egress pushes RTMP to an ffmpeg listener here; {port} and {streamId} are filled per stream. */
   livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number } | null;
+  /**
+   * Studio ingest (PROOF_STUDIO=on). With LiveKit configured, each session gets a LiveKit Ingress
+   * (PROOF_STUDIO_LIVEKIT_INPUT rtmp or whip). Otherwise the worker listens for RTMP itself:
+   * PROOF_STUDIO_RTMP_LISTEN (where ffmpeg binds) and PROOF_STUDIO_RTMP_PUBLIC (what OBS dials),
+   * with {port} and {streamKey} filled per session from PROOF_STUDIO_RTMP_PORT_BASE / _PORTS.
+   */
+  studio: {
+    ingest: "livekit" | "rtmp";
+    livekitInput: "rtmp" | "whip";
+    rtmp: { listenUrl: string; publicUrl: string; portBase: number; ports: number };
+    coreProgramId: string;
+  } | null;
 }
 
 function num(v: string | undefined, def: number, what: string, min = 0): number {
@@ -77,6 +89,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           pushUrl: s(env.PROOF_RTMP_PUSH_URL) ?? "",
           portBase: num(env.PROOF_RTMP_PORT_BASE, 1935, "PROOF_RTMP_PORT_BASE", 1),
           ports: num(env.PROOF_RTMP_PORTS, 16, "PROOF_RTMP_PORTS", 1),
+        }
+      : null,
+    studio: env.PROOF_STUDIO === "on"
+      ? {
+          ingest: lkUrl ? "livekit" : "rtmp",
+          livekitInput: env.PROOF_STUDIO_LIVEKIT_INPUT === "whip" ? "whip" : "rtmp",
+          rtmp: {
+            listenUrl: env.PROOF_STUDIO_RTMP_LISTEN ?? "rtmp://0.0.0.0:{port}/live/{streamKey}",
+            publicUrl: env.PROOF_STUDIO_RTMP_PUBLIC ?? "rtmp://127.0.0.1:{port}/live",
+            portBase: num(env.PROOF_STUDIO_RTMP_PORT_BASE, 1955, "PROOF_STUDIO_RTMP_PORT_BASE", 1),
+            ports: num(env.PROOF_STUDIO_RTMP_PORTS, 8, "PROOF_STUDIO_RTMP_PORTS", 1),
+          },
+          coreProgramId: s(env.ONAIR_CORE_PROGRAM_ID) ?? "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
         }
       : null,
   };

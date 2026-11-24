@@ -18,7 +18,7 @@ export const WATCH_MS = 30_000;
 export const CLIP_SECONDS = 12;
 
 export type SourceSpec =
-  | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream" }
+  | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream"; listen?: boolean }
   | { kind: "livekit"; room: string; identity: string };
 
 export interface StreamSpec {
