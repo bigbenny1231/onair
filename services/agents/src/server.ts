@@ -5,7 +5,7 @@ import type { Logger } from "./log.js";
 import { EventError, type Runner } from "./runner.js";
 import bs58 from "bs58";
 import { clientIp as peerKey } from "./clientip.js";
-import { corsHeaders, DailyCap, RateLimiter, ReplayGuard, verifyStudioRequest, type CreatorFactsReader, type MintStatusReader } from "./studio.js";
+import { corsHeaders, DailyCap, RateLimiter, ReplayGuard, TextStore, verifyMintPossession, verifyStudioRequest, type CreatorFactsReader, type MintStatusReader } from "./studio.js";
 
 function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   // canonicalJson writes bigint amounts as decimal strings.
@@ -46,9 +46,13 @@ async function body(req: IncomingMessage, max = 16 * 1024 * 1024): Promise<unkno
  *   GET  /healthz
  *
  * Public Studio route (wallet-signed, see studio.ts; no bearer token, CORS from AGENTS_STUDIO_ORIGINS):
- *   POST /studio/screen-coin   { message, signature } with action "screen_coin" and payload
- *                              { mint, name, symbol, uri, description? }. The signer is the creator.
+ *   POST /studio/screen-coin   { message, signature, mintSignature } with action "screen_coin" and payload
+ *                              { mint, name, symbol, uri, description? }. The signer is the creator; `mintSignature` is the
+ *                              mint keypair's own signature over the same message (it proves the creator holds the mint key).
  *                              Bond and exclusion come from onair_core, never from the request.
+ *   POST /studio/text          { message, signature } with action "publish_text" and payload { text } (1 to 280 characters):
+ *                              the text of a challenge title or a holder vote question, kept under its sha256.
+ *   GET  /text/:hash           { text } for a stored sha256, public.
  */
 export interface StudioOptions {
   /** Reads onair_core for the signer. Without it the route answers 503: screening would trust the caller. */
@@ -69,6 +73,8 @@ export interface StudioOptions {
   audience?: string;
   /** Replay guard file (AGENTS_DATA_DIR/studio-replay.log): signatures survive a restart. Default memory only. */
   replayFile?: string;
+  /** Where the public text store (POST /studio/text, GET /text/:hash) keeps its lines (AGENTS_DATA_DIR/texts.jsonl). Default memory only. */
+  textFile?: string;
   /** Read the client address from X-Forwarded-For (set by Caddy): only the last element, and only when the TCP peer is a private address (the proxy). IPv6 clients are keyed by /64. */
   trustProxy?: boolean;
   /** Per client address: burst and seconds per refill (before any signature or RPC work). Default 10, one per 3 s. */
@@ -90,6 +96,8 @@ function isPubkey(s: unknown): boolean {
 
 export function createAgentsServer(runner: Runner, token: string | null, logger?: Logger, studio: StudioOptions = {}): Server {
   const guard = new ReplayGuard(300, 100_000, studio.replayFile);
+  const texts = new TextStore({ file: studio.textFile });
+  const textBucket = new RateLimiter(10, 6);
   const claims = new Map<string, { creator: string; until: number }>();
   const claimTtlMs = (studio.claimTtlS ?? 86_400) * 1000;
   const maxConcurrent = studio.maxConcurrent ?? 8;
@@ -104,6 +112,29 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
     try {
       const url = new URL(req.url ?? "/", "http://agents");
       if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, { ok: true });
+      const tm = /^\/text\/([0-9a-f]{64})$/.exec(url.pathname);
+      if (tm) {
+        if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+        if (req.method !== "GET") return send(res, 405, { error: "method not allowed" }, cors);
+        const w = ipBucket.take(clientIp(req), now());
+        if (w) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(w) });
+        const t = texts.get(tm[1]!);
+        return t === undefined ? send(res, 404, { error: "no such text" }, cors) : send(res, 200, { text: t }, cors);
+      }
+      if (url.pathname === "/studio/text") {
+        if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+        if (req.method !== "POST") return send(res, 405, { error: "method not allowed" }, cors);
+        const w = ipBucket.take(clientIp(req), now());
+        if (w) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(w) });
+        const r = verifyStudioRequest<{ text?: unknown }>(await body(req, 4 * 1024), "publish_text", Math.floor(now() / 1000), guard, 300, studio.audience);
+        const wa = textBucket.take(r.authority, now());
+        if (wa) return send(res, 429, { error: "this wallet is publishing too fast" }, { ...cors, "retry-after": String(wa) });
+        const text = r.payload.text;
+        if (typeof text !== "string" || !text.trim() || text.length > 280) throw new EventError("text must be 1 to 280 characters");
+        const out = texts.put(text);
+        if (!out.stored) return send(res, 503, { error: "the text store is full" }, cors);
+        return send(res, 200, { hash: out.hash }, cors);
+      }
       if (url.pathname === "/studio/screen-coin") {
         if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
         if (req.method !== "POST") return send(res, 405, { error: "method not allowed" }, cors);
@@ -111,9 +142,17 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
         // Cheapest checks first: a client address that floods is refused before any signature or RPC work.
         const waitIp = ipBucket.take(clientIp(req), now());
         if (waitIp) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(waitIp) });
-        const r = verifyStudioRequest<{ mint?: unknown; name?: unknown; symbol?: unknown; uri?: unknown; description?: unknown }>(await body(req, 16 * 1024), "screen_coin", Math.floor(now() / 1000), guard, 300, studio.audience);
+        const rawBody = (await body(req, 16 * 1024)) as { message?: unknown; mintSignature?: unknown };
+        // RT-C-4: the mint keypair signs the same message, so a wallet cannot screen (and claim) a mint address it does not hold the key of.
+        // Checked before the wallet's signature is spent (a missing proof leaves the signed message reusable).
+        try {
+          const m = typeof rawBody.message === "string" ? (JSON.parse(rawBody.message) as { payload?: { mint?: unknown } }) : undefined;
+          if (m && typeof m.payload?.mint === "string") verifyMintPossession(String(rawBody.message), rawBody.mintSignature, m.payload.mint);
+        } catch (e) { if (e instanceof EventError) throw e; /* not JSON: verifyStudioRequest says so */ }
+        const r = verifyStudioRequest<{ mint?: unknown; name?: unknown; symbol?: unknown; uri?: unknown; description?: unknown }>(rawBody, "screen_coin", Math.floor(now() / 1000), guard, 300, studio.audience);
         const p = r.payload;
         if (typeof p.mint !== "string" || typeof p.name !== "string" || typeof p.symbol !== "string" || typeof p.uri !== "string") throw new EventError("mint, name, symbol and uri are required");
+
         if (p.name.length > 32 || p.symbol.length > 10 || p.uri.length > 200) throw new EventError("name, symbol or uri too long");
         // The signature is valid, so the wallet is known: bound what one wallet can cost (chain reads, models).
         const waitAuth = authBucket.take(r.authority, now());

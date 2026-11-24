@@ -88,6 +88,8 @@ const runner = new Runner({
     : undefined,
   extraTerms: loadExtraTerms(env.SCREENING_EXTRA_TERMS_FILE),
   hostConcurrency: Number(env.HOST_CONCURRENCY ?? 1) || 1,
+  // Screening results (digests, result hash, what was bound) survive a restart: the recheck route can still answer for a coin screened yesterday (P6-08).
+  screeningFile: env.AGENTS_DATA_DIR?.trim() ? `${env.AGENTS_DATA_DIR.trim()}/screenings.jsonl` : undefined,
 });
 
 const port = Number(env.PORT ?? 8788);
@@ -108,6 +110,7 @@ const server = createAgentsServer(runner, token, logger, {
   trustProxy: env.STUDIO_TRUST_PROXY === "true",
   audience: studioAudience,
   replayFile: dataDir ? `${dataDir}/studio-replay.log` : undefined,
+  textFile: dataDir ? `${dataDir}/texts.jsonl` : undefined,
   claimTtlS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : undefined,
 });
 // The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the

@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { rationaleHash } from "../canonical.js";
 import { signIntent, type ChainAdapter } from "../chain/adapter.js";
@@ -162,7 +163,27 @@ export class ScreeningSwarm {
     private readonly logger: Logger = silentLogger,
     /** Fetches the metadata URI the coin registers with, so the screener sees what the audience will see. */
     private readonly fetchMeta?: MetaFetcher,
-  ) {}
+    private readonly opts: { persistFile?: string; recheckTtlMs?: number; now?: () => number } = {},
+  ) {
+    if (opts.persistFile) this.load(opts.persistFile);
+  }
+
+  /** (P6-08) Results are kept as JSON lines (digests, checks, result hash; never the model text), newest last, so a restart still answers for a screened coin. */
+  private load(file: string): void {
+    if (!existsSync(file)) { mkdirSync(dirname(file), { recursive: true }); return; }
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (!line) continue;
+      try { const r = JSON.parse(line) as ScreeningResult; if (typeof r.mint === "string" && typeof r.resultHash === "string" && Array.isArray(r.checks)) this.results.push(r); } catch { /* torn last line */ }
+    }
+    while (this.results.length > 1000) this.results.shift();
+  }
+  private persist(r: ScreeningResult): void {
+    if (!this.opts.persistFile) return;
+    const { model: _model, ...digest } = r;
+    try { appendFileSync(this.opts.persistFile, JSON.stringify({ ...digest, model: null }) + "\n", { mode: 0o600 }); } catch (e) { this.logger.log("warn", "could not persist a screening result", { error: e instanceof Error ? e.message : String(e) }); }
+  }
+  /** (P6-08) A recheck of one mint is answered from this for the TTL (default 5 min): a coin page opening is not a fetch of the creator's host. */
+  private readonly rechecks = new Map<string, { at: number; value: Awaited<ReturnType<ScreeningSwarm["recheckMetadata"]>> }>();
 
   get signer(): string {
     return this.key.address;
@@ -194,6 +215,8 @@ export class ScreeningSwarm {
       this.logger.log("warn", "coin metadata could not be screened", { mint: c.mint, error: metaError });
       const held: ScreeningResult = { mint: c.mint, status: "held", checks: [...checks, { id: "metadata_screenable", pass: false, detail: metaError.slice(0, 160) }], model: null, resultHash: rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, held: metaError }).hex };
       this.results.push(held);
+      this.persist(held);
+      this.rechecks.delete(c.mint);
       return held;
     }
     if (hardPass) {
@@ -238,6 +261,8 @@ export class ScreeningSwarm {
       }
     }
     this.results.push(result);
+    this.persist(result);
+    this.rechecks.delete(c.mint);
     if (this.results.length > 1000) this.results.shift();
     this.logger.log("info", "coin screened", { mint: c.mint, status: result.status, resultHash: hash, failed: checks.filter((x) => !x.pass).map((x) => x.id) });
     return result;
@@ -254,6 +279,15 @@ export class ScreeningSwarm {
    * host now serves other bytes than the screener judged: the coin should be treated as unscreened (and re-screened).
    */
   async recheckMetadata(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; detail?: string }> {
+    const nowMs = (this.opts.now ?? Date.now)();
+    const hit = this.rechecks.get(mint);
+    if (hit && nowMs - hit.at < (this.opts.recheckTtlMs ?? 300_000)) return hit.value;
+    const value = await this.recheckUncached(mint);
+    // an answer that failed to reach the host is not cached: the next open tries again
+    if (value.status !== "unavailable") { this.rechecks.set(mint, { at: nowMs, value }); if (this.rechecks.size > 5000) this.rechecks.delete(this.rechecks.keys().next().value as string); }
+    return value;
+  }
+  private async recheckUncached(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; detail?: string }> {
     const r = this.resultFor(mint);
     if (!r?.bound || !r.uri || !this.fetchMeta || r.bound.metadataSha256 === null) return { status: "unknown" };
     try {
