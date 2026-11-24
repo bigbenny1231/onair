@@ -12,6 +12,8 @@ export interface GatewayResult<T> {
   capped: boolean;
   costUsd: number;
   requestId: string | null;
+  /** The gateway answered with canned dry-run stub output: never act on it with a real chain adapter. */
+  dryRun?: boolean;
   error?: string;
 }
 
@@ -47,6 +49,7 @@ export class HttpGatewayClient implements AiGateway {
         capped: Boolean(body.capped),
         costUsd: Number(body.costUsd ?? 0),
         requestId: body.requestId ?? null,
+        dryRun: Boolean(body.dryRun),
       };
     } catch (err) {
       return unavailable(err instanceof Error ? err.message : String(err));
@@ -58,4 +61,12 @@ export class HttpGatewayClient implements AiGateway {
 
 export function unavailable<T>(error: string): GatewayResult<T> {
   return { status: "unavailable", output: null, model: null, capped: false, costUsd: 0, requestId: null, error };
+}
+
+/**
+ * True when any of these results is dry-run stub output and the adapter writes to a real chain.
+ * Callers then treat the answer as unavailable (hold, or send the call to the staked panel).
+ */
+export function dryRunForRealChain(chain: { writesChain?: boolean }, ...results: GatewayResult<unknown>[]): boolean {
+  return chain.writesChain !== false && results.some((r) => r.dryRun === true);
 }

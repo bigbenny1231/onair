@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { rationaleHash } from "../src/canonical.js";
 import { verifyIntent } from "../src/chain/adapter.js";
@@ -60,7 +61,7 @@ describe("screening swarm", () => {
     const rec = chain.of("attestScreening")[0]!;
     expect(rec.args).toEqual({ mint: coin().mint, passed: true, resultHash: r.resultHash, creator: coin().creator });
     expect(verifyIntent(rec.intent, "attestScreening", rec.args)).toBe(true);
-    expect(r.resultHash).toBe(rationaleHash({ v: 1, kind: "coin_screening", mint: r.mint, symbol: "RALLY", checks: r.checks, model: r.model, status: "passed" }).hex);
+    expect(r.resultHash).toBe(rationaleHash({ v: 2, kind: "coin_screening", mint: r.mint, symbol: "RALLY", name: coin().name, bound: { description: createHash("sha256").update(coin().description ?? "").digest("hex"), uri: null, metadataSha256: null, imageSha256: null, links: coin().links }, checks: r.checks, model: r.model, status: "passed" }).hex);
   });
 
   it("fails on hard checks without asking the model, and attests the failure", async () => {

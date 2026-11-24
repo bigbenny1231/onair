@@ -92,7 +92,7 @@ export function moveToProposal(
   vault: VaultKind,
   move: VaultMoveWire,
   ids: { onair_calls: string; onair_perps: string },
-  allowance: { max_per_draw: bigint; max_outstanding: bigint } | null,
+  allowance: { max_per_draw: bigint; max_outstanding: bigint; outstanding?: bigint } | null,
 ): ProposalArgs {
   const amount = u64(move.amount, "amount");
   switch (move.action) {
@@ -104,10 +104,16 @@ export function moveToProposal(
     }
     case "raise_reserve_cap":
     case "lower_reserve_cap": {
-      // The allowance is per grantee program, so a market's cap moves the Tempo allowance as a whole.
+      // set_allowance overwrites ONE allowance per grantee program (all Tempo markets share it), so a
+      // market's cap must move the program-wide allowance by the change in that market's cap, never replace it.
+      // `amount` is the size of the step (cap change). Without an existing allowance the cap is the whole allowance.
       const cap = u64(move.params.cap, "params.cap");
-      const perDraw = allowance ? (allowance.max_per_draw < cap ? allowance.max_per_draw : cap) : cap;
-      return { actionKind: ACTION.SET_ALLOWANCE, amount: perDraw, target: ids.onair_perps, param: cap, adjust: 0n };
+      if (!allowance) return { actionKind: ACTION.SET_ALLOWANCE, amount: cap, target: ids.onair_perps, param: cap, adjust: 0n };
+      const raise = move.action === "raise_reserve_cap";
+      let total = raise ? allowance.max_outstanding + amount : allowance.max_outstanding > amount ? allowance.max_outstanding - amount : 0n;
+      // Never below what is already drawn against it.
+      if (allowance.outstanding !== undefined && total < allowance.outstanding) total = allowance.outstanding;
+      return { actionKind: ACTION.SET_ALLOWANCE, amount: allowance.max_per_draw, target: ids.onair_perps, param: total, adjust: 0n };
     }
     case "deposit_liquidity":
     case "release_milestone": {
@@ -163,6 +169,23 @@ export class SolanaChainAdapter implements ChainAdapter {
     const k = this.keys.get(intent.signer);
     if (!k) throw new Error(`no agent key ${intent.signer} loaded`);
     return signerFromEd25519(k.address, (m) => k.sign(m));
+  }
+
+  async committedFrameRoot(subject: string): Promise<string | null> {
+    const creator = await this.client.subjectCreator(subject);
+    const acc = await this.client.account<{ root: Uint8Array | number[] }>("onair_proof", await this.client.pdas.proof.frames(creator, subject), "FrameRoot");
+    return acc ? Buffer.from(acc.root as Uint8Array).toString("hex") : null;
+  }
+
+  /** Same mapping the proposal uses, without the chain: tells the agent a move can never execute before it is reviewed. */
+  unsupportedMove(vault: VaultKind, move: VaultMoveWire): string | null {
+    try {
+      moveToProposal(vault, move, this.client.ids, { max_per_draw: 0n, max_outstanding: 0n });
+      return null;
+    } catch (e) {
+      if (e instanceof UnsupportedMove) return e.message;
+      throw e;
+    }
   }
 
   async seedCall(args: SeedArgs, _intent: SignedIntent): Promise<TxResult> {
@@ -259,7 +282,7 @@ export class SolanaChainAdapter implements ChainAdapter {
     const vault = await this.client.pdas.vaults.vault(VAULT_KIND_CODE[args.vault], MODE_CODE[args.mode]);
     const grantee = args.move.action === "set_seed_size" ? this.client.ids.onair_calls : /reserve_cap$/.test(args.move.action) ? this.client.ids.onair_perps : null;
     const allowance = grantee
-      ? await this.client.account<{ max_per_draw: bigint; max_outstanding: bigint }>("quorum_vaults", await this.client.pdas.vaults.allowance(vault, grantee), "Allowance")
+      ? await this.client.account<{ max_per_draw: bigint; max_outstanding: bigint; outstanding: bigint }>("quorum_vaults", await this.client.pdas.vaults.allowance(vault, grantee), "Allowance")
       : null;
     const p = moveToProposal(args.vault, args.move, this.client.ids, allowance);
     // Wave 1g: liquidity counts against the market creator's core bond (125% of it at the 80% cap). Check before

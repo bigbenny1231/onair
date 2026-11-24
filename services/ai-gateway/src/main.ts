@@ -1,5 +1,5 @@
 import { buildFromEnv } from "./app.js";
-import { createGatewayServer } from "./server.js";
+import { createGatewayServer, parseCallerTokens } from "./server.js";
 
 let built: ReturnType<typeof buildFromEnv>;
 try {
@@ -16,7 +16,7 @@ if (!token && process.env.GATEWAY_ALLOW_NO_AUTH !== "true") {
 }
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? "0.0.0.0";
-const server = createGatewayServer({ gateway, token, logger });
+const server = createGatewayServer({ gateway, token, logger, callers: parseCallerTokens(process.env.GATEWAY_CALLER_TOKENS) });
 server.listen(port, host, () => {
   logger.log("info", "ai-gateway listening", {
     port,

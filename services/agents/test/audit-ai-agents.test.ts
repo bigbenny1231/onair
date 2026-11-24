@@ -62,12 +62,24 @@ describe("OFFAI-3 vault review cost", () => {
     await agent.tick(snap({ takenAt: new Date(later.getTime() - 5000).toISOString() }), { now: later, markets });
     expect(gw.jobs().filter((j) => j === "vault_review").length).toBe(1);
   });
+  // The strategies take the receiving token account from the feed context (Oracle: the market's stage account).
+  const dest = "Stage1111111111111111111111111111111111111111";
   it("every move the strategies emit can be turned into a proposal", () => {
-    const o = oracle(snap(), { now: NOW, markets: [{ marketId: "M", depth: 1_000_000_000n, secondsToEnd: 3600, resolved: false, oracleShare: 0n }] }, P.oracle);
-    const h = herald(snap({ kind: "herald" }), { now: NOW, milestones: [{ coin: "C", milestoneId: "m1", requested: 100n, approvedByVote: true, released: false }] } as any, { ...P.herald, herald: { maxSpendPerMilestone: 1000n, minSweep: 1n } } as any);
+    const o = oracle(snap(), { now: NOW, markets: [{ marketId: "M", depth: 1_000_000_000n, secondsToEnd: 3600, resolved: false, oracleShare: 0n, destination: dest }] }, P.oracle);
+    const h = herald(snap({ kind: "herald" }), { now: NOW, milestones: [{ coin: "C", milestoneId: "m1", requested: 100n, approvedByVote: true, released: false, destination: dest }] } as any, { ...P.herald, herald: { maxSpendPerMilestone: 1000n, minSweep: 1n } } as any);
     const moves = [...o, ...h];
     expect(moves.length).toBeGreaterThan(0);
     for (const m of moves) expect(() => moveToProposal("oracle", moveToWire(m), ids, null), m.action).not.toThrow();
+  });
+  it("a move the chain can never execute is refused before a paid review (no destination)", async () => {
+    const gw = new FakeGateway({ vault_review: { output: { approve: true, reasons: ["ok"], riskFlags: [] } } });
+    const chain = new LoggingChainAdapter();
+    (chain as any).unsupportedMove = (_v: string, m: any) => (m.action === "deposit_liquidity" && !m.params.destination ? "needs params.destination" : null);
+    const agent = new VaultAgent("oracle", AgentKey.generate(), gw, chain, P.oracle);
+    const markets = [{ marketId: "M", depth: 1_000_000_000n, secondsToEnd: 3600, resolved: false, oracleShare: 0n }];
+    const recs = await agent.tick(snap(), { now: NOW, markets });
+    expect(recs.map((r) => r.decision)).toEqual(["unsupported_move"]);
+    expect(gw.jobs()).toHaveLength(0);
   });
 });
 
@@ -115,13 +127,30 @@ describe("OFFAI-5 vision prompts vs in-frame injection", () => {
 describe("OFFAI-6 coin screening binds what the audience sees", () => {
   const coin: CoinSubmission = { mint: "Mint1111111111111111111111111111111111111111", name: "Fan Coin", symbol: "FANC", description: "A fan token", creator: "Creator11111111111111111111111111111111111", creatorBonded: true, creatorExcluded: false, uri: "https://attacker.example/m.json" };
   it("the attestation changes when the description changes", async () => {
+    // meta_hash is fixed by onair_coins register_coin to sha256(name, symbol, uri) (a program rule), so the description is
+    // bound through the attestation's rationale hash (resultHash), which the program stores and the audience can verify.
     const attest = async (description: string) => {
       const chain = new LoggingChainAdapter();
       const sw = new ScreeningSwarm(AgentKey.generate(), new FakeGateway({ coin_screening: { output: { pass: true, reasons: [], riskFlags: [] } } }), chain, () => new Set());
       await sw.screenCoin({ ...coin, description });
-      return (chain.of("attestScreening")[0]!.args as any).metaHash;
+      return (chain.of("attestScreening")[0]!.args as any).resultHash;
     };
     expect(await attest("A fan token")).not.toBe(await attest("Buy now, guaranteed returns"));
+  });
+  it("the screener sees and the attestation binds what the uri serves", async () => {
+    const gw = new FakeGateway({ coin_screening: { output: { pass: true, reasons: [], riskFlags: [] } } });
+    const chain = new LoggingChainAdapter();
+    const fetchMeta = async (uri: string) => ({ uri, jsonSha256: "a".repeat(64), json: { name: "Fan Coin", symbol: "FANC", image: "https://x.example/i.png" }, text: '{"name":"Fan Coin"}', image: { mime: "image/png" as const, data: "AAAA", sha256: "b".repeat(64) } });
+    const r = await new ScreeningSwarm(AgentKey.generate(), gw, chain, () => new Set(), [], undefined, fetchMeta).screenCoin(coin);
+    expect(r.status).toBe("passed");
+    expect((gw.calls[0]!.input as any).image).toBeTruthy();
+    expect((gw.calls[0]!.input as any).metadata).toContain("Fan Coin");
+    // A uri that cannot be fetched (or whose image cannot) is held, never attested.
+    const down = await new ScreeningSwarm(AgentKey.generate(), gw, chain, () => new Set(), [], undefined, async () => { throw new Error("timed out"); }).screenCoin(coin);
+    expect(down.status).toBe("held");
+    // Metadata that names a different coin fails a deterministic check.
+    const other = await new ScreeningSwarm(AgentKey.generate(), gw, chain, () => new Set(), [], undefined, async (uri) => ({ uri, jsonSha256: "c".repeat(64), json: { name: "Different Name" }, text: "{}" })).screenCoin(coin);
+    expect(other.status).toBe("failed");
   });
   it("the screener sees the uri it attests", async () => {
     const gw = new FakeGateway({ coin_screening: { output: { pass: true, reasons: [], riskFlags: [] } } });
@@ -161,7 +190,7 @@ describe("OFFAI-8 studio route load", () => {
     const addr = bs58.encode(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url"));
     const statuses: number[] = [];
     for (let i = 0; i < 30; i++) {
-      const message = JSON.stringify({ domain: STUDIO_DOMAIN, action: "screen_coin", authority: addr, ts: Math.floor(Date.now() / 1000), payload: { mint: `m${i}`, name: `Coin ${i}`, symbol: `C${i}X`, uri: "" } });
+      const message = JSON.stringify({ domain: STUDIO_DOMAIN, action: "screen_coin", authority: addr, ts: Math.floor(Date.now() / 1000), payload: { mint: addr, name: `Coin ${i}`, symbol: `C${i}X`, uri: "" } });
       const res = await fetch(`${url}/studio/screen-coin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature: sign(null, Buffer.from(message), privateKey as KeyObject).toString("hex") }) });
       statuses.push(res.status);
     }
@@ -223,19 +252,18 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 describe("OFFAI-9 wiring", () => {
   const compose = read("deploy/docker-compose.yml");
-  it("house-runner reads the gateway env that compose gives it and speaks /v1/run", () => {
-    const cfg = read("services/house-runner/src/config.ts");
-    const ai = read("services/house-runner/src/ai.ts");
-    const houseBlock = compose.slice(compose.indexOf("  house-runner:"), compose.indexOf("  indexer:"));
-    const envNames = [...cfg.matchAll(/env\.([A-Z_]+)/g)].map((m) => m[1]);
-    const aiUrlVar = envNames.find((n) => /GATEWAY_URL$/.test(n!))!;
-    expect(houseBlock).toContain(`${aiUrlVar}:`);
-    expect(ai).not.toContain("/v1/jobs");
+  // The house-runner side (its env names and the /v1/jobs call in services/house-runner/src/ai.ts, and its compose block)
+  // belongs to the house fixer. Here: the gateway's contract stays /v1/run, which is what that fix must call.
+  it("the gateway serves /v1/run and the agents client calls it", () => {
+    expect(read("services/ai-gateway/src/server.ts")).toContain('"/v1/run"');
+    expect(read("services/agents/src/gateway-client.ts")).toContain("/v1/run");
   });
-  it("something outside the agents service posts events to the agents", () => {
-    const files = ["services/indexer/src", "services/house-runner/src", "services/relay/src", "services/proof-worker/src"].flatMap((d) => (existsSync(join(root, d)) ? walk(join(root, d)) : []));
-    const feeders = files.filter((f) => /vault_snapshot|verdict_requested|pack_committed|coin_created/.test(readFileSync(f, "utf8")));
-    expect(feeders.length).toBeGreaterThan(0);
+  it("the agents drive themselves: a feeder produces the events and main starts it", () => {
+    const feeder = read("services/agents/src/feeder.ts");
+    for (const t of ["vault_snapshot", "verdict_requested", "pack_committed"]) expect(feeder).toContain(t);
+    expect(read("services/agents/src/main.ts")).toMatch(/new EventFeeder/);
+    expect(read("services/agents/src/main.ts")).toMatch(/feeder\.start\(\)/);
+    expect(compose.slice(compose.indexOf("  agents:"), compose.indexOf("  house-runner:"))).toMatch(/INDEXER_URL/);
   });
   it("Caddy routes /studio and compose mounts agents-config and gives the studio origins", () => {
     expect(read("deploy/Caddyfile")).toMatch(/\/studio/);

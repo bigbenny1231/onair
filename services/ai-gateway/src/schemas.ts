@@ -126,6 +126,10 @@ export const SCHEMAS: Record<JobName, JobSchemas> = {
         description: str(1000),
         creator: str(64),
         links: strArr(5, 200),
+        /** What the coin will register with: the metadata URI, the JSON fetched from it (as text) and its image. */
+        uri: str(200),
+        metadata: str(4000),
+        image: image,
         deterministic: freeObj,
       },
       ["mint", "name", "symbol", "creator"],

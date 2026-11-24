@@ -9,6 +9,24 @@ export interface ServerOptions {
   token: string | null;
   logger?: Logger;
   maxBodyBytes?: number;
+  /** Extra callers with their own token and the jobs they may run ("*" = all). GATEWAY_TOKEN stays full access. */
+  callers?: { name: string; token: string; jobs: string[] }[];
+}
+
+/** Parse GATEWAY_CALLER_TOKENS: "name:token:job1|job2,name2:token2:*". */
+export function parseCallerTokens(v: string | undefined): { name: string; token: string; jobs: string[] }[] {
+  return (v ?? "").split(",").map((s) => s.trim()).filter(Boolean).map((entry) => {
+    const [name, token, jobs] = entry.split(":");
+    if (!name || !token || token.length < 16 || !jobs) throw new Error("GATEWAY_CALLER_TOKENS entries are name:token(16+ chars):job1|job2");
+    return { name, token, jobs: jobs.split("|") };
+  });
+}
+
+function callerFor(req: IncomingMessage, token: string | null, callers: { name: string; token: string; jobs: string[] }[]): { jobs: string[] } | null {
+  if (!token && !callers.length) return { jobs: ["*"] };
+  if (authorized(req, token)) return { jobs: ["*"] };
+  for (const c of callers) if (authorized(req, c.token)) return c;
+  return null;
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {
@@ -56,12 +74,16 @@ export function createGatewayServer(opts: ServerOptions): Server {
         const u = opts.gateway.ledger.summary();
         return send(res, 200, { ok: true, dryRun: opts.gateway.dryRun, month: u.month, remainingUsd: u.remainingUsd });
       }
-      if (!authorized(req, opts.token)) return send(res, 401, { error: "unauthorized" });
+      const caller = callerFor(req, opts.token, opts.callers ?? []);
+      if (!caller) return send(res, 401, { error: "unauthorized" });
+      const mayRun = (job: string) => caller.jobs.includes("*") || caller.jobs.includes(job);
+      if (!caller.jobs.includes("*") && req.method === "GET") return send(res, 403, { error: "this token may only run its jobs" });
       if (req.method === "GET" && url.pathname === "/v1/usage") return send(res, 200, opts.gateway.ledger.summary());
       if (req.method === "GET" && url.pathname === "/v1/fingerprint") return send(res, 200, opts.gateway.fingerprint());
       if (req.method === "POST" && url.pathname === "/v1/run") {
         const body = (await readBody(req, max)) as { job?: string; input?: unknown; requestId?: string; deadlineMs?: number };
         if (typeof body.job !== "string") return send(res, 400, { error: "job is required" });
+        if (!mayRun(body.job)) return send(res, 403, { error: "this token may not run that job" });
         const requestId = typeof body.requestId === "string" ? body.requestId.slice(0, 64) : undefined;
         const deadlineMs = typeof body.deadlineMs === "number" && body.deadlineMs > 0 ? body.deadlineMs : undefined;
         const result = await opts.gateway.run(body.job, body.input, { requestId, deadlineMs });
