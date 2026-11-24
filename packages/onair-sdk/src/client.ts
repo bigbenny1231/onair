@@ -1,0 +1,133 @@
+/**
+ * Connection + transaction layer on @solana/kit: builds a v0 message, signs it with every signer the
+ * instructions carry (wallet, session key, burner), sends it, confirms by polling and gives back the
+ * signature, logs and decoded Onair events. Errors carry the program logs and the Anchor error.
+ */
+import {
+  appendTransactionMessageInstructions, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
+  getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners, type Address, type Commitment, type Instruction, type Rpc, type Signature,
+  type SolanaRpcApi, type TransactionSigner, address, AccountRole,
+} from "@solana/kit";
+import { parseEvents, type OnairEvent } from "./events";
+
+export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
+/** ComputeBudget SetComputeUnitLimit. */
+export function computeUnitLimit(units: number): Instruction {
+  const data = new Uint8Array(5); data[0] = 2; new DataView(data.buffer).setUint32(1, units, true);
+  return { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data };
+}
+/** ComputeBudget SetComputeUnitPrice (micro-lamports per CU). */
+export function computeUnitPrice(microLamports: bigint): Instruction {
+  const data = new Uint8Array(9); data[0] = 3; new DataView(data.buffer).setBigUint64(1, microLamports, true);
+  return { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data };
+}
+
+export class OnairTxError extends Error {
+  constructor(message: string, readonly logs: string[] = [], readonly code?: string, readonly signature?: string) { super(message); this.name = "OnairTxError"; }
+}
+
+/** Pull the Anchor error (code name and message) out of program logs. */
+export function anchorError(logs: readonly string[]): { code?: string; message?: string } {
+  for (const l of logs) {
+    const mm = /Error Code: (\w+)\. Error Number: \d+\. Error Message: (.*)\.?$/.exec(l);
+    if (mm) return { code: mm[1], message: mm[2] };
+  }
+  const custom = logs.find((l) => /custom program error|insufficient|failed/i.test(l));
+  return custom ? { message: custom } : {};
+}
+
+export interface SendResult { signature: Signature; logs: string[]; events: OnairEvent[]; slot: bigint }
+export interface SendOptions { computeUnits?: number; skipPreflight?: boolean; timeoutMs?: number }
+
+export interface OnairClientConfig { rpcUrl: string; commitment?: Commitment; pollMs?: number }
+
+export class OnairClient {
+  readonly rpc: Rpc<SolanaRpcApi>;
+  readonly commitment: Commitment;
+  private pollMs: number;
+  constructor(readonly config: OnairClientConfig) {
+    this.rpc = createSolanaRpc(config.rpcUrl);
+    this.commitment = config.commitment ?? "confirmed";
+    this.pollMs = config.pollMs ?? 400;
+  }
+
+  /** Sign with the fee payer plus any signer embedded in the instructions, send and confirm. */
+  async send(instructions: Instruction[], feePayer: TransactionSigner, opts: SendOptions = {}): Promise<SendResult> {
+    const ixs = opts.computeUnits ? [computeUnitLimit(opts.computeUnits), ...instructions] : instructions;
+    const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
+    const message = pipe(
+      createTransactionMessage({ version: 0 }),
+      (mm) => setTransactionMessageFeePayerSigner(feePayer, mm),
+      (mm) => setTransactionMessageLifetimeUsingBlockhash(blockhash, mm),
+      (mm) => appendTransactionMessageInstructions(ixs, mm),
+    );
+    const signed = await signTransactionMessageWithSigners(message);
+    const signature = getSignatureFromTransaction(signed);
+    const wire = getBase64EncodedWireTransaction(signed);
+    try {
+      await this.rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: opts.skipPreflight ?? false, preflightCommitment: this.commitment }).send();
+    } catch (e) {
+      const logs = extractLogs(e);
+      const ae = anchorError(logs);
+      throw new OnairTxError(ae.message ?? (e as Error).message, logs, ae.code, signature);
+    }
+    const deadline = Date.now() + (opts.timeoutMs ?? 60_000);
+    for (;;) {
+      const { value } = await this.rpc.getSignatureStatuses([signature]).send();
+      const st = value[0];
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized" || st.err)) {
+        const logs = await this.logs(signature);
+        if (st.err) { const ae = anchorError(logs); throw new OnairTxError(ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
+        return { signature, logs, events: parseEvents(logs), slot: st.slot };
+      }
+      if (Date.now() > deadline) throw new OnairTxError("transaction not confirmed in time", [], undefined, signature);
+      await new Promise((r) => setTimeout(r, this.pollMs));
+    }
+  }
+
+  async logs(signature: Signature): Promise<string[]> {
+    for (let i = 0; i < 20; i++) {
+      const tx = await this.rpc.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0, encoding: "json" }).send();
+      if (tx) return [...(tx.meta?.logMessages ?? [])];
+      await new Promise((r) => setTimeout(r, this.pollMs));
+    }
+    return [];
+  }
+
+  async exists(a: Address): Promise<boolean> {
+    const { value } = await this.rpc.getAccountInfo(a, { encoding: "base64", commitment: this.commitment }).send();
+    return value !== null;
+  }
+
+  async lamports(a: Address): Promise<bigint> {
+    return (await this.rpc.getBalance(a, { commitment: this.commitment }).send()).value;
+  }
+
+  /** SPL token account balance in base units (0 when the account does not exist). */
+  async tokenBalance(a: Address): Promise<bigint> {
+    try { return BigInt((await this.rpc.getTokenAccountBalance(a, { commitment: this.commitment }).send()).value.amount); } catch { return 0n; }
+  }
+
+  /** Cluster unix time (the Clock sysvar the programs read). */
+  async now(): Promise<number> {
+    const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
+    const t = await this.rpc.getBlockTime(slot).send();
+    return Number(t ?? BigInt(Math.floor(Date.now() / 1000)));
+  }
+}
+
+const bigintJson = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);
+function extractLogs(e: unknown): string[] {
+  let cur: unknown = e;
+  for (let i = 0; i < 6 && cur; i++) {
+    const c = cur as { context?: { logs?: string[] }; data?: { logs?: string[] }; cause?: unknown };
+    if (c.context?.logs) return c.context.logs;
+    if (c.data?.logs) return c.data.logs;
+    cur = c.cause;
+  }
+  return [];
+}
+
+/** Mark an extra account read-only (used for optional accounts that must be passed as "none"). */
+export const readonly = (a: Address) => ({ address: a, role: AccountRole.READONLY });
