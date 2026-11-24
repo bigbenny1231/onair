@@ -8,9 +8,21 @@
 {$ONAIR_DOMAIN} {
 	encode zstd gzip
 
-	# Indexer read API (wave 2).
+	# Internal only: the admin meta write (bearer token, used by the relay over the internal network) and the settler socket.
+	# Never reachable from the internet, so a leaked token alone cannot be used from outside.
+	@internal {
+		path /api/v1/admin /api/v1/admin/* /relay/settlers /relay/settlers/*
+	}
+	handle @internal {
+		respond "Not found" 404
+	}
+
+	# Indexer read API (wave 2). Caddy sets X-Forwarded-For to the real client address (it overwrites any value the
+	# client sent: no trusted_proxies is configured), and the indexer's per-address limits use that header.
 	handle_path /api/* {
-		reverse_proxy indexer:8080
+		reverse_proxy indexer:8080 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	# House runner live feed (wave 2): Botball, Engine Room, Higher or Lower.
@@ -19,9 +31,11 @@
 		reverse_proxy house-runner:8090
 	}
 
-	# Relay (wave 2): house feed fan-out, room chat, Onair Bridge feeds. /relay/settlers is token-gated.
+	# Relay (wave 2): house feed fan-out, room chat, Onair Bridge feeds. /relay/settlers is blocked above (internal only).
 	handle_path /relay/* {
-		reverse_proxy relay:8795
+		reverse_proxy relay:8795 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	# Proof worker public reads (wave 2): frame lists, frame JPEGs, inclusion proofs, Verify clips.

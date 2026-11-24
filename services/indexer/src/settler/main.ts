@@ -8,6 +8,8 @@
  *   RELAY_SETTLE_TOKEN    bearer token for it (required, same value as the relay's)
  *   ONAIR_PROGRAM_IDS     JSON program id overrides, as everywhere
  *   SETTLER_INTERVAL_MS   pass period (default 1000)
+ *   SETTLER_DAILY_PER_CREATOR     verdicts one creator may have landed per UTC day (default 200; 0 = unlimited)
+ *   SETTLER_MIN_BALANCE_LAMPORTS  payer floor: below it settles WAIT (never rejected) and an ALERT is logged (default 20000000)
  */
 import { address } from "@solana/kit";
 import WebSocket from "ws";
@@ -29,7 +31,14 @@ const send = (r: Report) => {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(r));
   else outbox.push(r); // sent when the relay is back; the relay also re-sends anything it has not heard about
 };
-const settler = new Settler({ client, payer, report: send, log });
+const settler = new Settler({
+  client,
+  payer,
+  report: send,
+  log,
+  dailyPerCreator: Number(env.SETTLER_DAILY_PER_CREATOR ?? 200),
+  minBalanceLamports: BigInt(env.SETTLER_MIN_BALANCE_LAMPORTS ?? 20_000_000),
+});
 const ac = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (ac.abort(), ws?.terminate()));
 
@@ -61,7 +70,7 @@ function connect(backoff = 1000): void {
 async function checkBalance(): Promise<void> {
   try {
     const { value } = await client.rpc.getBalance(address(payer.address), { commitment: "confirmed" }).send();
-    if (value < 20_000_000n) log("WARNING: settler payer balance is low; settles will fail when it runs out", { payer: payer.address, lamports: Number(value) });
+    if (value < BigInt(env.SETTLER_MIN_BALANCE_LAMPORTS ?? 20_000_000)) log("ALERT: settler payer balance is below the floor; settles wait until it is funded", { payer: payer.address, lamports: Number(value) });
   } catch {
     /* RPC trouble is reported by the settles themselves */
   }
@@ -70,7 +79,7 @@ async function checkBalance(): Promise<void> {
 log("settler running", { payer: payer.address, relay: relayUrl });
 connect();
 await checkBalance();
-const balanceTimer = setInterval(checkBalance, 3600_000);
+const balanceTimer = setInterval(checkBalance, 300_000);
 balanceTimer.unref();
 await runSettler(settler, Number(env.SETTLER_INTERVAL_MS ?? 1000), ac.signal, log);
 clearInterval(balanceTimer);

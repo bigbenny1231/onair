@@ -234,39 +234,44 @@ export class Keeper {
     const out: KeeperAction[] = [];
     let slot: bigint | null = null;
     for (const { address: verdict, data: v } of await this.client.accounts<VerdictAccount>("onair_proof", "Verdict")) {
-      if (v.status === VERDICT_STATUS.PROVISIONAL && now >= Number(v.dispute_ends_at)) {
-        out.push(await this.act("finalize", verdict, async () => [await this.ixs.finalize(verdict)], 100_000));
-        continue;
-      }
-      const kind = v.status === VERDICT_STATUS.PENDING && v.grade === GRADE_M ? PANEL_REVIEW : v.status === VERDICT_STATUS.DISPUTED ? PANEL_DISPUTE : null;
-      if (kind === null || BigInt(v.panel_slot) === 0n) continue;
-      if (await this.client.fetchRaw(await this.client.pdas.proof.panel(verdict, kind))) continue;
-      // When the panel became necessary: the Grade M post (review) or the dispute's opening.
-      let since = Number(v.settled_at);
-      if (kind === PANEL_DISPUTE) {
-        const d = await this.client.account<DisputeAccount>("onair_proof", await this.client.pdas.proof.dispute(verdict), "Dispute");
-        if (!d || d.status !== DISPUTE_STATUS.OPEN) continue;
-        since = Number(d.opened_at);
-      }
-      const lapseDue = now >= since + LAPSE_SECS;
-      slot ??= BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
-      if (slot > BigInt(v.panel_slot)) {
-        const drawn = await this.act(kind === PANEL_REVIEW ? "draw_panel(review)" : "draw_panel(dispute)", verdict, async () => [
-          await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind, verdictCreator: v.creator }),
-        ]);
-        out.push(drawn);
-        if (drawn.ok) continue;
-        // A hash that aged out is recommitted while the lapse is not due; after that the panel lapses.
-        if (drawn.error === "SlotHashUnavailable" && !lapseDue) {
-          out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
+      try {
+        if (v.status === VERDICT_STATUS.PROVISIONAL && now >= Number(v.dispute_ends_at)) {
+          out.push(await this.act("finalize", verdict, async () => [await this.ixs.finalize(verdict)], 100_000));
+          continue;
         }
-      }
-      if (lapseDue) {
-        out.push(
-          kind === PANEL_REVIEW
-            ? await this.act("lapse_review", verdict, async () => [await this.ixs.lapseReview(verdict)], 100_000)
-            : await this.act("lapse_dispute", verdict, async () => [await this.ixs.lapseDispute(verdict, this.signer)], 200_000),
-        );
+        const kind = v.status === VERDICT_STATUS.PENDING && v.grade === GRADE_M ? PANEL_REVIEW : v.status === VERDICT_STATUS.DISPUTED ? PANEL_DISPUTE : null;
+        if (kind === null || BigInt(v.panel_slot) === 0n) continue;
+        if (await this.client.fetchRaw(await this.client.pdas.proof.panel(verdict, kind))) continue;
+        // When the panel became necessary: the Grade M post (review) or the dispute's opening.
+        let since = Number(v.settled_at);
+        if (kind === PANEL_DISPUTE) {
+          const d = await this.client.account<DisputeAccount>("onair_proof", await this.client.pdas.proof.dispute(verdict), "Dispute");
+          if (!d || d.status !== DISPUTE_STATUS.OPEN) continue;
+          since = Number(d.opened_at);
+        }
+        const lapseDue = now >= since + LAPSE_SECS;
+        slot ??= BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
+        if (slot > BigInt(v.panel_slot)) {
+          const drawn = await this.act(kind === PANEL_REVIEW ? "draw_panel(review)" : "draw_panel(dispute)", verdict, async () => [
+            await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind, verdictCreator: v.creator }),
+          ]);
+          out.push(drawn);
+          if (drawn.ok) continue;
+          // A hash that aged out is recommitted while the lapse is not due; after that the panel lapses.
+          if (drawn.error === "SlotHashUnavailable" && !lapseDue) {
+            out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
+          }
+        }
+        if (lapseDue) {
+          out.push(
+            kind === PANEL_REVIEW
+              ? await this.act("lapse_review", verdict, async () => [await this.ixs.lapseReview(verdict)], 100_000)
+              : await this.act("lapse_dispute", verdict, async () => [await this.ixs.lapseDispute(verdict, this.signer)], 200_000),
+          );
+        }
+      } catch (e) {
+        // one item that keeps throwing must not stop the rest of the phase
+        this.log("keeper item skipped", { item: verdict, error: (e as Error).message });
       }
     }
     return out;
@@ -277,18 +282,23 @@ export class Keeper {
   async panels(now: number): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
     for (const { address: panel, data: p } of await this.client.accounts<PanelAccount>("onair_proof", "Panel")) {
-      if (!p.tallied) {
-        const allVoted = [...p.votes].every((x) => x !== 0);
-        if (!allVoted && now < Number(p.closes_at)) continue;
-        const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
-        if (!v) continue;
-        if (p.kind === PANEL_REVIEW) out.push(await this.act("tally_panel", panel, async () => [await this.ixs.tallyPanel(panel, p.verdict)]));
-        else if (p.kind === PANEL_DISPUTE) out.push(await this.act("rule_dispute", panel, async () => [await this.ixs.ruleDispute({ subject: v.subject, panel, payer: this.signer })]));
-        continue;
-      }
-      for (const [i, wallet] of p.members.entries()) {
-        if (p.settled_mask & (1 << i)) continue;
-        out.push(await this.act("settle_seat", `${panel}:${i}`, async () => [await this.ixs.settleSeat(panel, await this.client.pdas.proof.resolver(wallet))], 200_000));
+      try {
+        if (!p.tallied) {
+          const allVoted = [...p.votes].every((x) => x !== 0);
+          if (!allVoted && now < Number(p.closes_at)) continue;
+          const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
+          if (!v) continue;
+          if (p.kind === PANEL_REVIEW) out.push(await this.act("tally_panel", panel, async () => [await this.ixs.tallyPanel(panel, p.verdict)]));
+          else if (p.kind === PANEL_DISPUTE) out.push(await this.act("rule_dispute", panel, async () => [await this.ixs.ruleDispute({ subject: v.subject, panel, payer: this.signer })]));
+          continue;
+        }
+        for (const [i, wallet] of p.members.entries()) {
+          if (p.settled_mask & (1 << i)) continue;
+          out.push(await this.act("settle_seat", `${panel}:${i}`, async () => [await this.ixs.settleSeat(panel, await this.client.pdas.proof.resolver(wallet))], 200_000));
+        }
+      } catch (e) {
+        // one item that keeps throwing must not stop the rest of the phase
+        this.log("keeper item skipped", { item: panel, error: (e as Error).message });
       }
     }
     return out;
@@ -304,25 +314,30 @@ export class Keeper {
     const verdicts = new Map<string, VerdictAccount | null>();
     const voidLinks = new Map<string, boolean>();
     for (const { address: position, data: p } of positions) {
-      if (!markets.has(p.market)) markets.set(p.market, await this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
-      const m = markets.get(p.market);
-      if (!m) continue;
-      const exit = { signer: this.signer, market: p.market, position, owner: p.owner };
-      let kind: "knockout" | "settle_cut" | "settle_outcome" | null = null;
-      if (m.settle_kind === 1) kind = "settle_cut";
-      else if (m.settle_kind === 2 || m.settle_kind === 3) kind = "settle_outcome";
-      else {
-        if (!verdicts.has(p.market)) verdicts.set(p.market, await this.verdictOf(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
-        const v = verdicts.get(p.market);
-        // Perps latch only on a FINAL verdict (a provisional one can still be disputed). Wave 1h: a market voided
-        // with no verdict account (void_stale) settles VOID with no verdict.
-        if (v && v.status === VERDICT_STATUS.FINAL && v.outcome !== 0) kind = "settle_outcome";
-        else if (!v && (await this.voidedLink(m.market_link, voidLinks))) kind = "settle_outcome";
-        else if (now >= Number(m.cut_ts) && m.cut_ts > 0n) kind = "settle_cut";
-        // Long (side 0) knocks out when the YES mark falls to its trigger, short when it rises to it.
-        else if (p.side === 0 ? m.last_mark <= p.ko_yes : m.last_mark >= p.ko_yes) kind = "knockout";
+      try {
+        if (!markets.has(p.market)) markets.set(p.market, await this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
+        const m = markets.get(p.market);
+        if (!m) continue;
+        const exit = { signer: this.signer, market: p.market, position, owner: p.owner };
+        let kind: "knockout" | "settle_cut" | "settle_outcome" | null = null;
+        if (m.settle_kind === 1) kind = "settle_cut";
+        else if (m.settle_kind === 2 || m.settle_kind === 3) kind = "settle_outcome";
+        else {
+          if (!verdicts.has(p.market)) verdicts.set(p.market, await this.verdictOf(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
+          const v = verdicts.get(p.market);
+          // Perps latch only on a FINAL verdict (a provisional one can still be disputed). Wave 1h: a market voided
+          // with no verdict account (void_stale) settles VOID with no verdict.
+          if (v && v.status === VERDICT_STATUS.FINAL && v.outcome !== 0) kind = "settle_outcome";
+          else if (!v && (await this.voidedLink(m.market_link, voidLinks))) kind = "settle_outcome";
+          else if (now >= Number(m.cut_ts) && m.cut_ts > 0n) kind = "settle_cut";
+          // Long (side 0) knocks out when the YES mark falls to its trigger, short when it rises to it.
+          else if (p.side === 0 ? m.last_mark <= p.ko_yes : m.last_mark >= p.ko_yes) kind = "knockout";
+        }
+        if (kind) out.push(await this.act(kind, position, async () => [await this.ixs.perpExit(kind!, exit)]));
+      } catch (e) {
+        // one item that keeps throwing must not stop the rest of the phase
+        this.log("keeper item skipped", { item: position, error: (e as Error).message });
       }
-      if (kind) out.push(await this.act(kind, position, async () => [await this.ixs.perpExit(kind!, exit)]));
     }
     return out;
   }

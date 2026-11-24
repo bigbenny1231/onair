@@ -2,17 +2,11 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import WebSocket from "ws";
 import { bytesToHex, canonicalJson, randomBytes, sha256, toBase58, utf8ToBytes } from "@onair/bridge/src/bytes.ts";
 import { keyFromSeed } from "@onair/bridge/src/keystore.ts";
 import { digest, ed25519InstructionData, evidenceRoot, eventMessage, programIdBytes, sessionMessage, settleMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
 import { BridgeHub } from "../src/bridge.ts";
-import { authMessage, ChatHub } from "../src/chat.ts";
-import { HouseHub } from "../src/house.ts";
-import { LoggingModerator } from "../src/moderation.ts";
-import { originAllowed, createRelayServer } from "../src/server.ts";
 import { SettleStore } from "../src/settle-store.ts";
 
 const key = (label: string) => keyFromSeed(sha256(utf8ToBytes(`onair-relay-test-${label}`)));

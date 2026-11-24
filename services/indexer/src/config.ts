@@ -12,6 +12,8 @@ export interface IndexerConfig {
   programIds?: ProgramIds;
   backfillLimit: number;
   finalityMs: number;
+  wsMaxPerIp: number;
+  trustProxy: boolean;
 }
 
 /** ws(s) URL next to an http(s) RPC URL; solana-test-validator serves websockets on port + 1. */
@@ -43,5 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
     backfillLimit: Number(env.INDEXER_BACKFILL_LIMIT ?? 20000),
     finalityMs: Number(env.INDEXER_FINALITY_MS ?? 4000),
+    wsMaxPerIp: Number(env.INDEXER_WS_MAX_PER_IP ?? 20),
+    trustProxy: env.INDEXER_TRUST_PROXY !== "false",
   };
 }

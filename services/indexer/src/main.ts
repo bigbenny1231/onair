@@ -26,7 +26,7 @@ async function heldMints(wallet: string): Promise<string[]> {
   }
   return out;
 }
-const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, corsOrigin: cfg.corsOrigin, log, heldMints });
+const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy });
 server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: cfg.rpcUrl.replace(/\/\/[^@/]*@/, "//") }));
 await ingestor.start();
 log("ingester running");

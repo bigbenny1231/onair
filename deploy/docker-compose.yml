@@ -74,8 +74,8 @@ services:
       GATEWAY_MONTHLY_CAP_USD: ${GATEWAY_MONTHLY_CAP_USD:-30}
       # Restates this month's spend if the ledger volume is lost (the cap is a soft guard; the real stop is the provider-side limit).
       GATEWAY_MIN_SPENT_USD: ${GATEWAY_MIN_SPENT_USD:-0}
-      # Optional per-caller tokens with job allow-lists, "name:token:job1|job2,name2:token2:*" (GATEWAY_TOKEN stays full access).
-      GATEWAY_CALLER_TOKENS: ${GATEWAY_CALLER_TOKENS:-}
+      # Each caller has its own token and may run only its own jobs; GATEWAY_TOKEN (full access) is for admin use only.
+      GATEWAY_CALLER_TOKENS: relay:${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}:chat_moderation,house:${GATEWAY_TOKEN_HOUSE:?set GATEWAY_TOKEN_HOUSE in .env}:coach_pick|headline_chess,agents:${GATEWAY_TOKEN_AGENTS:?set GATEWAY_TOKEN_AGENTS in .env}:host_lines|question_check|coin_screening|vault_review|verdict_moment|verdict_moment_second|verdict_feed_check
       GATEWAY_DRY_RUN: ${GATEWAY_DRY_RUN:-false}
       GATEWAY_JUDGING_WEEK: ${GATEWAY_JUDGING_WEEK:-auto}
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
@@ -101,7 +101,8 @@ services:
     restart: unless-stopped
     environment:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      AGENTS_GATEWAY_TOKEN: ${GATEWAY_TOKEN_AGENTS:?set GATEWAY_TOKEN_AGENTS in .env}
+      AGENTS_DATA_DIR: /data
       # "logging" (default) or "solana": verdicts, panels, screening and vault proposals on chain.
       AGENTS_CHAIN: ${AGENTS_CHAIN:-logging}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
@@ -123,7 +124,8 @@ services:
       HOUSE_URL: ${AGENTS_HOUSE_URL:-http://house-runner:8090}
       FEEDER_ENABLED: ${FEEDER_ENABLED:-true}
       FEED_POLL_MS: ${FEED_POLL_MS:-5000}
-      FEED_VAULT_MS: ${FEED_VAULT_MS:-15000}
+      FEED_VAULT_MS: ${FEED_VAULT_MS:-60000}
+      FEED_SCAN_MS: ${FEED_SCAN_MS:-120000}
       SCREENING_FETCH_URI: ${SCREENING_FETCH_URI:-true}
       # Studio coin screening is public (wallet-signed) at /studio/screen-coin through Caddy: page origins that may call it.
       AGENTS_STUDIO_ORIGINS: ${AGENTS_STUDIO_ORIGINS:-}
@@ -135,6 +137,7 @@ services:
       # directory is mounted, so the agents never see the house, keeper or proof keys. Created on the box,
       # readable by uid 1000 only, never committed.
       - ./keys/agents:/keys:ro
+      - agents-data:/data
       # policies.json and screening-terms.txt (see agents-config/README.md).
       - ./agents-config:/config:ro
     # Egress: Solana RPC (AGENTS_CHAIN=solana), coin metadata URIs and the indexer feed. The agents only
@@ -160,7 +163,7 @@ services:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
       AI_GATEWAY_URL: http://ai-gateway:8787
-      AI_GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      AI_GATEWAY_TOKEN: ${GATEWAY_TOKEN_HOUSE:?set GATEWAY_TOKEN_HOUSE in .env}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
       CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}
@@ -203,6 +206,9 @@ services:
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
       INDEXER_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-*}
+      # Per-address limits (POST /v1/questions, WebSocket clients) use the client address Caddy puts in X-Forwarded-For.
+      INDEXER_TRUST_PROXY: ${INDEXER_TRUST_PROXY:-true}
+      INDEXER_WS_MAX_PER_IP: ${INDEXER_WS_MAX_PER_IP:-20}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
       HOST: 0.0.0.0
@@ -253,6 +259,9 @@ services:
       RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       SETTLER_INTERVAL_MS: ${SETTLER_INTERVAL_MS:-1000}
+      # Fee payer protection: verdicts one creator may land per UTC day (0 = unlimited) and the payer floor (settles wait below it).
+      SETTLER_DAILY_PER_CREATOR: ${SETTLER_DAILY_PER_CREATOR:-200}
+      SETTLER_MIN_BALANCE_LAMPORTS: ${SETTLER_MIN_BALANCE_LAMPORTS:-20000000}
     volumes:
       # settler.json: a funded Solana keypair that pays settle fees and Verdict rent, readable by uid 1000 only.
       - ./keys/settler/settler.json:/keys/settler.json:ro
@@ -282,14 +291,18 @@ services:
       RELAY_MODERATION: ${RELAY_MODERATION:-gateway}
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
       GATEWAY_URL: http://ai-gateway:8787
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}
       RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
       RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
       RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}
       RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
       RELAY_SETTLE_URL: ${RELAY_SETTLE_URL:-}
-      # Settles accepted from Bridges wait here (durable) until the settler confirms them on chain.
+      # Settles accepted from Bridges wait here (durable, append-only log) until the settler confirms them on chain.
       RELAY_SETTLE_QUEUE: /data/settle-queue.json
+      RELAY_MAX_SESSION_BYTES: ${RELAY_MAX_SESSION_BYTES:-8388608}
+      RELAY_MAX_TOTAL_BYTES: ${RELAY_MAX_TOTAL_BYTES:-100663296}
+      RELAY_MAX_PENDING_SETTLES: ${RELAY_MAX_PENDING_SETTLES:-5000}
+      RELAY_MAX_PENDING_SETTLES_PER_KEY: ${RELAY_MAX_PENDING_SETTLES_PER_KEY:-50}
       # Empty: the relay's own host and loopback only. A comma separated list of origins otherwise.
       RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
@@ -386,6 +399,7 @@ volumes:
   caddy_config: {}
   ollama_models: {}
   gateway_data: {}
+  agents-data: {}
   house_data: {}
   postgres_data: {}
   proof_data: {}

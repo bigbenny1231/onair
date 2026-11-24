@@ -240,10 +240,15 @@ export class Views {
       if (!calls.length) continue;
       const hashes = calls.map((c) => String(c.data.question_hash));
       const meta = await this.db.meta("question", hashes);
+      // The creator's own template/params, published per (stream, hash) (POST /v1/questions): another creator's call
+      // with the same hash on another stream cannot change them. Operator-published ones (admin meta, keyed by hash
+      // alone) are the fallback.
+      const own = await this.db.meta("qmeta", hashes.map((h) => `${st.address}:${h}`));
       for (const c of calls) {
         const watchEndsAt = ms(c.data.watch_ends_at);
         if (watchEndsAt < nowMs - 600_000) continue;
-        const m = meta.get(String(c.data.question_hash));
+        const h = String(c.data.question_hash);
+        const m = { ...(meta.get(h) ?? {}), ...(own.get(`${st.address}:${h}`) ?? {}) } as Json;
         out.push({
           subject: c.address,
           streamId: st.address,
