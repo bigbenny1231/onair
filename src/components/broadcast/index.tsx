@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import type { LiveCall } from "@/data/types";
-import { compact, fmt } from "@/data";
+import type { LiveCall, Ride } from "@/data/types";
+import { compact, fmt, phaseClock } from "@/data";
 import { useRemaining, useTween } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
@@ -26,13 +26,18 @@ export function OnAirBug({ viewers, segment, className }: { viewers: number; seg
 }
 
 /* ---------------- Countdown ring (rAF-smooth) ---------------- */
-export function CountdownRing({ closesAt, total = CALL_MS, size = 72, stroke = 5, label = true, status }: { closesAt: number; total?: number; size?: number; stroke?: number; label?: boolean; status?: LiveCall["status"] }) {
+/** Pass `call` to follow the call's phases: the open countdown, then the 30-second watch window. */
+export function CountdownRing({ call, closesAt: closesAtIn, total: totalIn = CALL_MS, size = 72, stroke = 5, label = true, status: statusIn }: { call?: LiveCall; closesAt?: number; total?: number; size?: number; stroke?: number; label?: boolean; status?: LiveCall["status"] }) {
+  const status = call?.status ?? statusIn;
+  const clock = call ? phaseClock(call) : undefined;
+  const closesAt = clock?.endsAt ?? closesAtIn ?? 0, total = clock?.total ?? totalIn;
   const ms = useRemaining(closesAt);
+  const watching = status === "watch";
   const r = (size - stroke) / 2, c = 2 * Math.PI * r;
   const p = Math.min(1, ms / total);
-  const urgent = ms < 10_000 && ms > 0;
+  const urgent = ms < 5_000 && ms > 0;
   const secs = Math.ceil(ms / 1000);
-  const color = status && status !== "open" ? "rgba(255,255,255,.35)" : urgent ? "#ff4f1a" : "#f5f5f7";
+  const color = watching ? "#7d9dff" : status && status !== "open" ? "rgba(255,255,255,.35)" : urgent ? "#ff4f1a" : "#f5f5f7";
   return (
     <div className="relative grid shrink-0 place-items-center" style={{ width: size, height: size }} role="timer" aria-label={`${secs} seconds left`}>
       <svg width={size} height={size} className="-rotate-90">
@@ -40,8 +45,8 @@ export function CountdownRing({ closesAt, total = CALL_MS, size = 72, stroke = 5
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - p)} style={{ filter: urgent ? "drop-shadow(0 0 6px rgba(255,79,26,.8))" : undefined, transition: "stroke .3s, stroke-dashoffset .25s linear" }} />
       </svg>
       {status === "resolving" && <svg width={size} height={size} className="absolute inset-0 animate-spin [animation-duration:1.1s]" aria-hidden><circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#f5f5f7" strokeWidth={stroke} strokeLinecap="round" strokeDasharray={`${c * 0.18} ${c}`} /></svg>}
-      {label && <span className={cn("num absolute text-center font-semibold leading-none", urgent && "text-tally")} style={{ fontSize: size * 0.27 }}>
-        {status && status !== "open" ? <Icon name={status === "resolved" ? "check" : "lock"} size={Math.round(size * 0.34)} /> : `0:${String(secs).padStart(2, "0")}`}
+      {label && <span className={cn("num absolute text-center font-semibold leading-none", urgent && !watching && "text-tally", watching && "text-play")} style={{ fontSize: size * 0.27 }}>
+        {status && status !== "open" && !watching ? <Icon name={status === "resolved" ? "check" : "lock"} size={Math.round(size * 0.34)} /> : `0:${String(secs).padStart(2, "0")}`}
       </span>}
     </div>
   );
@@ -66,7 +71,7 @@ export function SplitBar({ yes, className, thick, showLabels = true, outcome }: 
 }
 
 /* ---------------- Live call graphic (TV-style, animates in/out per call) ---------------- */
-export function LiveCallGraphic({ call, compactMode }: { call?: LiveCall; compactMode?: boolean }) {
+export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; compactMode?: boolean; ride?: Ride }) {
   const reduce = useReducedMotion();
   if (!call) return null;
   const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
@@ -75,29 +80,48 @@ export function LiveCallGraphic({ call, compactMode }: { call?: LiveCall; compac
       <motion.div key={call.id} className="pointer-events-none flex items-stretch overflow-hidden rounded-[12px] shadow-float"
         initial={reduce ? { opacity: 0 } : { clipPath: "inset(0 100% 0 0 round 12px)" }} animate={reduce ? { opacity: 1 } : { clipPath: "inset(0 0% 0 0 round 12px)" }}
         exit={reduce ? { opacity: 0 } : { clipPath: "inset(0 0 0 100% round 12px)", transition: { duration: 0.45, ease: ease.broadcast } }} transition={{ duration: 0.7, ease: ease.broadcast, delay: 0.1 }}>
-        <div className={cn("flex shrink-0 flex-col justify-center px-3 transition-colors duration-500", call.status === "resolved" ? (call.outcome === "YES" ? "bg-yes text-ink-0" : "bg-no text-white") : call.status === "open" ? "bg-tally text-white" : "bg-ink-4 text-white")}>
-          <span className="text-[9.5px] font-bold tracking-[.18em] opacity-90">{call.status === "open" ? "LIVE CALL" : call.status === "resolved" ? "RESULT" : call.status === "closed" ? "LOCKED" : "VERIFYING"}</span>
+        <div className={cn("flex shrink-0 flex-col justify-center px-3 transition-colors duration-500", call.status === "resolved" ? (call.voided ? "bg-ink-4 text-white" : call.outcome === "YES" ? "bg-yes text-ink-0" : "bg-no text-white") : call.status === "open" ? "bg-tally text-white" : call.status === "watch" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-white")}>
+          <span className="text-[9.5px] font-bold tracking-[.18em] opacity-90">{call.status === "open" ? "LIVE CALL" : call.status === "resolved" ? (call.voided ? "VOID" : "RESULT") : call.status === "closed" ? "LOCKED" : call.status === "watch" ? "WATCH" : "VERIFYING"}</span>
           <CallClock call={call} />
         </div>
         <div className="relative min-w-0 flex-1 bg-black/70 px-3.5 py-2.5 backdrop-blur-xl">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45, ...spring.smooth }} className={cn("font-semibold leading-snug text-white", compactMode ? "text-[13px]" : "text-[15px]")}>{call.question}</motion.div>
           {!compactMode && <div className="mt-1.5 flex items-center gap-3 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {compact((call.yesPool + call.noPool) * 100)} pts</span></div>}
           {call.status === "resolving" && <motion.div className="absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-transparent" animate={{ x: ["-30%", "520%"] }} transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }} />}
-          {call.status === "open" && <TimeRail call={call} />}
+          {(call.status === "open" || call.status === "watch") && <TimeRail call={call} />}
         </div>
+        {ride && <CrashMeter ride={ride} />}
       </motion.div>
     </AnimatePresence>
   );
 }
 function CallClock({ call }: { call: LiveCall }) {
-  const ms = useRemaining(call.closesAt);
-  if (call.status === "resolved") return <motion.span initial={{ scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight"><Icon name="check" size={18} strokeWidth={3} />{call.outcome}</motion.span>;
-  if (call.status !== "open") return <span className="flex items-center gap-1 text-[13px] font-bold"><Icon name="scan" size={15} className="animate-pulse" />{call.status === "closed" ? "0:00" : "AI + panel"}</span>;
+  const ms = useRemaining(phaseClock(call).endsAt);
+  if (call.status === "resolved") return <motion.span initial={{ scale: 1.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="flex items-center gap-1 text-[20px] font-extrabold tracking-tight">{call.voided ? <><Icon name="replay" size={18} />Refund</> : <><Icon name="check" size={18} strokeWidth={3} />{call.outcome}</>}</motion.span>;
+  if (call.status === "closed" || call.status === "resolving") return <span className="flex items-center gap-1 text-[13px] font-bold"><Icon name="scan" size={15} className="animate-pulse" />{call.status === "closed" ? "0:00" : "Proof"}</span>;
   return <span className="num text-[22px] font-bold leading-none">0:{String(Math.ceil(ms / 1000)).padStart(2, "0")}</span>;
 }
 function TimeRail({ call }: { call: LiveCall }) {
-  const ms = useRemaining(call.closesAt);
-  return <span className="absolute bottom-0 left-0 h-[2px] bg-tally" style={{ width: `${(ms / CALL_MS) * 100}%`, transition: "width .25s linear" }} />;
+  const { endsAt, total } = phaseClock(call);
+  const ms = useRemaining(endsAt);
+  return <span className={cn("absolute bottom-0 left-0 h-[2px]", call.status === "watch" ? "bg-fg-1" : "bg-tally")} style={{ width: `${Math.min(1, ms / total) * 100}%`, transition: "width .25s linear" }} />;
+}
+
+/** Ride crash meter: one step per rung survived; a bust drops it to zero. */
+function CrashMeter({ ride }: { ride: Ride }) {
+  const bust = ride.phase === "bust";
+  const steps = Math.min(8, ride.history.filter((h) => h.survived).length);
+  return (
+    <div className={cn("flex shrink-0 items-center gap-2 border-l border-white/10 px-3 transition-colors duration-500", bust ? "bg-no text-white" : "bg-black/70 text-white backdrop-blur-xl")}>
+      <div className="flex h-9 items-end gap-[3px]" aria-hidden>
+        {Array.from({ length: 8 }, (_, i) => <motion.span key={i} className={cn("w-[4px] rounded-full", i < steps ? "bg-yes" : "bg-white/15")} initial={false} animate={{ height: `${30 + i * 10}%`, opacity: bust ? 0.35 : 1 }} transition={spring.snappy} />)}
+      </div>
+      <div className="flex flex-col justify-center">
+        <span className="text-[9.5px] font-bold tracking-[.18em] opacity-80">{bust ? "BUST" : `RIDE · RUNG ${ride.rung}`}</span>
+        <motion.span key={`${ride.rung}-${bust}`} initial={{ scale: 1.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className="num text-[18px] font-bold leading-none">{bust ? "0x" : `${ride.index.toFixed(ride.index < 10 ? 2 : 1)}x`}</motion.span>
+      </div>
+    </div>
+  );
 }
 
 /* ---------------- Lower third ---------------- */
@@ -138,5 +162,8 @@ export function OddsTicker({ items }: { items: { label: string; v: number; d: nu
     </div>
   );
 }
+
+/** One line for where a call stands, for tiles and feeds. */
+export const phaseLine = (c: LiveCall) => c.status === "resolved" ? (c.voided ? "Void · stakes refunded" : `Result: ${c.outcome}`) : c.status === "watch" ? "Watching · 30-second window" : c.status === "closed" ? "Locked" : c.status === "resolving" ? "Verifying the moment" : "Calls open";
 
 export const viewersLabel = (n: number) => `${fmt(n)} watching`;

@@ -6,7 +6,7 @@ import type { Stream } from "@/data/types";
 import { api, compact, useLiveCall } from "@/data";
 import { StreamVideo } from "../media/StreamVideo";
 import { LiveBadge } from "../ui";
-import { CountdownRing } from "../broadcast";
+import { CountdownRing, phaseLine } from "../broadcast";
 import { useIsMobile } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -28,13 +28,13 @@ export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "m
         <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5"><LiveBadge /><span className="num flex h-[22px] items-center gap-1 rounded-[6px] bg-black/55 px-1.5 text-[11.5px] font-semibold text-white/90 backdrop-blur-md"><Icon name="eye" size={12} />{compact(s.viewers)}</span></div>
         {call && call.status === "open" && (
           <div className="absolute inset-x-3 bottom-3 z-10 flex items-center gap-2.5 rounded-[12px] bg-black/55 p-2 pr-3 backdrop-blur-xl ring-1 ring-white/10">
-            <CountdownRing closesAt={call.closesAt} size={size === "lg" ? 38 : 32} stroke={3} label={false} />
+            <CountdownRing call={call} size={size === "lg" ? 38 : 32} stroke={3} label={false} />
             <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-semibold text-white">{call.question}</div>
               <div className="mt-1 flex h-1 gap-0.5"><motion.span className="rounded-full bg-yes" animate={{ flexGrow: yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-no" animate={{ flexGrow: 100 - yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div></div>
             <span className="num text-[12px] font-bold text-yes">{yes.toFixed(0)}%</span>
           </div>
         )}
-        {call && call.status !== "open" && <div className="absolute bottom-3 left-3 z-10 rounded-[8px] bg-black/55 px-2 py-1 text-[11.5px] font-semibold text-white/80 backdrop-blur-md">{call.status === "resolved" ? `Result: ${call.outcome}` : "Verifying…"} · next call soon</div>}
+        {call && call.status !== "open" && <div className="absolute bottom-3 left-3 z-10 rounded-[8px] bg-black/55 px-2 py-1 text-[11.5px] font-semibold text-white/80 backdrop-blur-md">{phaseLine(call)}</div>}
       </motion.div>
       <div className="mt-3 flex gap-3">
         <CreatorMark name={c.name} hue={c.hue} size={36} live verified={c.verified} />
