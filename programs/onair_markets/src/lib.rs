@@ -60,6 +60,10 @@ pub const MIN_DURATION_SECS: i64 = 300;
 /// Audit r2: floor for the Oracle's first deposit, in the collateral's base units (0.001 PTS at 6 decimals), so a
 /// market is never funded with dust (its depth, and the perp's oi_cap derived from it, would be set by the next LP).
 pub const MIN_SEED: u64 = 1_000;
+/// RT-B-5: the seed price of a creator's market is bounded around 50% (the Oracle puts its liquidity in at that
+/// price, so a creator-chosen 1% would let an accomplice take the Oracle's liquidity). House creators set any price.
+pub const CREATOR_SEED_PRICE_MIN_BPS: u16 = 4_500;
+pub const CREATOR_SEED_PRICE_MAX_BPS: u16 = 5_500;
 /// Wave 1g: a void market refunds YES and NO at 0.5 each for at least this long after it voided (and ended)
 /// before its liquidity can be collected.
 pub const VOID_REFUND_SECS: i64 = 7 * 24 * 3600;
@@ -202,6 +206,8 @@ pub enum MarketsError {
     NothingToRoute,
     #[msg("math overflow")]
     Overflow,
+    #[msg("A creator's market must open at a seed price of 45% to 55% (house markets may set any price)")]
+    SeedPriceOutOfBand,
     #[msg("verdict was not written by the market creator, or is for another mode")]
     WrongVerdict,
     #[msg("a void market's liquidity comes back after its end time")]
@@ -488,6 +494,12 @@ pub mod onair_markets {
             );
         }
         require!(kind <= kind::SEASON, MarketsError::BadKind);
+        if !ctx.accounts.core_creator.is_house {
+            require!(
+                (CREATOR_SEED_PRICE_MIN_BPS..=CREATOR_SEED_PRICE_MAX_BPS).contains(&initial_price_bps),
+                MarketsError::SeedPriceOutOfBand
+            );
+        }
         require_keys_eq!(ctx.accounts.collateral_mint.key(), mode_mint(&ctx.accounts.core_config, mode)?, MarketsError::WrongMint);
         let (expected, _) = Pubkey::find_program_address(&[seeds::PM_MARKET, &market_id.to_le_bytes()], &pm_amm::ID);
         require_keys_eq!(ctx.accounts.pm_market.key(), expected, MarketsError::WrongPmMarket);

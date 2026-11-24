@@ -453,7 +453,7 @@ pub mod onair_calls {
             _ => None,
         };
 
-        let followups = match (usable, house_err) {
+        let mut followups = match (usable, house_err) {
             _ if bad_mode_final => {
                 let ride = ride_for(&a.call, &mut a.ride)?;
                 apply_void(call_key, &mut a.call, ride, void_reason::BAD_VERDICT, now)?
@@ -498,7 +498,42 @@ pub mod onair_calls {
             }
             (None, _) => return err!(CallsError::VerdictNotReady),
         };
+        // RT-A-2: a verdict that paid out stays disputable for its window (and a dispute can run on), and a slash
+        // is capped by the one bond. So the call's exposure stays on the creator until the verdict can no longer be
+        // overturned (`release_call_exposure`); releasing it here let one bond back many calls inside one window.
+        let defer = a.call.phase == phase::SETTLED
+            && usable.is_some_and(|v| v.status == st::PROVISIONAL && matches!(v.outcome, o::YES | o::NO));
+        if defer {
+            followups.release = 0;
+        }
         run_followups!(a, call_key, mode, followups);
+        if !defer {
+            a.call.exposure = 0;
+        }
+        Ok(())
+    }
+
+    /// Permissionless. Releases the creator exposure that `settle_call` kept on a settled call while its verdict
+    /// was disputable (RT-A-2), once that verdict can no longer be overturned: FINAL, OVERTURNED, or PROVISIONAL
+    /// with its dispute window over (open_dispute refuses it then). A DISPUTED verdict keeps its exposure.
+    pub fn release_call_exposure(ctx: Context<ReleaseCallExposure>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(a.call.phase == phase::SETTLED || a.call.phase == phase::VOIDED, CallsError::WrongPhase);
+        require!(a.call.exposure > 0, CallsError::NothingOwed);
+        let v = read_verdict(&a.verdict.to_account_info())?.ok_or_else(|| error!(CallsError::VerdictNotReady))?;
+        require_keys_eq!(v.subject, a.call.key(), CallsError::BadVerdict);
+        require_keys_eq!(v.creator, a.stream.creator, CallsError::BadVerdict);
+        use onair_proof::status as st;
+        let final_now = match v.status {
+            st::FINAL | st::OVERTURNED => true,
+            st::PROVISIONAL => now()? >= v.dispute_ends_at,
+            _ => false,
+        };
+        require!(final_now, CallsError::VerdictNotReady);
+        let amount = a.call.exposure;
+        a.call.exposure = 0;
+        let core = core_accs(&a.stream, &Some(a.core_config.clone()), &Some(a.creator.clone()), &Some(a.caller_auth.clone()), &Some(a.core_program.clone()))?;
+        exposure_cpi(&core, a.call.key(), a.stream.creator, a.stream.mode, amount, false)?;
         Ok(())
     }
 
@@ -785,6 +820,7 @@ pub mod onair_calls {
         let ride = ride_for(&a.call, &mut a.ride)?;
         let f = apply_void(call_key, &mut a.call, ride, reason, now)?;
         run_followups!(a, call_key, mode, f);
+        a.call.exposure = 0;
         Ok(())
     }
 

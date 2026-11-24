@@ -137,6 +137,13 @@ pub mod params {
     /// Real-mode calls and markets open only while at least this many resolvers (weight > 0) are staked, so a
     /// dispute on them can be heard (wave 1f). Play mode is not gated.
     pub const REAL_MIN_RESOLVERS: usize = MIN_PANEL as usize + 3;
+    /// A resolver announces its exit (`request_unstake_resolver`) and may take the stake back this long after,
+    /// still drawable meanwhile, so the whole registry cannot vanish between a Real call opening and its verdict
+    /// (RT-A-4). Same length as the lapse window: a call is long settled and disputed by then.
+    pub const EXIT_DELAY_SECS: i64 = 6 * 3600;
+    /// Hard cap on the dispute-window floor (RT-A-3): a resolver whose exit was announced can leave this long after
+    /// the delay even while verdicts keep the registry at the floor, so a verdict stream cannot lock stakes.
+    pub const MAX_FLOOR_LOCK_SECS: i64 = 24 * 3600;
 }
 
 /// onair_markets program (Anchor.toml). Its MarketLink subjects never delegate, so the owner identifies them.
@@ -563,6 +570,9 @@ pub struct Resolver {
     pub votes_wrong: u32,
     pub votes_missed: u32,
     pub bump: u8,
+    // ---- appended in the red-team fixes (RT-A-3 / RT-A-4) ----
+    /// When the resolver announced its exit (0 = not leaving).
+    pub exit_requested_at: i64,
 }
 
 #[account]
@@ -674,6 +684,54 @@ pub struct Dispute {
     /// The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool
     /// (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
     pub market_subject: bool,
+    // ---- appended in the red-team fixes (RT-A-1) ----
+    /// Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not
+    /// take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never
+    /// depends on an account the disputer controls.
+    pub refund_owed: u64,
+}
+
+/// Does `acc` hold a token account of `mint` that `owner` controls and that can take a transfer?
+fn usable_token_account(acc: &AccountInfo, mint: &Pubkey, owner: &Pubkey) -> bool {
+    if *acc.owner != token::ID {
+        return false;
+    }
+    let Ok(data) = acc.try_borrow_data() else { return false };
+    match TokenAccount::try_deserialize_unchecked(&mut &data[..]) {
+        Ok(t) => {
+            t.mint == *mint && t.owner == *owner && t.state == anchor_spl::token::spl_token::state::AccountState::Initialized
+        }
+        Err(_) => false,
+    }
+}
+
+/// Makes the disputer's associated token account exist when it is missing (paid by `payer`), then says whether it
+/// can be paid directly. False (re-owned, frozen, wrong mint) parks the money in the escrow for
+/// `claim_dispute_refund` instead of reverting the ruling.
+#[allow(clippy::too_many_arguments)]
+fn disputer_payable<'info>(
+    ata: &AccountInfo<'info>,
+    payer: &AccountInfo<'info>,
+    disputer: &AccountInfo<'info>,
+    mint: &AccountInfo<'info>,
+    system_program: &AccountInfo<'info>,
+    token_program: &AccountInfo<'info>,
+    ata_program: &AccountInfo<'info>,
+) -> Result<bool> {
+    if ata.data_is_empty() && *ata.owner == anchor_lang::system_program::ID {
+        anchor_spl::associated_token::create_idempotent(CpiContext::new(
+            ata_program.key(),
+            anchor_spl::associated_token::Create {
+                payer: payer.clone(),
+                associated_token: ata.clone(),
+                authority: disputer.clone(),
+                mint: mint.clone(),
+                system_program: system_program.clone(),
+                token_program: token_program.clone(),
+            },
+        ))?;
+    }
+    Ok(usable_token_account(ata, &mint.key(), &disputer.key()))
 }
 
 fn now() -> Result<i64> {
@@ -1115,18 +1173,37 @@ pub mod onair_proof {
         Ok(())
     }
 
-    /// Leave the registry and take the stake back. Not while seated on an unsettled panel or included in a
-    /// pending draw's snapshot (`open_seats` counts both).
+    /// Announce an exit. The stake can be taken back `EXIT_DELAY_SECS` later (`unstake_resolver`); the resolver stays
+    /// drawable meanwhile, so every Real call opened before the announcement can still be heard.
+    pub fn request_unstake_resolver(ctx: Context<RequestUnstakeResolver>) -> Result<()> {
+        let r = &mut ctx.accounts.resolver;
+        require!(r.exit_requested_at == 0, ProofError::ExitAlreadyRequested);
+        r.exit_requested_at = now()?;
+        emit!(ResolverExitRequested { wallet: r.wallet, at: r.exit_requested_at });
+        Ok(())
+    }
+
+    /// Leave the registry and take the stake back. Needs a prior `request_unstake_resolver` at least
+    /// `EXIT_DELAY_SECS` old. Not while seated on an unsettled panel or included in a pending draw's snapshot
+    /// (`open_seats` counts both). While a verdict is still disputable the registry must keep enough drawable
+    /// resolvers for a dispute panel, but that floor can hold a resolver for at most `MAX_FLOOR_LOCK_SECS` past
+    /// the delay, so a stream of cheap verdicts cannot lock stakes for ever.
     pub fn unstake_resolver(ctx: Context<UnstakeResolver>) -> Result<()> {
         let wallet = ctx.accounts.wallet.key();
         let reg = &mut ctx.accounts.registry;
         let idx = reg.entries.iter().position(|e| e.wallet == wallet).ok_or(ProofError::NotResolver)?;
         require!(reg.entries[idx].open_seats == 0, ProofError::SeatOpen);
+        let t = now()?;
+        let asked = ctx.accounts.resolver.exit_requested_at;
+        require!(asked != 0, ProofError::ExitNotRequested);
+        let free_at = asked.checked_add(params::EXIT_DELAY_SECS).ok_or(ProofError::MathOverflow)?;
+        require!(t >= free_at, ProofError::ExitTooEarly);
         // A verdict must stay disputable for its whole window: while one is, the registry keeps enough drawable
         // resolvers for a dispute panel (MIN_PANEL left after the creator authority, feed key and disputer are barred).
         let others = reg.entries.iter().enumerate().filter(|(i, e)| *i != idx && e.weight > 0).count();
+        let hard_free = free_at.checked_add(params::MAX_FLOOR_LOCK_SECS).ok_or(ProofError::MathOverflow)?;
         require!(
-            others >= params::REAL_MIN_RESOLVERS || now()? >= ctx.accounts.proof_config.disputable_until,
+            others >= params::REAL_MIN_RESOLVERS || t >= ctx.accounts.proof_config.disputable_until || t >= hard_free,
             ProofError::ResolversNeeded
         );
         reg.entries.swap_remove(idx);
@@ -1148,6 +1225,32 @@ pub mod onair_proof {
             )?;
         }
         emit!(ResolverUnstaked { wallet, amount });
+        Ok(())
+    }
+
+    /// The disputer pulls the bond (and overturn reward) that a ruling parked in the escrow because their
+    /// associated token account could not take it (RT-A-1). Any token account of the mode's mint will do.
+    pub fn claim_dispute_refund(ctx: Context<ClaimDisputeRefund>) -> Result<()> {
+        let d = &mut ctx.accounts.dispute;
+        require!(d.status != dispute_status::OPEN, ProofError::BadStatus);
+        let owed = d.refund_owed;
+        require!(owed > 0, ProofError::NothingOwed);
+        d.refund_owed = 0;
+        let bump = [ctx.accounts.proof_config.auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::PROOF_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.escrow.to_account_info(),
+                    to: ctx.accounts.to.to_account_info(),
+                    authority: ctx.accounts.proof_auth.to_account_info(),
+                },
+                signer,
+            ),
+            owed,
+        )?;
+        emit!(DisputeRefundClaimed { dispute: d.key(), disputer: d.disputer, amount: owed });
         Ok(())
     }
 
@@ -1277,18 +1380,31 @@ pub mod onair_proof {
         let bond = d.bond;
         let auth_bump = [ctx.accounts.proof_config.auth_bump];
         let auth_signer: &[&[&[u8]]] = &[&[seeds::PROOF_AUTH, &auth_bump]];
-        token::transfer(
-            CpiContext::new_with_signer(
-                ctx.accounts.token_program.key(),
-                token::Transfer {
-                    from: ctx.accounts.escrow.to_account_info(),
-                    to: ctx.accounts.disputer_token.to_account_info(),
-                    authority: ctx.accounts.proof_auth.to_account_info(),
-                },
-                auth_signer,
-            ),
-            bond,
+        let direct = disputer_payable(
+            &ctx.accounts.disputer_token.to_account_info(),
+            &ctx.accounts.payer.to_account_info(),
+            &ctx.accounts.disputer.to_account_info(),
+            &ctx.accounts.mint.to_account_info(),
+            &ctx.accounts.system_program.to_account_info(),
+            &ctx.accounts.token_program.to_account_info(),
+            &ctx.accounts.associated_token_program.to_account_info(),
         )?;
+        if direct {
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    token::Transfer {
+                        from: ctx.accounts.escrow.to_account_info(),
+                        to: ctx.accounts.disputer_token.to_account_info(),
+                        authority: ctx.accounts.proof_auth.to_account_info(),
+                    },
+                    auth_signer,
+                ),
+                bond,
+            )?;
+        } else {
+            ctx.accounts.dispute.refund_owed = bond;
+        }
         let caller_bump = [ctx.accounts.proof_config.caller_bump];
         let caller_signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &caller_bump]];
         onair_core::cpi::set_dispute_hold(
@@ -1394,7 +1510,13 @@ pub mod onair_proof {
                 let yes = u64_at(params::CALL_YES_POOL_OFFSET).ok_or(ProofError::WrongSubject)?;
                 let no = u64_at(params::CALL_NO_POOL_OFFSET).ok_or(ProofError::WrongSubject)?;
                 let pot = yes.checked_add(no).ok_or(ProofError::MathOverflow)?.max(v.pot);
-                require!(pot > 0, ProofError::PotNotRecorded);
+                // RT-A-5: a call delegated to the ER keeps its delegation-time pools (0) on the base layer until the
+                // runner commits, and nothing can record its pot meanwhile. Refusing it would let the runner make
+                // its own verdict undisputable by not committing, so a delegated call is disputable at the minimum
+                // bond; an overturn still slashes on the pot once it is recorded (never below the bond).
+                if *subj.owner != DELEGATION_PROGRAM_ID {
+                    require!(pot > 0, ProofError::PotNotRecorded);
+                }
                 pot
             } else {
                 require!(v.pot > 0, ProofError::PotNotRecorded);
@@ -1512,22 +1634,38 @@ pub mod onair_proof {
                 mode,
                 slash,
             )?;
-            // Bond back to the disputer.
-            token::transfer(
-                CpiContext::new_with_signer(
-                    tp,
-                    token::Transfer {
-                        from: ctx.accounts.escrow.to_account_info(),
-                        to: ctx.accounts.disputer_token.to_account_info(),
-                        authority: ctx.accounts.proof_auth.to_account_info(),
-                    },
-                    auth_signer,
-                ),
-                bond,
+            // Bond back to the disputer, or parked in the escrow for a pull-claim when their token account cannot take
+            // it (RT-A-1: a ruling never depends on an account the disputer controls).
+            let direct = disputer_payable(
+                &ctx.accounts.disputer_token.to_account_info(),
+                &ctx.accounts.payer.to_account_info(),
+                &ctx.accounts.disputer.to_account_info(),
+                &ctx.accounts.mint.to_account_info(),
+                &ctx.accounts.system_program.to_account_info(),
+                &ctx.accounts.token_program.to_account_info(),
+                &ctx.accounts.associated_token_program.to_account_info(),
             )?;
+            if direct {
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        tp,
+                        token::Transfer {
+                            from: ctx.accounts.escrow.to_account_info(),
+                            to: ctx.accounts.disputer_token.to_account_info(),
+                            authority: ctx.accounts.proof_auth.to_account_info(),
+                        },
+                        auth_signer,
+                    ),
+                    bond,
+                )?;
+            }
             // Reward from the dispute pool: the bond (capped at the slash) when the rest is claimed by the wronged side
             // (calls), the whole slash for a market, so none of it is stranded in the pool.
             let reward = if ctx.accounts.dispute.market_subject { slash } else { bond.min(slash) };
+            let dest = if direct { ctx.accounts.disputer_token.to_account_info() } else { ctx.accounts.escrow.to_account_info() };
+            if !direct {
+                ctx.accounts.dispute.refund_owed = bond.checked_add(reward).ok_or(ProofError::MathOverflow)?;
+            }
             if reward > 0 {
                 onair_core::cpi::dispute_payout(
                     CpiContext::new_with_signer(
@@ -1537,7 +1675,7 @@ pub mod onair_proof {
                             caller_auth: ctx.accounts.proof_caller.to_account_info(),
                             vault_auth: ctx.accounts.core_vault_auth.to_account_info(),
                             dispute_pool: ctx.accounts.dispute_pool.to_account_info(),
-                            to: ctx.accounts.disputer_token.to_account_info(),
+                            to: dest,
                             token_program: ctx.accounts.token_program.to_account_info(),
                         },
                         caller_signer,
@@ -1902,6 +2040,31 @@ pub struct StakeResolver<'info> {
 }
 
 #[derive(Accounts)]
+pub struct RequestUnstakeResolver<'info> {
+    pub wallet: Signer<'info>,
+    #[account(mut, seeds = [seeds::RESOLVER, wallet.key().as_ref()], bump = resolver.bump, has_one = wallet @ ProofError::NotResolver)]
+    pub resolver: Box<Account<'info, Resolver>>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimDisputeRefund<'info> {
+    #[account(mut)]
+    pub disputer: Signer<'info>,
+    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    pub proof_config: Box<Account<'info, ProofConfig>>,
+    #[account(mut, seeds = [seeds::DISPUTE, dispute.verdict.as_ref()], bump = dispute.bump, has_one = disputer @ ProofError::Unauthorized)]
+    pub dispute: Box<Account<'info, Dispute>>,
+    #[account(mut, seeds = [seeds::ESCROW, &[dispute.mode]], bump)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    /// CHECK: PDA owner of escrows.
+    #[account(seeds = [seeds::PROOF_AUTH], bump = proof_config.auth_bump)]
+    pub proof_auth: UncheckedAccount<'info>,
+    #[account(mut, constraint = to.mint == escrow.mint @ ProofError::BadMode)]
+    pub to: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
 pub struct UnstakeResolver<'info> {
     #[account(mut)]
     pub wallet: Signer<'info>,
@@ -2002,12 +2165,16 @@ pub struct LapseDispute<'info> {
     pub escrow: Box<Account<'info, TokenAccount>>,
     /// The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
     /// `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+    /// CHECK: the disputer's associated token account address. Not deserialised by Anchor: when it is missing it is
+    /// created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+    /// cannot be frozen by the disputer (RT-A-1).
     #[account(
-        init_if_needed, payer = payer,
-        associated_token::mint = mint, associated_token::authority = disputer,
-        associated_token::token_program = token_program,
+        mut,
+        address = anchor_spl::associated_token::get_associated_token_address_with_program_id(
+            &disputer.key(), &mint.key(), &token_program.key(),
+        ) @ ProofError::Unauthorized
     )]
-    pub disputer_token: Box<Account<'info, TokenAccount>>,
+    pub disputer_token: UncheckedAccount<'info>,
     #[account(address = escrow.mint @ ProofError::Unauthorized)]
     pub mint: Box<Account<'info, Mint>>,
     /// CHECK: the disputer's wallet (only the owner of the associated token account).
@@ -2132,12 +2299,16 @@ pub struct RuleDispute<'info> {
     pub escrow: Box<Account<'info, TokenAccount>>,
     /// The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
     /// `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+    /// CHECK: the disputer's associated token account address. Not deserialised by Anchor: when it is missing it is
+    /// created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+    /// cannot be frozen by the disputer (RT-A-1).
     #[account(
-        init_if_needed, payer = payer,
-        associated_token::mint = mint, associated_token::authority = disputer,
-        associated_token::token_program = token_program,
+        mut,
+        address = anchor_spl::associated_token::get_associated_token_address_with_program_id(
+            &disputer.key(), &mint.key(), &token_program.key(),
+        ) @ ProofError::Unauthorized
     )]
-    pub disputer_token: Box<Account<'info, TokenAccount>>,
+    pub disputer_token: UncheckedAccount<'info>,
     #[account(address = escrow.mint @ ProofError::Unauthorized)]
     pub mint: Box<Account<'info, Mint>>,
     /// CHECK: the disputer's wallet (only the owner of the associated token account).
@@ -2296,6 +2467,17 @@ pub struct PanelSlotCommitted {
     pub verdict: Pubkey,
     pub old_slot: u64,
     pub panel_slot: u64,
+}
+#[event]
+pub struct ResolverExitRequested {
+    pub wallet: Pubkey,
+    pub at: i64,
+}
+#[event]
+pub struct DisputeRefundClaimed {
+    pub dispute: Pubkey,
+    pub disputer: Pubkey,
+    pub amount: u64,
 }
 #[event]
 pub struct VerdictLapsed {
@@ -2457,4 +2639,12 @@ pub enum ProofError {
     DisputerBusy,
     #[msg("onair_core bond_cooldown must be at least the dispute window")]
     CooldownBelowDisputeWindow,
+    #[msg("Announce the exit first (request_unstake_resolver)")]
+    ExitNotRequested,
+    #[msg("The exit was announced less than EXIT_DELAY_SECS ago")]
+    ExitTooEarly,
+    #[msg("This resolver already announced its exit")]
+    ExitAlreadyRequested,
+    #[msg("Nothing is owed")]
+    NothingOwed,
 }

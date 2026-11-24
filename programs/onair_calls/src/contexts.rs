@@ -259,6 +259,23 @@ pub struct SettleCall<'info> {
 }
 
 #[derive(Accounts)]
+pub struct ReleaseCallExposure<'info> {
+    #[account(mut)]
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    /// CHECK: onair_proof Verdict PDA for this call under the stream's creator; read in the handler.
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    #[account(mut)]
+    pub creator: Box<Account<'info, onair_core::Creator>>,
+    /// CHECK: CALLER_AUTH PDA, checked by onair_core.
+    pub caller_auth: UncheckedAccount<'info>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+#[derive(Accounts)]
 pub struct VoidForward<'info> {
     pub signer: Signer<'info>,
     #[account(seeds = [seeds::CONFIG], bump = config.bump)]

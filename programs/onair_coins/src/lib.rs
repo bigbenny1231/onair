@@ -44,7 +44,20 @@ pub const FUND_STALL_SECS: i64 = 30 * 86_400;
 pub const FAIL_GRACE_SECS: i64 = 10 * 86_400;
 /// Votes that move money (fund spend, milestone release) need this share of the base mint's supply cast,
 /// on top of the config quorum. Snapshot at vote creation.
-pub const MONEY_VOTE_QUORUM_BPS: u64 = 100;
+pub const MONEY_VOTE_QUORUM_BPS: u64 = 1_000;
+/// RT-B-4: money votes need a supermajority (yes at least this many times no) ...
+pub const MONEY_VOTE_SUPERMAJORITY: u64 = 2;
+/// ... a spend that pays the coin's creator or the vote's proposer needs this share of the supply in yes votes and
+/// yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no ...
+pub const CREATOR_PAYEE_QUORUM_BPS: u64 = 2_500;
+pub const CREATOR_PAYEE_SUPERMAJORITY: u64 = 3;
+/// ... any vote cast inside the last ANTI_SNIPE_SECS of a money vote pushes its end out to now + ANTI_SNIPE_SECS (a
+/// yes vote only while that stays within max_vote_secs of the start), so a last-second vote cannot be answered too
+/// late ...
+pub const ANTI_SNIPE_SECS: i64 = 300;
+/// ... and a coin's holder fund pays out at most this share of everything it ever took in per 7 days.
+pub const FUND_SPEND_PERIOD_SECS: i64 = 7 * 86_400;
+pub const FUND_SPEND_PERIOD_BPS: u64 = 2_500;
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"coins_config";
@@ -204,6 +217,10 @@ pub struct Coin {
     pub created_at: i64,
     pub bump: u8,
     pub holder_fund_bump: u8,
+    // ---- appended (red-team fixes) ----
+    /// Holder-fund spend period (RT-B-4): when it started and what was paid out in it.
+    pub spend_period_start: i64,
+    pub spend_period_out: u64,
 }
 
 #[account]
@@ -230,6 +247,9 @@ pub struct Vote {
     // ---- appended (audit PCV-8) ----
     /// Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest.
     pub quorum_floor: u64,
+    // ---- appended (red-team fixes) ----
+    /// Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes.
+    pub payee_floor: u64,
 }
 
 #[account]
@@ -354,6 +374,12 @@ pub enum CoinsError {
     BadDeadline,
     #[msg("Milestone vote opened before the fund closed or before the last release")]
     VoteTooEarly,
+    #[msg("A money vote cannot be pushed past its maximum length by a last-minute yes vote")]
+    VoteTooLate,
+    #[msg("The holder fund's spend limit for this period is used up")]
+    SpendCap,
+    #[msg("A spend to the creator or the proposer needs a larger yes vote")]
+    PayeeBar,
     #[msg("Not the program's upgrade authority")]
     NotUpgradeAuthority,
 }
@@ -701,6 +727,7 @@ pub mod onair_coins {
             action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND | action::RELEASE_MILESTONE
         ) {
             v.quorum_floor = mul_div(supply, MONEY_VOTE_QUORUM_BPS, BPS)?;
+            v.payee_floor = mul_div(supply, CREATOR_PAYEE_QUORUM_BPS, BPS)?;
         }
         emit!(VoteCreated {
             coin: coin_key,
@@ -725,6 +752,22 @@ pub mod onair_coins {
         let now = Clock::get()?.unix_timestamp;
         let v = &ctx.accounts.vote;
         require!(v.status == vote_status::OPEN && now < v.ends_at, CoinsError::VoteClosed);
+        // RT-B-4 anti-snipe: a money vote cast in the last ANTI_SNIPE_SECS extends the vote, so the other side can
+        // still answer; a yes vote that would need to extend it past max_vote_secs is refused.
+        let (money, new_end) = {
+            let money = v.quorum_floor > 0;
+            let want = now.checked_add(ANTI_SNIPE_SECS).ok_or(CoinsError::MathOverflow)?;
+            if money && want > v.ends_at {
+                let hard = v.starts_at.checked_add(ctx.accounts.config.max_vote_secs).ok_or(CoinsError::MathOverflow)?;
+                if option == 0 {
+                    require!(want <= hard, CoinsError::VoteTooLate);
+                }
+                (true, Some(want.min(hard).max(v.ends_at)))
+            } else {
+                (money, None)
+            }
+        };
+        let _ = money;
         let lock = &ctx.accounts.lock;
         let fresh = lock.voter == Pubkey::default();
         if !fresh {
@@ -747,6 +790,9 @@ pub mod onair_coins {
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
         let voter = ctx.accounts.voter.key();
+        if let Some(e) = new_end {
+            ctx.accounts.vote.ends_at = e;
+        }
         let ends_at = ctx.accounts.vote.ends_at;
         let l = &mut ctx.accounts.lock;
         if fresh {
@@ -776,7 +822,8 @@ pub mod onair_coins {
     pub fn unlock(ctx: Context<Unlock>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let l = &ctx.accounts.lock;
-        require!(now >= l.unlocks_at, CoinsError::StillLocked);
+        // the vote may have been extended after this lock was made: wait for its current end
+        require!(now >= l.unlocks_at.max(ctx.accounts.vote.ends_at), CoinsError::StillLocked);
         let amount = l.amount;
         let v = &ctx.accounts.vote;
         let coin_key = v.coin;
@@ -806,7 +853,11 @@ pub mod onair_coins {
         require!(v.status == vote_status::OPEN, CoinsError::VoteClosed);
         require!(now >= v.ends_at, CoinsError::VoteOpen);
         let total = add(v.tally[0], v.tally[1])?;
-        let passed = v.tally[0] > v.tally[1] && total >= quorum.max(v.quorum_floor);
+        let mut passed = v.tally[0] > v.tally[1] && total >= quorum.max(v.quorum_floor);
+        if v.quorum_floor > 0 {
+            // money votes: a real majority of what was cast, not a plurality (RT-B-4)
+            passed = passed && (v.tally[0] as u128) >= (v.tally[1] as u128) * MONEY_VOTE_SUPERMAJORITY as u128;
+        }
         v.status = if passed { vote_status::PASSED } else { vote_status::FAILED };
         emit!(VoteExecuted {
             coin: v.coin,
@@ -1166,6 +1217,7 @@ pub mod onair_coins {
             require!(!v.consumed, CoinsError::VoteConsumed);
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
             require!(v.status == vote_status::PASSED, CoinsError::WrongVote);
+            check_payee_bar(v, &ctx.accounts.coin, ctx.accounts.destination.owner)?;
         }
         let amount = ctx.accounts.vote.amount;
         ctx.accounts.vote.consumed = true;
@@ -1198,8 +1250,22 @@ pub mod onair_coins {
             require!(!v.consumed, CoinsError::VoteConsumed);
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
             require!(v.status == vote_status::PASSED, CoinsError::WrongVote);
+            check_payee_bar(v, &ctx.accounts.coin, ctx.accounts.destination.owner)?;
         }
         let amount = ctx.accounts.vote.amount;
+        // RT-B-4: the holder fund pays out at most FUND_SPEND_PERIOD_BPS of its lifetime inflow per period.
+        {
+            let now = Clock::get()?.unix_timestamp;
+            let c = &mut ctx.accounts.coin;
+            if now.saturating_sub(c.spend_period_start) >= FUND_SPEND_PERIOD_SECS {
+                c.spend_period_start = now;
+                c.spend_period_out = 0;
+            }
+            let cap = mul_div(c.holder_fund_in, FUND_SPEND_PERIOD_BPS, BPS)?;
+            let next = add(c.spend_period_out, amount)?;
+            require!(next <= cap, CoinsError::SpendCap);
+            c.spend_period_out = next;
+        }
         ctx.accounts.vote.consumed = true;
         let base_mint = ctx.accounts.coin.base_mint;
         let bump = [ctx.accounts.coin.bump];
@@ -1218,6 +1284,19 @@ pub mod onair_coins {
         emit!(HolderFundSpent { coin: coin_key, vote: vote_key, destination, amount, total_out: c.holder_fund_out });
         Ok(())
     }
+}
+
+/// RT-B-4: a spend that pays the coin's creator or the vote's proposer needs a bigger yes vote than any other
+/// payee: `payee_floor` yes tokens and yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no.
+fn check_payee_bar(v: &Vote, coin: &Coin, payee: Pubkey) -> Result<()> {
+    if payee == coin.creator || payee == v.proposer {
+        require!(v.tally[0] >= v.payee_floor, CoinsError::PayeeBar);
+        require!(
+            (v.tally[0] as u128) >= (v.tally[1] as u128) * CREATOR_PAYEE_SUPERMAJORITY as u128,
+            CoinsError::PayeeBar
+        );
+    }
+    Ok(())
 }
 
 fn book_claimed(ctx: Context<ClaimPartnerFunds>, before: u64, source: u8) -> Result<()> {

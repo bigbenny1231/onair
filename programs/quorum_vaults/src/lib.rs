@@ -82,6 +82,11 @@ pub const MIN_WITHDRAW_DELAY: i64 = 3_600;
 pub const MIN_MARK_INTERVAL: i64 = 300;
 /// A single signer may hold nav_adjust within +/- (deployed * this / 10_000). Larger moves need a quorum MarkNav.
 pub const MAX_SOLO_ADJUST_BPS: u128 = 5_000;
+/// RT-B-1: one signer's marks move nav_adjust at most `max_mark_step_bps` of base NAV away from the value it had at
+/// the start of this window, however many marks it makes (300 s apart they used to walk NAV up 2% every 5 minutes).
+pub const SOLO_DRIFT_WINDOW: i64 = 86_400;
+/// RT-B-7: a withdrawal request must be at least this many bps of the share supply (or the owner's whole balance).
+pub const MIN_REQUEST_SHARES_BPS: u128 = 1;
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_REAL: u8 = 1;
 /// Native mint (wrapped SOL), the only mint a Real-mode vault takes.
@@ -132,6 +137,10 @@ pub struct Vault {
     pub escrow_bump: u8,
     pub total_gain: u64,
     pub total_loss: u64,
+    // ---- appended (red-team fixes) ----
+    /// nav_adjust when the current solo-drift window started, and when it started (RT-B-1).
+    pub solo_anchor_adjust: i64,
+    pub solo_anchor_at: i64,
 }
 
 impl Vault {
@@ -208,6 +217,10 @@ pub struct WithdrawRequest {
     pub requested_at: i64,
     pub ready_at: i64,
     pub bump: u8,
+    // ---- appended (red-team fixes) ----
+    /// What the shares were worth when requested: the payout is min(this, their worth at processing), so a NAV
+    /// raised after the request cannot be cashed out by it (RT-B-1).
+    pub assets_cap: u64,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +402,14 @@ pub mod quorum_vaults {
     /// the request is processed, after `withdraw_delay`.
     pub fn request_withdraw(ctx: Context<RequestWithdraw>, shares: u64) -> Result<()> {
         require!(shares > 0, VaultError::ZeroAmount);
+        let supply = ctx.accounts.share_mint.supply;
+        // RT-B-7: no 1-share slot spam; a remainder smaller than the minimum may still leave as a whole.
+        require!(
+            (shares as u128) * 10_000 >= (supply as u128) * MIN_REQUEST_SHARES_BPS
+                || shares == ctx.accounts.share_account.amount,
+            VaultError::RequestTooSmall
+        );
+        let assets_cap = vm::assets_for_shares(shares, supply, ctx.accounts.vault.nav()?).ok_or(VaultError::MathOverflow)?;
         token_interface::transfer_checked(
             CpiContext::new(
                 ctx.accounts.token_program.key(),
@@ -417,6 +438,7 @@ pub mod quorum_vaults {
         r.requested_at = now;
         r.ready_at = ready_at;
         r.bump = ctx.bumps.request;
+        r.assets_cap = assets_cap;
         emit!(WithdrawRequested { vault, owner: r.owner, seq, shares, ready_at });
         Ok(())
     }
@@ -461,7 +483,8 @@ pub mod quorum_vaults {
             }
             let supply = ctx.accounts.share_mint.supply;
             let nav = v.nav()?;
-            let assets = vm::assets_for_shares(req.shares, supply, nav).ok_or(VaultError::MathOverflow)?;
+            // min(worth at request, worth now): a mark that raised NAV after the request cannot be cashed out by it
+            let assets = vm::assets_for_shares(req.shares, supply, nav).ok_or(VaultError::MathOverflow)?.min(req.assets_cap);
             if assets > v.free {
                 break;
             }
@@ -657,6 +680,8 @@ pub mod quorum_vaults {
                 vm::nav(v.free, v.reserved, v.outstanding, v.deployed, p.adjust).ok_or(VaultError::NegativeNav)?;
                 v.nav_adjust = p.adjust;
                 v.nav_marked_at = now;
+                v.solo_anchor_adjust = p.adjust;
+                v.solo_anchor_at = now;
                 emit!(NavMarked {
                     vault: v.key(),
                     nav_adjust: v.nav_adjust,
@@ -798,6 +823,12 @@ pub mod quorum_vaults {
         // step is measured against NAV without the mark, so repeated marks do not compound
         let base = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, 0).ok_or(VaultError::MathOverflow)?;
         require!(vm::mark_within(base, v.nav_adjust, nav_adjust, v.max_mark_step_bps), VaultError::MarkTooLarge);
+        // RT-B-1: and within one step of where the window started, so solo marks cannot walk NAV up
+        if now.saturating_sub(v.solo_anchor_at) >= SOLO_DRIFT_WINDOW {
+            v.solo_anchor_adjust = v.nav_adjust;
+            v.solo_anchor_at = now;
+        }
+        require!(vm::mark_within(base, v.solo_anchor_adjust, nav_adjust, v.max_mark_step_bps), VaultError::MarkTooLarge);
         vm::nav(v.free, v.reserved, v.outstanding, v.deployed, nav_adjust).ok_or(VaultError::NegativeNav)?;
         v.nav_adjust = nav_adjust;
         v.nav_marked_at = now;
@@ -1356,4 +1387,6 @@ pub enum VaultError {
     MarkTooSoon,
     #[msg("Not the program's upgrade authority")]
     NotUpgradeAuthority,
+    #[msg("Withdrawal request is below the minimum size (0.01% of shares, or your whole balance)")]
+    RequestTooSmall,
 }

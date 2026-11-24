@@ -185,8 +185,12 @@ pub fn handle_commit_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Re
     check_commit_set(&ctx)?;
     let a = &ctx.accounts;
     let mut infos: Vec<&AccountInfo> = ctx.remaining_accounts.iter().collect();
+    // RT-A-6: the stream is committed only on the runner's say-so; any wallet owner may commit its own accounts but
+    // not choose when the runner's stream goes back to the base layer.
     let stream_info = a.stream.to_account_info();
-    infos.push(&stream_info);
+    if is_runner(&a.signer.key(), &a.stream, &a.config) {
+        infos.push(&stream_info);
+    }
     commit_accounts(&a.signer.to_account_info(), infos, &a.magic_context.to_account_info(), &a.magic_program.to_account_info(), None)?;
     emit!(crate::events::BatchCommitted { stream: a.stream.key(), next_call: a.stream.next_call, at: crate::logic::now()?, ephemeral: true });
     Ok(())
