@@ -128,7 +128,7 @@ start house-runner services/house-runner PORT=$HOUSE_PORT HOST=127.0.0.1 DATA_DI
   AI_GATEWAY_URL="http://127.0.0.1:$GW_PORT" PUBLIC_BASE_URL="http://127.0.0.1:$HOUSE_PORT" -- node src/main.ts
 wait_for "http://127.0.0.1:$HOUSE_PORT/health" 60
 start agents services/agents PORT=$AGENTS_PORT HOST=127.0.0.1 AGENTS_CHAIN=solana SOLANA_RPC_URL="$RPC" AGENT_DEV_KEYS=true AGENT_KEYS_DIR="$RUN/agents" AGENTS_ALLOW_NO_AUTH=true \
-  GATEWAY_URL="http://127.0.0.1:$GW_PORT" AGENTS_STUDIO_ORIGINS="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" -- node dist/main.js
+  GATEWAY_URL="http://127.0.0.1:$GW_PORT" AGENTS_STUDIO_AUDIENCE="http://127.0.0.1:$AGENTS_PORT/studio" AGENTS_STUDIO_ORIGINS="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" -- node dist/main.js
 start proof-worker services/proof-worker PORT=$PROOF_PORT HOST=127.0.0.1 PROOF_CHAIN=solana SOLANA_RPC_URL="$RPC" PROOF_FEED_KEYPAIRS="$KEYS/creatorFeed.json" PROOF_PAYER_KEYPAIR="$KEYS/keeper.json" \
   PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" \
   PROOF_STUDIO=on PROOF_STUDIO_RTMP_PORT_BASE=$((B + 955)) -- node dist/main.js
