@@ -84,12 +84,14 @@ export function createGatewayServer(opts: ServerOptions): Server {
       const caller = callerFor(req, opts.token, opts.callers ?? []);
       if (!caller) return send(res, 401, { error: "unauthorized" });
       const mayRun = (job: string) => caller.jobs.includes("*") || caller.jobs.includes(job);
-      if (!caller.jobs.includes("*") && req.method === "GET") return send(res, 403, { error: "this token may only run its jobs" });
-      if (req.method === "GET" && url.pathname === "/v1/usage") return send(res, 200, opts.gateway.ledger.summary());
+      // The fingerprint (hashes and the attestation PUBLIC key) and the limits are not secret: every authenticated caller may read them (the house
+      // runner pins the fingerprint with its own restricted token). Usage stays admin-only.
       if (req.method === "GET" && url.pathname === "/v1/fingerprint") return send(res, 200, opts.gateway.fingerprint());
       if (req.method === "GET" && url.pathname === "/v1/limits") return send(res, 200, { verdictFrames: VERDICT_FRAMES });
+      if (!caller.jobs.includes("*") && req.method === "GET") return send(res, 403, { error: "this token may only run its jobs" });
+      if (req.method === "GET" && url.pathname === "/v1/usage") return send(res, 200, opts.gateway.ledger.summary());
       if (req.method === "POST" && url.pathname === "/v1/question_screen") {
-        if (!mayRun("question_screen")) return send(res, 403, { error: "this token may not run that job" });
+        if (!mayRun("question_screen") && !mayRun("question_check") && !mayRun("verdict_moment")) return send(res, 403, { error: "this token may not run that job" });
         const body = (await readBody(req, max)) as { question?: unknown; context?: unknown };
         if (typeof body.question !== "string" || body.question.length < 1 || body.question.length > 2000) throw new InputError("question is required (1 to 2000 characters)");
         if (body.context !== undefined && (typeof body.context !== "string" || body.context.length > 4000)) throw new InputError("context must be a string of at most 4000 characters");

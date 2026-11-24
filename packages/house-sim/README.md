@@ -6,9 +6,12 @@ Browser and Node safe (the `./node` entry adds the stockfish child-process trans
 - **Botball**: two teams of two robot cars on Rapier 2D (deterministic build), fixed 60 Hz tick, six tactic cards.
 - **Engine Room**: chess.js plus single-thread stockfish.wasm at fixed node counts (`ucinewgame` before every search,
   so results repeat exactly). Off hours: Stockfish Deep (40k nodes) against Stockfish Quick (600 nodes); headline
-  games use input players (LLM moves recorded as signed inputs).
+  games use input players (LLM moves recorded as signed inputs, each attested once by the AI gateway's pinned key; `verify()` checks the
+  attestations and replays the rest, `result.trust` says `gateway-attested` or `operator-trusted`). The headline schedule is part of the
+  committed config and applied inside the sim at game boundaries (`chess/pairing.ts`).
 - **Higher or Lower Live**: packs of questions committed as a Merkle root, each answer sealed with a salted hash and
-  revealed at its verdict.
+  revealed at its verdict. A pack is derived from the committed public dataset (config part `hilo.dataset`) and a drand beacon
+  (`hilo/dataset.ts`), not authored by the operator; `verify()` re-derives it.
 
 Byte layouts, entropy, the drand rule and the bundle format: `docs/build/HOUSE_FEED.md`.
 
