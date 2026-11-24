@@ -535,8 +535,8 @@ fn real_market_opens_only_with_enough_staked_resolvers() {
 /// onair_markets escrows the refund: each YES or NO handed in pays 0.5 (a one-sided holder included), the
 /// Oracle's LP tokens and paired collateral are the float, and a refund the float cannot cover waits
 /// (`RefundNotReady`, nothing moves). Liquidity is collected only after the refund window; pm-AMM is then
-/// resolved to the side the late holders hold on net, so late holders claim at least their 0.5 together and
-/// nothing is left stranded in pm-AMM or in the escrow.
+/// resolved to the side the escrow holds in excess, which the escrow claims (wave 1h), so a late holder of the
+/// other side gets 0 and nothing is left stranded in pm-AMM or in the escrow.
 #[test]
 fn void_refunds_every_holder_half_and_strands_nothing() {
     use onair_proof::{outcome, status as vs};
@@ -594,25 +594,26 @@ fn void_refunds_every_holder_half_and_strands_nothing() {
     ix.accounts[7].pubkey = k.stage;
     env.fails(&[ix], &a, &[], "WrongTokenAccount");
 
-    // The late holder skips the window: collect waits for it, then pm-AMM resolves to the late holder's side.
-    let y_l = env.balance(&yl);
+    // The late holder skips the window: collect waits for it, then pm-AMM resolves to the escrow's excess side
+    // (NO: the escrow holds everything but the late holder's YES) and the escrow claims it (wave 1h).
     let meta = env.collect_void(&k, &cr);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
     assert_eq!(ev.principal, 1_000 * UNIT);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
     assert_eq!((env.balance(&k.stage), env.balance(&k.ret)), (0, 0), "nothing left in the escrow's collateral");
+    assert_eq!((tokens(&env, &k.lp_yes), tokens(&env, &k.lp_no)), (0, 0), "the escrow claimed and burned its tokens");
     assert_eq!(env.oracle.state(&env.svm).outstanding, 0);
     let m = env.pm_market(&k);
     assert!(m.resolved);
-    assert_eq!(m.winning_side, 1, "the late holder's net side wins");
-    let dust = env.balance(&k.pm_vault) - y_l;
-    assert!(dust <= 2, "pm-AMM keeps what the late holder can claim, plus rounding dust: {dust}");
+    assert_eq!(m.winning_side, 2, "the escrow's excess side wins");
+    // The late YES holder skipped the window: its claim pays nothing.
     let before = env.balance(&cl);
     env.ok(&[env.claim_ix(&k, &late.pubkey(), yl, nl, cl)], &late, &[]);
-    assert_eq!(env.balance(&cl), before + y_l, "at least the 0.5 refund it skipped");
-    assert_eq!(env.balance(&k.pm_vault), dust, "nothing but rounding dust left in pm-AMM");
-    // Conservation: everything pm-AMM held at the void went to holders or back to the Oracle.
-    let paid = n_b / 2 + y_a / 2 + y_l;
+    assert_eq!(env.balance(&cl), before);
+    let dust = env.balance(&k.pm_vault);
+    assert!(dust <= 2, "nothing but rounding dust left in pm-AMM: {dust}");
+    // Conservation: everything pm-AMM held at the void went to the refunds or back to the Oracle.
+    let paid = n_b / 2 + y_a / 2;
     assert_eq!(vault0, paid + ev.returned + dust, "{:?}", (vault0, paid, ev.returned));
     env.check_vaults();
     // The creator's exposure was held until the collect, then released.
@@ -677,4 +678,196 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     assert_eq!(env.core_creator().exposure[0], 0);
     assert!(env.balance(&k.pm_vault) <= 2, "nothing but rounding dust left in pm-AMM");
     env.check_vaults();
+}
+
+// ------------------------------------------------------------------ wave 1h regressions
+
+/// A holder in the void tests: wallet, collateral, YES and NO accounts, and collateral spent so far.
+struct Holder {
+    kp: solana_keypair::Keypair,
+    coll: Pubkey,
+    yes: Pubkey,
+    no: Pubkey,
+    start: u64,
+}
+
+fn holder(env: &mut Env, k: &MarketKeys, funds: u64) -> Holder {
+    let (kp, coll) = env.user(funds);
+    let (yes, no) = env.trader_accounts(&kp.pubkey(), k);
+    Holder { kp, coll, yes, no, start: funds }
+}
+
+/// Net collateral result of a holder (what it holds now minus what it started with).
+fn net(env: &Env, h: &Holder) -> i128 {
+    env.balance(&h.coll) as i128 - h.start as i128
+}
+
+fn tokens(env: &Env, a: &Pubkey) -> u64 {
+    env.svm.get_account(a).filter(|x| x.data.len() >= 72).map(|_| env.balance(a)).unwrap_or(0)
+}
+
+fn buy(env: &mut Env, k: &MarketKeys, h: &Holder, yes: bool, amount: u64) {
+    let ix = env.swap_ix(k, &h.kp.pubkey(), h.coll, h.yes, h.no, yes, amount);
+    env.ok(&[ix], &h.kp, &[]);
+}
+
+/// Refund `yes` / `no`; Some(payout) when it went through.
+fn try_refund(env: &mut Env, k: &MarketKeys, h: &Holder, yes: u64, no: u64) -> Option<u64> {
+    if yes + no == 0 {
+        return None;
+    }
+    let before = env.balance(&h.coll);
+    let ix = env.refund_void_ix(k, &h.kp.pubkey(), (yes > 0).then_some(h.yes), (no > 0).then_some(h.no), h.coll, yes, no);
+    env.send(&[ix], &h.kp, &[]).ok().map(|_| env.balance(&h.coll) - before)
+}
+
+/// The Oracle's LP tokens at the void (YES + NO), measured on a copy of the chain: a 1-token refund withdraws the
+/// LP into the escrow and redeems every pair into the stage, so LP = escrow tokens - 1 + 2 x stage.
+fn lp_tokens_at_void(env: &mut Env, k: &MarketKeys, h: &Holder) -> u64 {
+    let saved = env.svm.clone();
+    let stage0 = env.balance(&k.stage);
+    assert_eq!(tokens(env, &k.lp_yes) + tokens(env, &k.lp_no), 0, "measured before any refund");
+    let ix = env.refund_void_ix(k, &h.kp.pubkey(), Some(h.yes), None, h.coll, 1, 0);
+    env.ok(&[ix], &h.kp, &[]);
+    let lp = env.balance(&k.lp_yes) + env.balance(&k.lp_no) - 1 + 2 * (env.balance(&k.stage) - stage0);
+    env.svm = saved;
+    lp
+}
+
+/// Wave 1h item 1, the reviewer's drain: buy about equal YES and NO, let the market void with no verdict
+/// (void_stale), refund one side until the escrow refuses, wait out the window and claim the other side.
+/// It used to resolve against the escrow's excess, so the Oracle got 0 of 1,000 and the attacker netted +960.
+/// Now the escrow's excess side wins and the escrow claims it, so every refunded token is worth at least the
+/// 0.5 it was paid and the attacker loses.
+#[test]
+fn void_drain_by_one_sided_refunds_loses_money() {
+    let mut env = Env::new();
+    let k = env.create_market(9_210, 1_200, 5000);
+    env.deposit(&k, 1_000 * UNIT);
+    let a = holder(&mut env, &k, 10_000 * UNIT);
+    buy(&mut env, &k, &a, true, 500 * UNIT);
+    buy(&mut env, &k, &a, false, 500 * UNIT);
+    let link: MarketLink = env.get_anchor(&k.link);
+    let now = env.now();
+    env.warp(link.end_ts + onair_markets::MARKET_STALE_SECS - now);
+    let cr = env.keeper.insecure_clone();
+    env.ok(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[]);
+    let vault0 = env.balance(&k.pm_vault);
+    let lp = lp_tokens_at_void(&mut env, &k, &a);
+    // Refund YES in shrinking chunks until the escrow refuses.
+    let mut refunded = 0;
+    let mut chunk = tokens(&env, &a.yes);
+    while chunk > 0 {
+        let left = tokens(&env, &a.yes);
+        if left == 0 {
+            break;
+        }
+        match try_refund(&mut env, &k, &a, chunk.min(left), 0) {
+            Some(p) => refunded += p,
+            None => chunk /= 2,
+        }
+    }
+    let meta = env.collect_void(&k, &cr);
+    let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+    let m = env.pm_market(&k);
+    let _ = env.send(&[env.claim_ix(&k, &a.kp.pubkey(), a.yes, a.no, a.coll)], &a.kp, &[]);
+    let residue = env.balance(&k.pm_vault);
+    println!(
+        "attacker net {} refunds {} oracle back {} of 1000 (lp tokens {lp}) winning side {} residue {residue}",
+        net(&env, &a), refunded, ev.returned, m.winning_side
+    );
+    assert!(net(&env, &a) < 0, "the drain loses money now: {}", net(&env, &a));
+    assert!(ev.returned >= lp / 2, "the Oracle keeps at least half a unit per LP token: {} vs {}", ev.returned, lp / 2);
+    assert!(ev.returned > 900 * UNIT, "the Oracle is not drained: {}", ev.returned);
+    assert!(residue <= 4);
+    assert_eq!(vault0, (env.balance(&a.coll) as i128 - (a.start as i128 - 1_000 * UNIT as i128)) as u64 + ev.returned + residue);
+    env.check_vaults();
+}
+
+/// Wave 1h item 1, the general bound: random swaps before the end, a void (verdict or stale), random refunds in
+/// any order and mix (one-sided, partial, after a refusal), the collect, then every late holder claims. Always:
+/// nothing is created or stranded (what pm-AMM held at the void = refunds + claims + what the Oracle got back,
+/// up to rounding dust); the Oracle gets back at least half a unit per LP token it held at the void, so refunds
+/// and claims together never pay more than the LP deposited plus fees; and an attacker trading alone (equal
+/// YES and NO, any refund pattern) never ends up ahead.
+#[test]
+fn void_payouts_never_exceed_the_deposit_plus_fees() {
+    let mut seed: u64 = 0x1f2e3d4c5b6a7988;
+    let mut rnd = move |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for case in 0..10u64 {
+        let mut env = Env::new();
+        let k = env.create_market(9_300 + case, 1_200, 5000);
+        env.deposit(&k, 1_000 * UNIT);
+        let alone = case % 3 == 0;
+        let n = if alone { 1 } else { 3 };
+        let hs: Vec<Holder> = (0..n).map(|_| holder(&mut env, &k, 10_000 * UNIT)).collect();
+        // The first holder trades both sides equally; the others pick a side.
+        for step in 0..(2 + rnd(4)) {
+            let i = if step == 0 { 0 } else { rnd(n as u64) as usize };
+            let amount = (10 + rnd(300)) * UNIT;
+            if i == 0 {
+                buy(&mut env, &k, &hs[0], true, amount);
+                buy(&mut env, &k, &hs[0], false, amount);
+            } else {
+                let side = rnd(2) == 0;
+                buy(&mut env, &k, &hs[i], side, amount);
+            }
+        }
+        let cr = env.keeper.insecure_clone();
+        let link: MarketLink = env.get_anchor(&k.link);
+        if case % 2 == 0 {
+            let now = env.now();
+            env.warp(link.end_ts + onair_markets::MARKET_STALE_SECS - now);
+            env.ok(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[]);
+        } else {
+            let now = env.now();
+            env.warp(link.end_ts - now + 1);
+            env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+            env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+        }
+        // No trading after the end.
+        let ix = env.swap_ix(&k, &hs[0].kp.pubkey(), hs[0].coll, hs[0].yes, hs[0].no, true, UNIT);
+        assert!(env.send(&[ix], &hs[0].kp, &[]).is_err());
+        let vault0 = env.balance(&k.pm_vault);
+        let probe = hs.iter().position(|h| tokens(&env, &h.yes) > 1).unwrap();
+        let lp = lp_tokens_at_void(&mut env, &k, &hs[probe]);
+        let mut refunds = 0u64;
+        for _ in 0..12 {
+            let h = &hs[rnd(n as u64) as usize];
+            let (y, no) = (tokens(&env, &h.yes), tokens(&env, &h.no));
+            let (ry, rn) = match rnd(4) {
+                0 => (y, 0),
+                1 => (0, no),
+                2 => (y / 2, no / 3),
+                _ => (rnd(y + 1), rnd(no + 1)),
+            };
+            if let Some(p) = try_refund(&mut env, &k, h, ry, rn) {
+                assert_eq!(p, (ry + rn) / 2, "a refund pays exactly half a unit per token");
+                refunds += p;
+            }
+        }
+        let meta = env.collect_void(&k, &cr);
+        let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+        let mut claims = 0u64;
+        for h in &hs {
+            if tokens(&env, &h.yes) + tokens(&env, &h.no) > 0 {
+                let before = env.balance(&h.coll);
+                env.ok(&[env.claim_ix(&k, &h.kp.pubkey(), h.yes, h.no, h.coll)], &h.kp, &[]);
+                claims += env.balance(&h.coll) - before;
+            }
+        }
+        let residue = env.balance(&k.pm_vault) + env.balance(&k.stage);
+        println!("case {case}: vault {vault0} refunds {refunds} claims {claims} oracle {} lp/2 {} residue {residue}", ev.returned, lp / 2);
+        assert!(residue <= 4, "nothing stranded: {residue}");
+        assert_eq!(vault0, refunds + claims + ev.returned + residue, "case {case}: conservation");
+        assert!(ev.returned >= lp / 2, "case {case}: the Oracle keeps half a unit per LP token: {} vs {}", ev.returned, lp / 2);
+        assert!(ev.returned >= 1_000 * UNIT, "case {case}: the Oracle gets its deposit back: {}", ev.returned);
+        if alone {
+            assert!(net(&env, &hs[0]) <= 0, "case {case}: an attacker alone never ends up ahead: {}", net(&env, &hs[0]));
+        }
+        env.check_vaults();
+    }
 }

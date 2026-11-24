@@ -695,11 +695,11 @@ pub mod onair_markets {
     /// After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand
     /// everything back to the Oracle vault. Wave 1g, a void market: only once its refund window has run
     /// (`RefundWindowOpen`); the LP comes out and every YES+NO pair the escrow holds is redeemed, then pm-AMM is
-    /// resolved to the side the holders still outside hold on net (the side opposite the escrow's unpaired
-    /// tokens; on a tie, the larger supply). Late holders then claim from pm-AMM, which backs the winning side 1:1
-    /// (nothing is left stranded there), and together they get at least the 0.5 refund they skipped: the Oracle,
-    /// not the late holders, carries the difference. The whole stage (what the refunds left) goes back to the
-    /// Oracle vault.
+    /// resolved to the side the escrow holds in excess (on a tie, the larger supply) and the escrow claims it at 1
+    /// (wave 1h). Every escrow token is then worth at least the 0.5 it cost, so the Oracle gets back at least half
+    /// a unit for each LP token it held at the void, whatever holders refunded. Late holders claim from pm-AMM,
+    /// which backs the winning side 1:1 (nothing is left stranded there): the winning side at 1, the other at 0
+    /// (they skipped the refund window). The whole stage goes back to the Oracle vault.
     /// `repay(principal - loss, loss)` closes the drawn principal exactly (amount + loss ==
     /// principal); anything above principal is booked with `book_gain`. The creator's exposure is released.
     /// Permissionless.
@@ -734,11 +734,17 @@ pub mod onair_markets {
             let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
             pm.redeem_pairs(signer, y.min(n))?;
             let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
-            // The escrow's leftover tokens offset the holders' net side, so that side wins (the escrow's leftover
-            // is then worth 0); with no leftover, the side with more supply out.
-            let yes_wins = if y != n { n > y } else { mint_supply(&pm.yes_mint)? >= mint_supply(&pm.no_mint)? };
+            // Wave 1h: the side the escrow holds in excess wins and the escrow claims it at 1, before anything goes
+            // back. Every token the escrow holds (the Oracle's own LP tokens and every token a holder refunded at
+            // 0.5) is then worth at least 0.5, so refunds can never be paid out of the Oracle's stake, whichever
+            // tokens a holder chose to refund. Late holders of the other side get 0 (they skipped the window).
+            // With no excess (all paired), the side with more supply out, which leaves the least in pm-AMM.
+            let yes_wins = if y != n { y > n } else { mint_supply(&pm.yes_mint)? >= mint_supply(&pm.no_mint)? };
             let side = if yes_wins { pm_amm::types::Side::Yes } else { pm_amm::types::Side::No };
             pm.resolve(signer, side)?;
+            if y > 0 || n > 0 {
+                pm.claim_winnings(signer)?;
+            }
         } else if a.lp_position.data_len() > 0 {
             pm_amm::cpi::claim_lp_residuals(CpiContext::new_with_signer(
                 a.pm_amm_program.key(),
