@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "./log.js";
 import type { BlobStore, CallRecord } from "./store.js";
+import type { StudioSessions } from "./studio.js";
 import { InputError, type ProofWorker } from "./worker.js";
 
 function json(res: ServerResponse, status: number, body: unknown) {
@@ -63,6 +64,8 @@ export function callView(rec: CallRecord, base = "") {
  *   GET  /frames/:hash                  the exact JPEG bytes (re-hashed before sending)
  *   GET  /calls/:callId/proof/:hash     inclusion proof for one frame (or /proof?index=N)
  *   GET  /calls/:callId/clip            the 12 s clip cut at window close (video/mp4)
+ * Studio (PROOF_STUDIO=on; wallet-signed requests from the creator's browser, see studio.ts):
+ *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls
  * Internal (Bearer PROOF_WORKER_TOKEN; indexer and Studio backend):
  *   POST   /streams          {streamId, creator?, source: {kind:"url", url} | {kind:"livekit", room, identity}}
  *   GET    /streams/:id
@@ -70,14 +73,14 @@ export function callView(rec: CallRecord, base = "") {
  *   POST   /calls            {callId, streamId, openAt, lockAt?, watchEndsAt?}   (unix ms)
  *   POST   /calls/:id/close  close now (tests and operators)
  */
-export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string } = {}): Server {
+export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions } = {}): Server {
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://proof");
       const path = url.pathname;
       const method = req.method ?? "GET";
       if (method === "OPTIONS") {
-        res.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-methods": "GET", "access-control-allow-headers": "content-type" });
+        res.writeHead(204, { "access-control-allow-origin": "*", "access-control-allow-methods": opts.studio ? "GET, POST" : "GET", "access-control-allow-headers": "content-type" });
         return res.end();
       }
       if (method === "GET" && path === "/healthz") return json(res, 200, { ok: true });
@@ -126,6 +129,21 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         if (!bytes) return json(res, 404, { error: "clip missing from storage" });
         res.writeHead(200, { ...headers, "content-length": bytes.length });
         return res.end(bytes);
+      }
+
+      // ---- Studio (wallet-signed; see studio.ts)
+      if (opts.studio && path.startsWith("/studio/")) {
+        const st = opts.studio;
+        if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
+        if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
+        if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
+        if (method === "POST" && path === "/studio/calls") return json(res, 200, callView(st.openCall(await body(req)) as CallRecord, opts.publicBase));
+        const k = /^\/studio\/streams\/([A-Za-z0-9_-]{8,128})$/.exec(path);
+        if (method === "GET" && k) {
+          const info = st.info(k[1]!);
+          return info ? json(res, 200, info) : json(res, 404, { error: "unknown stream key" });
+        }
+        return json(res, 404, { error: "not found" });
       }
 
       // ---- internal

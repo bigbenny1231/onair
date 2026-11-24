@@ -23,6 +23,8 @@ export interface SolanaDeps {
   proofUrl: string; fetch?: ProofFetch; now?: () => number;
   /** Poll interval for things with no account to subscribe to (ms). */
   pollMs?: number;
+  /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
+  studio?: { studio: Services["studio"]; shows: Services["shows"] };
 }
 
 /** DBC Show Coin base mints use 6 decimals. */
@@ -602,7 +604,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
       },
     },
 
-    studio: {
+    // Studio and Show run on chain through src/data/solana/studio.ts when the entry wires a StudioPort.
+    studio: d.studio?.studio ?? {
       state: () => ({ ...base.studio.state(), ...studioChain }),
       subscribe: (cb) => { const a = base.studio.subscribe(cb); const b = studioHub.on(cb); void quiet(refreshStudio()); return () => { a(); b(); }; },
       goLive: () => base.studio.goLive(),
@@ -614,13 +617,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const c = await port.creator(owner);
         if (!c) throw new Error("Register as a creator first");
         yield { step: "Creator bond checked", ok: true };
-        // Launch needs the screening swarm's attestation (onair_coins attest_screening) from the screening
-        // service, which the app does not reach yet. Say so instead of showing steps that did not happen.
         throw new Error("Coin launch from the app is not wired yet: it needs the screening service");
       },
     },
 
-    shows: base.shows,
+    shows: d.studio?.shows ?? base.shows,
     house: base.house,
 
     wallet: {
