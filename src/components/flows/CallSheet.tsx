@@ -63,7 +63,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       </div>
       <div className="mt-6 grid grid-cols-2 gap-2 rounded-[18px] bg-white/[.04] p-1.5">
         {(["YES", "NO"] as Side[]).map((sd) => (
-          <button key={sd} onClick={() => setSide(sd)} className={cn("relative h-12 rounded-[13px] text-[15px] font-semibold transition-colors", side === sd ? (sd === "YES" ? "text-ink-0" : "text-white") : "text-fg-3 hover:text-fg-2")}>
+          <button key={sd} onClick={(e) => { setSide(sd); e.currentTarget.blur(); }} className={cn("relative h-12 rounded-[13px] text-[15px] font-semibold transition-colors", side === sd ? (sd === "YES" ? "text-ink-0" : "text-white") : "text-fg-3 hover:text-fg-2")}>
             {side === sd && <motion.span layoutId="side-pill" transition={spring.snappy} className={cn("absolute inset-0 rounded-[13px]", sd === "YES" ? "bg-yes" : "bg-no")} />}
             <span className="relative">{sd === "YES" ? "Yes" : "No"} <span className="num opacity-70">{(sd === "YES" ? yes : 100 - yes).toFixed(0)}¢</span></span>
           </button>
@@ -72,7 +72,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       <div className="mt-6 flex items-baseline justify-between"><span className="text-[13px] text-fg-3">Amount</span><span className="num text-[12px] text-fg-3">Balance {money(w.balance[mode], mode)}</span></div>
       <div className="num mt-1 text-[44px] font-semibold leading-none tracking-[-0.04em]">{mode === "play" ? amt : amt.toFixed(2)}<span className="ml-2 text-[20px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div>
       <div className="mt-4 grid grid-cols-4 gap-2">
-        {presets.map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold transition", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2 hover:bg-white/[.1]")}>{p}</button>)}
+        {presets.map((p) => <button key={p} onClick={(e) => { setAmt(p); e.currentTarget.blur(); }} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold transition", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2 hover:bg-white/[.1]")}>{p}</button>)}
       </div>
       <div className="mt-5 space-y-2.5 rounded-[16px] border border-line-1 bg-white/[.02] p-4 text-[14px]">
         <Row k="Price now" v={`${price.toFixed(0)}¢`} />
