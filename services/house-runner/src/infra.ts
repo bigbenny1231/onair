@@ -1,0 +1,270 @@
+/** Clock, feed key, beacon sources, chain adapter and disk stores for the house runner. */
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  bytesToHex,
+  hexToBytes,
+  LocalTestBeacon,
+  QUICKNET,
+  randomBytes,
+  roundTimeMs,
+  signerFromSeed,
+  verifyBeacon,
+  type ChannelName,
+  type DrandChain,
+  type FeedSigner,
+  type ReplayBundle,
+} from "@onair/house-sim";
+
+/* ---------------- Clock ---------------- */
+
+export interface Clock {
+  now(): number;
+}
+
+export const systemClock: Clock = { now: () => Date.now() };
+
+export class ManualClock implements Clock {
+  t: number;
+  constructor(t: number) {
+    this.t = t;
+  }
+  now(): number {
+    return this.t;
+  }
+  set(t: number): void {
+    this.t = t;
+  }
+}
+
+/* ---------------- Feed key ---------------- */
+
+/**
+ * The house feed key signs opens, inputs, checkpoints and verdicts. Production loads a 32-byte
+ * Ed25519 seed from HOUSE_FEED_KEY_FILE (hex, mode 0600, on the house box only). Without one, an
+ * in-memory key is generated for local runs; it is never written anywhere.
+ */
+export function loadFeedSigner(env: NodeJS.ProcessEnv, log: (m: string) => void): { signer: FeedSigner; ephemeral: boolean } {
+  const file = env.HOUSE_FEED_KEY_FILE;
+  if (file) {
+    const hex = readFileSync(file, "utf8").trim();
+    const seed = hexToBytes(hex);
+    if (seed.length !== 32) throw new Error("HOUSE_FEED_KEY_FILE must hold a 32-byte hex Ed25519 seed");
+    return { signer: signerFromSeed(seed), ephemeral: false };
+  }
+  log("No HOUSE_FEED_KEY_FILE: using an in-memory feed key for this process only (local runs).");
+  return { signer: signerFromSeed(randomBytes(32)), ephemeral: true };
+}
+
+/* ---------------- Beacon sources ---------------- */
+
+export interface BeaconSource {
+  readonly chain: DrandChain;
+  readonly label: string;
+  /** Resolves with the verified signature (hex) for `round`, or rejects. Call at or after the round time. */
+  get(round: number): Promise<string>;
+}
+
+type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+
+/** drand HTTP relays (api.drand.sh, drand.cloudflare.com, ...), BLS-verified before use. */
+export class HttpBeaconSource implements BeaconSource {
+  readonly chain: DrandChain;
+  readonly label = "drand quicknet (HTTP)";
+  private urls: string[];
+  private fetchImpl: FetchLike;
+  private cache = new Map<number, Promise<string>>();
+  private timeoutMs: number;
+
+  constructor(opts: { urls?: string[]; chain?: DrandChain; fetchImpl?: FetchLike; timeoutMs?: number } = {}) {
+    this.urls = opts.urls ?? ["https://api.drand.sh", "https://drand.cloudflare.com", "https://api2.drand.sh", "https://api3.drand.sh"];
+    this.chain = opts.chain ?? QUICKNET;
+    this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+    this.timeoutMs = opts.timeoutMs ?? 2_500;
+  }
+
+  get(round: number): Promise<string> {
+    let p = this.cache.get(round);
+    if (!p) {
+      p = this.fetchRound(round);
+      this.cache.set(round, p);
+      p.catch(() => this.cache.delete(round));
+      if (this.cache.size > 64) this.cache.delete(this.cache.keys().next().value as number);
+    }
+    return p;
+  }
+
+  private async fetchRound(round: number): Promise<string> {
+    const errors: string[] = [];
+    for (const base of this.urls) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
+      try {
+        const res = await this.fetchImpl(`${base}/${this.chain.hash}/public/${round}`, { signal: ctl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = (await res.json()) as { round?: number; signature?: string };
+        if (body.round !== round || typeof body.signature !== "string") throw new Error("unexpected body");
+        if (!verifyBeacon(this.chain, round, body.signature)) throw new Error("BLS signature did not verify");
+        return body.signature.toLowerCase();
+      } catch (e) {
+        errors.push(`${base}: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    throw new Error(`drand round ${round} unavailable (${errors.join("; ")})`);
+  }
+}
+
+/** LOCAL TEST BEACON (not drand) for offline runs and tests. Publishes a round only once its time has come. */
+export class LocalBeaconSource implements BeaconSource {
+  readonly chain: DrandChain;
+  readonly label = "LOCAL TEST BEACON (not drand)";
+  private beacon: LocalTestBeacon;
+  private clock: Clock;
+  failRounds = new Set<number>();
+
+  constructor(beacon: LocalTestBeacon, clock: Clock) {
+    this.beacon = beacon;
+    this.chain = beacon.chain;
+    this.clock = clock;
+  }
+
+  async get(round: number): Promise<string> {
+    if (this.failRounds.has(round)) throw new Error(`round ${round} withheld (test)`);
+    if (this.clock.now() < roundTimeMs(this.chain, round)) throw new Error(`round ${round} not published yet`);
+    const sig = this.beacon.sign(round);
+    if (!verifyBeacon(this.chain, round, sig)) throw new Error("local beacon failed to verify");
+    return sig;
+  }
+}
+
+/* ---------------- Chain adapter ---------------- */
+
+export interface OpenCallArgs {
+  channel: ChannelName;
+  windowId: number;
+  questionId: number;
+  question: string;
+  secretHash: string;
+  openAtMs: number;
+  lockAtMs: number;
+  openMsg: Uint8Array;
+  openSig: Uint8Array;
+}
+
+export interface SettleArgs {
+  channel: ChannelName;
+  windowId: number;
+  outcome: "YES" | "NO";
+  drandRound: number;
+  verdictMsg: Uint8Array;
+  verdictSig: Uint8Array;
+  checkpointRoot: string;
+  bundleUrl: string;
+}
+
+/**
+ * Every on-chain write the house runner makes. Wave 2 implements this against onair_calls
+ * (open_call / lock_call / settle via onair_proof settle_feed with the Ed25519 precompile) and
+ * onair_proof (commit_questions for the config root and pack roots, reveal for the secret).
+ */
+export interface ChainAdapter {
+  commitHouseConfig(args: { configRoot: string; parts: { key: string; value: string }[] }): Promise<void>;
+  commitPack(args: { packId: string; root: string; count: number }): Promise<void>;
+  openCall(args: OpenCallArgs): Promise<void>;
+  lockCall(args: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void>;
+  settle(args: SettleArgs): Promise<void>;
+  voidCall(args: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
+}
+
+/** No-op adapter that logs every call as one JSON line (and to a file when given). */
+export class LoggingChainAdapter implements ChainAdapter {
+  calls: { kind: string; at: number; args: Record<string, unknown> }[] = [];
+  private file: string | null;
+  private log: (m: string) => void;
+
+  constructor(opts: { file?: string; log?: (m: string) => void } = {}) {
+    this.file = opts.file ?? null;
+    this.log = opts.log ?? (() => undefined);
+    if (this.file) mkdirSync(dirname(this.file), { recursive: true });
+  }
+
+  private record(kind: string, args: object): Promise<void> {
+    const clean = JSON.parse(JSON.stringify(args, (_k, v) => (v instanceof Uint8Array ? bytesToHex(v) : v))) as Record<string, unknown>;
+    const entry = { kind, at: Date.now(), args: clean };
+    this.calls.push(entry);
+    if (this.calls.length > 5000) this.calls.splice(0, 1000);
+    const line = JSON.stringify(entry);
+    if (this.file) appendFileSync(this.file, line + "\n");
+    this.log(`[chain] ${kind} ${"channel" in clean ? `${clean.channel} #${clean.windowId}` : ""}`);
+    return Promise.resolve();
+  }
+
+  commitHouseConfig(a: Parameters<ChainAdapter["commitHouseConfig"]>[0]) {
+    return this.record("commitHouseConfig", a);
+  }
+  commitPack(a: Parameters<ChainAdapter["commitPack"]>[0]) {
+    return this.record("commitPack", a);
+  }
+  openCall(a: OpenCallArgs) {
+    return this.record("openCall", a);
+  }
+  lockCall(a: Parameters<ChainAdapter["lockCall"]>[0]) {
+    return this.record("lockCall", a);
+  }
+  settle(a: SettleArgs) {
+    return this.record("settle", a);
+  }
+  voidCall(a: Parameters<ChainAdapter["voidCall"]>[0]) {
+    return this.record("voidCall", a);
+  }
+}
+
+/* ---------------- Stores ---------------- */
+
+function writeAtomic(path: string, data: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
+}
+
+export class DiskStore {
+  readonly dir: string;
+  constructor(dir: string) {
+    this.dir = dir;
+    mkdirSync(dir, { recursive: true });
+  }
+
+  bundlePath(channel: ChannelName, windowId: number): string {
+    if (!Number.isSafeInteger(windowId) || windowId < 0) throw new Error("bad window id");
+    return join(this.dir, "bundles", channel, `${windowId}.json`);
+  }
+
+  writeBundle(b: ReplayBundle): string {
+    const p = this.bundlePath(b.channel, b.windowId);
+    writeAtomic(p, JSON.stringify(b));
+    return p;
+  }
+
+  readBundle(channel: ChannelName, windowId: number): string | null {
+    const p = this.bundlePath(channel, windowId);
+    return existsSync(p) ? readFileSync(p, "utf8") : null;
+  }
+
+  writeJson(rel: string, value: unknown): void {
+    writeAtomic(join(this.dir, rel), JSON.stringify(value));
+  }
+
+  readJson<T>(rel: string): T | null {
+    const p = join(this.dir, rel);
+    if (!existsSync(p)) return null;
+    return JSON.parse(readFileSync(p, "utf8")) as T;
+  }
+
+  remove(rel: string): void {
+    const p = join(this.dir, rel);
+    if (existsSync(p)) writeAtomic(p, "null");
+  }
+}

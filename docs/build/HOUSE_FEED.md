@@ -1,0 +1,147 @@
+# House feed: signed messages, replay bundles and the WebSocket feed
+
+Owner: `packages/house-sim` (encoders, `verify()`) and `services/house-runner` (producer).
+Every layout here is implemented once in `packages/house-sim/src/feed.ts` and checked byte for byte
+by `packages/house-sim/test/protocol.test.ts`. If this file and the code ever differ, the code and its
+golden test win, and this file needs fixing.
+
+## Conventions
+
+- Integers are **little-endian**. `u8 u16 u32 u64` unsigned, `i64` signed (two's complement).
+- `[n]` is a fixed run of n raw bytes. `str16` is `u16 byteLength || UTF-8 bytes`.
+- A tag is its ASCII bytes with no length prefix and no terminator (for example `ONAIR/HOUSE/OPEN/v1`, 19 bytes).
+- `sha256` is SHA-256. Hex in JSON is lowercase with no `0x`.
+- Signatures are Ed25519 (RFC 8032, 64 bytes) over the **raw message bytes** below, made with the house feed key.
+  The public key is 32 bytes. Pin it from the on-chain house creator account and never from the feed itself.
+- Channel ids: `botball = 0`, `engine-room = 1`, `hilo = 2`.
+- Outcome codes: `YES = 1`, `NO = 2`, `VOID = 3`.
+
+## Messages
+
+### Open (sent at window open, 142 bytes)
+
+```
+"ONAIR/HOUSE/OPEN/v1"   19
+u8   channel             1
+u64  windowId            8
+i64  openAtMs            8   unix ms
+i64  lockAtMs            8   = openAtMs + 12000
+[32] secretHash         32   sha256("ONAIR/HOUSE/SECRET/v1" || secret32)
+u16  questionId          2   table id (Botball 101-108, Engine Room 201-207) or pack index (Higher or Lower)
+[32] questionHash       32   sha256(UTF-8 question text)
+[32] configRoot         32   house config root (below)
+```
+
+### Input (a coach card or an LLM chess move)
+
+```
+"ONAIR/HOUSE/INPUT/v1"  20
+u8   channel             1
+u64  windowId            8
+u32  offset              4   tick offset inside the window (0 = window start)
+u8   actor               1   Botball: 0 Red coach, 1 Blue coach. Engine Room: 0 White, 1 Black
+str16 payload            2+n ASCII: "card:<id>" or "move:<uci>" or "move:<uci> ill:<n>"
+```
+
+Botball inputs are all at offset 0, one per team. Card ids: `press`, `overload_left`, `overload_right`,
+`park_the_bus`, `counter`, `long_ball`. Engine Room inputs exist only in headline games (input players);
+`ill:<n>` counts the model's illegal tries before this move (an engine fallback move keeps its count).
+
+### Checkpoint (every 2 s, in and out of windows, 100 bytes)
+
+```
+"ONAIR/HOUSE/CKPT/v1"   19
+u8   channel             1
+u64  windowId            8   the window being played or opened (the last one between windows)
+u64  tick                8   sim tick
+[32] stateHash          32   channel state hash at that tick
+[32] prevDigest         32   sha256 of the previous checkpoint message on this channel (32 zero bytes for the first ever)
+```
+
+One continuous chain per channel. A window holds exactly 16 checkpoints at offsets 0, 2 s, ..., 30 s minus 2 s
+(Botball every 120 ticks at 60 Hz; Engine Room and Higher or Lower every 2 ticks at 1 Hz). Inside a bundle,
+checkpoint i > 0 must link to checkpoint i-1; checkpoint 0 links into the live chain.
+
+### Verdict (sent at verdict)
+
+```
+"ONAIR/HOUSE/VERDICT/v1" 22
+u8   channel              1
+u64  windowId             8
+u64  drandRound           8
+[48] drandSignature      48   BLS signature of that round (G1, compressed)
+[32] secret              32   the window secret, revealed
+[32] initialStateHash    32
+[32] finalStateHash      32   state hash of the window's last checkpoint
+[32] checkpointRoot      32   Merkle root over sha256(checkpoint message) for the window's 16 checkpoints
+u8   outcome              1
+u16  questionId           2
+```
+
+A voided window has no verdict message: the chain adapter calls `voidCall` instead.
+
+## Hashes and draws
+
+- **Window entropy** = `sha256(drandSignature48 || secret32)`. Botball reseeds its xoshiro128** PRNG with it at window
+  start; Engine Room reseeds the engine players' tie-break PRNG.
+- **Merkle**: `leaf = sha256(0x00 || item)`, `node = sha256(0x01 || left || right)`; an odd node moves up unchanged.
+  A proof is a list of `{ hash, left }` steps from the leaf.
+- **drand round at lock**: quicknet (`52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, genesis
+  1692803367, period 3 s, `bls-unchained-g1-rfc9380`). `round = max(1, ceil((lockAtMs + 2000 - genesis*1000) / 3000) + 1)`,
+  the first round at or after lock + 2 s, so the beacon lands 2 to 5 s after lock. The signed message is
+  `sha256(u64 big-endian round)`, hashed to G1 with DST `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_`.
+  Real vector: round 123, signature `b75c69d0b72a5d906e854e808ba7e2accb1542ac355ae486d591aa9d43765482e26cd02df835d3546d23c4b13e0dfc92`.
+- **Question draw** (Botball, Engine Room): `index = u32le(sha256("ONAIR/HOUSE/QPICK/v1" || u64 windowId || prevEntropy32)) mod n`,
+  where prevEntropy is the previous played window's entropy (zeros at first). Anyone can recompute it.
+- **Question table hash**: `sha256("ONAIR/HOUSE/QTABLE/v1" || u16 n || for each: u16 id || str16 text || str16 JSON(pred))`.
+- **House config root**: `sha256("ONAIR/HOUSE/CONFIG/v1" || u16 n || for each part sorted by key: str16 key || [32] sha256(UTF-8 value))`.
+  Parts: `sim.version`, `sim.physics`, `sim.engine`, `timing`, `questions.botball`, `questions.engine-room`,
+  `coach.prompt.red`, `coach.prompt.blue`, `coach.model`, `chess.config`, `chess.house-engines`,
+  `chess.headline-models`, `drand.chain` (values in `services/house-runner/src/runner.ts`, written to `DATA_DIR/config.json`).
+- **Higher or Lower packs**: answer commitment `sha256("ONAIR/HILO/ANSWER/v1" || str16 answer || salt32)`;
+  leaf item `"ONAIR/HILO/LEAF/v1" || u32 index || [32] sha256(canonicalQuestion) || [32] commitment`; the pack root is the
+  Merkle root over the leaf items, committed (`commitPack`) before the pack's first question. Answers are decimal
+  integers joined by commas. `canonicalQuestion` joins the question fields with U+001F (see `hilo/pack.ts`).
+
+Golden vector (from the protocol test): the open message for botball, window 1, open 1764000000000, lock 1764000012000,
+question 101, with secretHash = questionHash = configRoot = `sha256("a")`, hashes to
+`ed69cd36abd71a12ec0c38ef93f8a2843b4961995f612f66c43774bb63f9b6de`.
+
+## Replay bundle (`GET /bundles/<channel>/<windowId>.json`)
+
+JSON, type `ReplayBundle` in `packages/house-sim/src/bundle.ts`: version, channel, windowId, feedKey, configRoot,
+sim versions, drand chain, the signed open fields, the question (Botball/Engine Room: id, text, predicate; Higher or Lower:
+the pack entry, its Merkle proof and the pack root), the drand round and signature, the revealed secret, the start tick,
+the initial state (Botball: Rapier world snapshot plus game state; Engine Room: chess state; Higher or Lower: tick,
+pack root, cursor), the signed inputs, the 16 signed checkpoints, the Higher or Lower reveal (answer, salt), the signed
+verdict and an unverified `display` block (coach reasons, play-by-play, stats).
+
+`verify(bundle, { expectedFeedKey, expectedConfigRoot, expectedPackRoot, chains, engine })` re-runs the window with the
+same code the runner used and checks every signature, the seal, the drand round and BLS signature, each checkpoint
+hash and link, the final hash, the root and the outcome. CLI: `node packages/house-sim/scripts/verify-bundle.ts <file>`.
+
+## WebSocket feed (`ws://<host>:<port>/feed`)
+
+- Server to client, once: `{ "type": "hello", feedKey, ephemeralKey, configRoot, drandChain, beacon, channels, status }`.
+- Then every 100 ms: `{ "type": "batch", "t": <ms>, "events": [...] }`. Event types (all carry `channel`):
+  `phase` (`open` with question, secretHash, openAtMs, lockAtMs, sig; `lock` with drandRound, roundAtMs;
+  `watch` with drandSignature, startTick), `coach` (cards and one-line reasons, before lock), `input`
+  (signed input), `checkpoint` (tick, stateHash, prevDigest, sig, inWindow), `verdict` (outcome, secret,
+  checkpointRoot, finalStateHash, sig, bundleUrl, reveal; or `VOID` with a reason), `pbp` (play-by-play line),
+  `frames` (Botball: 20 Hz `{tick, ball, cars[4], score, pause}`), `ply` and `game` (Engine Room), `hilo`
+  (the public question and its commitment), `pack` (a newly committed pack).
+- Client to server: `{ "type": "sub", "channels": ["botball"] }` filters the batches (default: all channels).
+- HTTP on the same port: `/health`, `/status`, `/feed-key`, `/bundles/<channel>/<id>.json`, `/packs/<packId>.json`
+  (public pack without answers).
+
+## AI gateway job protocol (what the house runner calls)
+
+`POST {AI_GATEWAY_URL}/v1/jobs` with `Authorization: Bearer {AI_GATEWAY_TOKEN}` and
+`{ "job": "house.coach" | "house.chess", "model", "system", "input", "maxTokens" }`; reply `200 { "text": string }`.
+The runner aborts after 2 s (`AI_DEADLINE_MS`) and falls back: scripted coach pick, or an engine move at 2000 nodes.
+The coach system prompt is frozen (`coachPrompt()` in house-sim) and its hash is part of the config root.
+
+## Workspaces
+
+The root `package.json` needs no workspace entry: `services/house-runner` depends on `@onair/house-sim` with
+`file:../../packages/house-sim`, and the web app can do the same when it adds the renderer and Verify replay.

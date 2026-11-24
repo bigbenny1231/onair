@@ -1,0 +1,26 @@
+/** @onair/house-sim: deterministic house-channel sims, replay bundles and verify(). Browser and Node safe. */
+export * from "./bytes.ts";
+export * from "./dmath.ts";
+export * from "./prng.ts";
+export * from "./timing.ts";
+export * from "./drand.ts";
+export * from "./feed.ts";
+export * from "./config.ts";
+export * from "./questions.ts";
+export * from "./coach.ts";
+export * from "./pbp.ts";
+export * from "./window.ts";
+export * from "./bundle.ts";
+export * from "./recorder.ts";
+export * from "./verify.ts";
+export { BotballSim, initPhysics, ARENA, DT, TEAM_NAMES, statsDelta } from "./botball/sim.ts";
+export type { BotballSnapshot, BotballStats, BotballEvent, BotballFrame, GameState, Team, BodyFrame } from "./botball/sim.ts";
+export { CARD_IDS, CARDS, isCardId, cardIndex } from "./botball/cards.ts";
+export type { CardId, CardParams } from "./botball/cards.ts";
+export { ChessSim, DEFAULT_CHESS_CONFIG, HOUSE_ENGINES, chessStatsDelta, uciToObj } from "./chess/sim.ts";
+export type { ChessState, ChessStats, ChessPly, ChessEvent, PlayerCfg, ChessConfig, MoveProvider } from "./chess/sim.ts";
+export { UciClient, parseSearch, workerTransport, MATE_CP } from "./chess/uci.ts";
+export type { UciTransport, SearchResult, UciLine } from "./chess/uci.ts";
+export * from "./hilo/pack.ts";
+export { SAMPLE_FACT_SETS, US_CITIES, MOUNTAINS, RIVERS } from "./hilo/facts.ts";
+export { LocalTestBeacon } from "./drand-local.ts";

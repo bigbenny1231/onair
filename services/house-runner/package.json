@@ -1,0 +1,25 @@
+{
+  "name": "@onair/house-runner",
+  "version": "0.1.0",
+  "description": "Onair house runner: Botball, Engine Room and Higher or Lower Live on a fixed tick, with drand-fixed entropy, signed checkpoints, replay bundles and a WebSocket state feed.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "watchdog": "node src/watchdog.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@onair/house-sim": "file:../../packages/house-sim",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/ws": "8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
