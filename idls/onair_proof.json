@@ -714,9 +714,12 @@
     {
       "name": "lapse_dispute",
       "docs": [
-        "Permissionless: a dispute with no panel drawn LAPSE_SECS after it opened (too few resolvers) lapses. The",
-        "verdict the winning side was paid or will be paid on stands (FINAL, outcome unchanged); nobody heard the",
-        "dispute, so the disputer's bond goes back in full and the creator's dispute hold is released."
+        "Permissionless: a dispute with no panel drawn LAPSE_SECS after it opened (too few resolvers) lapses to",
+        "FINAL VOID (`original_outcome` keeps the creator's outcome): nobody heard the dispute, so neither the creator",
+        "nor the disputer is proven right and a subject that has not paid out refunds everyone. A call that",
+        "already settled on the PROVISIONAL verdict is unaffected (calls never re-read a verdict after settle and",
+        "nothing is clawed back), so its winners keep the payout. The disputer's bond goes back in full and the",
+        "creator's dispute hold is released."
       ],
       "discriminator": [
         252,
@@ -959,6 +962,31 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "registry",
+          "docs": [
+            "Releases the snapshot's pending-draw locks."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -1041,6 +1069,31 @@
         {
           "name": "snapshot_payer",
           "writable": true
+        },
+        {
+          "name": "registry",
+          "docs": [
+            "Releases the snapshot's pending-draw locks."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -1313,6 +1366,7 @@
         },
         {
           "name": "registry",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1369,7 +1423,9 @@
       "name": "post_ai_verdict",
       "docs": [
         "Grade M: the verdict service posts an outcome and evidence root. With two-model agreement and",
-        "confidence at or above the bar it is PROVISIONAL at once; otherwise PENDING for a review panel."
+        "confidence at or above the bar it is PROVISIONAL at once; otherwise PENDING for a review panel.",
+        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
+        "(Call, MarketLink) must match `mode`."
       ],
       "discriminator": [
         76,
@@ -1448,6 +1504,10 @@
         },
         {
           "name": "registry",
+          "docs": [
+            "Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse)."
+          ],
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1582,6 +1642,7 @@
         },
         {
           "name": "registry",
+          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1752,7 +1813,9 @@
     {
       "name": "reveal",
       "docs": [
-        "Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL."
+        "Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL.",
+        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
+        "(Call, MarketLink) must match `mode`."
       ],
       "discriminator": [
         9,
@@ -2219,7 +2282,9 @@
       "name": "settle_feed",
       "docs": [
         "Grade F / Grade R: the creator's feed key signed `settle_message`, checked by an Ed25519 precompile",
-        "instruction in this transaction. Grade R needs a house creator and a revealed window for the same round."
+        "instruction in this transaction. Grade R needs a house creator and a revealed window for the same round.",
+        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
+        "(Call, MarketLink) must match `mode`."
       ],
       "discriminator": [
         28,
@@ -2889,7 +2954,8 @@
     {
       "name": "unstake_resolver",
       "docs": [
-        "Leave the registry and take the stake back. Not while seated on an unsettled panel."
+        "Leave the registry and take the stake back. Not while seated on an unsettled panel or included in a",
+        "pending draw's snapshot (`open_seats` counts both)."
       ],
       "discriminator": [
         135,
@@ -4713,6 +4779,9 @@
           },
           {
             "name": "open_seats",
+            "docs": [
+              "Unsettled panel seats plus pending draws whose snapshot includes this entry; unstaking needs 0."
+            ],
             "type": "u16"
           }
         ]

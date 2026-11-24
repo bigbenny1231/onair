@@ -992,8 +992,8 @@
       "docs": [
         "Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose",
         "subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM",
-        "unresolved and marks the link. A verdict the creator wrote under the wrong mode can never resolve the",
-        "market and occupies its only verdict PDA, so it voids the market at once (everyone is refunded)."
+        "unresolved and marks the link. A verdict under the wrong mode (onair_proof refuses one when the link is",
+        "passed; this is a backstop) can never resolve the market, so once it is FINAL it voids the market."
       ],
       "discriminator": [
         246,
