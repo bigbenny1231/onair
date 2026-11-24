@@ -129,5 +129,19 @@ function extractLogs(e: unknown): string[] {
   return [];
 }
 
+/** Compute units a transaction used, summed over its top-level instructions (from "consumed" log lines). */
+export function txComputeUnits(logs: readonly string[]): number {
+  // depth follows invoke / success / failed lines: native programs (System) never log "consumed"
+  let depth = 0, total = 0;
+  for (const l of logs) {
+    const inv = /^Program \S+ invoke \[(\d+)\]/.exec(l);
+    if (inv) { depth = Number(inv[1]); continue; }
+    const used = /^Program \S+ consumed (\d+) of/.exec(l);
+    if (used) { if (depth === 1) total += Number(used[1]); continue; }
+    if (/^Program \S+ (success|failed)/.test(l)) depth = Math.max(0, depth - 1);
+  }
+  return total;
+}
+
 /** Mark an extra account read-only (used for optional accounts that must be passed as "none"). */
 export const readonly = (a: Address) => ({ address: a, role: AccountRole.READONLY });

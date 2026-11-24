@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { address, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, PROGRAM_IDS, settle, toBase, toHex, toSolEq, verifyFrameProof, type FrameProof } from "../src";
+import { callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, type FrameProof } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -118,5 +118,19 @@ describe("frames (proof worker vectors)", () => {
     const p = t.proofs[1]!;
     expect(verifyFrameProof({ ...p, index: p.index + 1 }, t.root)).toBe(false);
     expect(verifyFrameProof(p, t.root.replace(/^./, (c) => (c === "0" ? "1" : "0")))).toBe(false);
+  });
+});
+
+describe("txComputeUnits", () => {
+  it("sums top-level consumption when a CPI into a native program logs no consumed line", () => {
+    const logs = [
+      "Program ComputeBudget111111111111111111111111111111 invoke [1]", "Program ComputeBudget111111111111111111111111111111 success",
+      "Program Prog1111111111111111111111111111111111111 invoke [1]",
+      "Program 11111111111111111111111111111111 invoke [2]", "Program 11111111111111111111111111111111 success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]", "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 4500 of 390000 compute units", "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program Prog1111111111111111111111111111111111111 consumed 20000 of 400000 compute units", "Program Prog1111111111111111111111111111111111111 success",
+      "Program Prog2222222222222222222222222222222222222 invoke [1]", "Program Prog2222222222222222222222222222222222222 consumed 3000 of 380000 compute units", "Program Prog2222222222222222222222222222222222222 success",
+    ];
+    expect(txComputeUnits(logs)).toBe(23000);
   });
 });

@@ -9,8 +9,9 @@
  * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
  */
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 
@@ -23,7 +24,10 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
   let o: Onair;
   let adminK: KeyPairSigner, keeper: KeyPairSigner, verdictKey: KeyPairSigner;
   let creator: KeyPairSigner, feed: KeyPairSigner, stream: Address;
-  const send = (ixs: Parameters<Onair["send"]>[0], payer: KeyPairSigner, cu = 400_000) => o.send(ixs, payer, { computeUnits: cu });
+  /** Compute units per transaction, keyed by the Onair events it emitted (printed after the run). */
+  const cuByEvents = new Map<string, number>();
+  const record = <T extends { logs: string[]; events: { name: string }[] }>(r: T) => { const k = r.events.map((e) => e.name).join("+") || "(no events)"; cuByEvents.set(k, Math.max(cuByEvents.get(k) ?? 0, txComputeUnits(r.logs))); return r; };
+  const send = (ixs: Parameters<Onair["send"]>[0], payer: KeyPairSigner, cu = 400_000) => o.send(ixs, payer, { computeUnits: cu }).then(record);
   const waitClock = async (ts: bigint) => until(async () => BigInt(await o.now()) >= ts, 90_000, 500);
 
   beforeAll(async () => {
@@ -35,7 +39,14 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const recipients = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
     for (const batch of await admin.bootstrapIxs({ admin: adminK, verdictKey: verdictKey.address, keeper: keeper.address, feeRecipients: recipients.map((r) => r.address) as [Address, Address, Address] })) await send(batch, adminK);
   }, 300_000);
-  afterAll(() => { if (ENABLED) stopValidator(); });
+  afterAll(() => {
+    if (!ENABLED) return;
+    stopValidator();
+    const table = "compute units by transaction (events emitted):\n" + [...cuByEvents].sort((a, b) => b[1] - a[1]).map(([k, v]) => `  ${String(v).padStart(7)}  ${k}`).join("\n") + "\n";
+    mkdirSync(new URL("../../../target", import.meta.url), { recursive: true });
+    writeFileSync(new URL("../../../target/sdk-e2e-cu.txt", import.meta.url), table);
+    process.stdout.write(table);
+  });
 
   it("bootstraps core, proof and calls with the cross-program caller PDAs", async () => {
     const cfg = (await o.read.coreConfig(await pda.core.config()))!;
@@ -80,7 +91,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
 
     const ta = await send([await actions.calls.placeCallIx(o.read, { owner: a.address, signer: a, stream, call, side: "YES", amount: PTS(100) })], a);
     expect(findEvent<{ session: boolean }>(ta.events, "CallPlaced")!.session).toBe(false);
-    const tb = await o.send([await actions.calls.placeCallIx(o.read, { owner: b.address, signer: plan.signer, stream, call, side: "NO", amount: PTS(150) })], plan.signer, { computeUnits: 400_000 });
+    const tb = record(await o.send([await actions.calls.placeCallIx(o.read, { owner: b.address, signer: plan.signer, stream, call, side: "NO", amount: PTS(150) })], plan.signer, { computeUnits: 400_000 }));
     expect(findEvent<{ session: boolean }>(tb.events, "CallPlaced")!.session).toBe(true);
     const sess = (await o.read.session(await pda.calls.session(b.address, plan.signer.address)))!;
     expect(sess.spent).toBe(PTS(150));
@@ -169,11 +180,11 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
 
     // a market buy then sell on the pm-AMM pool (also moves the perp mark)
     const mt = await funded(20);
-    await send(await actions.trade.marketBuyIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: SOL(1), wrapLamports: SOL(1) }), mt, 600_000);
+    await send(await actions.trade.marketBuyIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: SOL(1), wrapLamports: SOL(1) }), mt, 1_000_000);
     const yes = await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint));
     expect(yes).toBeGreaterThan(0n);
     const collBefore = await o.client.tokenBalance(await pda.ata(mt.address, NATIVE_MINT));
-    await send(await actions.trade.marketSellIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: yes }), mt, 600_000);
+    await send(await actions.trade.marketSellIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: yes }), mt, 1_000_000);
     expect(await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint))).toBe(0n);
     const back = (await o.client.tokenBalance(await pda.ata(mt.address, NATIVE_MINT))) - collBefore;
     expect(back).toBeGreaterThan(SOL(0.9)); // sold back early, minus pool fees and slippage

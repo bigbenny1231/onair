@@ -30,6 +30,8 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const ok = (r: { signature: string; events: { name: string; data: Record<string, unknown> }[] }): TxResult => ({ signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) });
   const send = async (ixs: Instruction[], payer: TransactionSigner = signer(), computeUnits = 400_000) => ok(await onair.send(ixs, payer, { computeUnits }));
+  /** pm-AMM swaps solve the invariant numerically; 400k is not always enough (1.4M is the per-transaction cap). */
+  const PM_AMM_CU = 1_000_000;
   const A = (s: string) => s as Address;
 
   async function tokenBal(owner: string, mint: string) {
@@ -193,14 +195,14 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const owner = signer();
       const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
       if (!pm) throw new Error("Market not found");
-      const { r, delta } = await withDelta(owner.address, side === "YES" ? pm.yesMint : pm.noMint, async () => send(await actions.trade.marketBuyIxs(read, { trader: owner, link: A(link), side, amount, wrapLamports: m === "real" ? amount : undefined })));
+      const { r, delta } = await withDelta(owner.address, side === "YES" ? pm.yesMint : pm.noMint, async () => send(await actions.trade.marketBuyIxs(read, { trader: owner, link: A(link), side, amount, wrapLamports: m === "real" ? amount : undefined }), owner, PM_AMM_CU));
       return { ...r, shares: delta };
     },
     async marketSell({ link, side, shares, mode: m }) {
       const owner = signer();
       const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
       if (!pm) throw new Error("Market not found");
-      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares })));
+      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares }), owner, PM_AMM_CU));
       await unwrapIfReal(m);
       return { ...r, proceeds: delta };
     },
