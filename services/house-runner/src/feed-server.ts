@@ -93,9 +93,10 @@ export class FeedServer {
 
   /** Caddy puts the viewer's address in X-Forwarded-For; this port is only reachable through it (internal network). */
   private ipOf(req: IncomingMessage): string {
+    // The LAST entry is the one the proxy appended (the first can be client-supplied when a proxy appends rather than replaces).
     const xff = req.headers["x-forwarded-for"];
-    const first = (Array.isArray(xff) ? xff[0] : xff)?.split(",")[0]?.trim();
-    return first || req.socket.remoteAddress || "?";
+    const parts = (Array.isArray(xff) ? xff.join(",") : xff)?.split(",").map((x) => x.trim()).filter(Boolean) ?? [];
+    return parts.at(-1) || req.socket.remoteAddress || "?";
   }
 
   private onConnection(ws: WebSocket, req: IncomingMessage): void {
