@@ -42,6 +42,15 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
   const cuByEvents = new Map<string, number>();
   const record = <T extends { logs: string[]; events: { name: string }[] }>(r: T) => { const k = r.events.map((e) => e.name).join("+") || "(no events)"; cuByEvents.set(k, Math.max(cuByEvents.get(k) ?? 0, txComputeUnits(r.logs))); return r; };
   const send = (ixs: Parameters<Onair["send"]>[0], payer: KeyPairSigner, cu = 400_000) => o.send(ixs, payer, { computeUnits: cu }).then(record);
+  // wave 1h: open and close are refused MarkLagging while the spot is a full step from its anchor; the next pokes clear it
+  const lagRetry = async <T,>(fn: () => Promise<T>, tries = 20): Promise<T> => {
+    for (let i = 1; ; i++) {
+      try { return await fn(); } catch (e) {
+        if ((e as { code?: string }).code !== "MarkLagging" || i >= tries) throw e;
+        await new Promise((r) => setTimeout(r, 4_000));
+      }
+    }
+  };
   const waitClock = async (ts: bigint) => until(async () => BigInt(await o.now()) >= ts, 90_000, 500);
 
   beforeAll(async () => {
@@ -330,11 +339,17 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     }
 
     const trader = await funded(20);
-    const open = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.5), leverage: 3, wrapLamports: SOL(0.6) });
-    const ot = await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...open.ixs], trader, 600_000);
+    // wave 1h: a side carries at most 2 x oi_cap x its price; an open past the room is refused, one inside it lands
+    const room0 = oiRoom(pm0, 500_000n);
+    const big = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: room0.long.room, leverage: 3, wrapLamports: room0.long.room + SOL(0.1) });
+    await expect(o.send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...big.ixs], trader, { computeUnits: 600_000 })).rejects.toMatchObject({ code: "OpenInterestCap" });
+    const coll = room0.long.room / 6n; // 3x leverage: half the room
+    expect(coll).toBeGreaterThan(0n);
+    const open = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: coll, leverage: 3, wrapLamports: coll + SOL(0.1) });
+    const ot = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...open.ixs], trader, 600_000));
     expect(ot.events.map((e) => e.name)).toContain("PositionOpened");
     const pos = (await o.read.perpPosition(open.position))!;
-    expect(pos.collateral).toBe(SOL(0.5));
+    expect(pos.collateral).toBe(coll);
     expect(pos.leverage).toBe(3);
     expect(pos.reserve).toBeGreaterThan(0n);
     const room = oiRoom((await o.read.perpMarket(perp.perpMarket))!, 500_000n);
@@ -358,12 +373,13 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
 
     await new Promise((r) => setTimeout(r, 1500));
     const tokBefore = await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT));
-    const ct = await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000);
+    // the buy moved the spot; close is refused MarkLagging until pokes bring the anchor within a step
+    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000));
     const closed = findEvent<{ payout?: bigint; pnl?: bigint }>(ct.events, "PositionClosed")!;
     expect(closed).toBeTruthy();
     const got = (await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT))) - tokBefore;
     expect(got).toBeGreaterThanOrEqual(0n);
-    expect(got).toBeLessThanOrEqual(SOL(0.5) + pos.reserve); // loss floored at collateral, gain capped at the reserve
+    expect(got).toBeLessThanOrEqual(coll + pos.reserve); // loss floored at collateral, gain capped at the reserve
     expect(await o.exists(open.position)).toBe(false);
 
     // vault invariant: free + reserved == treasury balance
