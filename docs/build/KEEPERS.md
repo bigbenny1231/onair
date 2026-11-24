@@ -20,11 +20,14 @@ Every decision is made from fresh chain reads in that pass, in this order:
 | calls | OPEN and now >= lock_at | `lock_call`, then the same pass carries on to settlement |
 | calls | LOCKED, usable verdict (PROVISIONAL, FINAL or OVERTURNED with an outcome) and the watch window over, or a VOID verdict | `settle_call` |
 | calls | LOCKED house call, no verdict account, now > reveal_deadline | `settle_call` (voids with NO_REVEAL) |
+| calls | LOCKED, verdict written under the wrong mode | `settle_call` (voids with BAD_VERDICT, reason 6) |
 | calls | LOCKED creator call, no verdict account, now > max(watch end, reveal deadline) + 900 s | `void_forward` (STALE) |
 | calls | SETTLED, verdict PROVISIONAL with pot 0, pools non-empty | `record_call_pot` (open_dispute needs the pot) |
 | verdicts | PROVISIONAL and now >= dispute_ends_at (10 minute window) | `finalize` |
-| verdicts | PENDING grade M (review) or DISPUTED (dispute), panel slot passed, no panel yet | `draw_panel` |
-| verdicts | that draw refused with SlotHashUnavailable (slot older than SlotHashes' 512) | `recommit_panel_slot` |
+| verdicts | PENDING grade M (review) or DISPUTED with an OPEN dispute, panel slot passed, no panel yet | `draw_panel` (draws from the DrawSnapshot, closes it to its payer) |
+| verdicts | that draw refused with SlotHashUnavailable (slot older than SlotHashes' 512), lapse not yet due | `recommit_panel_slot` (refills the snapshot) |
+| verdicts | still no panel and now >= Verdict.settled_at + LAPSE_SECS (6 h), review | `lapse_review` (verdict FINAL VOID; calls then void) |
+| verdicts | still no panel and now >= Dispute.opened_at + LAPSE_SECS, dispute | `lapse_dispute` (verdict FINAL, outcome unchanged; bond back to the disputer's mode ATA; creator hold released) |
 | panels | not tallied, every seat voted or closes_at passed | `tally_panel` (review) or `rule_dispute` (dispute) |
 | panels | tallied, seat not settled | `settle_seat` per seat |
 | perps | market latched (settle_kind 1 cut, 2 or 3 outcome) | `settle_cut` / `settle_outcome` per position |
@@ -38,6 +41,13 @@ stale. House calls with a verdict are settled by the house runner itself: it sen
 alone, then `[ed25519, settle_feed, settle_call]` in one transaction (measured 76,511 CU with the
 compute budget instruction), so no stale or void path depends on the keeper there. Creator verdicts
 come from the creator's feed or the AI verdict service; the keeper settles them on its next pass.
+Every `settle_call` on a house stream passes the window Commitment PDA (`WindowRequired` otherwise),
+whether or not a commitment exists there.
+
+Once a lapse is due the keeper still tries the draw first (a panel that can be drawn is heard), and
+lapses only when the draw is refused (typically `NotEnoughResolvers`, fewer than 3 eligible resolvers in
+the snapshot). A lapse returns the snapshot's rent to whoever paid it (the verdict key for a review, the
+disputer for a dispute).
 
 ## Safe to run twice
 
@@ -54,10 +64,15 @@ come from the creator's feed or the AI verdict service; the keeper settles them 
 
 `cd services/indexer && npm run test:e2e` runs a local solana-test-validator in Docker with the
 program builds from `target/deploy`, plus Postgres, and drives the keeper through lock, settle,
-idempotent re-runs and concurrent finalization (see `test/e2e.validator.test.ts`).
+idempotent re-runs and concurrent finalization, then a PENDING review and an open dispute with no
+resolvers: both draws are refused `NotEnoughResolvers`, no lapse is sent before LAPSE_SECS, and with the
+keeper's clock moved past it both lapses are sent and refused `LapseTooEarly` by the program's own clock
+(see `test/e2e.validator.test.ts`).
 
 ## Not covered
 
 - Market link resolution (`onair_markets` resolve) and coin votes (`execute_vote`): no keeper action yet.
 - Perps mark updates (`poke_mark`) come from the perps feed, not the keeper.
-- Panel draws need registered resolvers; the e2e test does not exercise them.
+- Successful panel draws need registered resolvers (Silver rep, a pass, 10,000 points staked); the e2e
+  test only reaches the refused draw. A completed lapse needs 6 h of real validator clock; the
+  programs' LiteSVM tests cover it with a warped clock.

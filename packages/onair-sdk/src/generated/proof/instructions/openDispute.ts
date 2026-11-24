@@ -48,6 +48,8 @@ import {
   findDisputePda,
   findProofCallerPda,
   findProofConfigPda,
+  findRegistryPda,
+  findSnapshotPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
@@ -80,6 +82,8 @@ export type OpenDisputeInstruction<
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TAccountSubject extends string | AccountMeta<string> = string,
+  TAccountRegistry extends string | AccountMeta<string> = string,
+  TAccountSnapshot extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -128,6 +132,12 @@ export type OpenDisputeInstruction<
       TAccountSubject extends string
         ? ReadonlyAccount<TAccountSubject>
         : TAccountSubject,
+      TAccountRegistry extends string
+        ? ReadonlyAccount<TAccountRegistry>
+        : TAccountRegistry,
+      TAccountSnapshot extends string
+        ? WritableAccount<TAccountSnapshot>
+        : TAccountSnapshot,
       ...TRemainingAccounts,
     ]
   >;
@@ -183,6 +193,8 @@ export type OpenDisputeAsyncInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSubject extends InstructionAccountInput = InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
 > = {
   disputer: TAccountDisputer;
   proofConfig?: TAccountProofConfig;
@@ -198,6 +210,8 @@ export type OpenDisputeAsyncInput<
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
   subject: TAccountSubject;
+  registry?: TAccountRegistry;
+  snapshot?: TAccountSnapshot;
   claimedOutcome: OpenDisputeInstructionDataArgs["claimedOutcome"];
 };
 
@@ -216,6 +230,8 @@ export async function getOpenDisputeInstructionAsync<
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountSubject extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: OpenDisputeAsyncInput<
@@ -232,7 +248,9 @@ export async function getOpenDisputeInstructionAsync<
     TAccountCoreProgram,
     TAccountTokenProgram,
     TAccountSystemProgram,
-    TAccountSubject
+    TAccountSubject,
+    TAccountRegistry,
+    TAccountSnapshot
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -295,6 +313,14 @@ export async function getOpenDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSubject,
       InstructionAccountInputAddress<TAccountSubject>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >
 > {
@@ -372,6 +398,16 @@ export async function getOpenDisputeInstructionAsync<
       value: input.subject ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -438,6 +474,20 @@ export async function getOpenDisputeInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.registry.value) {
+    accounts.registry.value = await findRegistryPda({ programAddress });
+  }
+  if (!accounts.snapshot.value) {
+    accounts.snapshot.value = await findSnapshotPda(
+      {
+        verdict: getAddressFromResolvedInstructionAccount(
+          "verdict",
+          accounts.verdict.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
 
   return Object.freeze({
     accounts: [
@@ -455,6 +505,8 @@ export async function getOpenDisputeInstructionAsync<
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("subject", accounts.subject),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
     ],
     data: getOpenDisputeInstructionDataEncoder().encode(
       args as OpenDisputeInstructionDataArgs,
@@ -517,6 +569,14 @@ export async function getOpenDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSubject,
       InstructionAccountInputAddress<TAccountSubject>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >);
 }
@@ -538,6 +598,8 @@ export type OpenDisputeInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSubject extends InstructionAccountInput = InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
 > = {
   disputer: TAccountDisputer;
   proofConfig: TAccountProofConfig;
@@ -553,6 +615,8 @@ export type OpenDisputeInput<
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
   subject: TAccountSubject;
+  registry: TAccountRegistry;
+  snapshot: TAccountSnapshot;
   claimedOutcome: OpenDisputeInstructionDataArgs["claimedOutcome"];
 };
 
@@ -571,6 +635,8 @@ export function getOpenDisputeInstruction<
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountSubject extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: OpenDisputeInput<
@@ -587,7 +653,9 @@ export function getOpenDisputeInstruction<
     TAccountCoreProgram,
     TAccountTokenProgram,
     TAccountSystemProgram,
-    TAccountSubject
+    TAccountSubject,
+    TAccountRegistry,
+    TAccountSnapshot
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -649,6 +717,14 @@ export function getOpenDisputeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSubject,
     InstructionAccountInputAddress<TAccountSubject>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountRegistry,
+    InstructionAccountInputAddress<TAccountRegistry>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSnapshot,
+    InstructionAccountInputAddress<TAccountSnapshot>
   >
 > {
   // Program address.
@@ -726,6 +802,16 @@ export function getOpenDisputeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -765,6 +851,8 @@ export function getOpenDisputeInstruction<
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("subject", accounts.subject),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
     ],
     data: getOpenDisputeInstructionDataEncoder().encode(
       args as OpenDisputeInstructionDataArgs,
@@ -827,6 +915,14 @@ export function getOpenDisputeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSubject,
       InstructionAccountInputAddress<TAccountSubject>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >);
 }
@@ -851,6 +947,8 @@ export type ParsedOpenDisputeInstruction<
     tokenProgram: TAccountMetas[11];
     systemProgram: TAccountMetas[12];
     subject: TAccountMetas[13];
+    registry: TAccountMetas[14];
+    snapshot: TAccountMetas[15];
   };
   data: OpenDisputeInstructionData;
 };
@@ -863,12 +961,12 @@ export function parseOpenDisputeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedOpenDisputeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 14) {
+  if (instruction.accounts.length < 16) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 14,
+        expectedAccountMetas: 16,
       },
     );
   }
@@ -895,6 +993,8 @@ export function parseOpenDisputeInstruction<
       tokenProgram: getNextAccount(),
       systemProgram: getNextAccount(),
       subject: getNextAccount(),
+      registry: getNextAccount(),
+      snapshot: getNextAccount(),
     },
     data: getOpenDisputeInstructionDataDecoder().decode(instruction.data),
   };

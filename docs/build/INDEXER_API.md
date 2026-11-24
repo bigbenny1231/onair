@@ -14,7 +14,9 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 ## Ingestion and finality
 
 - Accounts: `getProgramAccounts` per program on start, then `programSubscribe` per program. A row
-  keeps the newest slot only; a closed account (or one that no longer decodes) is deleted.
+  keeps the newest slot only; a closed account (or one that no longer decodes) is deleted. Every
+  account type in the IDLs is stored, including onair_proof `DrawSnapshot` (the frozen registry a
+  pending panel draws from; it exists from the panel slot's commit until draw_panel or a lapse closes it).
 - Transactions: `getSignaturesForAddress` backfill from the stored cursor on start and after every
   websocket reconnect, then `logsSubscribe` per program. Each signature is fetched once, its Anchor
   events stored in order (`seq`), and a settle_feed's Ed25519 precompile signature stored with its
@@ -98,14 +100,19 @@ fractions.
 `Proof`: `{ callId, question, outcome, confidence, grade: "F" | "R" | "M", steps: [{ key, label,
 detail, state: "done" | "active" | "todo" }], frames, resolvers: [{ name, vote, stake }], feedSig?,
 feedKey?, root: { kind: "checkpoint" | "frame", hash }, drandRound?, disputeEndsAt, slot, sig,
-status: "pending" | "provisional" | "final" | "disputed" | "overturned", mode }`. The verdict is
+status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?, mode }`. `lapsed: true`
+(and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed` event exists for
+the verdict: a lapsed review is `final` with no outcome (the call voids), a lapsed dispute is `final`
+with the original outcome. The verdict is
 found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
 
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
 
-`Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", endsAt,
+`Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", lapsed?, endsAt,
 votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verdict shows as
-`upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`.
+`upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`. A LAPSED
+dispute (no panel drawn within 6 h; the verdict stands and the bond went back) shows as `rejected`
+with `lapsed: true`.
 
 `WalletState`: `{ address, balance: { play, real }, positions: Position[], pnl30: { play, real } }`.
 Positions cover calls (`kind: "call"`, status `open | pending | won | lost | closed`), rides and
@@ -128,7 +135,7 @@ badges.
 `EventRow`: `{ signature, seq, slot, block_time, status, program, name, data }`. `data` is the
 decoded event with u64/i64 as decimal strings and byte arrays as hex. Indexed events include every
 event in the IDLs, for example `CallOpened`, `CallPlaced`, `CallSettled`, `CallVoided`,
-`VerdictSettled`, `AiVerdictPosted`, `DisputeOpened`, `PanelDrawn`, `PanelSlotCommitted`,
+`VerdictSettled`, `AiVerdictPosted`, `DisputeOpened`, `PanelDrawn`, `PanelSlotCommitted`, `VerdictLapsed`,
 `MarkPoked`, `PositionClosed` and the quorum_vaults proposal events.
 
 ### Admin meta

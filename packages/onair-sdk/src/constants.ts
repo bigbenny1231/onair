@@ -59,7 +59,11 @@ export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
 export const VERDICT_STATUS = { PENDING: 0, PROVISIONAL: 1, FINAL: 2, DISPUTED: 3, OVERTURNED: 4 } as const;
 export const PANEL_KIND = { REVIEW: 0, DISPUTE: 1 } as const;
 export const COMMIT_KIND = { QUESTION: 0, CONFIG_ROOT: 1, WINDOW: 2 } as const;
-export const DISPUTE_STATUS = { OPEN: 0, UPHELD: 1, OVERTURNED: 2 } as const;
+export const DISPUTE_STATUS = { OPEN: 0, UPHELD: 1, OVERTURNED: 2, LAPSED: 3 } as const;
+/** onair_proof params::LAPSE_SECS: a review or dispute with no panel drawn this long after it was needed may be lapsed. */
+export const LAPSE_SECS = 21_600;
+/** onair_calls void reasons (CallVoided.reason). BAD_VERDICT: the verdict was written under the wrong mode and can never settle the call. */
+export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
 /** onair_perps sides (PerpPosition.side). */
 export const PERP_SIDE = { LONG: 0, SHORT: 1 } as const;
 /** quorum_vaults kinds. */

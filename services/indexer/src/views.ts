@@ -444,6 +444,8 @@ export class Views {
     const feed = await this.db.feedSig(callId);
     const panels = v ? await this.db.accountsByName("Panel", "AND data->>'verdict' = $2", [v.address]) : [];
     const settled = (await this.db.events("name = 'VerdictSettled' AND data->>'verdict_subject' = $1", [callId], 1))[0];
+    // lapse_review / lapse_dispute: no panel was drawn LAPSE_SECS after one became necessary.
+    const lapsed = v ? (await this.db.events("name = 'VerdictLapsed' AND data->>'verdict' = $1", [v.address], 1))[0] : undefined;
     const q = call ? (await this.questionText([String(call.data.question_hash)])).get(String(call.data.question_hash)) : undefined;
     const vd = v?.data;
     const grade = GRADES[n(vd?.grade ?? (stream?.data.is_house ? 2 : 0))] ?? "F";
@@ -461,7 +463,7 @@ export class Views {
       { key: "commit", label: grade === "R" ? "Window sealed" : "Question committed", detail: win ? `hash ${String(win.data.hash).slice(0, 12)}…` : "question hash on chain", state: win || call ? "done" : "todo" },
       { key: "lock", label: "Calls locked", detail: drand ? `drand round ${drand}` : "", state: call && n(call.data.phase) >= 1 ? "done" : "active" },
       { key: "evidence", label: grade === "R" ? "Checkpoint root" : "Frame root", detail: vd ? `root ${String(vd.evidence_root).slice(0, 12)}…` : frames ? `root ${String(frames.data.root).slice(0, 12)}…` : "", state: vd || frames ? "done" : "todo" },
-      { key: "verdict", label: grade === "M" ? "AI verdict and panel" : "Signed verdict", detail: status, state: vd && n(vd.status) !== 0 ? "done" : vd ? "active" : "todo" },
+      { key: "verdict", label: grade === "M" ? "AI verdict and panel" : "Signed verdict", detail: lapsed ? `${status} (lapsed: no ${n(lapsed.data.kind) === 0 ? "review" : "dispute"} panel drawn)` : status, state: vd && n(vd.status) !== 0 ? "done" : vd ? "active" : "todo" },
       { key: "final", label: "Dispute window", detail: vd ? `ends ${new Date(ms(vd.dispute_ends_at)).toISOString()}` : "", state: vd && n(vd.status) === 2 ? "done" : vd ? "active" : "todo" },
     ];
     return {
@@ -480,6 +482,7 @@ export class Views {
       slot: settled?.slot ?? v?.slot ?? 0,
       sig: settled?.signature ?? "",
       status,
+      ...(lapsed ? { lapsed: true } : {}),
       mode: mode === 0 ? "play" : "real",
     };
   }
@@ -528,8 +531,10 @@ export class Views {
         question: q || (call ? `Call #${call.data.index}` : ""),
         bond: sol(d.bond, n(d.mode)),
         opener: short(String(d.disputer)),
-        // Dispute OVERTURNED (the disputer was right) shows as "upheld"; UPHELD (verdict stands) as "rejected".
+        // Dispute OVERTURNED (the disputer was right) shows as "upheld"; UPHELD (verdict stands) as "rejected";
+        // LAPSED (no panel drawn in time: the verdict stands, the bond went back) as "rejected" with lapsed: true.
         status: st === 0 ? "open" : st === 2 ? "upheld" : "rejected",
+        ...(st === 3 ? { lapsed: true } : {}),
         endsAt: panel ? ms(panel.data.closes_at) : ms(v?.data.dispute_ends_at),
         votes: { uphold: votes.filter((x) => x === claimed).length, reject: votes.filter((x) => x !== 0 && x !== claimed).length },
         panel: panel ? (panel.data.members as string[]).length : 0,
