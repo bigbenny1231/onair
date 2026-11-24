@@ -313,14 +313,29 @@ fn expect_pnl(side: u8, entry: u64, mark: u64, c: u64, lev: u64, reserve: u64) -
     raw.clamp(-(c as i128), reserve as i128)
 }
 
-/// Swap on pm-AMM (real), then poke, wait out the 15 s average, poke again. Gives the mark.
+/// Swap on pm-AMM (real), then let the mark catch up (wave 1g: a sample moves at most 10 points, so a poke a
+/// second for a few seconds) and cover a whole 15 s window (a poke every 5 s). Gives the mark.
 fn move_mark_by_swap(env: &mut PerpEnv, k: &ph::PerpKeys, trader: &Keypair, coll: Pubkey, yes: Pubkey, no: Pubkey, buy_yes: bool, amount: u64) -> u64 {
     let ix = env.swap_ix(&k.m, &trader.pubkey(), coll, yes, no, buy_yes, amount);
     env.ok(&[ix], trader, &[]);
-    env.poke(k);
-    env.warp(16);
-    env.poke(k);
+    keep_mark_live(env, k, 8, 15);
     env.perp(k).last_mark
+}
+
+/// `catch_up` pokes one second apart, then a poke every 5 s for `hold` seconds (the real pool, untouched).
+fn keep_mark_live(env: &mut PerpEnv, k: &ph::PerpKeys, catch_up: usize, hold: i64) {
+    for _ in 0..catch_up {
+        env.poke(k);
+        env.warp(1);
+    }
+    env.poke(k);
+    let mut left = hold;
+    while left > 0 {
+        let step = left.min(5);
+        env.warp(step);
+        env.poke(k);
+        left -= step;
+    }
 }
 
 /// (d) Perp open and close against the real Tempo vault and the real pm-AMM mark moved by swaps.
@@ -363,6 +378,89 @@ fn d_perp_round_trip_on_real_tempo_and_pm_amm_mark() {
     assert_eq!(env.balance(&k.escrow), 0);
     assert_eq!(tracked(&env), start, "tokens conserved across trader, escrow and Tempo");
     env.check_vaults();
+}
+
+/// Wave 1g item 2 (the proven attack): after the cut a same-transaction "buy 3000 YES, poke, sell back", then a
+/// poke 16 s later, carried the pushed spot over the whole window and settled a 10x long at the pushed mark (500000
+/// to 792593, 100 collateral paid 400). Now no poke lands at or after the cut and settle_cut averages the samples
+/// taken before it; before the cut one pushed sample moves at most 10 points and counts for at most 5 of the 15 s;
+/// and a lone pushed sample with nobody poking after it never makes a settlement mark.
+#[test]
+fn perp_cut_mark_manipulation_refused() {
+    use onair_markets::pm_amm::types::SwapDirection;
+    let mut env = PerpEnv::new();
+    let (a, atok) = env.user(50_000 * UNIT);
+    // the attacker's same-second round trip: how many YES 3000 buys, probed on a copy of the chain
+    let round_trip = |env: &mut PerpEnv, k: &ph::PerpKeys, ay: Pubkey, an: Pubkey| -> Vec<Instruction> {
+        let buy = env.swap_ix(&k.m, &a.pubkey(), atok, ay, an, true, 3_000 * UNIT);
+        let saved = env.svm.clone();
+        let before = env.balance(&ay);
+        env.ok(&[buy.clone()], &a, &[]);
+        let got = env.balance(&ay) - before;
+        env.svm = saved;
+        let sell = env.swap_dir_ix(&k.m, &a.pubkey(), atok, ay, an, SwapDirection::YesToUsdc, got);
+        vec![buy, env.poke_ix(k), sell]
+    };
+    let poke_every_5s_until = |env: &mut PerpEnv, k: &ph::PerpKeys, t: i64| {
+        while env.now() + 5 <= t {
+            env.warp(5);
+            env.poke(k);
+        }
+        let d = t - env.now();
+        if d > 0 {
+            env.warp(d);
+        }
+    };
+
+    // Perp 1: honest keeper, attack before and after the cut.
+    let k = env.setup_perp(43, onair_perps::kind::CONTINUOUS, false, 0, 600); // cut at +570 s
+    let (ay, an) = env.trader_accounts(&a.pubkey(), &k.m);
+    keep_mark_live(&mut env, &k, 0, 15);
+    let honest = env.perp(&k).last_mark;
+    let (u, ut) = env.user(1_000 * UNIT);
+    let (pos, _) = env.open(&k, &u, ut, 0, 100 * UNIT, 10);
+    let cut = env.perp(&k).cut_ts;
+    poke_every_5s_until(&mut env, &k, cut - 16);
+    env.poke(&k);
+    // before the cut: the round trip lands, but the sample it records is clamped to +10 points
+    let ixs = round_trip(&mut env, &k, ay, an);
+    let meta = env.ok(&ixs, &a, &[]);
+    let pushed = ph::events::<onair_perps::MarkPoked>(&meta.logs).pop().unwrap();
+    assert!(pushed.spot > honest + onair_math::perps::MAX_SPOT_STEP_PPM, "the swap pushed the pool spot far: {}", pushed.spot);
+    let p = env.perp(&k);
+    assert!(p.ring[p.ring_head as usize].spot as u64 <= honest + onair_math::perps::MAX_SPOT_STEP_PPM + 2_000, "recorded sample clamped");
+    // the keeper keeps poking every 5 s up to the cut
+    poke_every_5s_until(&mut env, &k, cut - 1);
+    env.poke(&k);
+    // after the cut: the same round trip (and a poke alone) is refused
+    env.warp(cut - env.now() + 1);
+    let ixs = round_trip(&mut env, &k, ay, an);
+    env.fails(&ixs, &a, &[], "PastCut");
+    env.warp(16);
+    env.fails(&[env.poke_ix(&k)], &a, &[], "PastCut");
+    let cranker = env.keeper.insecure_clone();
+    let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &pos, &u.pubkey(), ut);
+    let cl = ph::events::<onair_perps::PositionClosed>(&env.ok(&[ix], &cranker, &[]).logs).pop().unwrap();
+    // one clamped sample for at most 5 of the 15 s: at most a third of 10 points (plus the pool's own drift)
+    println!("honest {honest} pushed spot {} settle mark {} payout {}", pushed.spot, cl.mark, cl.payout);
+    let moved = (cl.mark as i64 - honest as i64).unsigned_abs();
+    assert!(moved <= onair_math::perps::MAX_SPOT_STEP_PPM / 3 + 2_000, "settle mark {} vs honest {honest}", cl.mark);
+    assert!(cl.payout < 200 * UNIT, "a 10x long on 100 no longer settles near 400: {}", cl.payout);
+
+    // Perp 2: nobody pokes after the pushed sample: no settlement mark at the cut (settle_outcome decides).
+    let k2 = env.setup_perp(44, onair_perps::kind::CONTINUOUS, false, 0, 600);
+    let (by, bn) = env.trader_accounts(&a.pubkey(), &k2.m);
+    keep_mark_live(&mut env, &k2, 0, 15);
+    let (u2, ut2) = env.user(1_000 * UNIT);
+    let (pos2, _) = env.open(&k2, &u2, ut2, 0, 100 * UNIT, 10);
+    let cut2 = env.perp(&k2).cut_ts;
+    poke_every_5s_until(&mut env, &k2, cut2 - 16);
+    let ixs = round_trip(&mut env, &k2, by, bn);
+    env.ok(&ixs, &a, &[]);
+    env.warp(cut2 - env.now() + 1);
+    let ix = env.exit_ix(&k2, "settle_cut", &cranker.pubkey(), &pos2, &u2.pubkey(), ut2);
+    env.fails(&[ix], &cranker, &[], "StaleMark");
+    assert_eq!(env.perp(&k2).settle_kind, onair_perps::settle_kind::NONE);
 }
 
 fn resolve_ix(env: &PerpEnv, k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {

@@ -268,10 +268,11 @@ fn freeze_moment_blocks_opens_not_closes() {
     // closing is still allowed
     let c = closed(&close(&mut env, &k, &o));
     assert_eq!(c.reason, exit::CLOSE);
-    // after the window, opens work again
+    // after the window, opens work again (once the average covers a whole window: a poke every 5 s)
     env.warp(31);
     env.set_pm_z(&k.m, 0);
     env.poke(&k);
+    env.hold_z(&k, 0, 15);
     env.open(&k, &user, token, LONG, 10 * UNIT, 2);
     // a non-house perp cannot be frozen
     let k2 = env.setup_perp(20, kind::MOMENT, false, 0, 3_600);
@@ -297,13 +298,15 @@ fn settle_cut_at_average_mark() {
     let cranker = env.keeper.insecure_clone();
     let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     env.fails(&[ix], &cranker, &[], "BeforeCut");
-    // past the cut: close is refused, settle_cut latches the average and pays both
+    // the keeper keeps the average live (a poke every 5 s) up to the cut
+    env.hold_z_to_cut(&k, z_for_mark(550_000));
+    // past the cut: close and poke are refused, settle_cut latches the average at the cut and pays both
     env.warp(cut - env.now() + 1);
     let ix = env.exit_ix(&k, "close", &l.user.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     let lu = l.user.insecure_clone();
     env.fails(&[ix], &lu, &[], "PastCut");
     env.set_pm_z(&k.m, z_for_mark(550_000));
-    env.poke(&k);
+    env.fails(&[env.poke_ix(&k)], &cranker, &[], "PastCut");
     let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     let cl = closed(&env.ok(&[ix], &cranker, &[]));
     let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &s.pos, &s.user.pubkey(), s.token);
@@ -392,6 +395,7 @@ fn guards_excluded_stale_slippage_owner_paused() {
     env.fails(&[ix], &u, &[], "StaleMark");
     env.set_pm_z(&k.m, 0);
     env.poke(&k);
+    env.hold_z(&k, 0, 15);
     // the reserve comes from a real Tempo draw: past the allowance's outstanding cap quorum_vaults refuses it
     let (whale, wt) = env.user(2_000_000 * UNIT);
     let (ix, _) = env.open_ix(&k, &whale.pubkey(), wt, LONG, 1_500_000 * UNIT, 2, ONE);
@@ -420,6 +424,11 @@ fn real_pm_amm_swaps_move_the_mark() {
     let (y, n) = env.trader_accounts(&t.pubkey(), &k.m);
     let ix = env.swap_ix(&k.m, &t.pubkey(), tok, y, n, true, 2_000 * UNIT);
     env.ok(&[ix], &t, &[]);
+    // wave 1g: a sample moves at most 10 points from the one before, so the recorded spot catches up over pokes
+    for _ in 0..8 {
+        env.poke(&k);
+        env.warp(1);
+    }
     env.poke(&k);
     let spot = env.perp(&k).ring[env.perp(&k).ring_head as usize].spot as f64 / 1e6;
     // cross-check our integer pricing against the float formula P = Phi((y - x) / (L0 sqrt(T - t)))
@@ -475,11 +484,12 @@ fn vault_exposure_invariant_randomized() {
     for step in 0..60 {
         // move the pool somewhere between 8c and 92c and let the average catch up
         let target = 80_000 + rnd(840_000);
-        env.set_pm_z(&k.m, z_for_mark(target));
-        env.poke(&k);
-        env.warp(1 + rnd(20) as i64);
-        env.set_pm_z(&k.m, z_for_mark(target));
-        env.poke(&k);
+        env.settle_mark_at_z(&k, z_for_mark(target));
+        env.warp(rnd(3) as i64);
+        if env.now() != env.perp(&k).last_mark_ts {
+            env.set_pm_z(&k.m, z_for_mark(target));
+            env.poke(&k);
+        }
         let mark = env.perp(&k).last_mark;
         let action = rnd(3);
         if action < 2 || open.is_empty() {
@@ -545,8 +555,13 @@ fn open_refused_until_mark_is_warm() {
     let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
     env.fails(&[open], &u, &[], "MarkWarmingUp");
     assert!(env.perp(&k).mark_weight_secs < pm::MIN_MARK_WEIGHT_SECS as u32);
+    // wave 1g: one sample counts for at most 5 s, so a lone old sample never warms the mark
     env.warp(16);
     env.poke(&k);
+    assert!(env.perp(&k).mark_weight_secs < pm::MIN_MARK_WEIGHT_SECS as u32);
+    let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
+    env.fails(&[open], &u, &[], "MarkWarmingUp");
+    env.hold_z(&k, 0, 15);
     assert!(env.perp(&k).mark_weight_secs >= pm::MIN_MARK_WEIGHT_SECS as u32);
     let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
     env.ok(&[open], &u, &[]);
@@ -701,11 +716,10 @@ fn verdict_before_the_market_end_never_latches_the_perp() {
     env.svm.set_account(k.m.link, foreign_account()).unwrap();
     h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.m.link, onair_proof::grade::FEED, 0, outcome::YES, 0));
     env.svm.set_account(k.m.link, saved).unwrap();
-    // A fresh mark just past the cut (pm-AMM has no live price after the market's end).
+    // A live average up to the cut (wave 1g: no poke at or after it).
     let cut = env.perp(&k).cut_ts;
+    env.hold_z_to_cut(&k, 0);
     env.warp(cut - env.now() + 1);
-    env.set_pm_z(&k.m, 0);
-    env.poke(&k);
     let ver: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.m.link));
     h::set_time(&mut env.svm, ver.dispute_ends_at);
     h::ok(env.stack.finalize(&mut env.svm, &k.m.link));

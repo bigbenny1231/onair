@@ -142,12 +142,24 @@ impl PerpMarket {
         (0..len).map(move |i| &self.ring[(head + RING_LEN - i) % RING_LEN])
     }
 
-    /// Record a spot sample; a second sample in the same second overwrites the first.
+    /// Record a spot sample; a second sample in the same second overwrites the first. Wave 1g: a sample
+    /// moves at most `MAX_SPOT_STEP_PPM` from the sample before it (a same-second overwrite is clamped against
+    /// that earlier sample, so repeating it in one second gains nothing).
     fn push_spot(&mut self, now: i64, spot: u32) {
+        let step = pm::MAX_SPOT_STEP_PPM;
         if self.ring_len > 0 && self.ring[self.ring_head as usize].ts == now {
-            self.ring[self.ring_head as usize].spot = spot;
+            if self.ring_len < 2 {
+                return; // the creation sample: nothing earlier to clamp against, and it has no weight yet
+            }
+            let prev = self.ring[(self.ring_head as usize + RING_LEN - 1) % RING_LEN].spot;
+            self.ring[self.ring_head as usize].spot = pm::clamp_step(prev as u64, spot as u64, step) as u32;
             return;
         }
+        let spot = if self.ring_len > 0 {
+            pm::clamp_step(self.ring[self.ring_head as usize].spot as u64, spot as u64, step) as u32
+        } else {
+            spot
+        };
         if self.ring_len > 0 {
             self.ring_head = ((self.ring_head as usize + 1) % RING_LEN) as u16;
         }
@@ -157,8 +169,10 @@ impl PerpMarket {
         self.ring[self.ring_head as usize] = MarkSample { ts: now, spot, mark: spot };
     }
 
+    /// Wave 1g: each sample is believed for at most a third of the window, so one sample never carries it.
     fn twap(&self, now: i64) -> Option<(u64, u64)> {
-        pm::twap_weighted(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, self.twap_window_secs as i64)
+        let w = self.twap_window_secs as i64;
+        pm::twap_capped(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, w, pm::max_sample_hold(w))
     }
 
     fn record_mark(&mut self, now: i64, mark: u32) {
@@ -581,7 +595,9 @@ pub mod onair_perps {
     }
 
     /// Read the pm-AMM pool, record a spot sample and update the 15 s average mark.
-    /// Permissionless; clients bundle it in front of open and close.
+    /// Permissionless; clients bundle it in front of open and close. Wave 1g: refused at or after the cut
+    /// (`PastCut`); each sample moves at most 10 points from the one before and counts for at most 5 s of the
+    /// 15 s average, so a full-weight mark needs a poke at least every 5 s.
     pub fn poke_mark(ctx: Context<PokeMark>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let pmk = &ctx.accounts.pm_market;
@@ -590,6 +606,9 @@ pub mod onair_perps {
             .ok_or(PerpsError::MarkUnavailable)?;
         let mut m = ctx.accounts.perp_market.load_mut()?;
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        // Wave 1g: no sample at or after the cut. settle_cut averages the samples taken before it, so nothing
+        // done once trading has stopped (close is refused after the cut) can move the settlement mark.
+        require!(now < m.cut_ts, PerpsError::PastCut);
         m.push_spot(now, spot as u32);
         let (mark, weight) = m.twap(now).ok_or(PerpsError::MarkUnavailable)?;
         m.record_mark(now, mark as u32);
@@ -775,8 +794,10 @@ pub mod onair_perps {
         Ok(())
     }
 
-    /// After the scheduled cut: latch the average mark (if nothing settled the perp yet) and
-    /// settle one position at the latched result. Permissionless.
+    /// After the scheduled cut: latch the average mark at the cut (if nothing settled the perp yet) and
+    /// settle one position at the latched result. Permissionless. Wave 1g: the average is taken at `cut_ts` from
+    /// the samples poked before it and must cover its whole window (`StaleMark` otherwise; the perp then settles
+    /// on the market's verdict through settle_outcome).
     pub fn settle_cut(ctx: Context<Exit>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let perp_key = ctx.accounts.perp_market.key();
@@ -789,8 +810,14 @@ pub mod onair_perps {
                 m.last_mark_ts > 0 && m.last_mark_ts >= m.cut_ts - m.max_staleness_secs as i64,
                 PerpsError::StaleMark
             );
+            // Wave 1g: latch the average AT the cut from the samples taken before it (poke refuses any at or
+            // after the cut), and only when it covers its whole window, like an open.
+            let cut = m.cut_ts;
+            let (mark, weight) = m.twap(cut).ok_or(PerpsError::StaleMark)?;
+            let need = (m.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
+            require!(weight >= need, PerpsError::StaleMark);
             m.settle_kind = settle_kind::CUT;
-            m.settle_mark = m.last_mark;
+            m.settle_mark = mark;
             m.settled_at = now;
             emit!(PerpSettled { perp: perp_key, kind: settle_kind::CUT, settle_mark: m.settle_mark, at: now });
         }

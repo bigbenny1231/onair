@@ -379,6 +379,22 @@ impl Env {
 
     pub fn swap_ix(&self, k: &MarketKeys, trader: &Pubkey, coll: Pubkey, yes: Pubkey, no: Pubkey, buy_yes: bool, amount: u64) -> Instruction {
         use onair_markets::pm_amm::types::SwapDirection;
+        let d = if buy_yes { SwapDirection::UsdcToYes } else { SwapDirection::UsdcToNo };
+        self.swap_dir_ix(k, trader, coll, yes, no, d, amount)
+    }
+
+    /// A pm-AMM swap in any direction (selling YES or NO back for collateral included).
+    #[allow(clippy::too_many_arguments)]
+    pub fn swap_dir_ix(
+        &self,
+        k: &MarketKeys,
+        trader: &Pubkey,
+        coll: Pubkey,
+        yes: Pubkey,
+        no: Pubkey,
+        direction: onair_markets::pm_amm::types::SwapDirection,
+        amount: u64,
+    ) -> Instruction {
         Instruction {
             program_id: pm_amm_id(),
             accounts: onair_markets::pm_amm::client::accounts::Swap {
@@ -397,7 +413,7 @@ impl Env {
             }
             .to_account_metas(None),
             data: onair_markets::pm_amm::client::args::Swap {
-                direction: if buy_yes { SwapDirection::UsdcToYes } else { SwapDirection::UsdcToNo },
+                direction,
                 amount_in: amount,
                 min_output: 0,
             }
@@ -651,16 +667,47 @@ impl Env {
         self.ok(&[ix], &kp, &[])
     }
 
-    /// Put the pool at Phi(z) and make the 15 s average equal to it: poke, wait 16 s, poke.
+    /// Put the pool at Phi(z) and make the 15 s average equal to it. Wave 1g: a sample moves at most 10 points
+    /// from the one before and counts for at most 5 s, so poke once a second until the recorded spot reaches
+    /// Phi(z), then every 5 s for a whole window.
     pub fn settle_mark_at_z(&mut self, k: &PerpKeys, z_micro: i64) -> u64 {
-        self.set_pm_z(&k.m, z_micro);
-        self.poke(k);
-        self.warp(16);
-        self.set_pm_z(&k.m, z_micro);
-        self.poke(k);
+        let target = onair_math::perps::normal_cdf_ppm(z_micro);
+        for i in 0..12 {
+            if i > 0 {
+                self.warp(1);
+            }
+            self.set_pm_z(&k.m, z_micro);
+            self.poke(k);
+            let p = self.perp(k);
+            if p.ring[p.ring_head as usize].spot as u64 == target {
+                break;
+            }
+        }
+        self.hold_z(k, z_micro, 15);
         let mark = self.perp(k).last_mark;
-        assert_eq!(mark, onair_math::perps::normal_cdf_ppm(z_micro));
+        assert_eq!(mark, target);
         mark
+    }
+
+    /// Keep the pool at Phi(z) and poke every 5 s (the most one sample counts for) for `secs` seconds.
+    pub fn hold_z(&mut self, k: &PerpKeys, z_micro: i64, secs: i64) {
+        let mut left = secs;
+        while left > 0 {
+            let step = left.min(5);
+            self.warp(step);
+            self.set_pm_z(&k.m, z_micro);
+            self.poke(k);
+            left -= step;
+        }
+    }
+
+    /// Hold Phi(z) with a poke every 5 s up to one second before the perp's cut, so the average at the cut
+    /// covers its whole window (wave 1g: no poke at or after the cut).
+    pub fn hold_z_to_cut(&mut self, k: &PerpKeys, z_micro: i64) {
+        let cut = self.perp(k).cut_ts;
+        let secs = cut - 1 - self.now();
+        assert!(secs >= 0, "already past the cut");
+        self.hold_z(k, z_micro, secs);
     }
 
     pub fn position_key(&self, k: &PerpKeys, owner: &Pubkey, id: u64) -> Pubkey {

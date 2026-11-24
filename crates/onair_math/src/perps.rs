@@ -279,6 +279,14 @@ pub fn settle_void(collateral: u64, reserve: u64) -> Option<Settlement> {
 /// yet (every sample stamped `now`) the mark falls back to the newest price with weight 0: callers
 /// that price a trade must refuse it until the weight reaches the window ([`MIN_MARK_WEIGHT_SECS`]).
 pub fn twap_weighted<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, window: i64) -> Option<(u64, u64)> {
+    twap_capped(newest_first, now, window, i64::MAX)
+}
+
+/// [`twap_weighted`] where a sample is believed for at most `max_hold` seconds after its ts (wave 1g): a gap in
+/// the series longer than that carries no weight, so one sample (a same-transaction swap, poke, swap back)
+/// never carries the whole window however long nobody pokes after it. The weight can then stay below the
+/// window, and callers that need a full window refuse the mark.
+pub fn twap_capped<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, window: i64, max_hold: i64) -> Option<(u64, u64)> {
     let start = now.checked_sub(window)?;
     let mut seg_end = now;
     let mut acc: u128 = 0;
@@ -292,8 +300,9 @@ pub fn twap_weighted<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i
             continue; // future-stamped sample, ignore
         }
         let seg_start = core::cmp::max(ts, start);
-        if seg_end > seg_start {
-            let w = (seg_end - seg_start) as u128;
+        let held_end = core::cmp::min(seg_end, ts.saturating_add(max_hold.max(0)));
+        if held_end > seg_start {
+            let w = (held_end - seg_start) as u128;
             acc = acc.checked_add((price as u128).checked_mul(w)?)?;
             wsum += w;
         }
@@ -316,6 +325,22 @@ pub fn twap<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, windo
 /// Opens need the average mark to cover its whole 15 s window: one same-transaction swap and
 /// poke can then move the mark by at most (seconds it held) / window of the move.
 pub const MIN_MARK_WEIGHT_SECS: u64 = 15;
+
+/// Wave 1g: one recorded spot sample may move at most this far (ppm) from the sample before it. A real jump
+/// reaches the mark over a few pokes (one per second at most); a same-transaction swap, poke, swap back moves
+/// one sample by at most this much.
+pub const MAX_SPOT_STEP_PPM: u64 = 100_000;
+
+/// Wave 1g: the seconds one sample is believed for in the average: a third of the window (at least 1), so a
+/// full-weight mark needs at least three samples spread over the window.
+pub fn max_sample_hold(window: i64) -> i64 {
+    (window / 3).max(1)
+}
+
+/// `spot` limited to within `max_step` of `prev`.
+pub fn clamp_step(prev: u64, spot: u64, max_step: u64) -> u64 {
+    spot.clamp(prev.saturating_sub(max_step), prev.saturating_add(max_step))
+}
 
 // ---------------------------------------------------------------------------------------------
 // pm-AMM spot price: P = Phi((y - x) / (L0 * sqrt(T - t)))
@@ -514,6 +539,14 @@ mod tests {
         assert_eq!(twap_weighted([(100, 420_000)], 100, 15), Some((420_000, 0)));
         assert_eq!(twap_weighted([(100, 1), (90, 500_000)], 100, 15), Some((500_000, 10)));
         assert_eq!(twap_weighted([(100, 1), (80, 500_000)], 100, 15), Some((500_000, 15)));
+        // wave 1g: one sample is believed for at most max_hold seconds
+        assert_eq!(max_sample_hold(15), 5);
+        assert_eq!(twap_capped([(100, 1), (90, 500_000)], 100, 15, 5), Some((500_000, 5)));
+        assert_eq!(twap_capped([(100, 1), (80, 500_000)], 100, 15, 5), Some((1, 0)));
+        assert_eq!(twap_capped([(100, 1), (95, 800_000), (90, 500_000), (85, 500_000)], 100, 15, 5), Some((600_000, 15)));
+        assert_eq!(clamp_step(500_000, 900_000, MAX_SPOT_STEP_PPM), 600_000);
+        assert_eq!(clamp_step(50_000, 0, MAX_SPOT_STEP_PPM), 0);
+        assert_eq!(clamp_step(950_000, ONE, MAX_SPOT_STEP_PPM), ONE);
     }
 
     #[test]
@@ -651,6 +684,24 @@ mod tests {
             let full = if pushed > base { pushed - base } else { base - pushed };
             prop_assert!((moved as u128) * (window as u128) <= (full as u128) * (d as u128) + window as u128);
             if d == 0 { prop_assert_eq!(m, base); }
+        }
+
+        /// Wave 1g: a pushed sample followed by any silence carries at most max_sample_hold of the window, and a
+        /// full-weight capped mark moves by at most |pushed - base| * hold / window.
+        #[test]
+        fn twap_capped_gap_bounded(base in 0u64..=ONE, pushed in 0u64..=ONE, gap in 0i64..120) {
+            let window = MIN_MARK_WEIGHT_SECS as i64;
+            let hold = max_sample_hold(window);
+            let now = 10_000i64;
+            let mut series = std::vec![(now, base), (now - gap, pushed)];
+            for k in 0..40 { series.push((now - gap - 1 - k as i64, base)); }
+            let (m, w) = twap_capped(series.iter().copied(), now, window, hold).unwrap();
+            prop_assert!(w <= window as u64);
+            if w == window as u64 {
+                let moved = if m > base { m - base } else { base - m };
+                let full = if pushed > base { pushed - base } else { base - pushed };
+                prop_assert!((moved as u128) * (window as u128) <= (full as u128) * (hold as u128) + window as u128);
+            }
         }
 
         #[test]
