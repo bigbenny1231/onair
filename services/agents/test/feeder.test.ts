@@ -41,14 +41,15 @@ function world(opts: { grade?: string; frames?: number } = {}) {
     const body = routes[u];
     return { ok: body !== undefined, status: body !== undefined ? 200 : 404, json: async () => body, arrayBuffer: async () => new ArrayBuffer(0) };
   };
-  return { fetch, fetched, frames, hashes, root, subject };
+  const chain = { callFacts: async (sub: string) => (sub === subject ? { questionHash: sha(Buffer.from("Did Red score?")), isHouse: false, watchEndsAtMs: 0 } : null) } as unknown as ChainReader;
+  return { fetch, fetched, frames, hashes, root, subject, chain, routes };
 }
 
 describe("feeder: verdict requests (OFFAI-9)", () => {
   it("turns a FramesCommitted event on a grade M stream into a verified grade M request", async () => {
     const w = world();
     const events: any[] = [];
-    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch });
+    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch, chain: w.chain });
     expect(await f.tickVerdicts()).toBe(1);
     expect(events).toHaveLength(1);
     const e = events[0];
@@ -64,7 +65,7 @@ describe("feeder: verdict requests (OFFAI-9)", () => {
   it("ignores calls on streams that are not grade M", async () => {
     const w = world({ grade: "F" });
     const events: any[] = [];
-    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch });
+    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch, chain: w.chain });
     expect(await f.tickVerdicts()).toBe(0);
     expect(events).toHaveLength(0);
   });
@@ -72,7 +73,7 @@ describe("feeder: verdict requests (OFFAI-9)", () => {
   it("the verdict service judges sampled frames only when they sit in the committed root, and posts the committed root", async () => {
     const w = world();
     const events: any[] = [];
-    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch });
+    const f = new EventFeeder({ indexerUrl: "http://idx", proofUrl: "http://proof", requireWatchEnded: false }, { handle: async (e) => void events.push(e), fetch: w.fetch, chain: w.chain });
     await f.tickVerdicts();
     const yes = { output: { outcome: "yes", confidence: 0.95, reasons: ["ok"] } };
     const chain = new LoggingChainAdapter();
@@ -107,7 +108,7 @@ describe("feeder: host packs and symbols", () => {
   it("feeds a pack the house runner announces, once", async () => {
     const w = world();
     const events: any[] = [];
-    const f = new EventFeeder({ houseUrl: "http://house" }, { handle: async (e) => void events.push(e), fetch: w.fetch });
+    const f = new EventFeeder({ houseUrl: "http://house" }, { handle: async (e) => void events.push(e), fetch: w.fetch, chain: w.chain });
     expect(await f.tickPacks()).toBe(1);
     expect(await f.tickPacks()).toBe(0);
     expect(events[0]).toMatchObject({ type: "pack_committed", pack: { packId: "hilo-2026-11-24-1-1", questions: [{ id: "0", prompt: "Is Tokyo bigger than Paris?" }] } });

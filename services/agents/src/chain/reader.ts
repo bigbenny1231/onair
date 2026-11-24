@@ -23,6 +23,26 @@ export class SolanaChainReader implements ChainReader {
     return this.disputes ? this.disputes() : 0;
   }
 
+  /**
+   * What the chain says about a Call: the sha256 of its question (hex), whether its stream is a house stream and when the
+   * watch window ends (ms). Null when the account is missing. The feeder checks the indexer's question text against this.
+   */
+  async callFacts(subject: string) {
+    const call = await this.client.account<Record<string, unknown>>("onair_calls", subject, "Call");
+    if (!call) return null;
+    const stream = await this.client.account<Record<string, unknown>>("onair_calls", str(call.stream), "Stream");
+    if (!stream) return null;
+    const qh = call.question_hash;
+    const questionHash = Buffer.from(qh instanceof Uint8Array ? qh : Array.isArray(qh) ? (qh as number[]) : []).toString("hex");
+    return { questionHash, isHouse: Boolean(stream.is_house), watchEndsAtMs: Number(call.watch_ends_at ?? 0) * 1000 };
+  }
+
+  /** True when a Verdict already exists for the subject (so no model needs to be paid). */
+  async verdictExists(subject: string): Promise<boolean> {
+    const creator = await this.client.subjectCreator(subject);
+    return this.client.existsOwned("onair_proof", await this.client.pdas.proof.verdict(creator, subject));
+  }
+
   async slot(): Promise<number> {
     return Number(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
   }

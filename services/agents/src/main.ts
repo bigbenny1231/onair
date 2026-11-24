@@ -13,7 +13,8 @@ import { createAgentsServer } from "./server.js";
 
 const env = process.env;
 const token = env.AGENTS_TOKEN?.trim() || null;
-const gatewayToken = env.GATEWAY_TOKEN?.trim() || null;
+// Each service has its own gateway token with only its jobs (GATEWAY_CALLER_TOKENS on the gateway); AGENTS_GATEWAY_TOKEN wins over the shared GATEWAY_TOKEN.
+const gatewayToken = env.AGENTS_GATEWAY_TOKEN?.trim() || env.GATEWAY_TOKEN?.trim() || null;
 const logger = new JsonLogger([token ?? undefined, gatewayToken ?? undefined]);
 
 if (!token && env.AGENTS_ALLOW_NO_AUTH !== "true") {
@@ -93,9 +94,11 @@ const server = createAgentsServer(runner, token, logger, { creatorFacts, origins
 // The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the
 // proof worker, host packs from the house runner. Off when none of its sources is configured.
 const feeder = new EventFeeder(
-  { indexerUrl, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 15000) || 15000 },
+  { indexerUrl, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
   { handle: (e) => runner.handle(e), chain: chainReader, logger },
 );
+if (!env.AGENTS_DATA_DIR?.trim()) logger.log("warn", "AGENTS_DATA_DIR is not set: the feeder cursor and seen set are in memory only and a restart re-reads recent events", {});
+if (env.FEED_TRUST_INDEXER === "true") logger.log("warn", "FEED_TRUST_INDEXER=true: question text and house flag are NOT checked against the chain (development only)", {});
 server.listen(port, env.HOST ?? "0.0.0.0", () => {
   logger.log("info", "agents listening", { port, chain: chainMode, signers: runner.signers(), devKeys: env.AGENT_DEV_KEYS === "true" });
 });

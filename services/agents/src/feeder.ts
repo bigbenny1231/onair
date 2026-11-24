@@ -1,3 +1,6 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { silentLogger, type Logger } from "./log.js";
 import type { FrameInclusion } from "./verdict/service.js";
 
@@ -27,6 +30,10 @@ export interface ChainReader {
   markets(): Promise<{ link: string; mode: number; status: number; endTs: number; lpDeposited: bigint; lpReturned: bigint; stage: string; creator: string }[]>;
   /** Number of open disputes touching vault positions; 0 when unknown. */
   openDisputes?(): Promise<number>;
+  /** What the chain says about a Call: sha256(question) as hex, the house flag, the end of the watch window (ms). */
+  callFacts?(subject: string): Promise<{ questionHash: string; isHouse: boolean; watchEndsAtMs: number } | null>;
+  /** True when a Verdict already exists for the subject (nothing to pay for). */
+  verdictExists?(subject: string): Promise<boolean>;
 }
 
 export interface FeederConfig {
@@ -39,6 +46,22 @@ export interface FeederConfig {
   vaultMs?: number;
   /** At most this many frames go to the models (the gateway takes 2 to 4). */
   framesPerVerdict?: number;
+  /** Directory that survives restarts (the agents data volume): cursor, seen set and dead letters live here. Memory only when unset. */
+  stateDir?: string;
+  /** Failed attempts before an event goes to the dead-letter list (default 5). */
+  maxAttempts?: number;
+  /** First retry delay for a failing event; doubles up to maxRetryMs (defaults 5s and 5min). */
+  retryBaseMs?: number;
+  maxRetryMs?: number;
+  /** On a first start with no saved cursor, read events only from (current slot - this many); default 9000 (about an hour). */
+  bootWindowSlots?: number;
+  /** Vault snapshot account scans for perps and markets are cached this long (default 120s). */
+  scanMs?: number;
+  /**
+   * Development only: when the chain reader cannot read a call, believe the indexer's question text and house flag.
+   * Off by default: without chain facts no model is asked (the call goes to the staked panel).
+   */
+  trustIndexer?: boolean;
   /** A verdict is requested only after the call's watch window ended (ms since epoch, from the indexer). */
   requireWatchEnded?: boolean;
 }
@@ -51,6 +74,11 @@ export interface FeederDeps {
   now?: () => number;
   /** Bearer token for the house runner or indexer when they have one (none today: public reads). */
 }
+
+/** A request that must not be retried and must not reach a model (the call goes to the staked panel). */
+class FailClosed extends Error {}
+/** Not ready yet (watch window open): retried later without counting as a failure. */
+class WaitError extends Error {}
 
 const KIND = ["sentinel", "oracle", "tempo", "herald"] as const;
 const MODE = ["play", "real"] as const;
@@ -71,17 +99,67 @@ export class EventFeeder {
   private seenPacks = new Set<string>();
   private cursorSlot = 0;
   private running = new Set<string>();
+  /** subject -> failed attempts and when it may be tried again. */
+  private attempts = new Map<string, { n: number; nextAt: number; error: string }>();
+  /** Events given up on (kept for the operator; also in the state file). */
+  readonly deadLetters: { subject: string; reason: string; at: string; attempts: number }[] = [];
+  private cache = new Map<string, { at: number; value: unknown }>();
+  private stateFile: string | null = null;
+  private cursorInitialised = false;
   readonly stats = { vaultTicks: 0, verdicts: 0, packs: 0, errors: 0 };
 
   constructor(private readonly cfg: FeederConfig, private readonly deps: FeederDeps) {
     this.logger = deps.logger ?? silentLogger;
     this.fetchImpl = deps.fetch ?? ((url, init) => fetch(url, init) as never);
     this.now = deps.now ?? (() => Date.now());
+    if (cfg.stateDir) {
+      try {
+        mkdirSync(cfg.stateDir, { recursive: true });
+        this.stateFile = join(cfg.stateDir, "feeder-state.json");
+        this.loadState();
+      } catch (e) {
+        this.stateFile = null;
+        this.logger.log("warn", "feeder state directory unusable, state is in memory only", { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+  }
+
+  private loadState() {
+    try {
+      const st = JSON.parse(readFileSync(this.stateFile!, "utf8")) as { cursorSlot?: number; seen?: string[]; packs?: string[]; dead?: { subject: string; reason: string; at: string; attempts: number }[]; attempts?: Record<string, { n: number; nextAt: number; error: string }> };
+      this.cursorSlot = Number(st.cursorSlot ?? 0) || 0;
+      this.cursorInitialised = true;
+      for (const x of st.seen ?? []) this.seenSubjects.add(x);
+      for (const x of st.packs ?? []) this.seenPacks.add(x);
+      for (const d of st.dead ?? []) this.deadLetters.push(d);
+      for (const [k, v] of Object.entries(st.attempts ?? {})) this.attempts.set(k, v);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") this.logger.log("warn", "feeder state unreadable, starting fresh", { error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  private saveState() {
+    if (!this.stateFile) return;
+    try {
+      const tmp = `${this.stateFile}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ cursorSlot: this.cursorSlot, seen: [...this.seenSubjects], packs: [...this.seenPacks].slice(-2000), dead: this.deadLetters.slice(-500), attempts: Object.fromEntries(this.attempts) }), { mode: 0o600 });
+      renameSync(tmp, this.stateFile);
+    } catch (e) {
+      this.logger.log("warn", "feeder state not saved", { error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  private async cached<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
+    const hit = this.cache.get(key);
+    if (hit && this.now() - hit.at < ttlMs) return hit.value as T;
+    const value = await fn();
+    this.cache.set(key, { at: this.now(), value });
+    return value;
   }
 
   start() {
     const poll = this.cfg.pollMs ?? 5000;
-    const vault = this.cfg.vaultMs ?? 15_000;
+    const vault = this.cfg.vaultMs ?? 60_000;
     const every = (name: string, ms: number, fn: () => Promise<unknown>) => {
       const run = () => {
         if (this.running.has(name)) return;
@@ -125,7 +203,12 @@ export class EventFeeder {
   /** One snapshot event per vault, with the context its strategy reads. Exposed for tests. */
   async tickVaults(): Promise<number> {
     const chain = this.deps.chain!;
-    const [slot, vaults, perps, markets, disputes] = await Promise.all([chain.slot(), chain.vaults(), chain.perps(), chain.markets(), chain.openDisputes?.() ?? Promise.resolve(0)]);
+    // Vault accounts are few and read every tick. PerpMarket and MarketLink are full program scans: read only when a
+    // Tempo or Oracle vault exists, and reused for scanMs (the strategies act on minutes, not seconds).
+    const scanMs = this.cfg.scanMs ?? 120_000;
+    const [slot, vaults, disputes] = await Promise.all([chain.slot(), chain.vaults(), this.cached("disputes", scanMs, async () => chain.openDisputes?.() ?? 0)]);
+    const perps = vaults.some((v) => KIND[v.kind] === "tempo") ? await this.cached("perps", scanMs, () => chain.perps()) : [];
+    const markets = vaults.some((v) => KIND[v.kind] === "oracle") ? await this.cached("markets", scanMs, () => chain.markets()) : [];
     const nowS = Math.floor(this.now() / 1000);
     const takenAt = new Date(this.now()).toISOString();
     let sent = 0;
@@ -169,26 +252,75 @@ export class EventFeeder {
 
   async tickVerdicts(): Promise<number> {
     const idx = this.cfg.indexerUrl!.replace(/\/$/, "");
+    if (!this.cursorInitialised) {
+      // First start, no saved state: do not replay history (every old grade M call would cost two paid reviews).
+      this.cursorInitialised = true;
+      const window = this.cfg.bootWindowSlots ?? 9000;
+      if (this.deps.chain && window >= 0) this.cursorSlot = Math.max(0, (await Promise.resolve().then(() => this.deps.chain!.slot()).catch(() => 0)) - window);
+    }
     const events = await this.getJson<{ signature: string; seq: number; slot: number; data: Record<string, unknown> }[]>(`${idx}/v1/events?name=FramesCommitted&sinceSlot=${this.cursorSlot}&limit=100`);
     let handled = 0;
-    // Oldest first, so the cursor only moves past events that were looked at.
+    // The cursor may only move past slots whose events are all resolved (done, skipped or dead-lettered).
+    let blockedAt = Infinity;
+    let resolvedMax = this.cursorSlot;
+    const maxAttempts = this.cfg.maxAttempts ?? 5;
+    // Oldest first. One failing event never blocks the later ones: it is retried with backoff, then dead-lettered.
     for (const e of [...events].sort((a, b) => a.slot - b.slot)) {
       const subject = String(e.data.subject ?? "");
-      if (!subject || this.seenSubjects.has(subject)) continue;
+      if (!subject || this.seenSubjects.has(subject)) {
+        if (e.slot < blockedAt) resolvedMax = Math.max(resolvedMax, e.slot);
+        continue;
+      }
       const root = hexOf(e.data.root);
       if (!root) continue;
+      const tries = this.attempts.get(subject);
+      if (tries && this.now() < tries.nextAt) {
+        blockedAt = Math.min(blockedAt, e.slot);
+        continue;
+      }
       try {
         if (await this.requestVerdict(subject, root, Number(e.data.frame_count))) handled++;
         this.remember(subject);
-        this.cursorSlot = Math.max(this.cursorSlot, e.slot);
+        this.attempts.delete(subject);
+        if (e.slot < blockedAt) resolvedMax = Math.max(resolvedMax, e.slot);
       } catch (err) {
-        // Not remembered: the next tick tries again (the proof worker may not have the frames yet).
+        const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof WaitError) {
+          // Not a failure (the watch window is still open): look again later, no attempt counted.
+          blockedAt = Math.min(blockedAt, e.slot);
+          continue;
+        }
+        if (err instanceof FailClosed) {
+          this.deadLetter(subject, msg, tries?.n ?? 0);
+          if (e.slot < blockedAt) resolvedMax = Math.max(resolvedMax, e.slot);
+          continue;
+        }
+        const n = (tries?.n ?? 0) + 1;
         this.stats.errors++;
-        this.logger.log("warn", "verdict request failed", { subject, error: err instanceof Error ? err.message : String(err) });
-        break;
+        this.logger.log("warn", "verdict request failed", { subject, attempt: n, error: msg });
+        if (n >= maxAttempts) {
+          this.deadLetter(subject, msg, n);
+          if (e.slot < blockedAt) resolvedMax = Math.max(resolvedMax, e.slot);
+        } else {
+          const delay = Math.min((this.cfg.retryBaseMs ?? 5000) * 2 ** (n - 1), this.cfg.maxRetryMs ?? 300_000);
+          this.attempts.set(subject, { n, nextAt: this.now() + delay, error: msg.slice(0, 200) });
+          blockedAt = Math.min(blockedAt, e.slot);
+        }
       }
     }
+    // Stay one slot behind a pending event so the next read includes it again.
+    this.cursorSlot = blockedAt === Infinity ? resolvedMax : Math.max(this.cursorSlot, Math.min(resolvedMax, blockedAt - 1));
+    this.saveState();
     return handled;
+  }
+
+  private deadLetter(subject: string, reason: string, attempts: number) {
+    this.deadLetters.push({ subject, reason: reason.slice(0, 200), at: new Date(this.now()).toISOString(), attempts });
+    if (this.deadLetters.length > 500) this.deadLetters.shift();
+    this.remember(subject);
+    this.attempts.delete(subject);
+    this.stats.errors++;
+    this.logger.log("error", "verdict request dead-lettered (the call goes to the staked panel)", { subject, reason: reason.slice(0, 200) });
   }
 
   private remember(subject: string) {
@@ -199,13 +331,31 @@ export class EventFeeder {
   private async requestVerdict(subject: string, root: string, frameCount: number): Promise<boolean> {
     const idx = this.cfg.indexerUrl!.replace(/\/$/, "");
     const proof = this.cfg.proofUrl!.replace(/\/$/, "");
-    const call = await this.getJson<{ streamId: string; question: string; status: string; watchEndsAt?: number } | null>(`${idx}/v1/calls/${subject}`).catch(() => null);
+    const enc = encodeURIComponent;
+    // Nothing is paid for a call that already has a verdict.
+    if (this.deps.chain?.verdictExists && (await this.deps.chain.verdictExists(subject))) return false;
+    const call = await this.getJson<{ streamId: string; question: string; status: string; watchEndsAt?: number } | null>(`${idx}/v1/calls/${enc(subject)}`).catch(() => null);
     if (!call) return false;
-    const stream = await this.getJson<{ grade?: string; kind?: string }>(`${idx}/v1/streams/${call.streamId}`);
+    const stream = await this.getJson<{ grade?: string; kind?: string }>(`${idx}/v1/streams/${enc(call.streamId)}`);
     // Only grade M calls are judged by the AI pair; feed (F) calls settle on the creator's signed feed.
     if (stream.grade !== "M") return false;
-    if (this.cfg.requireWatchEnded !== false && call.watchEndsAt && call.watchEndsAt > this.now()) throw new Error("watch window not over yet");
-    const view = await this.getJson<{ frames: { index: number; hash: string }[]; root: { hash: string } | null; frameCount: number }>(`${proof}/calls/${subject}/frames`);
+    // The indexer is not trusted for the question or the house flag: the question must hash to the Call's on-chain
+    // question_hash (sha256 of the UTF-8 text) and the house flag is read from the Stream account. Anything else fails closed.
+    let isHouse = stream.kind === "house";
+    let watchEndsAt = call.watchEndsAt;
+    if (this.deps.chain?.callFacts) {
+      const facts = await this.deps.chain.callFacts(subject);
+      if (!facts) throw new FailClosed("call account not readable on chain");
+      if (typeof call.question !== "string" || createHash("sha256").update(call.question, "utf8").digest("hex") !== facts.questionHash.toLowerCase()) {
+        throw new FailClosed("indexer question text does not match the on-chain question hash");
+      }
+      isHouse = facts.isHouse;
+      watchEndsAt = facts.watchEndsAtMs || watchEndsAt;
+    } else if (!this.cfg.trustIndexer) {
+      throw new FailClosed("no chain reader to verify the question against the on-chain hash");
+    }
+    if (this.cfg.requireWatchEnded !== false && watchEndsAt && watchEndsAt > this.now()) throw new WaitError("watch window not over yet");
+    const view = await this.getJson<{ frames: { index: number; hash: string }[]; root: { hash: string } | null; frameCount: number }>(`${proof}/calls/${enc(subject)}/frames`);
     if (!view.root || view.root.hash !== root || view.frames.length !== frameCount) throw new Error("proof worker frames do not match the committed root yet");
     const want = Math.min(4, Math.max(2, this.cfg.framesPerVerdict ?? 4));
     if (view.frames.length < 2) return false;
@@ -216,13 +366,13 @@ export class EventFeeder {
     const frames: { mime: "image/jpeg"; data: string }[] = [];
     const inclusion: FrameInclusion[] = [];
     for (const f of chosen) {
-      const res = await this.fetchImpl(`${proof}/frames/${f.hash}`);
+      const res = await this.fetchImpl(`${proof}/frames/${enc(f.hash)}`);
       if (!res.ok) throw new Error(`frame ${f.hash}: HTTP ${res.status}`);
       frames.push({ mime: "image/jpeg", data: Buffer.from(await res.arrayBuffer()).toString("base64") });
-      const p = await this.getJson<{ index: number; frameCount: number; path: FrameInclusion["path"] }>(`${proof}/calls/${subject}/proof/${f.hash}`);
+      const p = await this.getJson<{ index: number; frameCount: number; path: FrameInclusion["path"] }>(`${proof}/calls/${enc(subject)}/proof/${enc(f.hash)}`);
       inclusion.push({ index: p.index, frameCount: p.frameCount, path: p.path });
     }
-    const creatorAuthored = stream.kind !== "house";
+    const creatorAuthored = !isHouse;
     await this.deps.handle({ type: "verdict_requested", grade: "M", subject, question: call.question, frames, committedRoot: root, inclusion, creatorAuthored });
     this.stats.verdicts++;
     return true;
@@ -245,6 +395,7 @@ export class EventFeeder {
       if (!questions.length) continue;
       await this.deps.handle({ type: "pack_committed", pack: { packId: id, root: pack.root ?? "", questions } });
       this.seenPacks.add(id);
+      this.saveState();
       this.stats.packs++;
       n++;
     }
