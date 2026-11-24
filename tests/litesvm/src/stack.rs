@@ -206,14 +206,19 @@ impl Stack {
 
     /// Grade M path: post_ai_verdict by the proof verdict key.
     pub fn ai_verdict(&self, svm: &mut LiteSVM, creator_auth: &Pubkey, subject: &Pubkey, mode: u8, out: u8, agree: bool, conf: u16) -> TxResult {
+        let cfg: onair_proof::ProofConfig = fetch(svm, &p::proof_config());
+        let fast = agree && conf >= cfg.min_confidence_bps;
+        let v = p::verdict_of(creator_auth, subject);
         let i = ix(
             PROOF_ID,
             pa::PostAiVerdict {
                 verdict_key: self.verdict_key.pubkey(),
                 proof_config: p::proof_config(),
                 creator: p::creator(creator_auth),
-                verdict: p::verdict_of(creator_auth, subject),
+                verdict: v,
                 system_program: SYSTEM_ID,
+                registry: p::registry(),
+                snapshot: (!fast).then(|| p::snapshot(&v)),
             },
             pi::PostAiVerdict { subject: *subject, mode, outcome_: out, evidence_root: evidence_root(subject, out), models_agree: agree, confidence_bps: conf },
         );
@@ -333,6 +338,8 @@ impl Stack {
                 token_program: TOKEN_ID,
                 system_program: SYSTEM_ID,
                 subject: *subject,
+                registry: p::registry(),
+                snapshot: p::snapshot(&v),
             },
             pi::OpenDispute { claimed_outcome: claimed },
         );
@@ -342,6 +349,12 @@ impl Stack {
 
     pub fn draw_panel(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, kind: u8) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
+        // Resolvers that joined after the slot was committed are not in its snapshot; re-commit to pick them up.
+        let snap: onair_proof::DrawSnapshot = fetch(svm, &p::snapshot(&v));
+        let reg: onair_proof::ResolverRegistry = fetch(svm, &p::registry());
+        if snap.entries.len() != reg.entries.len() {
+            refresh_snapshot(svm, &v);
+        }
         ready_panel_slot(svm, &v);
         let payer = funded(svm);
         let i = ix(
@@ -356,6 +369,8 @@ impl Stack {
                 panel: p::panel(&v, kind),
                 system_program: SYSTEM_ID,
                 slot_hashes: p::SLOT_HASHES,
+                snapshot: p::snapshot(&v),
+                snapshot_payer: snapshot_payer(svm, &v),
             },
             pi::DrawPanel { kind },
         );
@@ -396,6 +411,50 @@ impl Stack {
                 token_program: TOKEN_ID,
             },
             pi::RuleDispute {},
+        );
+        send(svm, &[i], &payer, &[])
+    }
+
+    /// lapse_dispute (permissionless): no dispute panel drawn LAPSE_SECS after the dispute opened.
+    pub fn lapse_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
+        let v = p::verdict_of(creator_auth, subject);
+        let payer = funded(svm);
+        let i = ix(
+            PROOF_ID,
+            pa::LapseDispute {
+                proof_config: p::proof_config(),
+                verdict: v,
+                dispute: p::dispute(&v),
+                panel: p::panel(&v, panel_kind::DISPUTE),
+                snapshot: p::snapshot(&v),
+                snapshot_payer: snapshot_payer(svm, &v),
+                core_config: p::config(),
+                creator: p::creator(creator_auth),
+                proof_caller: p::proof_caller(),
+                proof_auth: p::proof_auth(),
+                escrow: p::escrow(mode),
+                disputer_token: *disputer_token,
+                core_program: CORE_ID,
+                token_program: TOKEN_ID,
+            },
+            pi::LapseDispute {},
+        );
+        send(svm, &[i], &payer, &[])
+    }
+
+    /// lapse_review (permissionless): a Grade M verdict still PENDING LAPSE_SECS after it was posted.
+    pub fn lapse_review(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey) -> TxResult {
+        let v = p::verdict_of(creator_auth, subject);
+        let payer = funded(svm);
+        let i = ix(
+            PROOF_ID,
+            pa::LapseReview {
+                verdict: v,
+                panel: p::panel(&v, panel_kind::REVIEW),
+                snapshot: p::snapshot(&v),
+                snapshot_payer: snapshot_payer(svm, &v),
+            },
+            pi::LapseReview {},
         );
         send(svm, &[i], &payer, &[])
     }

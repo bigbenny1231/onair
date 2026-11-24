@@ -6,6 +6,7 @@
 #[path = "../src/perps_helpers.rs"]
 mod perps_helpers;
 use perps_helpers::*;
+use perps_helpers::stack::h;
 
 use onair_math::perps::{self as pm, Side, ONE};
 use onair_perps::{exit, kind, PositionClosed, PositionOpened};
@@ -606,4 +607,44 @@ fn closed_owner_token_account_cannot_block_settlement() {
     assert_eq!((c.reason, c.payout), (exit::VOID, 100 * UNIT));
     assert_eq!(env.balance(&fresh.pubkey()), 100 * UNIT);
     assert_flat(&env, &k);
+}
+
+// ------------------------------------------------------------------ wave 1d regressions
+
+/// N2: a wrong-mode verdict latches VOID (collateral back) instead of failing forever, and an overturned
+/// verdict settles on the panel's outcome like a FINAL one.
+#[test]
+fn wrong_mode_verdict_voids_and_overturned_verdict_settles() {
+    use onair_proof::{outcome, panel_kind, status as vs};
+    let mut env = Env::new();
+    let cranker = env.keeper.insecure_clone();
+    let auth = env.creator.pubkey();
+
+    let k = env.setup_perp(41, kind::CONTINUOUS, false, 50, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (v, vev) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
+    env.warp(600);
+    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.m.link, onair_proof::grade::FEED, 1, outcome::YES, 0));
+    let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &v.pos, &v.user.pubkey(), v.token);
+    let cv = closed(&env.ok(&[ix], &cranker, &[]));
+    assert_eq!((cv.reason, cv.payout), (exit::VOID, 100 * UNIT));
+    assert_eq!(cv.vault_repaid, vev.reserve);
+    assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::VOID);
+
+    // Overturned YES -> NO: the long loses, as on a FINAL NO.
+    let k2 = env.setup_perp(42, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k2, 0);
+    let (n, _) = open_user(&mut env, &k2, LONG, 100 * UNIT, 2);
+    let rs: Vec<_> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    env.set_verdict(k2.m.link, outcome::YES, vs::PROVISIONAL);
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k2.m.link, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    h::ok(env.stack.draw_panel(&mut env.svm, &k2.m.link, &auth, panel_kind::DISPUTE));
+    env.stack.vote_all(&mut env.svm, &k2.m.link, panel_kind::DISPUTE, &rs, |_| outcome::NO);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &k2.m.link, &auth, 0, &dtoken));
+    let ver: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k2.m.link));
+    assert_eq!((ver.status, ver.outcome), (vs::OVERTURNED, outcome::NO));
+    let ix = env.exit_ix(&k2, "settle_outcome", &cranker.pubkey(), &n.pos, &n.user.pubkey(), n.token);
+    assert_eq!(closed(&env.ok(&[ix], &cranker, &[])).payout, 0);
+    assert_eq!(env.perp(&k2).settle_kind, onair_perps::settle_kind::OUTCOME);
 }

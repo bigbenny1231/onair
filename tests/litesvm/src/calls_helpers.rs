@@ -642,7 +642,7 @@ impl Env {
                 stream: c.stream,
                 call: *call,
                 verdict: self.vpda(call),
-                window: self.exists(&window_pda).then_some(window_pda),
+                window: Some(window_pda),
                 proof_program: Some(onair_proof::ID),
                 ride,
                 // core_config + caller_auth always ride along so settle can record the pot on the verdict.

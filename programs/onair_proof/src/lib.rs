@@ -33,6 +33,8 @@ pub mod seeds {
     pub const DISPUTE: &[u8] = b"dispute";
     pub const STAKE_VAULT: &[u8] = b"stake_vault";
     pub const ESCROW: &[u8] = b"escrow";
+    /// DrawSnapshot: [b"snapshot", verdict], the registry weights frozen when a panel slot is committed.
+    pub const SNAPSHOT: &[u8] = b"snapshot";
 }
 
 pub mod outcome {
@@ -74,6 +76,8 @@ pub mod dispute_status {
     pub const OPEN: u8 = 0;
     pub const UPHELD: u8 = 1;
     pub const OVERTURNED: u8 = 2;
+    /// No panel was drawn before the lapse deadline: the verdict stands, the bond went back.
+    pub const LAPSED: u8 = 3;
 }
 
 pub mod params {
@@ -105,6 +109,19 @@ pub mod params {
     pub const DRAND_PERIOD: i64 = 3;
     /// A panel draw uses the hash of a slot committed this many slots ahead.
     pub const PANEL_DELAY_SLOTS: u64 = 8;
+    /// A dispute or Grade M review with no panel drawn this long after it opened can be lapsed by anyone.
+    pub const LAPSE_SECS: i64 = 6 * 3600;
+    /// onair_markets MarketLink: byte offset of `lp_deposited` (8-byte discriminator included); the Oracle
+    /// liquidity sizes a market dispute bond. Pinned by tests/litesvm/tests/markets.rs.
+    pub const MARKET_LINK_LP_OFFSET: usize = 264;
+}
+
+/// onair_markets program (Anchor.toml). Its MarketLink subjects never delegate, so the owner identifies them.
+pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+/// sha256("account:MarketLink")[..8].
+pub fn market_link_discriminator() -> [u8; 8] {
+    let h = solana_sha256_hasher::hashv(&[b"account:MarketLink"]).to_bytes();
+    h[..8].try_into().unwrap()
 }
 
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
@@ -445,6 +462,42 @@ pub struct Panel {
     pub bump: u8,
 }
 
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, InitSpace)]
+pub struct SnapEntry {
+    pub wallet: Pubkey,
+    /// Draw weight at the snapshot; 0 for barred wallets (creator authority, feed key, disputer).
+    pub weight: u64,
+}
+
+/// Registry weights frozen when a panel slot is committed (post_ai_verdict PENDING, open_dispute,
+/// recommit_panel_slot), so stake, unstake or seat settlement after the slot hash is public cannot change the
+/// draw. Closed to `payer` by draw_panel or a lapse.
+#[account]
+#[derive(InitSpace)]
+pub struct DrawSnapshot {
+    pub verdict: Pubkey,
+    pub payer: Pubkey,
+    pub panel_slot: u64,
+    /// Wallets never seated on this panel (unused slots are the default key).
+    pub barred: [Pubkey; 3],
+    #[max_len(64)]
+    pub entries: Vec<SnapEntry>,
+    pub bump: u8,
+}
+
+fn fill_snapshot(snap: &mut DrawSnapshot, reg: &ResolverRegistry, panel_slot: u64) {
+    let barred = snap.barred;
+    snap.panel_slot = panel_slot;
+    snap.entries = reg
+        .entries
+        .iter()
+        .map(|e| SnapEntry {
+            wallet: e.wallet,
+            weight: if barred.iter().any(|b| *b != Pubkey::default() && *b == e.wallet) { 0 } else { e.weight },
+        })
+        .collect();
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct Dispute {
@@ -783,9 +836,20 @@ pub mod onair_proof {
         v.models_agree = models_agree;
         v.confidence_bps = confidence_bps;
         v.ai_outcome = outcome_;
-        if !fast {
+        if fast {
+            require!(ctx.accounts.snapshot.is_none(), ProofError::BadSnapshot);
+        } else {
             v.panel_slot = commit_panel_slot()?;
+            let verdict_key = v.key();
+            let panel_slot = v.panel_slot;
+            let snap = ctx.accounts.snapshot.as_mut().ok_or(ProofError::BadSnapshot)?;
+            snap.verdict = verdict_key;
+            snap.payer = ctx.accounts.verdict_key.key();
+            snap.barred = [ctx.accounts.creator.authority, ctx.accounts.creator.feed_key, Pubkey::default()];
+            snap.bump = ctx.bumps.snapshot.ok_or(ProofError::BadSnapshot)?;
+            fill_snapshot(snap, &ctx.accounts.registry, panel_slot);
         }
+        let v = &ctx.accounts.verdict;
         emit!(AiVerdictPosted { subject, ai_outcome: outcome_, models_agree, confidence_bps, needs_panel: !fast });
         emit_settled(v);
         Ok(())
@@ -870,7 +934,7 @@ pub mod onair_proof {
         Ok(())
     }
 
-    /// Draw a panel by stake x rep from the registry, deterministically from
+    /// Draw a panel by stake x rep from the DrawSnapshot taken at slot commit, deterministically from
     /// seed = messages::panel_seed(subject, evidence_root, kind, panel_slot, SlotHashes[panel_slot]). `panel_slot` was
     /// committed in the future when the panel became necessary (post_ai_verdict PENDING, open_dispute), so nobody
     /// can pick the slot that seats them. Refused before that slot; if its hash has aged out of SlotHashes,
@@ -896,25 +960,30 @@ pub mod onair_proof {
             }
             _ => return err!(ProofError::BadKind),
         } as usize;
-        let mut barred = vec![ctx.accounts.creator.authority, ctx.accounts.creator.feed_key];
         if kind == panel_kind::DISPUTE {
             let d = ctx.accounts.dispute.as_ref().ok_or(ProofError::NoDispute)?;
             require_keys_eq!(d.verdict, v.key(), ProofError::NoDispute);
-            barred.push(d.disputer);
         }
-        let reg = &mut ctx.accounts.registry;
-        let weights: Vec<u64> =
-            reg.entries.iter().map(|e| if barred.contains(&e.wallet) { 0 } else { e.weight }).collect();
+        // Weights and order come from the snapshot taken when the slot was committed (barred wallets already 0).
+        let snap = &ctx.accounts.snapshot;
+        require!(snap.verdict == v.key() && snap.panel_slot == v.panel_slot, ProofError::BadSnapshot);
+        let weights: Vec<u64> = snap.entries.iter().map(|e| e.weight).collect();
         let eligible = weights.iter().filter(|w| **w > 0).count();
         let n = size.min(eligible).min(params::MAX_PANEL);
         require!(n >= params::MIN_PANEL as usize, ProofError::NotEnoughResolvers);
         let draw_slot = v.panel_slot;
         let seed = messages::panel_seed(&v.subject, &v.evidence_root, kind, draw_slot, &slot_hash);
         let picks = draw_weighted(&seed, &weights, n);
+        // Every pick is seated, so nothing done after the slot hash is public changes the panel. A pick that has
+        // left the registry since the snapshot keeps its seat but has no stake left to lock.
+        let reg = &mut ctx.accounts.registry;
         let mut members = Vec::with_capacity(n);
         for j in picks {
-            reg.entries[j].open_seats = reg.entries[j].open_seats.checked_add(1).ok_or(ProofError::MathOverflow)?;
-            members.push(reg.entries[j].wallet);
+            let w = snap.entries[j].wallet;
+            if let Some(e) = reg.entries.iter_mut().find(|e| e.wallet == w) {
+                e.open_seats = e.open_seats.checked_add(1).ok_or(ProofError::MathOverflow)?;
+            }
+            members.push(w);
         }
         let p = &mut ctx.accounts.panel;
         p.verdict = v.key();
@@ -948,7 +1017,71 @@ pub mod onair_proof {
         }
         let old = v.panel_slot;
         v.panel_slot = commit_panel_slot()?;
+        let snap = &mut ctx.accounts.snapshot;
+        fill_snapshot(snap, &ctx.accounts.registry, v.panel_slot);
         emit!(PanelSlotCommitted { verdict: v.key(), old_slot: old, panel_slot: v.panel_slot });
+        Ok(())
+    }
+
+    /// Permissionless: a Grade M verdict still PENDING LAPSE_SECS after it was posted, with no review panel drawn
+    /// (too few resolvers), becomes FINAL VOID: there is no outcome to keep, so everything refunds.
+    pub fn lapse_review(ctx: Context<LapseReview>) -> Result<()> {
+        let t = now()?;
+        let v = &mut ctx.accounts.verdict;
+        require!(v.grade == grade::MOMENT && v.status == status::PENDING, ProofError::BadStatus);
+        require!(t >= v.settled_at.checked_add(params::LAPSE_SECS).ok_or(ProofError::MathOverflow)?, ProofError::LapseTooEarly);
+        require!(ctx.accounts.panel.data_is_empty(), ProofError::PanelDrawn);
+        v.outcome = outcome::VOID;
+        v.status = status::FINAL;
+        emit!(VerdictLapsed { verdict: v.key(), kind: panel_kind::REVIEW, outcome: v.outcome });
+        emit_settled(v);
+        Ok(())
+    }
+
+    /// Permissionless: a dispute with no panel drawn LAPSE_SECS after it opened (too few resolvers) lapses. The
+    /// verdict the winning side was paid or will be paid on stands (FINAL, outcome unchanged); nobody heard the
+    /// dispute, so the disputer's bond goes back in full and the creator's dispute hold is released.
+    pub fn lapse_dispute(ctx: Context<LapseDispute>) -> Result<()> {
+        let t = now()?;
+        require!(ctx.accounts.verdict.status == status::DISPUTED, ProofError::BadStatus);
+        let d = &ctx.accounts.dispute;
+        require!(d.status == dispute_status::OPEN, ProofError::BadStatus);
+        require!(t >= d.opened_at.checked_add(params::LAPSE_SECS).ok_or(ProofError::MathOverflow)?, ProofError::LapseTooEarly);
+        require!(ctx.accounts.panel.data_is_empty(), ProofError::PanelDrawn);
+        let bond = d.bond;
+        let auth_bump = [ctx.accounts.proof_config.auth_bump];
+        let auth_signer: &[&[&[u8]]] = &[&[seeds::PROOF_AUTH, &auth_bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.escrow.to_account_info(),
+                    to: ctx.accounts.disputer_token.to_account_info(),
+                    authority: ctx.accounts.proof_auth.to_account_info(),
+                },
+                auth_signer,
+            ),
+            bond,
+        )?;
+        let caller_bump = [ctx.accounts.proof_config.caller_bump];
+        let caller_signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &caller_bump]];
+        onair_core::cpi::set_dispute_hold(
+            CpiContext::new_with_signer(
+                onair_core::ID,
+                onair_core::cpi::accounts::DisputeHold {
+                    config: ctx.accounts.core_config.to_account_info(),
+                    creator: ctx.accounts.creator.to_account_info(),
+                    caller_auth: ctx.accounts.proof_caller.to_account_info(),
+                },
+                caller_signer,
+            ),
+            false,
+        )?;
+        ctx.accounts.dispute.status = dispute_status::LAPSED;
+        let v = &mut ctx.accounts.verdict;
+        v.status = status::FINAL;
+        emit!(VerdictLapsed { verdict: v.key(), kind: panel_kind::DISPUTE, outcome: v.outcome });
+        emit_settled(v);
         Ok(())
     }
 
@@ -1001,14 +1134,25 @@ pub mod onair_proof {
         require!(v.status == status::PROVISIONAL, ProofError::BadStatus);
         require!(t < v.dispute_ends_at, ProofError::DisputeWindowClosed);
         require!(claimed_outcome != v.outcome, ProofError::SameOutcome);
-        // A call's pot sizes the bond: record it first (onair_calls record_call_pot, permissionless), so a losing
-        // caller cannot hold a call up behind the minimum bond.
-        if v.pot == 0 && *ctx.accounts.subject.owner == ctx.accounts.core_config.calls_program {
-            return err!(ProofError::PotNotRecorded);
-        }
+        // The amount at stake sizes the bond. A market (MarketLink owned by onair_markets, which never delegates)
+        // uses its Oracle liquidity. Every other subject, a call included even while it is delegated to the ER,
+        // needs its pot recorded first (onair_calls record_call_pot, permissionless), so a losing caller cannot
+        // hold a call up behind the minimum bond.
+        let stake = {
+            let subj = &ctx.accounts.subject;
+            if *subj.owner == MARKETS_PROGRAM_ID {
+                let data = subj.try_borrow_data()?;
+                let off = params::MARKET_LINK_LP_OFFSET;
+                require!(data.len() >= off + 8 && data[..8] == market_link_discriminator(), ProofError::WrongSubject);
+                u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+            } else {
+                require!(v.pot > 0, ProofError::PotNotRecorded);
+                v.pot
+            }
+        };
         let mode = v.mode;
         let unit = ctx.accounts.proof_config.dispute_unit[mode as usize];
-        let bond = dispute_bond(v.pot, unit).ok_or(ProofError::MathOverflow)?;
+        let bond = dispute_bond(stake, unit).ok_or(ProofError::MathOverflow)?;
         token::transfer(
             CpiContext::new(
                 ctx.accounts.token_program.key(),
@@ -1047,6 +1191,12 @@ pub mod onair_proof {
         let panel_slot = commit_panel_slot()?;
         ctx.accounts.verdict.status = status::DISPUTED;
         ctx.accounts.verdict.panel_slot = panel_slot;
+        let snap = &mut ctx.accounts.snapshot;
+        snap.verdict = verdict_key;
+        snap.payer = ctx.accounts.disputer.key();
+        snap.barred = [ctx.accounts.creator.authority, ctx.accounts.creator.feed_key, ctx.accounts.disputer.key()];
+        snap.bump = ctx.bumps.snapshot;
+        fill_snapshot(snap, &ctx.accounts.registry, panel_slot);
         emit!(DisputeOpened { verdict: verdict_key, disputer: d.disputer, claimed_outcome, bond, mode });
         Ok(())
     }
@@ -1411,6 +1561,11 @@ pub struct PostAiVerdict<'info> {
     #[account(init, payer = verdict_key, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     pub system_program: Program<'info, System>,
+    #[account(seeds = [seeds::REGISTRY], bump = registry.bump)]
+    pub registry: Box<Account<'info, ResolverRegistry>>,
+    /// Needed exactly when the verdict goes PENDING (not on the fast path).
+    #[account(init, payer = verdict_key, space = 8 + DrawSnapshot::INIT_SPACE, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump)]
+    pub snapshot: Option<Box<Account<'info, DrawSnapshot>>>,
 }
 
 #[derive(Accounts)]
@@ -1496,6 +1651,59 @@ pub struct DrawPanel<'info> {
     /// CHECK: the SlotHashes sysvar (address checked; read raw, it is too large to deserialize).
     #[account(address = SLOT_HASHES_ID @ ProofError::BadSlotHashes)]
     pub slot_hashes: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump = snapshot.bump, close = snapshot_payer)]
+    pub snapshot: Box<Account<'info, DrawSnapshot>>,
+    /// CHECK: receives the snapshot's rent; must be who paid for it.
+    #[account(mut, address = snapshot.payer @ ProofError::BadSnapshot)]
+    pub snapshot_payer: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct LapseReview<'info> {
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
+    pub verdict: Box<Account<'info, Verdict>>,
+    /// CHECK: the review Panel PDA; must still be empty (no panel drawn).
+    #[account(seeds = [seeds::PANEL, verdict.key().as_ref(), &[panel_kind::REVIEW]], bump)]
+    pub panel: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump = snapshot.bump, close = snapshot_payer)]
+    pub snapshot: Box<Account<'info, DrawSnapshot>>,
+    /// CHECK: receives the snapshot's rent; must be who paid for it.
+    #[account(mut, address = snapshot.payer @ ProofError::BadSnapshot)]
+    pub snapshot_payer: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct LapseDispute<'info> {
+    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    pub proof_config: Box<Account<'info, ProofConfig>>,
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
+    pub verdict: Box<Account<'info, Verdict>>,
+    #[account(mut, seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump)]
+    pub dispute: Box<Account<'info, Dispute>>,
+    /// CHECK: the dispute Panel PDA; must still be empty (no panel drawn).
+    #[account(seeds = [seeds::PANEL, verdict.key().as_ref(), &[panel_kind::DISPUTE]], bump)]
+    pub panel: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump = snapshot.bump, close = snapshot_payer)]
+    pub snapshot: Box<Account<'info, DrawSnapshot>>,
+    /// CHECK: receives the snapshot's rent; must be who paid for it.
+    #[account(mut, address = snapshot.payer @ ProofError::BadSnapshot)]
+    pub snapshot_payer: UncheckedAccount<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], seeds::program = onair_core::ID, bump = core_config.bump)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(mut, address = verdict.creator @ ProofError::WrongCreator)]
+    pub creator: Box<Account<'info, Creator>>,
+    /// CHECK: this program's CALLER_AUTH PDA.
+    #[account(seeds = [seeds::CALLER_AUTH], bump = proof_config.caller_bump)]
+    pub proof_caller: UncheckedAccount<'info>,
+    /// CHECK: PDA owner of escrows.
+    #[account(seeds = [seeds::PROOF_AUTH], bump = proof_config.auth_bump)]
+    pub proof_auth: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::ESCROW, &[dispute.mode]], bump)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    #[account(mut, token::authority = dispute.disputer, token::mint = escrow.mint)]
+    pub disputer_token: Box<Account<'info, TokenAccount>>,
+    pub core_program: Program<'info, OnairCore>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
@@ -1505,6 +1713,10 @@ pub struct RecommitPanelSlot<'info> {
     /// CHECK: the SlotHashes sysvar (address checked).
     #[account(address = SLOT_HASHES_ID @ ProofError::BadSlotHashes)]
     pub slot_hashes: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::REGISTRY], bump = registry.bump)]
+    pub registry: Box<Account<'info, ResolverRegistry>>,
+    #[account(mut, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump = snapshot.bump)]
+    pub snapshot: Box<Account<'info, DrawSnapshot>>,
 }
 
 #[derive(Accounts)]
@@ -1557,6 +1769,10 @@ pub struct OpenDispute<'info> {
     /// CHECK: the verdict's subject account; only its owner is read (an onair_calls call needs its pot recorded).
     #[account(address = verdict.subject @ ProofError::WrongSubject)]
     pub subject: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::REGISTRY], bump = registry.bump)]
+    pub registry: Box<Account<'info, ResolverRegistry>>,
+    #[account(init, payer = disputer, space = 8 + DrawSnapshot::INIT_SPACE, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump)]
+    pub snapshot: Box<Account<'info, DrawSnapshot>>,
 }
 
 #[derive(Accounts)]
@@ -1732,6 +1948,13 @@ pub struct PanelSlotCommitted {
     pub panel_slot: u64,
 }
 #[event]
+pub struct VerdictLapsed {
+    pub verdict: Pubkey,
+    /// panel_kind of the panel that was never drawn.
+    pub kind: u8,
+    pub outcome: u8,
+}
+#[event]
 pub struct VoteCast {
     pub panel: Pubkey,
     pub voter: Pubkey,
@@ -1868,4 +2091,10 @@ pub enum ProofError {
     PotNotRecorded,
     #[msg("Subject account does not match the verdict")]
     WrongSubject,
+    #[msg("Draw snapshot missing, unexpected or stale")]
+    BadSnapshot,
+    #[msg("Lapse deadline not reached")]
+    LapseTooEarly,
+    #[msg("A panel was drawn; rule or tally it instead")]
+    PanelDrawn,
 }
