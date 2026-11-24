@@ -6,10 +6,11 @@
  *   2. The Botball room shows a live call that the house runner opened on chain.
  *   3. The Play burner connects from the header balance chip (airdrop for fees, daily points).
  *   4. A Play call goes through the call sheet; the call locks and settles on chain and the app claims it.
- *   5. The wallet page (the header chip's link) shows the settled call with its result, and on a win the
- *      payout. If a call loses or voids, it calls again on later windows (up to SMOKE_TRIES) to see a payout.
- *      A house window voids (everyone refunded) when the validator's clock fixes a different drand round than
- *      the runner's; on a loaded machine the test validator's clock lags by a second or two, so some do.
+ *   5. The wallet page (the header chip's link) counts the settled call, and on a win the claimed payout lands
+ *      in the balance (the chip's balance rises above its value after the call was placed). If a call loses or
+ *      voids, it calls again on later windows (up to SMOKE_TRIES) to see a payout. A window voids (everyone
+ *      refunded) if the validator fixes a different drand round than the runner; fullstack.sh runs the house
+ *      runner with HOUSE_CLOCK=chain so that should not happen.
  * Prints one JSON report and exits non-zero when a required step fails.
  */
 import fs from "node:fs";
@@ -42,6 +43,8 @@ const shot = (name) => page.screenshot({ path: `${out}/${name}.png` }).catch(() 
 const botball = env.streams.botball;
 /** The header balance chip: connects the wallet when none is connected, else links to the wallet page. */
 const chip = () => page.locator("header a").filter({ hasText: /\d\s*(pts|SOL)/ }).first();
+/** The chip's balance in points (its aria-label; the reel digits in its text are animation). */
+const balance = async () => { const t = await chip().locator("[aria-label]").last().getAttribute("aria-label").catch(() => null); const m = /^([\d,]+)\s*pts/.exec(t ?? ""); return m ? Number(m[1].replace(/,/g, "")) : undefined; };
 
 let failed = false;
 const must = (name, ok, detail) => { step(name, !!ok, detail); if (!ok) failed = true; return !!ok; };
@@ -69,6 +72,8 @@ try {
 
   let settledWin;
   let lastSettled;
+  let afterBet;
+  let lost = 0;
   for (let attempt = 1; attempt <= TRIES && !failed && !settledWin; attempt++) {
     // a fresh open window with time to spare
     const open = await until(async () => { const c = await ix(`/v1/streams/${botball}/call`); return c && c.status === "open" && c.lockAt - Date.now() > 6_000 ? c : undefined; }, 90_000, 400);
@@ -88,24 +93,28 @@ try {
       await page.keyboard.press("Escape").catch(() => undefined);
       continue;
     }
-    step(`attempt ${attempt}: Play call placed through the call sheet (YES, 50 pts)`, true, { call: open.id });
+    const before = await balance();
+    afterBet = await until(async () => { const b = await balance(); return b !== undefined && before !== undefined && b <= before - 50 ? b : undefined; }, 20_000, 500);
+    step(`attempt ${attempt}: Play call placed through the call sheet (YES, 50 pts)`, true, { call: open.id, balance: `${before} -> ${afterBet ?? "?"} pts` });
 
     // 4. Settlement on chain
     const settled = await until(async () => { const c = await ix(`/v1/calls/${open.id}`); return c && c.status === "resolved" ? c : undefined; }, 120_000, 1000);
     if (!must(`attempt ${attempt}: call settled on chain`, settled, settled ? { outcome: settled.outcome ?? (settled.voided ? "void" : "?") } : undefined)) break;
     if (settled.voided) continue;
     lastSettled = settled;
-    if (settled.outcome === "YES") settledWin = settled;
+    if (settled.outcome === "YES") settledWin = settled; else lost += 1;
   }
 
   // 5. Wallet page, through the header chip
   if (lastSettled) {
     await chip().click();
-    const want = settledWin ? /\+[\d,.]+\s*pts/ : /−[\d,.]+\s*pts/;
-    const row = await until(async () => { const t = await page.locator("body").innerText(); return want.test(t) ? t.match(want)[0] : undefined; }, 60_000, 1500);
+    const wonStat = () => page.getByText("Calls won", { exact: true }).locator("..").innerText().then((t) => /(\d+)\s*\/\s*(\d+)/.exec(t));
+    const counted = await until(async () => { const m = await wonStat(); return m && Number(m[2]) >= 1 && Number(m[1]) === (settledWin ? 1 : 0) ? m[0] : undefined; }, 60_000, 1500);
+    const paid = settledWin ? await until(async () => { const b = await balance(); return b !== undefined && afterBet !== undefined && b > afterBet ? b : undefined; }, 90_000, 1500) : undefined;
+    const row = settledWin ? await page.locator(".text-yes").filter({ hasText: /^\+[\d,.]+\s*pts$/ }).allInnerTexts().catch(() => []) : [];
     await shot("5-wallet");
-    if (settledWin) must("wallet page shows the won call with its payout", row, { row, url: page.url() });
-    else must("wallet page shows the settled call (lost on every try, no payout to show)", row, { row, url: page.url() });
+    if (settledWin) must("wallet page counts the won call and the claimed payout lands in the balance", counted && paid, { callsWon: counted, balance: `${afterBet} -> ${paid ?? "unchanged"} pts`, rows: row, url: page.url() });
+    else must(`wallet page counts the settled call (lost ${lost} of ${lost} settled tries; no payout to show)`, counted, { callsWon: counted, url: page.url() });
   } else if (!failed) must("a call settled with an outcome (every try voided)", false);
 } catch (e) {
   must("smoke run", false, String(e?.stack ?? e));

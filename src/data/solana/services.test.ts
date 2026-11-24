@@ -315,6 +315,28 @@ describe("solana services: indexer shapes", () => {
     expect(w.rank).toBe(7);
   });
 
+  it("shows an indexed call that has locked as open, and claims it once the indexer has it settled", async () => {
+    const owner = "Owner1111111111111111111111111111111111111";
+    const row = { id: "PosPda", kind: "call", label: "Call #0", side: "YES", size: 0.5, entry: 1, callId: "SBot:call:0", streamId: "SBot", status: "pending", mode: "play", at: T0 * 1000 };
+    const routes: Record<string, unknown> = { [`/v1/wallets/${owner}`]: { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [row] } };
+    const { port, api } = setup({ indexer: served(routes) });
+    await openCall(port);
+    let last: import("../types").LiveCall | undefined;
+    const off = api.streams.subscribeCall("botball", (x) => { last = x; });
+    await flush();
+    await api.calls.place({ callId: last!.id, streamId: "botball", side: "YES", amount: 50, mode: "play" });
+    off(); // the viewer leaves the room before the result
+    await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.kind === "call")!.status).toBe("open");
+    expect(port.claim).not.toHaveBeenCalled();
+    routes[`/v1/wallets/${owner}`] = { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [{ ...row, status: "won", payout: 2 }] };
+    await port.connect(); // any wallet refresh
+    await flush(); await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.kind === "call")).toMatchObject({ status: "won", payout: 200 });
+    expect(port.claim).toHaveBeenCalledTimes(1);
+    expect(port.claim).toHaveBeenCalledWith({ call: "SBot:call:0", owner });
+  });
+
   it("maps resolvers, disputes, vaults and the vault log from served shapes", async () => {
     const indexer = served({
       "/v1/resolvers": [{ name: "Res1…1111", wallet: "Res1111111111111111111111111111111111111111", tier: "Silver", stake: 100, accuracy: 0.9, votes: 20, status: "active" }],

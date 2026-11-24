@@ -100,8 +100,25 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return { ...p, label: mine.label, tx: p.tx ?? mine.tx, ...closedPerp };
       });
       patch.positions = [...merged, ...keep].sort((a, b) => b.at - a.at);
+      // Settled calls pay out on claim (anyone may send it; the payout goes to the owner's wallet account).
+      for (const p of served) if (p.kind === "call" && (p.status === "won" || p.status === "closed") && p.callId) void quiet(claimDue(addrOfKey(p.callId) ?? p.callId, owner));
     }
     setWallet(patch);
+  }
+  const claimTries = new Map<string, number>(); // call → attempts (at most 3)
+  const claiming = new Set<string>();
+  async function claimDue(call: string, owner: string) {
+    const n = claimTries.get(call) ?? 0;
+    if (n >= 3 || claiming.has(call)) return;
+    claiming.add(call);
+    try {
+      const pos = await port.callPosition(call, owner);
+      if (!pos || pos.claimed) { claimTries.set(call, 3); return; }
+      claimTries.set(call, n + 1);
+      await port.claim({ call, owner });
+      claimTries.set(call, 3);
+      afterTx();
+    } catch { /* tried again on a later refresh */ } finally { claiming.delete(call); }
   }
   port.onOwner(() => { void quiet(refreshWallet()); });
   const walletPoll = setInterval(() => { if (port.owner()) void quiet(refreshWallet()); }, pollMs * 2);
@@ -155,12 +172,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
   /** Settle local call positions once a call's verdict lands on chain; claims go to the internal wallet. */
   const settled = new Set<string>();
   async function onResolved(key: string, v: CallView) {
-    if (settled.has(key)) return;
-    settled.add(key);
     const owner = port.owner();
+    if (settled.has(key) || !owner) return;
+    settled.add(key);
     const mine = wallet.positions.filter((p) => p.kind === "call" && p.callId === key && p.status === "open");
-    if (!owner || !mine.length) return;
     const pos = await port.callPosition(v.address, owner);
+    if (!mine.length && !pos) return;
     const voided = v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID;
     const out = sideOf(v.outcome);
     for (const p of mine) {
@@ -169,7 +186,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const payout = won ? round(winPayout(p.size, sol(v.mode, v.yesPool), sol(v.mode, v.noPool), p.side as Side), p.mode) : 0;
       updatePosition(p.id, { status: won ? "won" : "lost", payout });
     }
-    if (pos && !pos.claimed) { try { await port.claim({ call: v.address, owner }); } catch { /* claimable later; balance refresh shows it */ } }
+    if (pos && !pos.claimed) await claimDue(v.address, owner);
     afterTx();
   }
 
@@ -697,7 +714,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const md = x.mode; const u = (v?: number) => (v == null ? undefined : round(toUnit(v, md), md));
     const { pnl: _pnl, ...rest } = x;
     const streamId = x.streamId ? streamIdOf(x.streamId) : undefined;
-    const p: Position = { ...rest, size: u(x.size) ?? 0, payout: u(x.payout), maxGain: u(x.maxGain), streamId };
+    // The indexer only has positions that landed; its "pending" is a call that has locked and awaits its result, which
+    // the app shows as open ("pending" here means a transaction still confirming).
+    const status = x.kind === "call" && x.status === "pending" ? "open" : x.status;
+    const p: Position = { ...rest, status, size: u(x.size) ?? 0, payout: u(x.payout), maxGain: u(x.maxGain), streamId };
     if (x.kind === "call" && x.callId) {
       p.callId = keyFor(x.callId, x.streamId ?? "", streamId, md);
       const q = calls.get(p.callId)?.live?.question;
