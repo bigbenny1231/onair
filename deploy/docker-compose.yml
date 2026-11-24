@@ -228,11 +228,38 @@ services:
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       KEEPER_INTERVAL_MS: ${KEEPER_INTERVAL_MS:-2000}
     volumes:
-      # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only.
-      - ./keys:/keys:ro
+      # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.
+      - ./keys/keeper/keeper.json:/keys/keeper.json:ro
     healthcheck:
       disable: true
     networks: [internal, egress]
+    cpus: 0.25
+    mem_limit: 256m
+    logging: *logging
+
+  # Puts the relay's verified Bridge (Grade F) settles on chain: connects to the relay's /settlers socket, builds
+  # [Ed25519 precompile, settle_feed] from the Bridge's own signature, signs ONLY as fee payer with its own key,
+  # and reports back once the verdict is confirmed (the relay acks the Bridge only then). Holds no feed key.
+  settler:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    command: ["node", "src/settler/main.ts"]
+    environment:
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      SETTLER_KEYPAIR: /keys/settler.json
+      RELAY_WS_URL: ws://relay:8795/settlers
+      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      SETTLER_INTERVAL_MS: ${SETTLER_INTERVAL_MS:-1000}
+    volumes:
+      # settler.json: a funded Solana keypair that pays settle fees and Verdict rent, readable by uid 1000 only.
+      - ./keys/settler/settler.json:/keys/settler.json:ro
+    healthcheck:
+      disable: true
+    networks: [internal, egress]
+    depends_on: [relay]
     cpus: 0.25
     mem_limit: 256m
     logging: *logging
@@ -252,19 +279,24 @@ services:
       INDEXER_URL: http://indexer:8080
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
       # "logging" (show every line, log it) or "gateway" (chat_moderation job on the local guard model).
-      RELAY_MODERATION: ${RELAY_MODERATION:-logging}
+      RELAY_MODERATION: ${RELAY_MODERATION:-gateway}
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
       GATEWAY_URL: http://ai-gateway:8787
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
       RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
       RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
       RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}
-      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:-}
+      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
       RELAY_SETTLE_URL: ${RELAY_SETTLE_URL:-}
-      RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-*}
+      # Settles accepted from Bridges wait here (durable) until the settler confirms them on chain.
+      RELAY_SETTLE_QUEUE: /data/settle-queue.json
+      # Empty: the relay's own host and loopback only. A comma separated list of origins otherwise.
+      RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       HOST: 0.0.0.0
       PORT: "8795"
+    volumes:
+      - relay_data:/data
     networks: [internal]
     depends_on: [house-runner, indexer]
     cpus: 0.5
@@ -305,8 +337,8 @@ services:
       PORT: "8791"
     volumes:
       - proof_data:/data
-      # Feed keypair files (proof-feed.json, ...), readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
+      # Feed keypair files (proof-feed.json, ...) in keys/proof/, readable by uid 1000 only, never committed.
+      - ./keys/proof:/keys:ro
     # Public reads go through Caddy at /proof/*. LiveKit egress pushes RTMP to 1935+ and Studio encoders to
     # 1955+: publish only the ports you use, and only the range you set in PROOF_RTMP_PORTS /
     # PROOF_STUDIO_RTMP_PORTS (no `ports:` block here on purpose). Every listener sits behind a stream-key gate,
@@ -357,3 +389,4 @@ volumes:
   house_data: {}
   postgres_data: {}
   proof_data: {}
+  relay_data: {}

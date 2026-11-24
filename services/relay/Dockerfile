@@ -18,6 +18,7 @@ COPY apps/bridge/package.json ./apps/bridge/
 COPY apps/bridge/src ./apps/bridge/src
 COPY services/relay/package.json ./services/relay/
 COPY services/relay/src ./services/relay/src
+RUN mkdir -p /data && chown node:node /data
 WORKDIR /app/services/relay
 USER node
 EXPOSE 8795

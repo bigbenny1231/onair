@@ -210,7 +210,8 @@ function feed(nonceHex: string, label = "bridge") {
     const frame = { type: "settle", seq, subject: toBase58(subject), mode: 0, outcome: 1, evidenceRoot: bytesToHex(root), leaves, settleMsg: bytesToHex(stm), settleSig: bytesToHex(sig), ed25519Ix: bytesToHex(ed25519InstructionData(k.publicKey, sig, stm)) };
     return { decision, frame };
   };
-  return { k, feedKey: toBase58(k.publicKey), sid: bytesToHex(sid), session, event, settle };
+  const subject = toBase58(sha256(utf8ToBytes("subject")).slice(0, 32));
+  return { k, feedKey: toBase58(k.publicKey), sid: bytesToHex(sid), session, event, settle, subject };
 }
 
 describe("Bridge feeds", () => {
@@ -250,17 +251,26 @@ describe("Bridge feeds", () => {
     expect(hub.live(toBase58(key("stranger").publicKey))).toEqual({ connected: false });
 
     // no settler yet: queued, then delivered when one subscribes
-    const { decision, frame } = f.settle(3, [1, 2]);
+    on(JSON.stringify(f.event(3, 1, { subject: f.subject }))); // the call event: always the first leaf
+    const { decision, frame } = f.settle(4, [3, 1, 2]);
     on(JSON.stringify(decision));
     on(JSON.stringify(frame));
-    on(JSON.stringify(frame)); // the same settle again is acked but not delivered twice
+    on(JSON.stringify(frame)); // the same settle again is not queued twice
     await flush();
-    expect(s.out.filter((m) => m.type === "settle_ack")).toHaveLength(2);
+    // queued is not settled: the Bridge is not acked until the chain has the verdict
+    expect(s.out.filter((m) => m.type === "settle_ack")).toHaveLength(0);
     expect(hub.status()).toMatchObject({ queuedSettles: 1 });
     const got: Record<string, unknown>[] = [];
     hub.addSettler({ send: (m) => void got.push(JSON.parse(m)) });
     expect(got).toHaveLength(1);
     expect(got[0]).toMatchObject({ type: "settle", frame: { subject: frame.subject, outcome: 1 } });
+    hub.report({ type: "settled", subject: frame.subject, signature: "5ig" });
+    expect(s.out.filter((m) => m.type === "settle_ack")).toEqual([{ type: "settle_ack", subject: frame.subject }]);
+    expect(hub.status()).toMatchObject({ queuedSettles: 0 });
+    on(JSON.stringify(frame)); // a resend of a settle that is already on chain is acked straight away, not delivered again
+    await flush();
+    expect(s.out.filter((m) => m.type === "settle_ack")).toHaveLength(2);
+    expect(got).toHaveLength(1);
     hub.closed(s);
     expect(hub.live(probe.feedKey)).toMatchObject({ connected: false, game: "lichess" });
   });
@@ -291,7 +301,7 @@ describe("Bridge feeds", () => {
     const on3 = (await hub.open(s3, new URLSearchParams({ feedKey: f0.feedKey, sessionId: "22".repeat(16) })))!;
     const h = feed(s3.out[0]!.nonce as string);
     on3(JSON.stringify(h.session));
-    on3(JSON.stringify(h.event(1, 11, {})));
+    on3(JSON.stringify(h.event(1, 1, { subject: h.subject })));
     const { decision, frame } = h.settle(2, [1]);
     on3(JSON.stringify(decision));
     on3(JSON.stringify({ ...frame, leaves: [] }));
@@ -301,13 +311,13 @@ describe("Bridge feeds", () => {
 
   it("posts settles to the HTTP settle target with its bearer token", async () => {
     const posts: [string, RequestInit][] = [];
-    const { hub } = setup({ settleUrl: "http://keeper/settle", settleToken: "tok", fetch: (async (u: string, i: RequestInit) => (posts.push([u, i]), new Response("ok"))) as unknown as typeof fetch });
+    const { hub } = setup({ settleUrl: "http://keeper/settle", settleToken: "tok", fetch: (async (u: string, i: RequestInit) => (posts.push([u, i]), new Response(JSON.stringify({ settled: true, signature: "5ig" })))) as unknown as typeof fetch });
     const s = new Sock();
     const f0 = feed("00".repeat(32));
     const on = (await hub.open(s, new URLSearchParams({ feedKey: f0.feedKey, sessionId: f0.sid })))!;
     const f = feed(s.out[0]!.nonce as string);
     on(JSON.stringify(f.session));
-    on(JSON.stringify(f.event(1, 11, {})));
+    on(JSON.stringify(f.event(1, 1, { subject: f.subject })));
     const { decision, frame } = f.settle(2, [1]);
     on(JSON.stringify(decision));
     on(JSON.stringify(frame));
@@ -315,7 +325,9 @@ describe("Bridge feeds", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]![0]).toBe("http://keeper/settle");
     expect((posts[0]![1].headers as Record<string, string>).authorization).toBe("Bearer tok");
+    // the HTTP settler confirmed in its answer: the settle is finished and the Bridge is acked
     expect(hub.status()).toMatchObject({ queuedSettles: 0 });
+    expect(s.out.filter((m) => m.type === "settle_ack")).toHaveLength(1);
   });
 });
 
@@ -375,7 +387,8 @@ describe("relay server", () => {
     const c = loadConfig({ HOUSE_FEED_URL: "ws://house:8790/feed" } as NodeJS.ProcessEnv);
     expect(c.port).toBe(8795);
     expect(c.houseHttpUrl).toBe("http://house:8790");
-    expect(c.moderation).toBe("logging");
+    expect(c.moderation).toBe("gateway");
+    expect(c.corsOrigin).toBe("");
     expect(c.moderationOnError).toBe("hold");
   });
 });

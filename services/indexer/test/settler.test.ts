@@ -1,0 +1,176 @@
+/**
+ * Settler (OFF-INDEX-RELAY-1): a mocked connection stands in for the chain. Checks what is built, who signs, when the
+ * relay is told, and that a repeat or a crash cannot settle twice.
+ */
+import { describe, expect, it } from "vitest";
+import { generateKeyPairSigner, type Instruction } from "@solana/kit";
+import { base58Encode, ChainError, ED25519_PROGRAM, OnairClient, settleMessage } from "../src/chain/onair-client.ts";
+import { CALL_PHASE_OFFSET } from "../src/keeper/keeper.ts";
+import { IDLS } from "../src/chain/idls.ts";
+import { Settler, type Report, type SettleMsg } from "../src/settler/settler.ts";
+
+const bytes = (n: number, fill: number) => new Uint8Array(n).fill(fill);
+const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+
+class Chain extends OnairClient {
+  calls = new Map<string, any>();
+  streams = new Map<string, any>();
+  creators = new Map<string, any>();
+  verdicts = new Set<string>();
+  sent: Instruction[][] = [];
+  sendErrors: Error[] = [];
+  clock = 1_000;
+  constructor() { super({ rpcUrl: "http://127.0.0.1:1" }); }
+  async account(_p: any, addr: string, name?: string): Promise<any> {
+    if (name === "Call") return this.calls.get(addr) ?? null;
+    if (name === "Stream") return this.streams.get(addr) ?? null;
+    if (name === "Creator") return this.creators.get(addr) ?? null;
+    return null;
+  }
+  async fetchRaw(addr: string): Promise<any> {
+    return this.verdicts.has(addr) ? { owner: this.ids.onair_proof, data: new Uint8Array(300), lamports: 1n } : null;
+  }
+  async now() { return this.clock; }
+  async send(ixs: Instruction[]): Promise<any> {
+    const err = this.sendErrors.shift();
+    if (err) throw err;
+    this.sent.push(ixs);
+    return { signature: "SIG" + this.sent.length, slot: 1, events: [], logs: [] };
+  }
+}
+
+const wall = { t: 0 };
+async function setup(over: { house?: boolean; streamMode?: number; feedKeyOnChain?: string; notBefore?: number | null; phase?: number } = {}) {
+  const c = new Chain();
+  const payer = await generateKeyPairSigner();
+  const subject = (await generateKeyPairSigner()).address;
+  const stream = (await generateKeyPairSigner()).address;
+  const creator = (await generateKeyPairSigner()).address;
+  const feedPub = bytes(32, 7);
+  const feedKey = base58Encode(feedPub);
+  const root = bytes(32, 9);
+  const msg = settleMessage(c.ids.onair_proof, 0, 0, subject, 1, root, 0n);
+  const sig = bytes(64, 5);
+  c.calls.set(subject, { stream, phase: over.phase ?? 1 });
+  c.streams.set(stream, { creator, mode: over.streamMode ?? 0, is_house: over.house ?? false });
+  c.creators.set(creator, { feed_key: over.feedKeyOnChain ?? feedKey });
+  const reports: Report[] = [];
+  const settler = new Settler({ client: c, payer, report: (r) => void reports.push(r), retryMs: 1, maxBackoffMs: 2, now: () => wall.t });
+  (settler as any).ixs.subjectNotBefore = async () => over.notBefore ?? null;
+  const delivery: SettleMsg = { type: "settle", creator, feedKey, sessionId: "aa".repeat(16), at: 1, frame: { subject, mode: 0, outcome: 1, evidenceRoot: hex(root), settleMsg: hex(msg), settleSig: hex(sig), ed25519Ix: "" } };
+  return { c, payer, subject, creator, settler, reports, delivery, sig, feedPub };
+}
+const pass = async (s: Settler, n = 1) => { for (let i = 0; i < n; i++) { await s.tick(); await new Promise((r) => setTimeout(r, 5)); } };
+
+describe("the call account layout the keeper filters on", () => {
+  it("has phase right after stream, index and question_hash (byte 80)", () => {
+    const call = (IDLS.onair_calls as any).types.find((t: any) => t.name === "Call").type.fields as { name: string; type: unknown }[];
+    expect(call.slice(0, 4).map((f) => f.name)).toEqual(["stream", "index", "question_hash", "phase"]);
+    expect(CALL_PHASE_OFFSET).toBe(8 + 32 + 8 + 32);
+  });
+});
+
+describe("Settler", () => {
+  it("sends [Ed25519 precompile, settle_feed] signed only by the fee payer, then reports settled with the signature", async () => {
+    const t = await setup();
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(1);
+    const ixs = t.c.sent[0]!;
+    expect(ixs[0]!.programAddress).toBe(ED25519_PROGRAM);
+    // the precompile carries the Bridge's own signature, public key and the 123-byte settle message
+    const data = ixs[0]!.data as Uint8Array;
+    expect(Buffer.from(data.slice(16, 48))).toEqual(Buffer.from(t.feedPub));
+    expect(Buffer.from(data.slice(48, 112))).toEqual(Buffer.from(t.sig));
+    expect(data.length).toBe(112 + 123);
+    expect(ixs[1]!.programAddress).toBe(t.c.ids.onair_proof);
+    const signers = ixs.flatMap((i) => (i.accounts ?? []) as any[]).filter((a) => a.signer).map((a) => a.address);
+    expect([...new Set(signers)]).toEqual([t.payer.address]);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, signature: "SIG1" }]);
+    expect(t.settler.pending).toBe(0);
+  });
+
+  it("does not send when the verdict already exists, and answers a repeat delivery without sending", async () => {
+    const t = await setup();
+    t.c.verdicts.add(await t.c.verdictAddress(t.subject, t.creator));
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(0);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject }]);
+    t.settler.accept(t.delivery); // the relay resends after a reconnect
+    expect(t.reports).toHaveLength(2);
+    expect(t.c.sent).toHaveLength(0);
+  });
+
+  it("does not take a System-owned account at the verdict address for a verdict", async () => {
+    const t = await setup();
+    const addr = await t.c.verdictAddress(t.subject, t.creator);
+    t.c.fetchRaw = async (a: string) => (a === addr && t.c.sent.length === 0 ? { owner: "11111111111111111111111111111111", data: new Uint8Array(0), lamports: 890_880n } : null);
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(1);
+    expect(t.reports[0]).toMatchObject({ type: "settled", signature: "SIG1" });
+  });
+
+  it("waits for the watch window to end (nothing sent, nothing reported), then settles", async () => {
+    const t = await setup({ notBefore: 1_050 });
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(0);
+    expect(t.reports).toEqual([]);
+    expect(t.settler.pending).toBe(1);
+    t.c.clock = 1_060;
+    wall.t += 6_000; // past the settler's next look
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(1);
+    expect(t.reports).toHaveLength(1);
+  });
+
+  it("retries a transient send failure and reports nothing until it is confirmed", async () => {
+    const t = await setup();
+    t.c.sendErrors.push(new ChainError("blockhash expired", { permanent: false }), new Error("rpc down"));
+    t.settler.accept(t.delivery);
+    for (let i = 0; i < 6 && !t.reports.length; i++) { wall.t += 100_000; await pass(t.settler); }
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, signature: "SIG1" }]);
+  });
+
+  it("reports a settle the chain refuses for good as rejected (so the Bridge stops resending)", async () => {
+    const t = await setup();
+    t.c.sendErrors.push(new ChainError("refused (BadMode)", { permanent: true, code: 6001, errorName: "BadMode" }));
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: expect.stringContaining("BadMode") }]);
+  });
+
+  it.each([
+    ["a house stream", { house: true }, /house/],
+    ["a mode that is not the stream's", { streamMode: 1 }, /BadMode/],
+    ["a key that is not the creator's feed key", { feedKeyOnChain: "SomeoneElse1111111111111111111111111111111" }, /feed key/],
+    ["a call that is already closed with no verdict", { phase: 3 }, /closed/],
+  ] as const)("rejects %s without sending", async (_n, over, re) => {
+    const t = await setup(over as any);
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(0);
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: expect.stringMatching(re) }]);
+  });
+
+  it("rejects a frame whose fields differ from the signed message, and malformed hex", async () => {
+    const t = await setup();
+    t.settler.accept({ ...t.delivery, frame: { ...t.delivery.frame, outcome: 2 } });
+    await pass(t.settler);
+    expect(t.reports[0]).toMatchObject({ type: "rejected", reason: expect.stringMatching(/differ/) });
+    const u = await setup();
+    u.settler.accept({ ...u.delivery, frame: { ...u.delivery.frame, settleSig: "zz" } });
+    await pass(u.settler);
+    expect(u.reports[0]).toMatchObject({ type: "rejected", reason: "malformed settle frame" });
+  });
+
+  it("rejects a subject that never appears on chain, but only after several tries", async () => {
+    const t = await setup();
+    t.c.calls.clear();
+    t.settler.accept(t.delivery);
+    for (let i = 0; i < 12 && !t.reports.length; i++) { wall.t += 100_000; await pass(t.settler); }
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: "no such call on chain" }]);
+  });
+});

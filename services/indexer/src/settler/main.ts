@@ -1,0 +1,76 @@
+/**
+ * Settler process: connects to the relay's /settlers socket and puts each Bridge settle on chain (see settler.ts).
+ *
+ *   SOLANA_RPC_URL        RPC endpoint (required)
+ *   SETTLER_KEYPAIR       Solana keypair file of the FEE PAYER (default /keys/settler.json). It signs only as fee payer
+ *                         and pays the Verdict account's rent; it holds no authority over anything else.
+ *   RELAY_WS_URL          relay settlers socket (default ws://relay:8795/settlers)
+ *   RELAY_SETTLE_TOKEN    bearer token for it (required, same value as the relay's)
+ *   ONAIR_PROGRAM_IDS     JSON program id overrides, as everywhere
+ *   SETTLER_INTERVAL_MS   pass period (default 1000)
+ */
+import { address } from "@solana/kit";
+import WebSocket from "ws";
+import { loadKeypairFile, OnairClient, type ProgramIds } from "../chain/onair-client.ts";
+import { runSettler, Settler, type Report, type SettleMsg } from "./settler.ts";
+
+const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
+const env = process.env;
+const rpcUrl = env.SOLANA_RPC_URL;
+const token = env.RELAY_SETTLE_TOKEN;
+if (!rpcUrl || !token) throw new Error("SOLANA_RPC_URL and RELAY_SETTLE_TOKEN are required");
+const relayUrl = env.RELAY_WS_URL ?? "ws://relay:8795/settlers";
+const client = new OnairClient({ rpcUrl, commitment: "confirmed", programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined });
+const payer = await loadKeypairFile(env.SETTLER_KEYPAIR ?? "/keys/settler.json");
+
+let ws: WebSocket | null = null;
+const outbox: Report[] = [];
+const send = (r: Report) => {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(r));
+  else outbox.push(r); // sent when the relay is back; the relay also re-sends anything it has not heard about
+};
+const settler = new Settler({ client, payer, report: send, log });
+const ac = new AbortController();
+for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => (ac.abort(), ws?.terminate()));
+
+function connect(backoff = 1000): void {
+  if (ac.signal.aborted) return;
+  const s = new WebSocket(relayUrl, { headers: { authorization: `Bearer ${token}` } });
+  ws = s;
+  s.on("open", () => {
+    log("connected to the relay", { url: relayUrl });
+    backoff = 1000;
+    for (const r of outbox.splice(0)) s.send(JSON.stringify(r));
+  });
+  s.on("message", (raw) => {
+    try {
+      const m = JSON.parse(String(raw)) as SettleMsg | { type: string };
+      if (m.type === "settle") settler.accept(m as SettleMsg);
+      else if (m.type === "error") log("relay error", { message: (m as { message?: string }).message });
+    } catch (e) {
+      log("bad message from the relay", { error: String(e) });
+    }
+  });
+  s.on("close", () => {
+    if (ws === s) ws = null;
+    setTimeout(() => connect(Math.min(15_000, backoff * 2)), backoff).unref();
+  });
+  s.on("error", () => s.terminate());
+}
+
+async function checkBalance(): Promise<void> {
+  try {
+    const { value } = await client.rpc.getBalance(address(payer.address), { commitment: "confirmed" }).send();
+    if (value < 20_000_000n) log("WARNING: settler payer balance is low; settles will fail when it runs out", { payer: payer.address, lamports: Number(value) });
+  } catch {
+    /* RPC trouble is reported by the settles themselves */
+  }
+}
+
+log("settler running", { payer: payer.address, relay: relayUrl });
+connect();
+await checkBalance();
+const balanceTimer = setInterval(checkBalance, 3600_000);
+balanceTimer.unref();
+await runSettler(settler, Number(env.SETTLER_INTERVAL_MS ?? 1000), ac.signal, log);
+clearInterval(balanceTimer);

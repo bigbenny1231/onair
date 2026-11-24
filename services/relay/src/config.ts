@@ -25,15 +25,21 @@ export interface RelayConfig {
   /** Who settles Bridge settles: WebSocket subscribers on /settlers with this token, and/or an HTTP POST target. */
   settleToken: string;
   settleUrl: string;
-  /** Allowed browser origins for WebSocket upgrades ("*" = any). */
+  /**
+   * Allowed browser origins for WebSocket upgrades, comma separated. "*" = any (dev only). Empty (the default) = the
+   * relay's own host and loopback origins.
+   */
   corsOrigin: string;
+  /** Durable settle queue file (JSON); empty = memory only (lost on restart). */
+  settleQueuePath: string;
   maxSocketsPerIp: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
   const houseFeedUrl = env.HOUSE_FEED_URL ?? "";
   const houseHttp = env.HOUSE_HTTP_URL ?? (houseFeedUrl ? houseFeedUrl.replace(/^ws/, "http").replace(/\/feed$/, "") : "");
-  const moderation = env.RELAY_MODERATION === "gateway" ? "gateway" : "logging";
+  // Chat is moderated by default; "logging" (show and log everything) is an explicit dev choice.
+  const moderation = env.RELAY_MODERATION === "logging" ? "logging" : "gateway";
   return {
     port: Number(env.PORT ?? 8795),
     host: env.HOST ?? "0.0.0.0",
@@ -52,7 +58,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     proofProgramId: env.ONAIR_PROOF_PROGRAM_ID ?? programIdFrom(env.ONAIR_PROGRAM_IDS) ?? "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
     settleToken: env.RELAY_SETTLE_TOKEN ?? "",
     settleUrl: env.RELAY_SETTLE_URL ?? "",
-    corsOrigin: env.RELAY_CORS_ORIGIN ?? "*",
+    corsOrigin: env.RELAY_CORS_ORIGIN ?? "",
+    settleQueuePath: env.RELAY_SETTLE_QUEUE ?? "",
     maxSocketsPerIp: Number(env.RELAY_MAX_SOCKETS_PER_IP ?? 24),
   };
 }

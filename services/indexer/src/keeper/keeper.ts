@@ -31,10 +31,15 @@
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
  */
 import type { TransactionSigner } from "@solana/kit";
-import { ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
+import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
 
 const STALE_VOID_SECS = 15 * 60;
+/** Byte offset of Call.phase in the account (8 discriminator + stream 32 + index 8 + question_hash 32). */
+export const CALL_PHASE_OFFSET = 80;
+/** A settled call is looked at again only this often, and only while its pot may still need recording. */
+const SETTLED_EVERY_PASSES = 15;
+const POT_WINDOW_SECS = 7 * 24 * 3600;
 const PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 };
 const PANEL_REVIEW = 0;
 const PANEL_DISPUTE = 1;
@@ -66,6 +71,10 @@ export class Keeper {
   private readonly signer: TransactionSigner;
   private readonly log: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
+  private passes = 0;
+  private lastGood: { chain: number; wall: number } | null = null;
+  /** Settled calls whose verdict already carries a pot: never read again in this process. */
+  private readonly potDone = new Set<string>();
 
   constructor(o: KeeperOptions) {
     this.client = o.client;
@@ -87,61 +96,134 @@ export class Keeper {
     }
   }
 
+  /**
+   * The chain clock. A failed read (getBlockTime throws for a skipped slot) is retried; after that the last good
+   * reading plus the wall time since is used, and with no reading at all the pass is abandoned (never a guess).
+   */
+  private async chainNow(): Promise<number> {
+    let err: unknown;
+    for (let i = 0; i < 3; i++) {
+      try {
+        const t = await this.clock();
+        this.lastGood = { chain: t, wall: Date.now() };
+        return t;
+      } catch (e) {
+        err = e;
+        await new Promise((r) => setTimeout(r, 200 * (i + 1)));
+      }
+    }
+    if (this.lastGood) {
+      this.log("keeper clock read failed; extrapolating from the last good reading", { error: String(err) });
+      return this.lastGood.chain + Math.floor((Date.now() - this.lastGood.wall) / 1000);
+    }
+    throw err;
+  }
+
+  /** One phase of a pass; a failure is logged and recorded, and the next phase still runs. */
+  private async phase(name: string, f: () => Promise<KeeperAction[]>): Promise<KeeperAction[]> {
+    try {
+      return await f();
+    } catch (e) {
+      this.log("keeper phase failed", { phase: name, error: (e as Error).message });
+      return [{ action: `phase:${name}`, target: name, ok: false, error: (e as Error).message }];
+    }
+  }
+
   /** One full pass. Returns what it attempted. */
   async runOnce(): Promise<KeeperAction[]> {
-    const now = await this.clock();
+    const now = await this.chainNow();
     const out: KeeperAction[] = [];
-    out.push(...(await this.calls(now)));
-    out.push(...(await this.verdicts(now)));
-    out.push(...(await this.panels(now)));
-    out.push(...(await this.perps(now)));
-    out.push(...(await this.markets(now)));
+    out.push(...(await this.phase("calls", () => this.calls(now))));
+    out.push(...(await this.phase("verdicts", () => this.verdicts(now))));
+    out.push(...(await this.phase("panels", () => this.panels(now))));
+    out.push(...(await this.phase("perps", () => this.perps(now))));
+    out.push(...(await this.phase("markets", () => this.markets(now))));
     return out;
+  }
+
+  /**
+   * A subject's verdict, read once from the raw account. An address that holds anything but an onair_proof account
+   * (someone pre-funded the PDA from the System program) is "no verdict": it cannot be one, and the program
+   * converts such an address when it creates the real verdict. RPC failures still throw: they are not "no verdict".
+   */
+  private async verdictOf(subject: string, creator: string): Promise<VerdictAccount | null> {
+    const addr = await this.client.verdictAddress(subject, creator);
+    const raw = await this.client.fetchRaw(addr);
+    if (!raw) return null;
+    if (raw.owner !== this.client.ids.onair_proof) {
+      this.log("verdict address holds a foreign account; treated as no verdict", { subject, address: addr, owner: raw.owner });
+      return null;
+    }
+    return (this.client.codec("onair_proof").decodeAccount(raw.data, "Verdict")?.data as VerdictAccount | undefined) ?? null;
   }
 
   /* ---------------- calls ---------------- */
 
+  /** OPEN and LOCKED calls every pass (server-side phase filter); SETTLED ones only every few passes. */
+  private async listCalls(): Promise<{ address: string; data: CallAccount }[]> {
+    const byPhase = (phase: number) => this.client.accounts<CallAccount>("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }]);
+    const out: { address: string; data: CallAccount }[] = [];
+    for (const phase of [PHASE.OPEN, PHASE.LOCKED]) out.push(...(await byPhase(phase)).filter((c) => c.data.phase === phase));
+    if (this.passes++ % SETTLED_EVERY_PASSES === 0) out.push(...(await byPhase(PHASE.SETTLED)).filter((c) => c.data.phase === PHASE.SETTLED));
+    return out;
+  }
+
   async calls(now: number): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
-    const calls = await this.client.accounts<CallAccount>("onair_calls", "Call");
     const streams = new Map<string, StreamAccount | null>();
     const stream = async (s: string) => {
       if (!streams.has(s)) streams.set(s, await this.client.account<StreamAccount>("onair_calls", s, "Stream"));
       return streams.get(s)!;
     };
-    for (const listed of calls) {
+    for (const listed of await this.listCalls()) {
       const call = listed.address;
-      let c = listed.data;
-      let phase = c.phase;
-      if (phase === PHASE.VOIDED) continue;
+      try {
+        out.push(...(await this.crankCall(call, listed.data, now, stream)));
+      } catch (e) {
+        // One bad call (an RPC hiccup, an odd account) must not stop the rest of the pass.
+        this.log("keeper call skipped", { call, error: (e as Error).message });
+        out.push({ action: "call", target: call, ok: false, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
+  private async crankCall(call: string, listed: CallAccount, now: number, stream: (s: string) => Promise<StreamAccount | null>): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    let c = listed;
+    let phase = c.phase;
+    if (phase === PHASE.VOIDED) return out;
+    if (phase === PHASE.SETTLED) {
+      // Only a settled call that holds money, settled recently, and not yet recorded in this process needs a look.
+      const pot = c.yes_pool + c.no_pool + c.rider_pool;
+      if (pot === 0n || this.potDone.has(call) || (c.settled_at !== undefined && now - Number(c.settled_at) > POT_WINDOW_SECS)) return out;
       const s = await stream(c.stream);
-      if (!s) continue;
-      const v = await this.ixs.verdict(call, s.creator);
-      if (phase === PHASE.SETTLED) {
-        const pot = c.yes_pool + c.no_pool + c.rider_pool;
-        if (v && v.pot === 0n && v.status === VERDICT_STATUS.PROVISIONAL && pot > 0n) {
-          out.push(await this.act("record_call_pot", call, async () => [await this.ixs.recordCallPot(call, c.stream)]));
-        }
-        continue;
-      }
-      if (phase === PHASE.OPEN) {
-        if (now < Number(c.lock_at)) continue;
-        const locked = await this.act("lock_call", call, async () => [await this.ixs.lockCall(call, c.stream)]);
-        out.push(locked);
-        if (!locked.ok) continue;
-        // Locked in this pass: carry on to settlement with the fresh state.
-        c = (await this.ixs.call(call));
-        phase = c.phase;
-      }
-      // LOCKED
-      const usable = v && (v.status === VERDICT_STATUS.PROVISIONAL || v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED) && v.outcome !== 0;
-      if (usable && (v.outcome === 3 || now >= Number(c.watch_ends_at))) {
-        out.push(await this.act("settle_call", call, async () => [await this.ixs.settleCall(call)]));
-      } else if (!v && s.is_house && now > Number(c.reveal_deadline)) {
-        out.push(await this.act("settle_call(no_reveal)", call, async () => [await this.ixs.settleCall(call)]));
-      } else if (!v && !s.is_house && now > Math.max(Number(c.watch_ends_at), Number(c.reveal_deadline)) + STALE_VOID_SECS) {
-        out.push(await this.act("void_forward(stale)", call, async () => [await this.ixs.voidForward(call, this.signer)]));
-      }
+      if (!s) return out;
+      const v = await this.verdictOf(call, s.creator);
+      if (v && v.pot > 0n) this.potDone.add(call);
+      else if (v && v.status === VERDICT_STATUS.PROVISIONAL) out.push(await this.act("record_call_pot", call, async () => [await this.ixs.recordCallPot(call, c.stream)]));
+      return out;
+    }
+    if (phase === PHASE.OPEN && now < Number(c.lock_at)) return out;
+    const s = await stream(c.stream);
+    if (!s) return out;
+    if (phase === PHASE.OPEN) {
+      const locked = await this.act("lock_call", call, async () => [await this.ixs.lockCall(call, c.stream)]);
+      out.push(locked);
+      if (!locked.ok) return out;
+      // Locked in this pass: carry on to settlement with the fresh state.
+      c = await this.ixs.call(call);
+      phase = c.phase;
+    }
+    // LOCKED
+    const v = await this.verdictOf(call, s.creator);
+    const usable = v && (v.status === VERDICT_STATUS.PROVISIONAL || v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED) && v.outcome !== 0;
+    if (usable && (v.outcome === 3 || now >= Number(c.watch_ends_at))) {
+      out.push(await this.act("settle_call", call, async () => [await this.ixs.settleCall(call)]));
+    } else if (!v && s.is_house && now > Number(c.reveal_deadline)) {
+      out.push(await this.act("settle_call(no_reveal)", call, async () => [await this.ixs.settleCall(call)]));
+    } else if (!v && !s.is_house && now > Math.max(Number(c.watch_ends_at), Number(c.reveal_deadline)) + STALE_VOID_SECS) {
+      out.push(await this.act("void_forward(stale)", call, async () => [await this.ixs.voidForward(call, this.signer)]));
     }
     return out;
   }
@@ -230,7 +312,7 @@ export class Keeper {
       if (m.settle_kind === 1) kind = "settle_cut";
       else if (m.settle_kind === 2 || m.settle_kind === 3) kind = "settle_outcome";
       else {
-        if (!verdicts.has(p.market)) verdicts.set(p.market, await this.ixs.verdict(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
+        if (!verdicts.has(p.market)) verdicts.set(p.market, await this.verdictOf(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
         const v = verdicts.get(p.market);
         // Perps latch only on a FINAL verdict (a provisional one can still be disputed). Wave 1h: a market voided
         // with no verdict account (void_stale) settles VOID with no verdict.
@@ -261,11 +343,15 @@ export class Keeper {
     const out: KeeperAction[] = [];
     for (const { address: link, data: l } of await this.client.accounts<MarketLinkAccount>("onair_markets", "MarketLink")) {
       if (l.status !== MARKET_STATUS.OPEN) continue;
-      const v = await this.ixs.verdict(link, await this.client.pdas.core.creator(l.creator));
-      if (v && (v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED)) {
-        out.push(await this.act("resolve_market", link, async () => [await this.ixs.resolveMarket({ cranker: this.signer, link, market: l })]));
-      } else if (!v && now >= Number(l.end_ts) + MARKET_STALE_SECS) {
-        out.push(await this.act("void_stale", link, async () => [await this.ixs.voidStale({ cranker: this.signer, link, market: l })], 100_000));
+      try {
+        const v = await this.verdictOf(link, await this.client.pdas.core.creator(l.creator));
+        if (v && (v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED)) {
+          out.push(await this.act("resolve_market", link, async () => [await this.ixs.resolveMarket({ cranker: this.signer, link, market: l })]));
+        } else if (!v && now >= Number(l.end_ts) + MARKET_STALE_SECS) {
+          out.push(await this.act("void_stale", link, async () => [await this.ixs.voidStale({ cranker: this.signer, link, market: l })], 100_000));
+        }
+      } catch (e) {
+        this.log("keeper market skipped", { link, error: (e as Error).message });
       }
     }
     return out;

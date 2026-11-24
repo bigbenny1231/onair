@@ -226,6 +226,40 @@ export class Views {
     return out;
   }
 
+  /**
+   * Calls on a creator's own (non-house) streams that a Bridge may still judge: OPEN or LOCKED, with the on-chain
+   * subject, mode and watch window, plus the template and params when the operator published them with the question
+   * text (`POST /v1/admin/meta` kind "question": `{ text, template, params? }`). The relay forwards these to the
+   * connected Bridge as `call` frames (docs/build/BRIDGE_FEED.md). Windows ended more than 10 minutes ago are left out.
+   */
+  async bridgeCalls(creatorId: string, nowMs = Date.now()): Promise<Json[]> {
+    const streams = await this.db.accountsByName("Stream", "AND data->>'creator' = $2 AND NOT (data->>'is_house')::boolean", [creatorId]);
+    const out: Json[] = [];
+    for (const st of streams) {
+      const calls = await this.db.accountsByName("Call", "AND data->>'stream' = $2 AND (data->>'phase')::int IN (0, 1) ORDER BY (data->>'index')::bigint DESC LIMIT 20", [st.address]);
+      if (!calls.length) continue;
+      const hashes = calls.map((c) => String(c.data.question_hash));
+      const meta = await this.db.meta("question", hashes);
+      for (const c of calls) {
+        const watchEndsAt = ms(c.data.watch_ends_at);
+        if (watchEndsAt < nowMs - 600_000) continue;
+        const m = meta.get(String(c.data.question_hash));
+        out.push({
+          subject: c.address,
+          streamId: st.address,
+          mode: n(st.data.mode),
+          questionHash: String(c.data.question_hash),
+          ...(typeof m?.text === "string" ? { question: m.text } : {}),
+          ...(typeof m?.template === "string" ? { template: m.template } : {}),
+          ...(m?.params && typeof m.params === "object" ? { params: m.params } : {}),
+          watchAt: ms(c.data.watch_starts_at) || ms(c.data.lock_at),
+          watchEndsAt,
+        });
+      }
+    }
+    return out;
+  }
+
   /** The stream's current call: its newest. */
   async currentCall(stream: string, nowMs = Date.now()): Promise<LiveCall | null> {
     const rows = await this.db.accountsByName("Call", "AND data->>'stream' = $2 ORDER BY (data->>'index')::bigint DESC LIMIT 1", [stream]);
@@ -489,8 +523,9 @@ export class Views {
     return {
       callId,
       question: q || (call ? `Call #${call.data.index}` : ""),
-      outcome: side(vd?.outcome) ?? "YES",
-      confidence: vd && n(vd.confidence_bps) ? n(vd.confidence_bps) / 10_000 : 1,
+      // No verdict yet (pending), or a VOID one: there is no side to show, so none is invented (OFF-INDEX-RELAY-6).
+      outcome: side(vd?.outcome) ?? null,
+      confidence: vd ? (n(vd.confidence_bps) ? n(vd.confidence_bps) / 10_000 : 1) : 0,
       grade,
       steps,
       frames: frames ? [String(frames.data.root)] : [],

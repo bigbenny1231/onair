@@ -15,8 +15,9 @@ HOUSE_FEED_URL=ws://127.0.0.1:8090/feed INDEXER_URL=http://127.0.0.1:8080 node s
 | `WS /house` | the house runner feed (docs/build/HOUSE_FEED.md), fanned out. A browser gets the upstream `hello` (with `relay: true`), then one `batch` with `snapshot: true` holding the open window (phase, coach picks, Higher or Lower question, last verdicts, last chess ply), then live batches. `{"type":"sub","channels":[...]}` filters channels. |
 | `WS /chat` | room chat, below |
 | `WS /bridge?feedKey=<base58>&sessionId=<32 hex>` | Onair Bridge feeds (docs/build/BRIDGE_FEED.md) |
-| `WS /settlers?token=` | accepted Bridge settles, for whoever submits `settle_feed` (bearer `RELAY_SETTLE_TOKEN`) |
+| `WS /settlers` | accepted Bridge settles for the settler (`Authorization: Bearer RELAY_SETTLE_TOKEN`); the settler answers `{type:"settled"\|"rejected",subject,...}` |
 | `GET /health`, `/status`, `/presence` | liveness, counters, sockets per chat room |
+| `GET /settles/<subject>/leaves` | the evidence-leaf event messages of a Bridge settle, for disputers |
 | `GET /house/verdicts` | recent settled house windows with their call accounts |
 | `GET /house/bundle/<call>` | the replay bundle of a settled house call, from the house runner |
 
@@ -52,6 +53,21 @@ The expected feed key is the `feed_key` of a creator account, read through the i
 account is refused. Every frame goes through `FeedChecker` from apps/bridge, so the relay accepts exactly what
 the Bridge protocol allows (signatures, program id, this hello's nonce, no replay or gap, intact chain, sane
 clock, settles whose leaves, root, decision event and precompile data match). Events are acked and posted to
-the creator's stream rooms. Settles are handed once per subject to `/settlers` subscribers and/or POSTed to
-`RELAY_SETTLE_URL`; with neither, they are queued (up to 1000) for the next settler. Sessions live in memory,
-so a reconnecting Bridge resumes at the relay's seq; a relay restart starts sessions over.
+the creator's stream rooms. Open calls of the creator's streams are sent to the Bridge as `call` frames (from the indexer, i.e. from chain).
+Settles are written to a durable queue first, handed to the settler on `/settlers`, and acked to the Bridge only
+after the settler reports the verdict on chain (docs/build/BRIDGE_FEED.md, "Settling on chain"). Sessions exist only
+after a valid session frame and are kept in memory (LRU, live sockets pinned), so a reconnecting Bridge resumes at the
+relay's seq; a relay restart starts sessions over but keeps the settle queue.
+
+## Configuration
+
+| Variable | Default | What |
+|---|---|---|
+| `RELAY_SETTLE_TOKEN` | empty | bearer token for `/settlers` (required for settling) |
+| `RELAY_SETTLE_QUEUE` | empty (memory only) | durable settle queue file, e.g. `/data/settle-queue.json` |
+| `RELAY_SETTLE_URL` | empty | optional HTTP settler; it confirms with `{"settled":true}` |
+| `RELAY_MODERATION` | `gateway` | `logging` shows and logs every line (dev) |
+| `RELAY_CORS_ORIGIN` | empty | allowed browser origins, comma separated; empty = own host and loopback; `*` = any |
+
+The settler (payer key `SETTLER_KEYPAIR`, `SOLANA_RPC_URL`, `RELAY_WS_URL`) is `services/indexer/src/settler`; see
+deploy/README.md. The relay itself holds no key.

@@ -11,7 +11,7 @@ creates a server or an account; the steps below assume you already have the box 
 | ai-gateway | no | 0.5 CPU, 256 MB | holds the API keys and the $30 monthly cap ledger |
 | agents | no | 0.5 CPU, 256 MB | vault agents, Sentinel seeds, screening, verdicts, Higher or Lower host |
 | indexer | no (Caddy `/api/*`) | 0.5 CPU, 512 MB, profile `wave2` | follows the seven programs into Postgres; REST + WS API (docs/build/INDEXER_API.md) |
-| keeper | no | 0.25 CPU, 256 MB, profile `wave2` | cranks lock, settle, pot, finalize, panel draws, perps exits (docs/build/KEEPERS.md); needs `deploy/keys/keeper.json` |
+| keeper | no | 0.25 CPU, 256 MB, profile `wave2` | cranks lock, settle, pot, finalize, panel draws, perps exits (docs/build/KEEPERS.md); needs `deploy/keys/keeper/keeper.json` |
 | relay | no (Caddy `/relay/*`) | 0.5 CPU, 384 MB, profile `wave2` | house feed fan-out, Onair Bridge feeds (checked with the Bridge's own FeedChecker), room chat with wallet sign-in and moderation (services/relay/README.md) |
 | house-runner, postgres | no | profile `wave2` | house runner chain writes stay off until `CHAIN_ADAPTER=solana` |
 
@@ -65,11 +65,11 @@ never copy them anywhere else (needs the Solana CLI on the box, or generate them
 machine and copy only these files over):
 
 ```sh
-mkdir -p keys/agents
+mkdir -p keys/agents keys/house keys/keeper keys/proof keys/settler
 for r in sentinel oracle tempo herald screening verdict; do solana-keygen new --no-bip39-passphrase -s -o keys/agents/$r.json; done
-sudo chown -R 1000:1000 keys/agents && sudo chmod 600 keys/agents/*.json   # the containers run as uid 1000
-# Only keys/agents is mounted into the agents container; the house runner, keeper and proof worker keep their
-# own files (and should mount only those). Real mode never shares one key directory between services.
+solana-keygen new --no-bip39-passphrase -s -o keys/keeper/keeper.json
+solana-keygen new --no-bip39-passphrase -s -o keys/settler/settler.json   # fee payer for Bridge settles: fund it
+sudo chown -R 1000:1000 keys/* && sudo chmod 600 keys/*/*.json   # the containers run as uid 1000
 ```
 
 Register the public keys (`curl` the agents `/signers` endpoint from inside the network, or
@@ -156,3 +156,16 @@ clock lags wall time by a second or two, which would make the runner and `lock_c
 rounds and void the window (everyone refunded), so the script runs the house runner with `HOUSE_CLOCK=chain`
 (dev only: it follows the validator's clock and opens windows mid beacon period). If a window still voids or
 the call loses, the smoke test calls again on a later window.
+
+## Key files (least privilege)
+
+Each service mounts only its own directory or file, read-only: `keys/agents/` (agents), `keys/house/` (house runner:
+keeper keypair and feed key), `keys/keeper/keeper.json` (keeper), `keys/proof/` (proof worker),
+`keys/settler/settler.json` (settler: a fee payer only, it pays settle fees and Verdict rent, so keep it funded but small).
+Paths inside the containers are unchanged (`/keys/<file>`).
+
+## Bridge settles (relay + settler)
+
+The relay keeps every verified Bridge settle in `/data/settle-queue.json` (volume `relay_data`); the `settler` service
+connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the transaction and reports back. Watch
+`docker compose logs settler relay` for `bridge settle confirmed on chain`; a low payer balance is logged as WARNING.

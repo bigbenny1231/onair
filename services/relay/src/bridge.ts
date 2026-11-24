@@ -6,26 +6,44 @@
  * this deployment's program id, the nonce from this hello, no replay or gap, an intact hash chain, sane
  * clocks, and settles whose leaves, evidence root, decision event and precompile data all match.
  *
- * Accepted events are acked and forwarded to the rooms of the creator's streams. Accepted settles go to whoever
- * settles: WebSocket subscribers on `/settlers` (bearer token) and/or an HTTP POST target; with none connected
- * they are queued and handed over when a settler connects. Sessions are kept in memory so a reconnecting
- * Bridge resumes at the relay's seq.
+ * Accepted events are acked and forwarded to the rooms of the creator's streams. The relay also sends the Bridge the
+ * creator's open calls (`call` frames, read from chain through the indexer; docs/build/BRIDGE_FEED.md).
+ *
+ * Accepted settles are written to the durable SettleStore first, then handed to the settler (the WebSocket subscribers
+ * on `/settlers`, bearer token; and/or an HTTP POST target that answers `{"settled":true}`). The Bridge gets its
+ * `settle_ack` only when the settler reports the verdict confirmed on chain (or refused for good), never when the settle
+ * was merely queued; a Bridge that never got the ack resends and is answered from the store. Sessions are kept in
+ * memory (only after a valid session frame, LRU, live sockets pinned) so a reconnecting Bridge resumes at the relay's seq.
  */
 import { randomBytes } from "node:crypto";
 import { fromBase58, hexToBytes } from "@onair/bridge/src/bytes.ts";
-import { decodeEventMessage, FeedChecker, kindName, programIdBytes, type BridgeFrame, type SettleFrame } from "@onair/bridge/src/protocol.ts";
+import { decodeEventMessage, decodeSettleMessage, FeedChecker, kindName, programIdBytes, type BridgeFrame, type SettleFrame } from "@onair/bridge/src/protocol.ts";
+import { toBase58 } from "@onair/bridge/src/bytes.ts";
 import type { CreatorRow, IndexerClient } from "./indexer.ts";
+import { SettleStore, type SettleDelivery } from "./settle-store.ts";
+
+export type { SettleDelivery } from "./settle-store.ts";
 
 export interface BridgeSocket { send(msg: string): void; close(code?: number, reason?: string): void }
 export interface SettlerSocket { send(msg: string): void }
-export interface RoomSink { publish(line: { type: "bridge" | "system" | "call"; room: string; [k: string]: unknown }): void }
+export interface RoomSink { publish(line: { type: "bridge" | "system" | "call" | "retract"; room: string; [k: string]: unknown }): void }
 
-interface Session { checker: FeedChecker; creator: CreatorRow; rooms: string[]; roomsAt: number; settled: Set<string>; sock?: BridgeSocket; game?: string; lastEventAt?: number }
+interface Session {
+  checker: FeedChecker;
+  creator: CreatorRow;
+  rooms: string[];
+  roomsAt: number;
+  sock?: BridgeSocket;
+  game?: string;
+  lastEventAt?: number;
+  /** subjects already sent to the connected Bridge as `call` frames (reset on every new connection) */
+  callsSent: Set<string>;
+  /** subjects the Bridge refused for good (unknown template, bad params): never sent again */
+  callsRefused: Set<string>;
+}
 
 /** What Studio shows for a feed key: GET /bridges/:feedKey. */
 export interface BridgeLive { connected: boolean; game?: string; lastEventAt?: number }
-
-export interface SettleDelivery { creator: string; feedKey: string; sessionId: string; frame: SettleFrame; at: number }
 
 export interface BridgeOptions {
   indexer: IndexerClient;
@@ -33,15 +51,54 @@ export interface BridgeOptions {
   proofProgramId: string;
   settleUrl?: string;
   settleToken?: string;
+  /** Durable settle queue (default: memory only). */
+  store?: SettleStore;
+  /** Sessions kept for resume (authenticated ones only); live sockets are never evicted. */
+  maxSessions?: number;
+  /** Per session: frames per second after a burst of `frameBurst`. */
+  frameRatePerSec?: number;
+  frameBurst?: number;
+  /** Event messages kept per session for settle leaves (oldest dropped first). */
+  maxMessages?: number;
   log: (m: string, extra?: Record<string, unknown>) => void;
   now?: () => number;
   fetch?: typeof fetch;
 }
 
+/** A token bucket for frames on one connection. */
+class FrameLimiter {
+  private tokens: number;
+  private at: number;
+  private readonly cap: number;
+  private readonly perSec: number;
+  constructor(cap: number, perSec: number, now: number) {
+    this.cap = cap;
+    this.perSec = perSec;
+    this.tokens = cap;
+    this.at = now;
+  }
+  take(now: number): boolean {
+    this.tokens = Math.min(this.cap, this.tokens + ((now - this.at) / 1000) * this.perSec);
+    this.at = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+}
+
+const SETTLE_RETRY_MS = 20_000;
+const CALL_POLL_MS = 3_000;
+const SETTLE_MAX_AGE_MS = 24 * 3600_000;
+
 export class BridgeHub {
+  /** Authenticated sessions only (a valid session frame was accepted), least recently used first. */
   private sessions = new Map<string, Session>();
   private settlers = new Set<SettlerSocket>();
-  private queue: SettleDelivery[] = [];
+  /** Bridges waiting for the chain: subject -> session keys that sent that settle. */
+  private waiting = new Map<string, Set<string>>();
+  /** Subjects the relay already told the rooms about (so a retry does not repeat the line). */
+  private readonly store: SettleStore;
+  private timers: NodeJS.Timeout[] = [];
   readonly programId: Uint8Array;
   accepted = 0;
   rejected = 0;
@@ -49,6 +106,7 @@ export class BridgeHub {
   private readonly o: BridgeOptions;
   constructor(o: BridgeOptions) {
     this.o = o;
+    this.store = o.store ?? new SettleStore();
     this.programId = programIdBytes(o.proofProgramId);
   }
 
@@ -56,7 +114,33 @@ export class BridgeHub {
     return (this.o.now ?? Date.now)();
   }
 
-  /** A Bridge connected; returns the frame handler, or undefined after refusing the connection. */
+  /** Starts the call pusher and the settle retry loop. */
+  start(): void {
+    this.timers.push(setInterval(() => void this.pushCalls().catch((e) => this.o.log("call push failed", { error: String(e) })), CALL_POLL_MS).unref());
+    this.timers.push(setInterval(() => this.redeliver(), SETTLE_RETRY_MS).unref());
+    this.redeliver();
+  }
+
+  stop(): void {
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+  }
+
+  /** The durable queue of unfinished settles (oldest first). */
+  get queue(): SettleDelivery[] {
+    return this.store.pending().map((e) => e.delivery);
+  }
+
+  /** Writes the settle store now. */
+  persist(): void {
+    this.store.save();
+  }
+
+  /**
+   * A Bridge connected; returns the frame handler, or undefined after refusing the connection. Nothing is kept for
+   * the connection until its first frame (a valid session frame) has been checked, so unauthenticated sockets can
+   * neither fill nor evict the session table.
+   */
   async open(sock: BridgeSocket, query: URLSearchParams): Promise<((raw: string) => void) | undefined> {
     const feedKey = query.get("feedKey") ?? "";
     const sessionId = (query.get("sessionId") ?? "").toLowerCase();
@@ -70,7 +154,7 @@ export class BridgeHub {
     }
     const creator = await this.o.indexer.creatorByFeedKey(feedKey);
     if (!creator) {
-      this.refuse(sock, "this feed key is not on any creator account");
+      this.refuse(sock, "this feed key is not on any creator account (or is on more than one)");
       return undefined;
     }
     const nonce = new Uint8Array(randomBytes(32));
@@ -82,15 +166,31 @@ export class BridgeHub {
       for (const [k, v] of prev.checker.messages) checker.messages.set(k, v);
       checker.lastAtMs = prev.checker.lastAtMs;
     } else checker = new FeedChecker({ feedKey: keyBytes, relayNonce: nonce, programId: this.programId });
-    const session: Session = { checker, creator, rooms: prev?.rooms ?? [], roomsAt: prev?.roomsAt ?? 0, settled: prev?.settled ?? new Set(), sock, game: prev?.game, lastEventAt: prev?.lastEventAt };
-    this.sessions.set(key, session);
-    if (this.sessions.size > 500) this.sessions.delete(this.sessions.keys().next().value!);
+    const session: Session = {
+      checker,
+      creator,
+      rooms: prev?.rooms ?? [],
+      roomsAt: prev?.roomsAt ?? 0,
+      sock,
+      game: prev?.game,
+      lastEventAt: prev?.lastEventAt,
+      callsSent: new Set(),
+      callsRefused: prev?.callsRefused ?? new Set(),
+    };
     const resume = prev?.checker.sessionId ? { sessionId, nextSeq: Number(prev.checker.nextSeq) } : undefined;
     sock.send(JSON.stringify({ type: "hello", nonce: Buffer.from(nonce).toString("hex"), serverTimeMs: this.now(), ...(resume ? { resume } : {}) }));
     this.o.log("bridge connected", { creator: creator.id, sessionId, resume: resume?.nextSeq ?? null });
+    const limiter = new FrameLimiter(this.o.frameBurst ?? 400, this.o.frameRatePerSec ?? 100, this.now());
+    let registered = false;
     let chain = Promise.resolve();
     return (raw) => {
-      chain = chain.then(() => this.onFrame(sock, session, key, raw)).catch(() => undefined);
+      chain = chain
+        .then(async () => {
+          if (!limiter.take(this.now())) return this.refuse(sock, "too many frames per second");
+          const ok = await this.onFrame(sock, session, key, raw, registered);
+          if (ok === "registered") registered = true;
+        })
+        .catch(() => undefined);
     };
   }
 
@@ -98,6 +198,35 @@ export class BridgeHub {
     this.rejected++;
     sock.send(JSON.stringify({ type: "error", message }));
     sock.close(1008, message.slice(0, 120));
+  }
+
+  /** Makes an accepted session the one kept under `key`, evicting the least recently used idle session if full. */
+  private register(key: string, s: Session): boolean {
+    const old = this.sessions.get(key);
+    if (old?.sock && old.sock !== s.sock) {
+      try {
+        old.sock.close(1000, "superseded by a newer connection");
+      } catch {
+        /* already closed */
+      }
+    }
+    this.sessions.delete(key);
+    const max = this.o.maxSessions ?? 500;
+    if (this.sessions.size >= max) {
+      let victim: string | undefined;
+      for (const [k, v] of this.sessions) if (!v.sock) { victim = k; break; }
+      if (victim === undefined) return false; // every kept session has a live socket: refuse the newcomer
+      this.sessions.delete(victim);
+    }
+    this.sessions.set(key, s);
+    return true;
+  }
+
+  private touch(key: string, s: Session): void {
+    if (this.sessions.get(key) === s) {
+      this.sessions.delete(key);
+      this.sessions.set(key, s);
+    }
   }
 
   private async roomsOf(s: Session): Promise<string[]> {
@@ -110,29 +239,59 @@ export class BridgeHub {
     return s.rooms;
   }
 
-  private async onFrame(sock: BridgeSocket, s: Session, key: string, raw: string): Promise<void> {
+  private async onFrame(sock: BridgeSocket, s: Session, key: string, raw: string, registered: boolean): Promise<"registered" | undefined> {
     let frame: BridgeFrame | { type: "call_rejected"; subject?: string; reason?: string };
     try {
       frame = JSON.parse(raw);
     } catch {
-      return this.refuse(sock, "frames must be JSON");
-    }
-    if (frame.type === "call_rejected") {
-      for (const room of await this.roomsOf(s)) this.o.rooms.publish({ type: "system", room, text: "A call was not valid for this game and did not open", subject: String(frame.subject ?? "") });
+      this.refuse(sock, "frames must be JSON");
       return;
     }
-    if (frame.type !== "session" && frame.type !== "event" && frame.type !== "settle") return this.refuse(sock, "unknown frame type");
+    if (frame.type === "call_rejected") {
+      if (!registered) {
+        this.refuse(sock, "send a session frame first");
+        return;
+      }
+      const subject = String(frame.subject ?? "");
+      // "already open" is the Bridge telling us we sent a call twice: nothing to show anyone.
+      if (/already open/i.test(String(frame.reason ?? ""))) return;
+      if (subject) s.callsRefused.add(subject);
+      this.o.log("bridge refused a call", { creator: s.creator.id, subject, reason: String(frame.reason ?? "") });
+      for (const room of await this.roomsOf(s)) this.o.rooms.publish({ type: "system", room, text: "A call was not valid for this game and did not open", subject });
+      return;
+    }
+    if (frame.type !== "session" && frame.type !== "event" && frame.type !== "settle") {
+      this.refuse(sock, "unknown frame type");
+      return;
+    }
     try {
       s.checker.accept(frame as BridgeFrame, this.now());
+      if (frame.type === "settle") this.checkSettleBinding(s, frame as SettleFrame);
     } catch (e) {
       this.o.log("bridge frame refused", { creator: s.creator.id, error: (e as Error).message });
-      this.sessions.delete(key);
-      return this.refuse(sock, (e as Error).message);
+      // A refused frame never deletes kept state: only the key holder may advance it, and a junk frame must not reset it.
+      this.refuse(sock, (e as Error).message);
+      return;
     }
+    let first = false;
+    if (!registered) {
+      // The signature proved the key; re-read the creator fresh so a key that moved or became ambiguous is not accepted.
+      const fresh = await this.o.indexer.creatorByFeedKey(key.split(":")[0]!, 0);
+      if (!fresh || fresh.id !== s.creator.id) {
+        this.refuse(sock, "this feed key is no longer on exactly this creator account");
+        return;
+      }
+      if (!this.register(key, s)) {
+        this.refuse(sock, "the relay is at its Bridge session limit, try again later");
+        return;
+      }
+      first = true;
+    } else this.touch(key, s);
     this.accepted++;
     if (frame.type === "session" && typeof (frame as { game?: unknown }).game === "string") s.game = (frame as { game: string }).game;
     if (frame.type === "event") {
       s.lastEventAt = this.now();
+      this.trim(s);
       sock.send(JSON.stringify({ type: "ack", seq: frame.seq }));
       const e = decodeEventMessage(hexToBytes(frame.msg));
       let payload: unknown = null;
@@ -143,18 +302,69 @@ export class BridgeHub {
       }
       const kind = kindName(e.kind) ?? `kind_${e.kind}`;
       for (const room of await this.roomsOf(s)) this.o.rooms.publish({ type: "bridge", room, creator: s.creator.id, seq: Number(e.seq), kind, atMs: Number(e.atMs), payload });
-      return;
+    } else if (frame.type === "settle") {
+      this.onSettle(sock, s, key, frame as SettleFrame);
     }
-    if (frame.type === "settle") {
-      const f = frame as SettleFrame;
-      if (!s.settled.has(f.subject)) {
-        s.settled.add(f.subject);
-        await this.deliver({ creator: s.creator.id, feedKey: key.split(":")[0]!, sessionId: key.split(":")[1]!, frame: f, at: this.now() });
-      }
-      sock.send(JSON.stringify({ type: "settle_ack", subject: f.subject }));
-    }
+    return first ? "registered" : undefined;
   }
 
+  /** Keeps the newest `maxMessages` event messages of a session (settle leaves are always recent). */
+  private trim(s: Session): void {
+    const max = this.o.maxMessages ?? 4000;
+    const m = s.checker.messages;
+    while (m.size > max) m.delete(m.keys().next().value!);
+  }
+
+  /**
+   * The checker verifies the signed settle message; the frame's own subject / mode / outcome / root are unsigned
+   * metadata the relay and the settler route by, so they must equal what was signed, and the first leaf must be this
+   * subject's own call event (OFF-PROOF-BRIDGE-13).
+   */
+  private checkSettleBinding(s: Session, f: SettleFrame): void {
+    const m = decodeSettleMessage(hexToBytes(f.settleMsg));
+    if (toBase58(m.subject) !== f.subject) throw new Error("settle: frame subject differs from the signed subject");
+    if (m.mode !== f.mode) throw new Error("settle: frame mode differs from the signed mode");
+    if (m.outcome !== f.outcome) throw new Error("settle: frame outcome differs from the signed outcome");
+    if (Buffer.from(m.evidenceRoot).toString("hex") !== f.evidenceRoot.toLowerCase()) throw new Error("settle: frame evidence root differs from the signed root");
+    const first = s.checker.messages.get(f.leaves[0] ?? -1);
+    if (!first) throw new Error("settle: no call event among the leaves");
+    const e = decodeEventMessage(first);
+    let subject: unknown;
+    try {
+      subject = (JSON.parse(e.payload) as { subject?: unknown }).subject;
+    } catch {
+      subject = undefined;
+    }
+    if (kindName(e.kind) !== "call" || subject !== f.subject) throw new Error("settle: first leaf is not this subject's call event");
+  }
+
+  /* ---------------- settles ---------------- */
+
+  private onSettle(sock: BridgeSocket, s: Session, key: string, f: SettleFrame): void {
+    const sub = f.subject;
+    const known = this.store.get(sub);
+    if (known && known.state !== "pending") {
+      // Already on chain (or refused for good): answer the resend straight away.
+      sock.send(JSON.stringify({ type: "settle_ack", subject: sub }));
+      return;
+    }
+    const w = this.waiting.get(sub) ?? new Set<string>();
+    w.add(key);
+    this.waiting.set(sub, w);
+    if (known) return; // pending: the ack follows the chain result
+    const leafMessages = f.leaves.map((q) => Buffer.from(s.checker.messages.get(q) ?? new Uint8Array(0)).toString("hex"));
+    const d: SettleDelivery = { creator: s.creator.id, feedKey: key.split(":")[0]!, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages };
+    try {
+      this.store.add(d);
+    } catch (e) {
+      // Not durable: do not pretend. The Bridge keeps its copy (no ack) and resends on its next connection.
+      this.o.log("settle could not be stored", { subject: sub, error: (e as Error).message });
+      return;
+    }
+    void this.deliver(d);
+  }
+
+  /** Sends a pending settle to every connected settler and the HTTP target; never acks the Bridge by itself. */
   private async deliver(d: SettleDelivery): Promise<void> {
     const msg = JSON.stringify({ type: "settle", ...d });
     let sent = 0;
@@ -162,6 +372,7 @@ export class BridgeHub {
       s.send(msg);
       sent++;
     }
+    this.store.markSent(d.frame.subject, this.now());
     if (this.o.settleUrl) {
       try {
         const r = await (this.o.fetch ?? fetch)(this.o.settleUrl, {
@@ -170,29 +381,110 @@ export class BridgeHub {
           body: msg,
           signal: AbortSignal.timeout(10_000),
         });
-        if (r.ok) sent++;
-        else this.o.log("settle POST refused", { status: r.status, subject: d.frame.subject });
+        if (r.ok) {
+          sent++;
+          // An HTTP settler that has already confirmed the verdict says so in its answer.
+          const body = (await r.json().catch(() => null)) as { settled?: boolean; signature?: string } | null;
+          if (body?.settled === true) this.report({ type: "settled", subject: d.frame.subject, signature: body.signature });
+        } else this.o.log("settle POST refused", { status: r.status, subject: d.frame.subject });
       } catch (e) {
         this.o.log("settle POST failed", { error: (e as Error).message, subject: d.frame.subject });
       }
     }
-    if (!sent) {
-      this.queue.push(d);
-      if (this.queue.length > 1000) this.queue.shift();
-    }
-    this.o.log("bridge settle accepted", { creator: d.creator, subject: d.frame.subject, outcome: d.frame.outcome, delivered: sent, queued: sent ? 0 : this.queue.length });
+    this.o.log("bridge settle accepted", { creator: d.creator, subject: d.frame.subject, outcome: d.frame.outcome, delivered: sent, pending: this.store.pending().length });
   }
 
-  /** A settler (keeper, proof worker) subscribed: it gets every queued settle first. */
+  /** Re-sends every unfinished settle to the connected settlers (they ignore ones they already have in flight). */
+  private redeliver(): void {
+    const cutoff = this.now() - SETTLE_MAX_AGE_MS;
+    for (const e of this.store.pending()) {
+      if (e.delivery.at < cutoff) {
+        this.o.log("settle expired without reaching the chain", { subject: e.delivery.frame.subject });
+        this.report({ type: "rejected", subject: e.delivery.frame.subject, reason: "expired before it could be recorded on chain" });
+        continue;
+      }
+      if (this.settlers.size) void this.deliver(e.delivery);
+    }
+  }
+
+  /** A settler subscribed: it gets every unfinished settle first. */
   addSettler(s: SettlerSocket): () => void {
     this.settlers.add(s);
-    for (const d of this.queue.splice(0)) s.send(JSON.stringify({ type: "settle", ...d }));
+    for (const e of this.store.pending()) {
+      s.send(JSON.stringify({ type: "settle", ...e.delivery }));
+      this.store.markSent(e.delivery.frame.subject, this.now());
+    }
     return () => this.settlers.delete(s);
+  }
+
+  /**
+   * What a settler says about a settle: `settled` (the verdict exists on chain: confirmed, or already there) or
+   * `rejected` (the chain will never take it: the call is gone, voided, wrong mode...). Both end the settle and are
+   * the only things that acknowledge it to the Bridge.
+   */
+  report(m: { type?: string; subject?: string; signature?: string; reason?: string }): void {
+    const subject = String(m.subject ?? "");
+    if (!subject || (m.type !== "settled" && m.type !== "rejected")) return;
+    const e = this.store.get(subject);
+    if (!e) return;
+    const wasPending = e.state === "pending";
+    try {
+      this.store.finish(subject, m.type === "settled" ? "settled" : "rejected", { signature: m.signature, reason: m.reason });
+    } catch (err) {
+      this.o.log("settle result could not be stored", { subject, error: (err as Error).message });
+    }
+    if (!wasPending) return;
+    this.o.log(m.type === "settled" ? "bridge settle on chain" : "bridge settle refused by the chain", { subject, signature: m.signature, reason: m.reason });
+    for (const key of this.waiting.get(subject) ?? []) this.sessions.get(key)?.sock?.send(JSON.stringify({ type: "settle_ack", subject }));
+    this.waiting.delete(subject);
+    if (m.type === "rejected") {
+      const creator = e.delivery.creator;
+      for (const s of this.sessions.values()) {
+        if (s.creator.id !== creator) continue;
+        void this.roomsOf(s).then((rooms) => {
+          for (const room of rooms) this.o.rooms.publish({ type: "system", room, text: "A signed result could not be recorded on chain", subject });
+        }).catch(() => undefined);
+        break;
+      }
+    }
+  }
+
+  /* ---------------- calls to the Bridge ---------------- */
+
+  /**
+   * Sends every connected Bridge the open calls of its creator's own streams, as the chain has them (the indexer reads
+   * subject, mode and watch window from the Call account; template and params come from the operator-published
+   * question meta). A call with no template published cannot be judged by a Bridge and is not sent. The Bridge
+   * answers `call_rejected` for what it cannot judge; "already open" answers are harmless repeats.
+   */
+  async pushCalls(): Promise<number> {
+    let sent = 0;
+    for (const s of [...this.sessions.values()]) {
+      if (!s.sock) continue;
+      const calls = await this.o.indexer.bridgeCalls(s.creator.id);
+      for (const c of calls) {
+        if (!c.template || s.callsSent.has(c.subject) || s.callsRefused.has(c.subject)) continue;
+        if (c.mode !== 0 && c.mode !== 1) continue;
+        const call = { subject: c.subject, mode: c.mode, template: c.template, ...(c.params ? { params: c.params } : {}), ...(c.question ? { question: c.question } : {}), watchAt: c.watchAt, watchEndsAt: c.watchEndsAt };
+        s.sock.send(JSON.stringify({ type: "call", call }));
+        s.callsSent.add(c.subject);
+        sent++;
+      }
+    }
+    return sent;
   }
 
   /** A Bridge socket closed. */
   closed(sock: BridgeSocket): void {
     for (const s of this.sessions.values()) if (s.sock === sock) s.sock = undefined;
+  }
+
+  /** The evidence-leaf event messages of a settled subject (public: a disputer rebuilds evidenceRoot from them). */
+  leavesOf(subject: string): { subject: string; evidenceRoot: string; leaves: number[]; leafMessages: string[] } | undefined {
+    const e = this.store.get(subject);
+    if (!e?.delivery.leafMessages) return undefined;
+    const f = e.delivery.frame;
+    return { subject, evidenceRoot: f.evidenceRoot, leaves: f.leaves, leafMessages: e.delivery.leafMessages };
   }
 
   /** Live state of every session of one feed key (connected while any of its sockets is open). */
@@ -208,6 +500,6 @@ export class BridgeHub {
   }
 
   status(): Record<string, unknown> {
-    return { sessions: this.sessions.size, settlers: this.settlers.size, queuedSettles: this.queue.length, accepted: this.accepted, rejected: this.rejected };
+    return { sessions: this.sessions.size, settlers: this.settlers.size, queuedSettles: this.store.pending().length, accepted: this.accepted, rejected: this.rejected };
   }
 }

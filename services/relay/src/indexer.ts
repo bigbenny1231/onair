@@ -8,6 +8,8 @@ export interface StreamRow { id: string; creatorId: string; mode: "play" | "real
 export interface CatalogRow { id: string; play?: string; real?: string }
 export interface Badges { wallet: string; holder: boolean; coins: { mint: string; sym: string }[]; resolver: boolean; creator: boolean }
 export interface CallRow { id: string; streamId: string }
+/** An open call on a creator's own stream, as read from chain (GET /v1/creators/:id/bridge-calls). */
+export interface BridgeCallRow { subject: string; streamId: string; mode: number; questionHash: string; question?: string; template?: string; params?: Record<string, unknown>; watchAt: number; watchEndsAt: number }
 
 export type Fetch = typeof fetch;
 
@@ -44,10 +46,19 @@ export class IndexerClient {
     }
   }
 
-  /** The creator whose on-chain feed key is `feedKey` (fresh read: a session is never accepted on a stale key). */
-  async creatorByFeedKey(feedKey: string): Promise<CreatorRow | undefined> {
-    const rows = await this.get<CreatorRow[]>("/v1/creators", 0);
-    return rows?.find((c) => c.feedKey === feedKey);
+  /**
+   * The creator whose on-chain feed key is `feedKey`. `register_creator` does not make feed keys unique, so a key on
+   * more than one creator account is ambiguous and belongs to nobody (a copied key must not pick whichever row is
+   * first). `ttl` 0 = a fresh read; the default is a few seconds so a flood of connects is one fetch, not one each.
+   */
+  async creatorByFeedKey(feedKey: string, ttl = 5000): Promise<CreatorRow | undefined> {
+    const rows = (await this.get<CreatorRow[]>("/v1/creators", ttl))?.filter((c) => c.feedKey === feedKey) ?? [];
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+
+  /** Open calls on the creator's own streams with their on-chain windows (template and params when published). */
+  async bridgeCalls(creatorId: string): Promise<BridgeCallRow[]> {
+    return (await this.get<BridgeCallRow[]>(`/v1/creators/${creatorId}/bridge-calls`, 2000)) ?? [];
   }
 
   async streamsOf(creatorId: string): Promise<StreamRow[]> {

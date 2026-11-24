@@ -47,6 +47,45 @@ function mode(q: URLSearchParams): Mode {
   if (m !== "play" && m !== "real") throw new HttpError(400, "mode must be play or real");
   return m;
 }
+/** Bounded memo with per-key in-flight sharing: the same key is computed at most once per `ttlMs`. */
+class TtlCache<T> {
+  private hits = new Map<string, { at: number; v: T }>();
+  private flights = new Map<string, Promise<T>>();
+  private readonly ttlMs: number;
+  private readonly max: number;
+  constructor(ttlMs: number, max = 2000) {
+    this.ttlMs = ttlMs;
+    this.max = max;
+  }
+  async get(key: string, compute: () => Promise<T>): Promise<T> {
+    const hit = this.hits.get(key);
+    if (hit && Date.now() - hit.at < this.ttlMs) return hit.v;
+    const live = this.flights.get(key);
+    if (live) return live;
+    const p = compute()
+      .then((v) => {
+        this.hits.set(key, { at: Date.now(), v });
+        if (this.hits.size > this.max) this.hits.delete(this.hits.keys().next().value!);
+        return v;
+      })
+      .finally(() => this.flights.delete(key));
+    this.flights.set(key, p);
+    return p;
+  }
+}
+
+/** Topics a WebSocket client may subscribe to: fixed names and `<kind>:<base58 address>`. */
+const FIXED_TOPICS = new Set(["events", "vaultlog", "disputes"]);
+export function validTopic(t: string): boolean {
+  if (FIXED_TOPICS.has(t)) return true;
+  const m = /^(call|ride|wallet):(.+)$/.exec(t);
+  return !!m && ADDR.test(m[2]!);
+}
+const MAX_WS_CLIENTS = 2000;
+const HELD_MINTS_TTL_MS = 60_000;
+const HELD_MINTS_CONCURRENCY = 4;
+const LEADERBOARD_TTL_MS = 5_000;
+
 const found = <T>(v: T | null | undefined, what: string): T => {
   if (v == null) throw new HttpError(404, `${what} not found`);
   return v;
@@ -69,6 +108,22 @@ async function body(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
 
 export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer; views: Views } {
   const views = new Views(o.db);
+  // Public routes that fan out to RPC or heavy SQL are memoized and bounded (OFF-INDEX-RELAY-3).
+  const heldCache = new TtlCache<string[]>(HELD_MINTS_TTL_MS, 5000);
+  let heldRunning = 0;
+  const heldMints = async (wallet: string): Promise<string[]> => {
+    if (!o.heldMints) return [];
+    return heldCache.get(wallet, async () => {
+      if (heldRunning >= HELD_MINTS_CONCURRENCY) throw new HttpError(503, "busy, try again shortly");
+      heldRunning++;
+      try {
+        return await o.heldMints!(wallet);
+      } finally {
+        heldRunning--;
+      }
+    });
+  };
+  const leaderboardCache = new TtlCache<unknown>(LEADERBOARD_TTL_MS, 200);
   const routes: [string, RegExp, string[], Handler][] = [];
   const route = (method: string, path: string, h: Handler) => {
     const keys: string[] = [];
@@ -84,7 +139,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   });
   route("GET", "/v1/badges/:addr", async (p, q) => {
     const wallet = addr(p.addr, "wallet");
-    const held = o.heldMints ? await o.heldMints(wallet).catch(() => []) : [];
+    const held = await heldMints(wallet).catch(() => []);
     return views.badges(wallet, held, q.get("stream") ? addr(q.get("stream")!, "stream") : undefined);
   });
   route("GET", "/v1/streams", async () => views.streams());
@@ -95,6 +150,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/streams/:id/markets", async (p) => views.markets(addr(p.id, "stream")));
   route("GET", "/v1/creators", async () => views.creators());
   route("GET", "/v1/creators/:id", async (p) => found(await views.creator(addr(p.id, "creator")), "creator"));
+  route("GET", "/v1/creators/:id/bridge-calls", async (p) => views.bridgeCalls(addr(p.id, "creator")));
   route("GET", "/v1/calls/:id", async (p) => found(await views.call(addr(p.id, "call")), "call"));
   route("GET", "/v1/rides", async (_p, q) => views.rides(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
   route("GET", "/v1/markets", async (_p, q) => views.markets(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
@@ -106,7 +162,12 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/resolvers", async () => views.resolvers());
   route("GET", "/v1/disputes", async () => views.disputes());
   route("GET", "/v1/wallets/:addr", async (p) => views.holdings(addr(p.addr, "wallet")));
-  route("GET", "/v1/leaderboard", async (_p, q) => views.leaderboard(mode(q), intParam(q, "days", 30, 365), intParam(q, "limit", 50, 500)));
+  route("GET", "/v1/leaderboard", async (_p, q) => {
+    const m = mode(q);
+    const days = intParam(q, "days", 30, 365);
+    const limit = intParam(q, "limit", 50, 500);
+    return leaderboardCache.get(`${m}:${days}:${limit}`, () => views.leaderboard(m, days, limit));
+  });
   route("GET", "/v1/events", async (_p, q) => {
     const where: string[] = ["true"];
     const params: unknown[] = [];
@@ -118,8 +179,10 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       }
     }
     const since = q.get("sinceSlot");
-    if (since) {
-      params.push(Number(since));
+    if (since !== null) {
+      const slot = Number(since);
+      if (since.trim() === "" || !Number.isSafeInteger(slot) || slot < 0) throw new HttpError(400, "sinceSlot must be a non-negative integer");
+      params.push(slot);
       where.push(`slot >= $${params.length}`);
     }
     return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
@@ -150,7 +213,11 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
         const mm = re.exec(url.pathname);
         if (!mm) continue;
         const p: Record<string, string> = {};
-        keys.forEach((k, i) => (p[k] = decodeURIComponent(mm[i + 1]!)));
+        try {
+          keys.forEach((k, i) => (p[k] = decodeURIComponent(mm[i + 1]!)));
+        } catch {
+          throw new HttpError(400, "malformed percent-escape in the path");
+        }
         const out = await h(p, url.searchParams, req);
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
         return;
@@ -169,6 +236,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   const wss = new WebSocketServer({ server, path: "/v1/ws", maxPayload: 16 * 1024 });
   const subs = new Map<WebSocket, Set<string>>();
   wss.on("connection", (ws) => {
+    if (subs.size >= MAX_WS_CLIENTS) return void ws.close(1013, "too many clients");
     subs.set(ws, new Set());
     ws.on("message", (raw) => {
       let m: { subscribe?: string[] | string; unsubscribe?: string[] | string };
@@ -178,7 +246,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
         return ws.send(JSON.stringify({ error: "messages must be JSON" }));
       }
       const set = subs.get(ws)!;
-      for (const t of [m.subscribe ?? []].flat()) if (typeof t === "string" && t.length < 80 && set.size < 64) set.add(t);
+      for (const t of [m.subscribe ?? []].flat()) if (typeof t === "string" && t.length < 80 && set.size < 64 && validTopic(t)) set.add(t);
       for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
       ws.send(JSON.stringify({ subscribed: [...set] }));
     });
@@ -229,6 +297,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       const owner = a.data.owner;
       if (typeof owner === "string") schedule(`wallet:${owner}`, () => views.holdings(owner));
     });
+    // A transaction forked out after it was pushed: tell subscribers to retract what they showed for it.
+    o.ingestor.on("dropped", (signatures: string[]) => push("events", { retract: signatures }));
     o.ingestor.on("event", (e: EventRow) => {
       push("events", e);
       if (e.program === "quorum_vaults") schedule("vaultlog", () => views.vaultLog(undefined, 20));

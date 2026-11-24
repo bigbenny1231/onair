@@ -6,7 +6,7 @@
  *   /chat                  room chat (hello with nonce, auth, join, msg; server msg / call / bridge / system lines)
  *   /bridge?feedKey&sessionId   Onair Bridge feeds (BRIDGE_FEED.md relay protocol)
  *   /settlers?token        accepted Bridge settles for whoever settles them on chain
- * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /bridges/<feedKey>
+ * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /bridges/<feedKey>, /settles/<subject>/leaves
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -28,7 +28,26 @@ export interface ServerDeps {
   log: (m: string, extra?: Record<string, unknown>) => void;
 }
 
-const LIMITS: Record<string, number> = { "/house": 4096, "/chat": 4096, "/bridge": 256 * 1024, "/settlers": 1024 };
+const LIMITS: Record<string, number> = { "/house": 4096, "/chat": 4096, "/bridge": 256 * 1024, "/settlers": 4096 };
+/** New WebSocket upgrades one IP may open per minute (every path). */
+const CONNECTS_PER_MIN = 120;
+
+/**
+ * Whether a browser origin may open a socket. `allowed` is RELAY_CORS_ORIGIN: "*" (any), or a comma separated list of
+ * origins; empty = the relay's own host (as the browser addressed it) and loopback origins (local development).
+ */
+export function originAllowed(origin: string, host: string | undefined, allowed: string): boolean {
+  if (allowed === "*") return true;
+  const list = allowed.split(",").map((x) => x.trim()).filter(Boolean);
+  if (list.includes(origin)) return true;
+  if (list.length) return false;
+  try {
+    const u = new URL(origin);
+    return u.host === host || u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
 
 function tokenOk(given: string, want: string): boolean {
   if (!want) return false;
@@ -39,15 +58,25 @@ function tokenOk(given: string, want: string): boolean {
 
 export function createRelayServer(d: ServerDeps): Server {
   const perIp = new Map<string, number>();
+  const connects = new Map<string, { n: number; since: number }>();
+  /** CORS for the read-only GET routes: any origin on "*", an origin that is on the list, else none (same-origin use needs none). */
+  const corsHeader = (origin: string | undefined): string | undefined => {
+    if (d.corsOrigin === "*") return "*";
+    return origin && d.corsOrigin.split(",").map((x) => x.trim()).includes(origin) ? origin : undefined;
+  };
   const wss = new Map(Object.entries(LIMITS).map(([p, max]) => [p, new WebSocketServer({ noServer: true, maxPayload: max })]));
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://relay");
     const send = (code: number, body: unknown, raw = false) => {
-      res.writeHead(code, { "content-type": "application/json", "access-control-allow-origin": d.corsOrigin, "cache-control": "no-store" });
+      const allow = corsHeader(req.headers.origin);
+      res.writeHead(code, { "content-type": "application/json", ...(allow ? { "access-control-allow-origin": allow } : {}), vary: "origin", "cache-control": "no-store" });
       res.end(raw ? String(body) : JSON.stringify(body));
     };
-    if (req.method === "OPTIONS") return void res.writeHead(204, { "access-control-allow-origin": d.corsOrigin, "access-control-allow-headers": "content-type" }).end();
+    if (req.method === "OPTIONS") {
+      const allow = corsHeader(req.headers.origin);
+      return void res.writeHead(204, { ...(allow ? { "access-control-allow-origin": allow } : {}), "access-control-allow-headers": "content-type" }).end();
+    }
     if (req.method !== "GET") return send(405, { error: "GET only" });
     if (url.pathname === "/health") return send(200, { ok: true });
     if (url.pathname === "/status") return send(200, { house: d.house.status(), chat: { sockets: d.chat.socketCount, rooms: d.chat.presence() }, bridge: d.bridge.status(), calls: d.calls ? { posted: d.calls.posted } : null });
@@ -55,6 +84,11 @@ export function createRelayServer(d: ServerDeps): Server {
     if (url.pathname === "/house/verdicts") return send(200, d.house.recentVerdicts());
     const b = /^\/bridges\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
     if (b) return send(200, d.bridge.live(b[1]!));
+    const lv = /^\/settles\/([1-9A-HJ-NP-Za-km-z]{32,44})\/leaves$/.exec(url.pathname);
+    if (lv) {
+      const r = d.bridge.leavesOf(lv[1]!);
+      return r ? send(200, r) : send(404, { error: "no evidence stored for this subject" });
+    }
     const m = /^\/house\/bundle\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
     if (m) {
       const r = await d.house.bundle(m[1]!);
@@ -67,11 +101,20 @@ export function createRelayServer(d: ServerDeps): Server {
     const url = new URL(req.url ?? "/", "http://relay");
     const ws = wss.get(url.pathname);
     const origin = req.headers.origin;
-    if (!ws || (origin && d.corsOrigin !== "*" && origin !== d.corsOrigin && url.pathname !== "/bridge" && url.pathname !== "/settlers")) {
+    // Bridges and settlers are not browsers (no Origin header, or one we do not police); chat and house sockets are.
+    if (!ws || (origin && url.pathname !== "/bridge" && url.pathname !== "/settlers" && !originAllowed(origin, req.headers.host, d.corsOrigin))) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       return socket.destroy();
     }
     const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
+    const nowMs = Date.now();
+    const c = connects.get(ip);
+    if (!c || nowMs - c.since > 60_000) connects.set(ip, { n: 1, since: nowMs });
+    else if (++c.n > CONNECTS_PER_MIN) {
+      socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
+      return socket.destroy();
+    }
+    if (connects.size > 20_000) for (const [k, v] of connects) if (nowMs - v.since > 60_000) connects.delete(k);
     if ((perIp.get(ip) ?? 0) >= d.maxSocketsPerIp) {
       socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
       return socket.destroy();
@@ -84,11 +127,11 @@ export function createRelayServer(d: ServerDeps): Server {
         else perIp.set(ip, n);
       });
       client.on("error", () => client.terminate());
-      void route(url, client, ip);
+      void route(url, client, ip, req);
     });
   });
 
-  async function route(url: URL, ws: WebSocket, ip: string): Promise<void> {
+  async function route(url: URL, ws: WebSocket, ip: string, req: IncomingMessage): Promise<void> {
     switch (url.pathname) {
       case "/house": {
         const c = { channels: new Set<Channel>(CHANNELS), send: (m: string) => ws.readyState === ws.OPEN && ws.send(m), buffered: () => ws.bufferedAmount };
@@ -125,11 +168,21 @@ export function createRelayServer(d: ServerDeps): Server {
         return;
       }
       case "/settlers": {
-        if (!tokenOk(url.searchParams.get("token") ?? "", d.settleToken)) {
+        // The token comes in `Authorization: Bearer` (preferred: URLs end up in logs); `?token=` is still accepted.
+        const header = /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
+        if (!tokenOk(header || (url.searchParams.get("token") ?? ""), d.settleToken)) {
           ws.send(JSON.stringify({ type: "error", message: "unauthorized" }));
           return ws.close(1008, "unauthorized");
         }
         const off = d.bridge.addSettler({ send: (m) => ws.readyState === ws.OPEN && ws.send(m) });
+        // The settler tells us what happened on chain: {"type":"settled"|"rejected","subject",...}.
+        ws.on("message", (raw) => {
+          try {
+            d.bridge.report(JSON.parse(String(raw)));
+          } catch {
+            /* ignore malformed settler messages */
+          }
+        });
         ws.on("close", off);
         return;
       }
