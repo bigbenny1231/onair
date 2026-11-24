@@ -136,7 +136,7 @@ fn payouts_and_fee_split_exact() {
     assert_eq!((s.creator_fees, s.protocol_fees, s.holder_fees, s.resolver_fees), (fees.creator, fees.protocol, fees.holder, fees.resolver));
     // exposure released in core through the CPI (core program invoked)
     assert!(meta.logs.iter().any(|l| l.contains(&format!("Program {} invoke", onair_core::ID))));
-    assert_eq!(events::<events::ExposureChanged>(&meta.logs)[0].amount, yes + no);
+    assert_eq!(events::<events::CallExposureChanged>(&meta.logs)[0].amount, yes + no);
 
     let dist = yes - fees.total;
     for (u, side, amt) in [(&b1, NO, 400 * UNIT + 3), (&b2, NO, 333 * UNIT)] {

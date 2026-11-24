@@ -30,13 +30,13 @@ use state::*;
 macro_rules! run_followups {
     ($a:expr, $call_key:expr, $mode:expr, $f:expr) => {{
         let f: Followups = $f;
-        if let Some((back, loss)) = f.repay {
+        if let Some((principal, returned)) = f.repay {
             let s = sentinel_accs(
                 &$a.stream, &$a.treasury, &$a.sentinel_vault, &$a.sentinel_allowance, &$a.sentinel_treasury,
                 &$a.escrow, &$a.grantee_auth, &$a.token_program, &$a.vaults_program,
             )?;
-            sentinel_repay(&s, back, loss)?;
-            emit!(SeedRepaid { call: $call_key, returned: back, loss });
+            let (loss, gain) = sentinel_repay(&s, principal, returned)?;
+            emit!(SeedRepaid { call: $call_key, returned, loss, gain, principal });
         }
         if f.release > 0 {
             let core = core_accs(&$a.stream, &$a.core_config, &$a.creator, &$a.caller_auth, &$a.core_program)?;
@@ -59,7 +59,7 @@ pub mod onair_calls {
         c.fee_recipients = fee_recipients;
         c.paused = false;
         c.bump = ctx.bumps.config;
-        emit!(ConfigSet { admin: c.admin, keeper, fee_recipients, paused: false });
+        emit!(CallsConfigSet { admin: c.admin, keeper, fee_recipients, paused: false });
         Ok(())
     }
 
@@ -68,7 +68,7 @@ pub mod onair_calls {
         c.keeper = keeper;
         c.fee_recipients = fee_recipients;
         c.paused = paused;
-        emit!(ConfigSet { admin: c.admin, keeper, fee_recipients, paused });
+        emit!(CallsConfigSet { admin: c.admin, keeper, fee_recipients, paused });
         Ok(())
     }
 
@@ -116,7 +116,7 @@ pub mod onair_calls {
             w.bump = ctx.bumps.wallet;
         }
         w.balance = math(w.balance.checked_add(amount))?;
-        emit!(Deposited { owner: w.owner, mode, amount, balance: w.balance });
+        emit!(WalletDeposited { owner: w.owner, mode, amount, balance: w.balance });
         Ok(())
     }
 
@@ -390,26 +390,43 @@ pub mod onair_calls {
         let mode = a.stream.mode;
         require!(a.call.phase == phase::LOCKED, CallsError::WrongPhase);
 
-        let info = a.verdict.to_account_info();
-        let verdict = if info.owner == &onair_proof::ID && !info.data_is_empty() {
-            let data = info.try_borrow_data()?;
-            let mut slice: &[u8] = &data;
-            Some(onair_proof::Verdict::try_deserialize(&mut slice)?)
-        } else {
-            None
-        };
+        let verdict = read_verdict(&a.verdict.to_account_info())?;
 
         use onair_proof::{outcome as o, status as st};
         let usable = verdict.as_ref().filter(|v| {
             matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
         });
         let house_expired = a.stream.is_house && now > a.call.reveal_deadline;
+        let pot = math(a.call.total())?;
 
         let followups = match usable {
             Some(v) => {
                 require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
+                require!(v.mode == mode, CallsError::BadVerdict);
                 if a.stream.is_house && v.drand_round != 0 {
                     require!(v.drand_round == a.call.drand_round, CallsError::DrandMismatch);
+                }
+                // House Grade R: the verdict must come from the window sealed when the call opened.
+                if a.stream.is_house && v.grade == onair_proof::grade::REPLAY {
+                    let w = a.window.as_ref().ok_or_else(|| error!(CallsError::WindowMismatch))?;
+                    require!(w.hash == a.call.secret_hash && w.revealed, CallsError::WindowMismatch);
+                    require!(w.committed_at <= a.call.lock_at, CallsError::WindowMismatch);
+                }
+                // The pot sizes the dispute bond; record it once while the verdict is still disputable.
+                if v.pot == 0 && v.status == st::PROVISIONAL && pot > 0 {
+                    let miss = || error!(CallsError::MissingProofAccounts);
+                    a.proof_program.as_ref().ok_or_else(miss)?;
+                    let cfg = a.core_config.as_ref().ok_or_else(miss)?;
+                    let caller = a.caller_auth.as_ref().ok_or_else(miss)?;
+                    record_pot_cpi(
+                        cfg.to_account_info(),
+                        caller.to_account_info(),
+                        a.verdict.to_account_info(),
+                        a.stream.caller_bump,
+                        mode,
+                        pot,
+                    )?;
+                    emit!(PotRecorded { call: call_key, pot });
                 }
                 let ride = ride_for(&a.call, &mut a.ride)?;
                 match v.outcome {
@@ -428,6 +445,87 @@ pub mod onair_calls {
             None => return err!(CallsError::VerdictNotReady),
         };
         run_followups!(a, call_key, mode, followups);
+        Ok(())
+    }
+
+    /// Permissionless: records a locked or finished call's pot on its verdict (onair_proof
+    /// record_pot) when settle has not done it yet, e.g. while a Grade M review panel is out.
+    pub fn record_call_pot(ctx: Context<RecordCallPot>) -> Result<()> {
+        let a = &ctx.accounts;
+        require!(a.call.phase != phase::OPEN, CallsError::WrongPhase);
+        let v = read_verdict(&a.verdict.to_account_info())?.ok_or_else(|| error!(CallsError::VerdictNotReady))?;
+        require_keys_eq!(v.subject, a.call.key(), CallsError::BadVerdict);
+        let pot = math(a.call.total())?;
+        require!(pot > 0, CallsError::ZeroAmount);
+        record_pot_cpi(
+            a.core_config.to_account_info(),
+            a.caller_auth.to_account_info(),
+            a.verdict.to_account_info(),
+            a.stream.caller_bump,
+            a.stream.mode,
+            pot,
+        )?;
+        emit!(PotRecorded { call: a.call.key(), pot });
+        Ok(())
+    }
+
+    /// After a dispute overturned the verdict a call settled on, a wronged position takes what it
+    /// would have received under the corrected outcome minus what it received, from the onair_core
+    /// dispute pool (the creator's slashed bond, less the disputer's reward). Winners keep their
+    /// payout. When the slash is short, every wronged position gets the same fraction. The tokens
+    /// land in the mode escrow and credit the owner's wallet. Permissionless crank.
+    pub fn claim_dispute_payout(ctx: Context<ClaimDisputePayout>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let call_key = a.call.key();
+        let mode = a.stream.mode;
+        let v = &a.verdict;
+        let d = &a.dispute;
+        require!(
+            v.status == onair_proof::status::OVERTURNED && d.status == onair_proof::dispute_status::OVERTURNED,
+            CallsError::NotOverturned
+        );
+        require!(v.mode == mode, CallsError::BadVerdict);
+        // The call must have settled on the original outcome (a later settle already used the corrected one).
+        require!(a.call.outcome == v.original_outcome && v.outcome != v.original_outcome, CallsError::NotOverturned);
+        require!(!a.position.dispute_claimed, CallsError::AlreadyClaimed);
+        let (owed, cap) = dispute_owed(&a.call, &a.position, v.outcome)?;
+        require!(owed > 0 && cap > 0, CallsError::NothingOwed);
+        let budget = d.slashed.saturating_sub(d.reward);
+        let amount = ((owed as u128) * (budget.min(cap) as u128) / (cap as u128)) as u64;
+        require!(amount > 0, CallsError::NothingOwed);
+        let paid = math(a.call.dispute_paid.checked_add(amount))?;
+        require!(paid <= budget, CallsError::PoolExceeded);
+
+        let bump = [a.stream.caller_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+        onair_core::cpi::dispute_payout(
+            CpiContext::new_with_signer(
+                onair_core::ID,
+                onair_core::cpi::accounts::DisputePayout {
+                    config: a.core_config.to_account_info(),
+                    caller_auth: a.caller_auth.to_account_info(),
+                    vault_auth: a.core_vault_auth.to_account_info(),
+                    dispute_pool: a.dispute_pool.to_account_info(),
+                    to: a.escrow.to_account_info(),
+                    token_program: a.token_program.to_account_info(),
+                },
+                signer,
+            ),
+            mode,
+            amount,
+        )?;
+        a.call.dispute_paid = paid;
+        a.position.dispute_claimed = true;
+        a.position.dispute_payout = amount;
+        a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
+        emit!(DisputePaid {
+            call: call_key,
+            owner: a.position.owner,
+            entitled: owed,
+            amount,
+            outcome: v.outcome,
+            original_outcome: v.original_outcome,
+        });
         Ok(())
     }
 

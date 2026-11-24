@@ -372,7 +372,7 @@ fn apply_params(c: &mut CoinsConfig, p: &ConfigParams) {
 }
 
 fn emit_config(c: &CoinsConfig) {
-    emit!(ConfigSet {
+    emit!(CoinsConfigSet {
         admin: c.admin,
         screening_key: c.screening_key,
         keeper: c.keeper,
@@ -703,7 +703,7 @@ pub mod onair_coins {
         if fresh {
             v.voters = v.voters.checked_add(1).ok_or(CoinsError::MathOverflow)?;
         }
-        emit!(VoteCast { vote: vote_key, voter, option, amount, locked_total, tally: v.tally });
+        emit!(CoinVoteCast { vote: vote_key, voter, option, amount, locked_total, tally: v.tally });
         Ok(())
     }
 

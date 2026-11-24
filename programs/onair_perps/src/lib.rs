@@ -5,11 +5,11 @@
 //!   with 32 min/max buckets of mark history for knock-out evidence.
 //! * `open` reserves the position's max gain from Tempo with a `draw` signed by this program's
 //!   grantee PDA, so the vault never owes more than it reserved and nobody loses more than
-//!   collateral. The 0.10% open fee goes to the Tempo treasury.
+//!   collateral. The 0.10% open fee goes to Tempo as booked income (`book_gain`).
 //! * Every exit (`close`, `knockout`, `settle_cut`, `settle_outcome`) pays the trader from escrow,
 //!   then gives back the reserve: `repay(amount, loss)` with `amount + loss == reserve` (the vault
 //!   pulls `amount` from the escrow, which the grantee PDA owns), and any collateral the trader
-//!   lost plus borrow fees go to the Tempo treasury as a plain transfer.
+//!   lost plus borrow fees go to Tempo with `book_gain` (vault repay rule, INTERFACES.md).
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 use onair_math::perps::{self as pm, Side};
@@ -414,26 +414,23 @@ fn finish_exit(x: &ExitAccounts, m: &mut PerpMarket, p: &PerpPosition, s: pm::Se
     let back = core::cmp::min(s.to_vault, p.reserve);
     let loss = p.reserve - back;
     let income = s.to_vault - back;
+    // Vault repay rule (INTERFACES.md): repay closes exactly this position's reserve
+    // (back + loss == reserve); income above it (lost collateral, borrow) is book_gain.
+    let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[x.grantee_bump]]];
+    let accs = || quorum_vaults::cpi::accounts::Repay {
+        vault: x.tempo_vault.clone(),
+        allowance: x.allowance.clone(),
+        source: x.escrow.clone(),
+        treasury: x.tempo_treasury.clone(),
+        grantee_auth: x.grantee_auth.clone(),
+        token_program: x.token_program.clone(),
+    };
     if p.reserve > 0 {
-        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[x.grantee_bump]]];
-        quorum_vaults::cpi::repay(
-            CpiContext::new_with_signer(
-                x.qv_program,
-                quorum_vaults::cpi::accounts::Repay {
-                    vault: x.tempo_vault.clone(),
-                    allowance: x.allowance.clone(),
-                    source: x.escrow.clone(),
-                    treasury: x.tempo_treasury.clone(),
-                    grantee_auth: x.grantee_auth.clone(),
-                    token_program: x.token_program.clone(),
-                },
-                signer,
-            ),
-            back,
-            loss,
-        )?;
+        quorum_vaults::cpi::repay(CpiContext::new_with_signer(x.qv_program, accs(), signer), back, loss)?;
     }
-    x.grantee_transfer(&x.tempo_treasury, income)?;
+    if income > 0 {
+        quorum_vaults::cpi::book_gain(CpiContext::new_with_signer(x.qv_program, accs(), signer), income)?;
+    }
 
     m.total_collateral = m.total_collateral.checked_sub(p.collateral).ok_or(PerpsError::Overflow)?;
     m.total_reserved = m.total_reserved.checked_sub(p.reserve).ok_or(PerpsError::Overflow)?;
@@ -599,7 +596,7 @@ pub mod onair_perps {
             (q, entry, m.next_position_id, m.borrow_bps_hour, m.mode)
         };
 
-        // collateral to escrow, fee to the Tempo treasury
+        // collateral and fee to escrow; the fee then goes to Tempo as booked income (book_gain)
         let tp = ctx.accounts.token_program.key();
         token::transfer(
             CpiContext::new(
@@ -610,24 +607,28 @@ pub mod onair_perps {
                     authority: ctx.accounts.owner.to_account_info(),
                 },
             ),
-            quote.collateral,
+            quote.collateral.checked_add(quote.fee).ok_or(PerpsError::Overflow)?,
         )?;
+        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
         if quote.fee > 0 {
-            token::transfer(
-                CpiContext::new(
-                    tp,
-                    Transfer {
-                        from: ctx.accounts.owner_token.to_account_info(),
-                        to: ctx.accounts.tempo_treasury.to_account_info(),
-                        authority: ctx.accounts.owner.to_account_info(),
+            quorum_vaults::cpi::book_gain(
+                CpiContext::new_with_signer(
+                    ctx.accounts.quorum_vaults_program.key(),
+                    quorum_vaults::cpi::accounts::Repay {
+                        vault: ctx.accounts.tempo_vault.to_account_info(),
+                        allowance: ctx.accounts.allowance.to_account_info(),
+                        source: ctx.accounts.escrow.to_account_info(),
+                        treasury: ctx.accounts.tempo_treasury.to_account_info(),
+                        grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
                     },
+                    signer,
                 ),
                 quote.fee,
             )?;
         }
         // reserve the max gain from Tempo
         if quote.reserve > 0 {
-            let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
             quorum_vaults::cpi::draw(
                 CpiContext::new_with_signer(
                     ctx.accounts.quorum_vaults_program.key(),

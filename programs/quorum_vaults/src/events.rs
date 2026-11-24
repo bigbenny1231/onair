@@ -167,3 +167,13 @@ pub struct Repaid {
     pub vault_free: u64,
     pub vault_outstanding: u64,
 }
+
+/// A grantee booked income with no principal attached (book_gain).
+#[event]
+pub struct GainBooked {
+    pub vault: Pubkey,
+    pub grantee_program: Pubkey,
+    pub amount: u64,
+    pub vault_free: u64,
+    pub total_gain: u64,
+}

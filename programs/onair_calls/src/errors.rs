@@ -76,4 +76,12 @@ pub enum CallsError {
     BadRecipient,
     #[msg("Escrow account does not match the treasury")]
     BadEscrow,
+    #[msg("Missing onair_proof accounts to record the pot")]
+    MissingProofAccounts,
+    #[msg("House Grade R verdict needs the window sealed at open")]
+    WindowMismatch,
+    #[msg("No overturned dispute for this call, or the call already settled on the corrected outcome")]
+    NotOverturned,
+    #[msg("Nothing owed to this position from the dispute pool")]
+    NothingOwed,
 }

@@ -1,6 +1,7 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 use onair_core::program::OnairCore;
+use onair_proof::program::OnairProof;
 use quorum_vaults::program::QuorumVaults;
 
 use crate::errors::CallsError;
@@ -216,8 +217,15 @@ pub struct SettleCall<'info> {
     #[account(mut, has_one = stream)]
     pub call: Box<Account<'info, Call>>,
     /// CHECK: onair_proof Verdict PDA for this call; may not exist yet (house no-reveal path).
-    #[account(seeds = [seeds::VERDICT, call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    /// Writable: settle records the call's pot on it (onair_proof record_pot).
+    #[account(mut, seeds = [seeds::VERDICT, call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
     pub verdict: UncheckedAccount<'info>,
+    /// House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash).
+    #[account(seeds = [seeds::COMMIT, call.key().as_ref(), &[onair_proof::commit_kind::WINDOW]], bump = window.bump,
+        seeds::program = onair_proof::ID)]
+    pub window: Option<Box<Account<'info, onair_proof::Commitment>>>,
+    /// Needed when the verdict has no pot recorded yet (with core_config and caller_auth).
+    pub proof_program: Option<Program<'info, OnairProof>>,
     #[account(mut)]
     pub ride: Option<Box<Account<'info, RideRound>>>,
     pub core_config: Option<Box<Account<'info, onair_core::Config>>>,
@@ -434,4 +442,53 @@ pub struct CommitBatch<'info> {
     #[account(seeds = [seeds::CONFIG], bump = config.bump)]
     pub config: Box<Account<'info, CallsConfig>>,
     pub stream: Box<Account<'info, Stream>>,
+}
+
+#[derive(Accounts)]
+pub struct RecordCallPot<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    /// CHECK: onair_proof Verdict PDA for this call (proof checks it).
+    #[account(mut, seeds = [seeds::VERDICT, call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    pub proof_program: Program<'info, OnairProof>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimDisputePayout<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(mut, has_one = call)]
+    pub position: Box<Account<'info, Position>>,
+    #[account(mut, constraint = wallet.owner == position.owner && wallet.mode == stream.mode @ CallsError::Unauthorized)]
+    pub wallet: Box<Account<'info, Wallet>>,
+    #[account(seeds = [seeds::VERDICT, call.key().as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
+    pub verdict: Box<Account<'info, onair_proof::Verdict>>,
+    #[account(seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump, seeds::program = onair_proof::ID)]
+    pub dispute: Box<Account<'info, onair_proof::Dispute>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the dispute_payout CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::TREASURY, &[stream.mode]], bump = treasury.bump)]
+    pub treasury: Box<Account<'info, Treasury>>,
+    /// CHECK: the mode's escrow, which receives the payout and backs the wallet credit.
+    #[account(mut, address = treasury.escrow @ CallsError::BadEscrow)]
+    pub escrow: UncheckedAccount<'info>,
+    #[account(address = treasury.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub core_program: Program<'info, OnairCore>,
 }

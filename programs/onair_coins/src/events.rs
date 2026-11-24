@@ -2,7 +2,7 @@
 use anchor_lang::prelude::*;
 
 #[event]
-pub struct ConfigSet {
+pub struct CoinsConfigSet {
     pub admin: Pubkey,
     pub screening_key: Pubkey,
     pub keeper: Pubkey,
@@ -50,7 +50,7 @@ pub struct VoteCreated {
 }
 
 #[event]
-pub struct VoteCast {
+pub struct CoinVoteCast {
     pub vote: Pubkey,
     pub voter: Pubkey,
     pub option: u8,

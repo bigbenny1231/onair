@@ -247,7 +247,7 @@ fn setup() -> T {
         )],
         &[&admin],
     );
-    assert_eq!(events::<onair_coins::ConfigSet>(&m.logs).len(), 1);
+    assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
     // the creator's onair_core profile (frozen struct, written directly; onair_core is not under test)
     let (creator_pda, bump) = Pubkey::find_program_address(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID);
     let prof = onair_core::Creator {

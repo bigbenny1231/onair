@@ -868,8 +868,10 @@ pub mod quorum_vaults {
         Ok(())
     }
 
-    /// FROZEN CPI: grantee returns `amount` tokens and writes off `loss` principal. `amount + loss` closes
-    /// principal up to the allowance's outstanding; tokens beyond that are gain to the vault.
+    /// FROZEN CPI: grantee closes one draw. Rule (docs/build/INTERFACES.md, "Vault repay rule"):
+    /// `amount + loss` is exactly the principal being closed, `amount` the tokens of it returned and
+    /// `loss` the part written off. Income above principal goes through `book_gain`, never here.
+    /// (If a grantee still sends more than the allowance's whole outstanding, the excess counts as gain.)
     pub fn repay(ctx: Context<Repay>, amount: u64, loss: u64) -> Result<()> {
         require!(amount > 0 || loss > 0, VaultError::ZeroAmount);
         let now = Clock::get()?.unix_timestamp;
@@ -916,6 +918,48 @@ pub mod quorum_vaults {
             allowance_outstanding: a.outstanding,
             vault_free: v.free,
             vault_outstanding: v.outstanding,
+        });
+        Ok(())
+    }
+
+    /// Grantee books `amount` tokens of income with no principal attached: the part of a closed draw
+    /// above its principal, or a fee owed to the vault. Moves `amount` from the grantee-owned source to
+    /// the treasury and adds it to free and total_gain. Never touches outstanding, so it cannot close
+    /// another draw's principal. Same signer and accounts as repay.
+    pub fn book_gain(ctx: Context<Repay>, amount: u64) -> Result<()> {
+        require!(amount > 0, VaultError::ZeroAmount);
+        let v = &ctx.accounts.vault;
+        let a = &ctx.accounts.allowance;
+        require_keys_eq!(a.vault, v.key(), VaultError::BadAllowance);
+        require_keys_eq!(ctx.accounts.grantee_auth.key(), a.grantee_auth, VaultError::BadGrantee);
+        let tp = ctx.accounts.token_program.key();
+        check_token_program(&tp)?;
+        require_keys_eq!(ctx.accounts.treasury.key(), v.treasury, VaultError::BadTokenAccount);
+        let src = read_token_account(&ctx.accounts.source, &tp)?;
+        require_keys_eq!(src.mint, v.mint, VaultError::BadTokenAccount);
+        token_interface::transfer(
+            CpiContext::new(
+                tp,
+                token_interface::Transfer {
+                    from: ctx.accounts.source.to_account_info(),
+                    to: ctx.accounts.treasury.to_account_info(),
+                    authority: ctx.accounts.grantee_auth.to_account_info(),
+                },
+            ),
+            amount,
+        )?;
+        let v = &mut ctx.accounts.vault;
+        let a = &mut ctx.accounts.allowance;
+        a.total_repaid = add(a.total_repaid, amount)?;
+        a.updated_at = Clock::get()?.unix_timestamp;
+        v.free = add(v.free, amount)?;
+        v.total_gain = add(v.total_gain, amount)?;
+        emit!(GainBooked {
+            vault: v.key(),
+            grantee_program: a.grantee_program,
+            amount,
+            vault_free: v.free,
+            total_gain: v.total_gain,
         });
         Ok(())
     }

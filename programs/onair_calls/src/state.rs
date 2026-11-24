@@ -22,6 +22,12 @@ pub mod seeds {
     pub const CREATOR: &[u8] = b"creator";
     pub const CORE_CONFIG: &[u8] = b"config";
     pub const VERDICT: &[u8] = b"verdict";
+    /// onair_proof seeds (checked under the proof program id).
+    pub const COMMIT: &[u8] = b"commit";
+    pub const DISPUTE: &[u8] = b"dispute";
+    /// onair_core seeds for the dispute pool payout.
+    pub const VAULT_AUTH: &[u8] = b"vault_auth";
+    pub const DISPUTE_POOL: &[u8] = b"dispute_pool";
 }
 
 pub mod phase {
@@ -166,6 +172,9 @@ pub struct Call {
     pub paid_out: u64,
     pub settled_at: i64,
     pub bump: u8,
+    // ---- appended (integration) ----
+    /// Paid to wronged positions from the onair_core dispute pool after an overturn.
+    pub dispute_paid: u64,
 }
 
 impl Call {
@@ -188,6 +197,10 @@ pub struct Position {
     pub claimed: bool,
     pub payout: u64,
     pub bump: u8,
+    // ---- appended (integration) ----
+    /// Set once the position took its share of the dispute pool after an overturn.
+    pub dispute_claimed: bool,
+    pub dispute_payout: u64,
 }
 
 /// A Ride on a stream. PDA [RIDE, stream, id_le]. Rungs are consecutive calls of the stream
