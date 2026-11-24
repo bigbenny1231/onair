@@ -17,6 +17,8 @@ import {
   fixEncoderSize,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getStructDecoder,
@@ -59,6 +61,9 @@ export type Contribution = {
   backer: Address;
   amount: bigint;
   bump: number;
+  /** Milestone index + 1 this backer last voted on (0 = never), and how. */
+  votedMilestone: number;
+  votedYes: boolean;
 };
 
 export type ContributionArgs = {
@@ -66,6 +71,9 @@ export type ContributionArgs = {
   backer: Address | HasAddress;
   amount: number | bigint;
   bump: number;
+  /** Milestone index + 1 this backer last voted on (0 = never), and how. */
+  votedMilestone: number;
+  votedYes: boolean;
 };
 
 /** Gets the encoder for {@link ContributionArgs} account data. */
@@ -77,6 +85,8 @@ export function getContributionEncoder(): FixedSizeEncoder<ContributionArgs> {
       ["backer", getAddressEncoder()],
       ["amount", getU64Encoder()],
       ["bump", getU8Encoder()],
+      ["votedMilestone", getU8Encoder()],
+      ["votedYes", getBooleanEncoder()],
     ]),
     (value) => ({ ...value, discriminator: CONTRIBUTION_DISCRIMINATOR }),
   );
@@ -90,6 +100,8 @@ export function getContributionDecoder(): FixedSizeDecoder<Contribution> {
     ["backer", getAddressDecoder()],
     ["amount", getU64Decoder()],
     ["bump", getU8Decoder()],
+    ["votedMilestone", getU8Decoder()],
+    ["votedYes", getBooleanDecoder()],
   ]);
 }
 
@@ -171,5 +183,5 @@ export async function fetchAllMaybeContribution(
 }
 
 export function getContributionSize(): number {
-  return 81;
+  return 83;
 }

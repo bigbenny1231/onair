@@ -25,6 +25,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -82,6 +84,8 @@ export type CoinsConfig = {
   maxScreeningTtl: bigint;
   bump: number;
   feeClaimerBump: number;
+  /** register_coin refuses a screening whose risk_flags share a bit with this mask. */
+  blockingRiskMask: number;
 };
 
 export type CoinsConfigArgs = {
@@ -108,6 +112,8 @@ export type CoinsConfigArgs = {
   maxScreeningTtl: number | bigint;
   bump: number;
   feeClaimerBump: number;
+  /** register_coin refuses a screening whose risk_flags share a bit with this mask. */
+  blockingRiskMask: number;
 };
 
 /** Gets the encoder for {@link CoinsConfigArgs} account data. */
@@ -129,6 +135,7 @@ export function getCoinsConfigEncoder(): FixedSizeEncoder<CoinsConfigArgs> {
       ["maxScreeningTtl", getI64Encoder()],
       ["bump", getU8Encoder()],
       ["feeClaimerBump", getU8Encoder()],
+      ["blockingRiskMask", getU32Encoder()],
     ]),
     (value) => ({ ...value, discriminator: COINS_CONFIG_DISCRIMINATOR }),
   );
@@ -152,6 +159,7 @@ export function getCoinsConfigDecoder(): FixedSizeDecoder<CoinsConfig> {
     ["maxScreeningTtl", getI64Decoder()],
     ["bump", getU8Decoder()],
     ["feeClaimerBump", getU8Decoder()],
+    ["blockingRiskMask", getU32Decoder()],
   ]);
 }
 
@@ -233,5 +241,5 @@ export async function fetchAllMaybeCoinsConfig(
 }
 
 export function getCoinsConfigSize(): number {
-  return 308;
+  return 312;
 }

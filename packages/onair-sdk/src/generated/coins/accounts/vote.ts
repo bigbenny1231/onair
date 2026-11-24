@@ -83,6 +83,12 @@ export type Vote = {
   quorumFloor: bigint;
   /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
   payeeFloor: bigint;
+  /** Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes. */
+  vetoFloor: bigint;
+  /** When execute_vote passed this vote (the timelock runs from it); 0 until then. */
+  passedAt: bigint;
+  /** How often a flipping last-window vote has already extended this money vote. */
+  extensions: number;
 };
 
 export type VoteArgs = {
@@ -108,6 +114,12 @@ export type VoteArgs = {
   quorumFloor: number | bigint;
   /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
   payeeFloor: number | bigint;
+  /** Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes. */
+  vetoFloor: number | bigint;
+  /** When execute_vote passed this vote (the timelock runs from it); 0 until then. */
+  passedAt: number | bigint;
+  /** How often a flipping last-window vote has already extended this money vote. */
+  extensions: number;
 };
 
 /** Gets the encoder for {@link VoteArgs} account data. */
@@ -133,6 +145,9 @@ export function getVoteEncoder(): FixedSizeEncoder<VoteArgs> {
       ["escrowBump", getU8Encoder()],
       ["quorumFloor", getU64Encoder()],
       ["payeeFloor", getU64Encoder()],
+      ["vetoFloor", getU64Encoder()],
+      ["passedAt", getI64Encoder()],
+      ["extensions", getU8Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VOTE_DISCRIMINATOR }),
   );
@@ -160,6 +175,9 @@ export function getVoteDecoder(): FixedSizeDecoder<Vote> {
     ["escrowBump", getU8Decoder()],
     ["quorumFloor", getU64Decoder()],
     ["payeeFloor", getU64Decoder()],
+    ["vetoFloor", getU64Decoder()],
+    ["passedAt", getI64Decoder()],
+    ["extensions", getU8Decoder()],
   ]);
 }
 
@@ -238,5 +256,5 @@ export async function fetchAllMaybeVote(
 }
 
 export function getVoteSize(): number {
-  return 217;
+  return 234;
 }

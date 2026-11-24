@@ -42,14 +42,20 @@ export function getFundFailedEventDiscriminatorBytes(): ReadonlyUint8Array {
 
 export type FundFailedEvent = {
   fund: Address;
-  /** 0 = goal missed by the deadline, 1 = holders voted a milestone down. */
+  /**
+   * 0 = goal missed by the deadline, 1 = holders voted a milestone down and the grace ran out, 2 = stalled,
+   * 3 = a second failed milestone vote.
+   */
   reason: number;
   refundBase: bigint;
 };
 
 export type FundFailedEventArgs = {
   fund: Address | HasAddress;
-  /** 0 = goal missed by the deadline, 1 = holders voted a milestone down. */
+  /**
+   * 0 = goal missed by the deadline, 1 = holders voted a milestone down and the grace ran out, 2 = stalled,
+   * 3 = a second failed milestone vote.
+   */
   reason: number;
   refundBase: number | bigint;
 };

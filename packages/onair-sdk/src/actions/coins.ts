@@ -30,8 +30,19 @@ export async function dbcPool(config: Address, baseMint: Address, quoteMint: Add
   return pda.pda(pda.programIds().dbc, ["pool", config, hi, lo]);
 }
 
-/** register_coin for a screened mint. `baseMint` is the fresh keypair the screening attested; both it and the creator sign. */
-export async function registerCoinIx(read: Reader, i: { creator: TransactionSigner; baseMint: TransactionSigner; mode: ModeName | ModeCode; name: string; symbol: string; uri: string }): Promise<{ ix: Instruction; coin: Address; pool: Address }> {
+/**
+ * onair_coins content_hash: sha256(metadataSha256 | imageSha256), the digest of the coin's metadata JSON bytes and its
+ * image bytes. The screening agent attests it (attest_screening), register_coin must repeat it and Coin.contentHash
+ * stores it, so a client that fetches the uri compares the bytes it got with the chain.
+ */
+export async function contentHash(metadataSha256: Uint8Array, imageSha256: Uint8Array): Promise<Uint8Array> {
+  const buf = new Uint8Array(metadataSha256.length + imageSha256.length);
+  buf.set(metadataSha256, 0); buf.set(imageSha256, metadataSha256.length);
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+}
+
+/** register_coin for a screened mint. `baseMint` is the fresh keypair the screening attested; both it and the creator sign. `contentHash` is the digest the screening attested (see contentHash()). */
+export async function registerCoinIx(read: Reader, i: { creator: TransactionSigner; baseMint: TransactionSigner; mode: ModeName | ModeCode; name: string; symbol: string; uri: string; contentHash: Uint8Array }): Promise<{ ix: Instruction; coin: Address; pool: Address }> {
   const m = modeCode(i.mode);
   const config = await pda.coins.config();
   const cfg = await read.coinsConfig(config);
@@ -47,7 +58,44 @@ export async function registerCoinIx(read: Reader, i: { creator: TransactionSign
       config, screening: await pda.coins.screening(i.baseMint.address), creator: i.creator, creatorProfile: await pda.core.creator(i.creator.address), baseMint: i.baseMint, quoteMint,
       coin, holderFund: await pda.coins.holderFund(coin), dbcConfig, poolAuthority: DBC_POOL_AUTHORITY, pool, baseVault: await pda.dbc.baseVault(i.baseMint.address, pool),
       quoteVault: await pda.dbc.quoteVault(quoteMint, pool), quoteTokenProgram, baseTokenProgram: TOKEN_2022_PROGRAM, dbcEventAuthority: await pda.dbc.eventAuthority(), dbcProgram: pda.programIds().dbc,
-      mode: m, name: i.name, symbol: i.symbol, uri: i.uri,
+      mode: m, name: i.name, symbol: i.symbol, uri: i.uri, contentHash: i.contentHash,
     }, prog()),
   };
+}
+
+/** Meteora DAMM v2 (cp-amm): where a graduated DBC pool lives. The fee-claimer PDA owns the partner's position NFT there. */
+export const DAMM_V2_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
+
+/** A holder with >= 1% of the circulating supply cancels a passed spend vote inside its 48 h timelock (P3-01). */
+export async function vetoVoteIx(i: { vetoer: TransactionSigner; coin: Address; vote: Address; vetoerToken: Address }): Promise<Instruction> {
+  return ix.getVetoVoteInstruction({ coin: i.coin, vote: i.vote, vetoerToken: i.vetoerToken, vetoer: i.vetoer }, prog());
+}
+
+/** A backer votes on the fund's next milestone, weighted by their contribution (P3-01). The coin creator's wallet cannot. */
+export async function voteMilestoneIx(i: { backer: TransactionSigner; fund: Address; approve: boolean }): Promise<Instruction> {
+  return ix.getVoteMilestoneInstructionAsync({ fund: i.fund, backer: i.backer, approve: i.approve }, prog());
+}
+
+/** Claims the partner's pool-creation fee from the DBC pool: Real coins into the holder fund, Play coins to the creator wallet. Anyone may send it (P3-02). */
+export async function claimPartnerPoolCreationFeeIx(i: { coin: Address; creatorWallet: Address; dbcConfig: Address; pool: Address; quoteTokenProgram?: Address }): Promise<Instruction> {
+  return ix.getClaimPartnerPoolCreationFeeInstruction({
+    config: await pda.coins.config(), coin: i.coin, feeClaimer: await pda.coins.feeClaimer(), dbcConfig: i.dbcConfig, pool: i.pool,
+    holderFund: await pda.coins.holderFund(i.coin), creatorWallet: i.creatorWallet, quoteTokenProgram: i.quoteTokenProgram ?? TOKEN_PROGRAM,
+    dbcEventAuthority: await pda.dbc.eventAuthority(),
+  }, prog());
+}
+
+/** Claims the swap fees of the fee-claimer's DAMM v2 position into holder_base / holder_fund. Anyone may send it (P3-02). */
+export async function claimPositionFeeIx(i: {
+  payer: TransactionSigner; coin: Address; baseMint: Address; dammPool: Address; position: Address; positionNftAccount: Address;
+  tokenAMint: Address; tokenBMint: Address; tokenAVault: Address; tokenBVault: Address; quoteTokenProgram?: Address;
+}): Promise<Instruction> {
+  const dammAuth = await pda.pda(DAMM_V2_PROGRAM, ["pool_authority"]);
+  const dammEvents = await pda.pda(DAMM_V2_PROGRAM, ["__event_authority"]);
+  return ix.getClaimPositionFeeInstruction({
+    config: await pda.coins.config(), coin: i.coin, feeClaimer: await pda.coins.feeClaimer(), holderBase: await pda.coins.holderBase(i.coin),
+    holderFund: await pda.coins.holderFund(i.coin), baseMint: i.baseMint, quoteTokenProgram: i.quoteTokenProgram ?? TOKEN_PROGRAM,
+    dammPoolAuthority: dammAuth, dammPool: i.dammPool, position: i.position, tokenAVault: i.tokenAVault, tokenBVault: i.tokenBVault,
+    tokenAMint: i.tokenAMint, tokenBMint: i.tokenBMint, positionNftAccount: i.positionNftAccount, dammEventAuthority: dammEvents, payer: i.payer,
+  }, prog());
 }

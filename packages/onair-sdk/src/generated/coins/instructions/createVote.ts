@@ -67,6 +67,8 @@ export type CreateVoteInstruction<
   TAccountVote extends string | AccountMeta<string> = string,
   TAccountEscrow extends string | AccountMeta<string> = string,
   TAccountBaseMint extends string | AccountMeta<string> = string,
+  TAccountBaseVault extends string | AccountMeta<string> = string,
+  TAccountFund extends string | AccountMeta<string> = string,
   TAccountProposerToken extends string | AccountMeta<string> = string,
   TAccountProposer extends string | AccountMeta<string> = string,
   TAccountBaseTokenProgram extends string | AccountMeta<string> =
@@ -93,6 +95,12 @@ export type CreateVoteInstruction<
       TAccountBaseMint extends string
         ? ReadonlyAccount<TAccountBaseMint>
         : TAccountBaseMint,
+      TAccountBaseVault extends string
+        ? ReadonlyAccount<TAccountBaseVault>
+        : TAccountBaseVault,
+      TAccountFund extends string
+        ? WritableAccount<TAccountFund>
+        : TAccountFund,
       TAccountProposerToken extends string
         ? ReadonlyAccount<TAccountProposerToken>
         : TAccountProposerToken,
@@ -172,6 +180,8 @@ export type CreateVoteAsyncInput<
   TAccountVote extends InstructionAccountInput = InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput = InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFund extends InstructionAccountInput = InstructionAccountInput,
   TAccountProposerToken extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountProposer extends InstructionSignerInput = InstructionSignerInput,
@@ -185,6 +195,10 @@ export type CreateVoteAsyncInput<
   vote: TAccountVote;
   escrow?: TAccountEscrow;
   baseMint: TAccountBaseMint;
+  /** The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04). */
+  baseVault: TAccountBaseVault;
+  /** Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for. */
+  fund?: TAccountFund;
   /** Needed only when the proposer is a holder rather than the creator or keeper. */
   proposerToken?: TAccountProposerToken;
   proposer: TAccountProposer;
@@ -204,6 +218,8 @@ export async function getCreateVoteInstructionAsync<
   TAccountVote extends InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput,
+  TAccountFund extends InstructionAccountInput,
   TAccountProposerToken extends InstructionAccountInput,
   TAccountProposer extends InstructionSignerInput,
   TAccountBaseTokenProgram extends InstructionAccountInput,
@@ -216,6 +232,8 @@ export async function getCreateVoteInstructionAsync<
     TAccountVote,
     TAccountEscrow,
     TAccountBaseMint,
+    TAccountBaseVault,
+    TAccountFund,
     TAccountProposerToken,
     TAccountProposer,
     TAccountBaseTokenProgram,
@@ -246,6 +264,14 @@ export async function getCreateVoteInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountBaseMint,
       InstructionAccountInputAddress<TAccountBaseMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFund,
+      InstructionAccountInputAddress<TAccountFund>
     >,
     ResolvedInstructionAccountMeta<
       TAccountProposerToken,
@@ -287,6 +313,12 @@ export async function getCreateVoteInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    baseVault: {
+      value: input.baseVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    fund: { value: input.fund ?? null, isSigner: false, isWritable: true },
     proposerToken: {
       value: input.proposerToken ?? null,
       isSigner: false,
@@ -347,6 +379,8 @@ export async function getCreateVoteInstructionAsync<
       getAccountMeta("vote", accounts.vote),
       getAccountMeta("escrow", accounts.escrow),
       getAccountMeta("baseMint", accounts.baseMint),
+      getAccountMeta("baseVault", accounts.baseVault),
+      getAccountMeta("fund", accounts.fund),
       getAccountMeta("proposerToken", accounts.proposerToken),
       getAccountMeta("proposer", accounts.proposer),
       getAccountMeta("baseTokenProgram", accounts.baseTokenProgram),
@@ -379,6 +413,14 @@ export async function getCreateVoteInstructionAsync<
       InstructionAccountInputAddress<TAccountBaseMint>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFund,
+      InstructionAccountInputAddress<TAccountFund>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountProposerToken,
       InstructionAccountInputAddress<TAccountProposerToken>
     >,
@@ -403,6 +445,8 @@ export type CreateVoteInput<
   TAccountVote extends InstructionAccountInput = InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput = InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFund extends InstructionAccountInput = InstructionAccountInput,
   TAccountProposerToken extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountProposer extends InstructionSignerInput = InstructionSignerInput,
@@ -416,6 +460,10 @@ export type CreateVoteInput<
   vote: TAccountVote;
   escrow: TAccountEscrow;
   baseMint: TAccountBaseMint;
+  /** The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04). */
+  baseVault: TAccountBaseVault;
+  /** Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for. */
+  fund?: TAccountFund;
   /** Needed only when the proposer is a holder rather than the creator or keeper. */
   proposerToken?: TAccountProposerToken;
   proposer: TAccountProposer;
@@ -435,6 +483,8 @@ export function getCreateVoteInstruction<
   TAccountVote extends InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput,
+  TAccountFund extends InstructionAccountInput,
   TAccountProposerToken extends InstructionAccountInput,
   TAccountProposer extends InstructionSignerInput,
   TAccountBaseTokenProgram extends InstructionAccountInput,
@@ -447,6 +497,8 @@ export function getCreateVoteInstruction<
     TAccountVote,
     TAccountEscrow,
     TAccountBaseMint,
+    TAccountBaseVault,
+    TAccountFund,
     TAccountProposerToken,
     TAccountProposer,
     TAccountBaseTokenProgram,
@@ -476,6 +528,14 @@ export function getCreateVoteInstruction<
   ResolvedInstructionAccountMeta<
     TAccountBaseMint,
     InstructionAccountInputAddress<TAccountBaseMint>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountBaseVault,
+    InstructionAccountInputAddress<TAccountBaseVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFund,
+    InstructionAccountInputAddress<TAccountFund>
   >,
   ResolvedInstructionAccountMeta<
     TAccountProposerToken,
@@ -516,6 +576,12 @@ export function getCreateVoteInstruction<
       isSigner: false,
       isWritable: false,
     },
+    baseVault: {
+      value: input.baseVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    fund: { value: input.fund ?? null, isSigner: false, isWritable: true },
     proposerToken: {
       value: input.proposerToken ?? null,
       isSigner: false,
@@ -562,6 +628,8 @@ export function getCreateVoteInstruction<
       getAccountMeta("vote", accounts.vote),
       getAccountMeta("escrow", accounts.escrow),
       getAccountMeta("baseMint", accounts.baseMint),
+      getAccountMeta("baseVault", accounts.baseVault),
+      getAccountMeta("fund", accounts.fund),
       getAccountMeta("proposerToken", accounts.proposerToken),
       getAccountMeta("proposer", accounts.proposer),
       getAccountMeta("baseTokenProgram", accounts.baseTokenProgram),
@@ -594,6 +662,14 @@ export function getCreateVoteInstruction<
       InstructionAccountInputAddress<TAccountBaseMint>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFund,
+      InstructionAccountInputAddress<TAccountFund>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountProposerToken,
       InstructionAccountInputAddress<TAccountProposerToken>
     >,
@@ -623,11 +699,15 @@ export type ParsedCreateVoteInstruction<
     vote: TAccountMetas[2];
     escrow: TAccountMetas[3];
     baseMint: TAccountMetas[4];
+    /** The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04). */
+    baseVault: TAccountMetas[5];
+    /** Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for. */
+    fund?: TAccountMetas[6] | undefined;
     /** Needed only when the proposer is a holder rather than the creator or keeper. */
-    proposerToken?: TAccountMetas[5] | undefined;
-    proposer: TAccountMetas[6];
-    baseTokenProgram: TAccountMetas[7];
-    systemProgram: TAccountMetas[8];
+    proposerToken?: TAccountMetas[7] | undefined;
+    proposer: TAccountMetas[8];
+    baseTokenProgram: TAccountMetas[9];
+    systemProgram: TAccountMetas[10];
   };
   data: CreateVoteInstructionData;
 };
@@ -640,12 +720,12 @@ export function parseCreateVoteInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCreateVoteInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 9) {
+  if (instruction.accounts.length < 11) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 9,
+        expectedAccountMetas: 11,
       },
     );
   }
@@ -669,6 +749,8 @@ export function parseCreateVoteInstruction<
       vote: getNextAccount(),
       escrow: getNextAccount(),
       baseMint: getNextAccount(),
+      baseVault: getNextAccount(),
+      fund: getNextOptionalAccount(),
       proposerToken: getNextOptionalAccount(),
       proposer: getNextAccount(),
       baseTokenProgram: getNextAccount(),

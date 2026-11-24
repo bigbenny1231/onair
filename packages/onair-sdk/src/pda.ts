@@ -152,6 +152,8 @@ export const coins = {
   fund: (coin: Address, n: bigint | number) => pda(ids.coins, ["fund", coin, { u64: n }]),
   fundVault: (fund: Address) => pda(ids.coins, ["fund_vault", fund]),
   contribution: (fund: Address, backer: Address) => pda(ids.coins, ["contrib", fund, backer]),
+  /** A wallet a passed spend vote has paid before (skips the payee bar and timelock next time). */
+  payeeApproval: (coin: Address, owner: Address) => pda(ids.coins, ["payee", coin, owner]),
 };
 export const dbc = {
   eventAuthority: () => pda(ids.dbc, ["__event_authority"]),

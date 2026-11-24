@@ -18,6 +18,7 @@ import {
   SolanaError,
   transformEncoder,
   type AccountMeta,
+  type AccountSignerMeta,
   type Address,
   type FixedSizeCodec,
   type FixedSizeDecoder,
@@ -28,11 +29,13 @@ import {
   type ReadonlyAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
+  type WritableSignerAccount,
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
+  type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
@@ -54,6 +57,10 @@ export type FundSpendInstruction<
   TAccountDestination extends string | AccountMeta<string> = string,
   TAccountQuoteMint extends string | AccountMeta<string> = string,
   TAccountQuoteTokenProgram extends string | AccountMeta<string> = string,
+  TAccountPayeeApproval extends string | AccountMeta<string> = string,
+  TAccountPayer extends string | AccountMeta<string> = string,
+  TAccountSystemProgram extends string | AccountMeta<string> =
+    "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -77,6 +84,16 @@ export type FundSpendInstruction<
       TAccountQuoteTokenProgram extends string
         ? ReadonlyAccount<TAccountQuoteTokenProgram>
         : TAccountQuoteTokenProgram,
+      TAccountPayeeApproval extends string
+        ? WritableAccount<TAccountPayeeApproval>
+        : TAccountPayeeApproval,
+      TAccountPayer extends string
+        ? WritableSignerAccount<TAccountPayer> &
+            AccountSignerMeta<TAccountPayer>
+        : TAccountPayer,
+      TAccountSystemProgram extends string
+        ? ReadonlyAccount<TAccountSystemProgram>
+        : TAccountSystemProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -116,6 +133,11 @@ export type FundSpendInput<
   TAccountQuoteMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountQuoteTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   coin: TAccountCoin;
   vote: TAccountVote;
@@ -123,6 +145,10 @@ export type FundSpendInput<
   destination: TAccountDestination;
   quoteMint: TAccountQuoteMint;
   quoteTokenProgram: TAccountQuoteTokenProgram;
+  /** The payee's approval record (created by the first successful spend to a non-creator, non-proposer payee). */
+  payeeApproval: TAccountPayeeApproval;
+  payer: TAccountPayer;
+  systemProgram?: TAccountSystemProgram;
 };
 
 export function getFundSpendInstruction<
@@ -132,6 +158,9 @@ export function getFundSpendInstruction<
   TAccountDestination extends InstructionAccountInput,
   TAccountQuoteMint extends InstructionAccountInput,
   TAccountQuoteTokenProgram extends InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: FundSpendInput<
@@ -140,7 +169,10 @@ export function getFundSpendInstruction<
     TAccountHolderFund,
     TAccountDestination,
     TAccountQuoteMint,
-    TAccountQuoteTokenProgram
+    TAccountQuoteTokenProgram,
+    TAccountPayeeApproval,
+    TAccountPayer,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -170,6 +202,18 @@ export function getFundSpendInstruction<
   ResolvedInstructionAccountMeta<
     TAccountQuoteTokenProgram,
     InstructionAccountInputAddress<TAccountQuoteTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayeeApproval,
+    InstructionAccountInputAddress<TAccountPayeeApproval>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayer,
+    InstructionAccountInputAddress<TAccountPayer>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
   >
 > {
   // Program address.
@@ -207,11 +251,28 @@ export function getFundSpendInstruction<
       isSigner: false,
       isWritable: false,
     },
+    payeeApproval: {
+      value: input.payeeApproval ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
     ResolvedInstructionAccount
   >;
+
+  // Resolve default values.
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -221,6 +282,9 @@ export function getFundSpendInstruction<
       getAccountMeta("destination", accounts.destination),
       getAccountMeta("quoteMint", accounts.quoteMint),
       getAccountMeta("quoteTokenProgram", accounts.quoteTokenProgram),
+      getAccountMeta("payeeApproval", accounts.payeeApproval),
+      getAccountMeta("payer", accounts.payer),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getFundSpendInstructionDataEncoder().encode({}),
     programAddress,
@@ -249,6 +313,18 @@ export function getFundSpendInstruction<
     ResolvedInstructionAccountMeta<
       TAccountQuoteTokenProgram,
       InstructionAccountInputAddress<TAccountQuoteTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayeeApproval,
+      InstructionAccountInputAddress<TAccountPayeeApproval>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -265,6 +341,10 @@ export type ParsedFundSpendInstruction<
     destination: TAccountMetas[3];
     quoteMint: TAccountMetas[4];
     quoteTokenProgram: TAccountMetas[5];
+    /** The payee's approval record (created by the first successful spend to a non-creator, non-proposer payee). */
+    payeeApproval: TAccountMetas[6];
+    payer: TAccountMetas[7];
+    systemProgram: TAccountMetas[8];
   };
   data: FundSpendInstructionData;
 };
@@ -277,12 +357,12 @@ export function parseFundSpendInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedFundSpendInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 6) {
+  if (instruction.accounts.length < 9) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 6,
+        expectedAccountMetas: 9,
       },
     );
   }
@@ -301,6 +381,9 @@ export function parseFundSpendInstruction<
       destination: getNextAccount(),
       quoteMint: getNextAccount(),
       quoteTokenProgram: getNextAccount(),
+      payeeApproval: getNextAccount(),
+      payer: getNextAccount(),
+      systemProgram: getNextAccount(),
     },
     data: getFundSpendInstructionDataDecoder().decode(instruction.data),
   };

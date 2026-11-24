@@ -18,6 +18,7 @@ import {
   SolanaError,
   transformEncoder,
   type AccountMeta,
+  type AccountSignerMeta,
   type Address,
   type FixedSizeCodec,
   type FixedSizeDecoder,
@@ -28,12 +29,14 @@ import {
   type ReadonlyAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
+  type WritableSignerAccount,
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
   getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
+  type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
@@ -58,13 +61,17 @@ export type HolderBaseSpendInstruction<
   TAccountBaseMint extends string | AccountMeta<string> = string,
   TAccountBaseTokenProgram extends string | AccountMeta<string> =
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+  TAccountPayeeApproval extends string | AccountMeta<string> = string,
+  TAccountPayer extends string | AccountMeta<string> = string,
+  TAccountSystemProgram extends string | AccountMeta<string> =
+    "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
   InstructionWithAccounts<
     [
       TAccountCoin extends string
-        ? ReadonlyAccount<TAccountCoin>
+        ? WritableAccount<TAccountCoin>
         : TAccountCoin,
       TAccountVote extends string
         ? WritableAccount<TAccountVote>
@@ -81,6 +88,16 @@ export type HolderBaseSpendInstruction<
       TAccountBaseTokenProgram extends string
         ? ReadonlyAccount<TAccountBaseTokenProgram>
         : TAccountBaseTokenProgram,
+      TAccountPayeeApproval extends string
+        ? WritableAccount<TAccountPayeeApproval>
+        : TAccountPayeeApproval,
+      TAccountPayer extends string
+        ? WritableSignerAccount<TAccountPayer> &
+            AccountSignerMeta<TAccountPayer>
+        : TAccountPayer,
+      TAccountSystemProgram extends string
+        ? ReadonlyAccount<TAccountSystemProgram>
+        : TAccountSystemProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -122,6 +139,11 @@ export type HolderBaseSpendAsyncInput<
   TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountBaseTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   coin: TAccountCoin;
   vote: TAccountVote;
@@ -129,6 +151,9 @@ export type HolderBaseSpendAsyncInput<
   destination: TAccountDestination;
   baseMint: TAccountBaseMint;
   baseTokenProgram?: TAccountBaseTokenProgram;
+  payeeApproval: TAccountPayeeApproval;
+  payer: TAccountPayer;
+  systemProgram?: TAccountSystemProgram;
 };
 
 export async function getHolderBaseSpendInstructionAsync<
@@ -138,6 +163,9 @@ export async function getHolderBaseSpendInstructionAsync<
   TAccountDestination extends InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput,
   TAccountBaseTokenProgram extends InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: HolderBaseSpendAsyncInput<
@@ -146,7 +174,10 @@ export async function getHolderBaseSpendInstructionAsync<
     TAccountHolderBase,
     TAccountDestination,
     TAccountBaseMint,
-    TAccountBaseTokenProgram
+    TAccountBaseTokenProgram,
+    TAccountPayeeApproval,
+    TAccountPayer,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -177,6 +208,18 @@ export async function getHolderBaseSpendInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountBaseTokenProgram,
       InstructionAccountInputAddress<TAccountBaseTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayeeApproval,
+      InstructionAccountInputAddress<TAccountPayeeApproval>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >
 > {
@@ -193,7 +236,7 @@ export async function getHolderBaseSpendInstructionAsync<
 
   // Original accounts.
   const originalAccounts = {
-    coin: { value: input.coin ?? null, isSigner: false, isWritable: false },
+    coin: { value: input.coin ?? null, isSigner: false, isWritable: true },
     vote: { value: input.vote ?? null, isSigner: false, isWritable: true },
     holderBase: {
       value: input.holderBase ?? null,
@@ -212,6 +255,17 @@ export async function getHolderBaseSpendInstructionAsync<
     },
     baseTokenProgram: {
       value: input.baseTokenProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    payeeApproval: {
+      value: input.payeeApproval ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
+    systemProgram: {
+      value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -237,6 +291,10 @@ export async function getHolderBaseSpendInstructionAsync<
     accounts.baseTokenProgram.value =
       "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address<"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb">;
   }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -246,6 +304,9 @@ export async function getHolderBaseSpendInstructionAsync<
       getAccountMeta("destination", accounts.destination),
       getAccountMeta("baseMint", accounts.baseMint),
       getAccountMeta("baseTokenProgram", accounts.baseTokenProgram),
+      getAccountMeta("payeeApproval", accounts.payeeApproval),
+      getAccountMeta("payer", accounts.payer),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getHolderBaseSpendInstructionDataEncoder().encode({}),
     programAddress,
@@ -274,6 +335,18 @@ export async function getHolderBaseSpendInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountBaseTokenProgram,
       InstructionAccountInputAddress<TAccountBaseTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayeeApproval,
+      InstructionAccountInputAddress<TAccountPayeeApproval>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -286,6 +359,11 @@ export type HolderBaseSpendInput<
   TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
   TAccountBaseTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   coin: TAccountCoin;
   vote: TAccountVote;
@@ -293,6 +371,9 @@ export type HolderBaseSpendInput<
   destination: TAccountDestination;
   baseMint: TAccountBaseMint;
   baseTokenProgram?: TAccountBaseTokenProgram;
+  payeeApproval: TAccountPayeeApproval;
+  payer: TAccountPayer;
+  systemProgram?: TAccountSystemProgram;
 };
 
 export function getHolderBaseSpendInstruction<
@@ -302,6 +383,9 @@ export function getHolderBaseSpendInstruction<
   TAccountDestination extends InstructionAccountInput,
   TAccountBaseMint extends InstructionAccountInput,
   TAccountBaseTokenProgram extends InstructionAccountInput,
+  TAccountPayeeApproval extends InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: HolderBaseSpendInput<
@@ -310,7 +394,10 @@ export function getHolderBaseSpendInstruction<
     TAccountHolderBase,
     TAccountDestination,
     TAccountBaseMint,
-    TAccountBaseTokenProgram
+    TAccountBaseTokenProgram,
+    TAccountPayeeApproval,
+    TAccountPayer,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -340,6 +427,18 @@ export function getHolderBaseSpendInstruction<
   ResolvedInstructionAccountMeta<
     TAccountBaseTokenProgram,
     InstructionAccountInputAddress<TAccountBaseTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayeeApproval,
+    InstructionAccountInputAddress<TAccountPayeeApproval>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayer,
+    InstructionAccountInputAddress<TAccountPayer>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
   >
 > {
   // Program address.
@@ -355,7 +454,7 @@ export function getHolderBaseSpendInstruction<
 
   // Original accounts.
   const originalAccounts = {
-    coin: { value: input.coin ?? null, isSigner: false, isWritable: false },
+    coin: { value: input.coin ?? null, isSigner: false, isWritable: true },
     vote: { value: input.vote ?? null, isSigner: false, isWritable: true },
     holderBase: {
       value: input.holderBase ?? null,
@@ -377,6 +476,17 @@ export function getHolderBaseSpendInstruction<
       isSigner: false,
       isWritable: false,
     },
+    payeeApproval: {
+      value: input.payeeApproval ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -388,6 +498,10 @@ export function getHolderBaseSpendInstruction<
     accounts.baseTokenProgram.value =
       "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb" as Address<"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb">;
   }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -397,6 +511,9 @@ export function getHolderBaseSpendInstruction<
       getAccountMeta("destination", accounts.destination),
       getAccountMeta("baseMint", accounts.baseMint),
       getAccountMeta("baseTokenProgram", accounts.baseTokenProgram),
+      getAccountMeta("payeeApproval", accounts.payeeApproval),
+      getAccountMeta("payer", accounts.payer),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getHolderBaseSpendInstructionDataEncoder().encode({}),
     programAddress,
@@ -425,6 +542,18 @@ export function getHolderBaseSpendInstruction<
     ResolvedInstructionAccountMeta<
       TAccountBaseTokenProgram,
       InstructionAccountInputAddress<TAccountBaseTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayeeApproval,
+      InstructionAccountInputAddress<TAccountPayeeApproval>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -441,6 +570,9 @@ export type ParsedHolderBaseSpendInstruction<
     destination: TAccountMetas[3];
     baseMint: TAccountMetas[4];
     baseTokenProgram: TAccountMetas[5];
+    payeeApproval: TAccountMetas[6];
+    payer: TAccountMetas[7];
+    systemProgram: TAccountMetas[8];
   };
   data: HolderBaseSpendInstructionData;
 };
@@ -453,12 +585,12 @@ export function parseHolderBaseSpendInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedHolderBaseSpendInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 6) {
+  if (instruction.accounts.length < 9) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 6,
+        expectedAccountMetas: 9,
       },
     );
   }
@@ -477,6 +609,9 @@ export function parseHolderBaseSpendInstruction<
       destination: getNextAccount(),
       baseMint: getNextAccount(),
       baseTokenProgram: getNextAccount(),
+      payeeApproval: getNextAccount(),
+      payer: getNextAccount(),
+      systemProgram: getNextAccount(),
     },
     data: getHolderBaseSpendInstructionDataDecoder().decode(instruction.data),
   };

@@ -91,6 +91,15 @@ export type CreatorFund = {
    * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
    */
   failMarkedAt: bigint;
+  /** The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none). */
+  pendingVote: Address;
+  /** Failed milestone votes since the last release; the second one fails the fund at once. */
+  failCount: number;
+  /** What the creator wallet itself put in (not counted toward backer approval). */
+  creatorRaised: bigint;
+  /** Backer weight (contribution amounts) for and against the next milestone. */
+  backerYes: bigint;
+  backerNo: bigint;
 };
 
 export type CreatorFundArgs = {
@@ -122,6 +131,15 @@ export type CreatorFundArgs = {
    * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
    */
   failMarkedAt: number | bigint;
+  /** The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none). */
+  pendingVote: Address | HasAddress;
+  /** Failed milestone votes since the last release; the second one fails the fund at once. */
+  failCount: number;
+  /** What the creator wallet itself put in (not counted toward backer approval). */
+  creatorRaised: number | bigint;
+  /** Backer weight (contribution amounts) for and against the next milestone. */
+  backerYes: number | bigint;
+  backerNo: number | bigint;
 };
 
 /** Gets the encoder for {@link CreatorFundArgs} account data. */
@@ -148,6 +166,11 @@ export function getCreatorFundEncoder(): FixedSizeEncoder<CreatorFundArgs> {
       ["vaultBump", getU8Encoder()],
       ["lastReleaseAt", getI64Encoder()],
       ["failMarkedAt", getI64Encoder()],
+      ["pendingVote", getAddressEncoder()],
+      ["failCount", getU8Encoder()],
+      ["creatorRaised", getU64Encoder()],
+      ["backerYes", getU64Encoder()],
+      ["backerNo", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CREATOR_FUND_DISCRIMINATOR }),
   );
@@ -176,6 +199,11 @@ export function getCreatorFundDecoder(): FixedSizeDecoder<CreatorFund> {
     ["vaultBump", getU8Decoder()],
     ["lastReleaseAt", getI64Decoder()],
     ["failMarkedAt", getI64Decoder()],
+    ["pendingVote", getAddressDecoder()],
+    ["failCount", getU8Decoder()],
+    ["creatorRaised", getU64Decoder()],
+    ["backerYes", getU64Decoder()],
+    ["backerNo", getU64Decoder()],
   ]);
 }
 
@@ -257,5 +285,5 @@ export async function fetchAllMaybeCreatorFund(
 }
 
 export function getCreatorFundSize(): number {
-  return 217;
+  return 274;
 }

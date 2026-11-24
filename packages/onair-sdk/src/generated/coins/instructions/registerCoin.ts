@@ -163,6 +163,7 @@ export type RegisterCoinInstructionData = {
   name: string;
   symbol: string;
   uri: string;
+  contentHash: ReadonlyUint8Array;
 };
 
 export type RegisterCoinInstructionDataArgs = {
@@ -170,6 +171,7 @@ export type RegisterCoinInstructionDataArgs = {
   name: string;
   symbol: string;
   uri: string;
+  contentHash: ReadonlyUint8Array;
 };
 
 export function getRegisterCoinInstructionDataEncoder(): Encoder<RegisterCoinInstructionDataArgs> {
@@ -180,6 +182,7 @@ export function getRegisterCoinInstructionDataEncoder(): Encoder<RegisterCoinIns
       ["name", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
       ["symbol", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
       ["uri", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: REGISTER_COIN_DISCRIMINATOR }),
   );
@@ -192,6 +195,7 @@ export function getRegisterCoinInstructionDataDecoder(): Decoder<RegisterCoinIns
     ["name", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
     ["symbol", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
     ["uri", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
+    ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
@@ -255,6 +259,7 @@ export type RegisterCoinAsyncInput<
   name: RegisterCoinInstructionDataArgs["name"];
   symbol: RegisterCoinInstructionDataArgs["symbol"];
   uri: RegisterCoinInstructionDataArgs["uri"];
+  contentHash: RegisterCoinInstructionDataArgs["contentHash"];
 };
 
 export async function getRegisterCoinInstructionAsync<
@@ -711,6 +716,7 @@ export type RegisterCoinInput<
   name: RegisterCoinInstructionDataArgs["name"];
   symbol: RegisterCoinInstructionDataArgs["symbol"];
   uri: RegisterCoinInstructionDataArgs["uri"];
+  contentHash: RegisterCoinInstructionDataArgs["contentHash"];
 };
 
 export function getRegisterCoinInstruction<
