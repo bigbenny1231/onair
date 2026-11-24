@@ -131,7 +131,7 @@ fn setup(feed_key: Pubkey) -> (LiteSVM, Keypair) {
 }
 
 fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instruction {
-    ix(
+    let i = ix(
         PROOF_ID,
         a::SettleFeed {
             payer: *payer,
@@ -143,7 +143,11 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instructi
             system_program: SYSTEM_ID,
         },
         i::SettleFeed { subject: v.subject, grade_: grade::FEED, mode: v.mode, outcome_: out, evidence_root: v.root, drand_round: 0 },
-    )
+    );
+    // Trailing subject account (these vector subjects have no account, so no mode to check).
+    let mut i = i;
+    i.accounts.push(solana_instruction::AccountMeta::new_readonly(v.subject, false));
+    i
 }
 
 fn bridge_precompile(v: &Vector) -> Instruction {

@@ -897,6 +897,8 @@ fn settle_rejects_other_creators_verdict_and_house_grade_f() {
         },
         onair_proof::instruction::Reveal { subject: call2, mode: 0, question_hash: q, answer: outcome::NO, salt },
     );
+    let mut reveal = reveal;
+    reveal.accounts.extend(h::subject_metas(&env.svm, &call2));
     h::ok(h::send(&mut env.svm, &[reveal], &payer, &[&feed]));
     let mut ix2 = env.ix_settle(&call2);
     ix2.accounts[2].pubkey = verdict_pda(&icreator, &call2);
@@ -1018,6 +1020,8 @@ fn settle_feed_and_settle_call_in_one_transaction() {
     h::ok(env.stack.reveal_window(&mut env.svm, &kp(&house), &call, window_secret(&call), c.drand_round));
     let keeper = env.keeper.insecure_clone();
     let mut ixs = env.stack.settle_feed_ixs(&kp(&keeper), &kp(&house), &call, grade::REPLAY, 0, outcome::NO, c.drand_round);
+    // The Call's Stream follows the subject as a trailing account (onair_proof checks the mode).
+    ixs[1].accounts.push(solana_instruction::AccountMeta::new_readonly(c.stream, false));
     // window must be passed now that the commitment exists (ix_settle checks existence)
     ixs.push(env.ix_settle(&call));
     ok(env.send(&ixs, &keeper, &[]));
@@ -1069,16 +1073,28 @@ fn house_settle_without_window_account_is_refused_not_voided() {
     env.check_conservation();
 }
 
-/// N2: a verdict the creator wrote under the wrong mode can never settle the call, be disputed (no pot can
-/// be recorded on it) or be replaced. It voids the call at once instead of locking it forever.
+/// Wave 1e, item 1: onair_proof refuses a verdict under the call's wrong mode at write time (it reads the
+/// Call and its Stream from the trailing accounts). Leaving them out or passing the wrong Stream is refused.
+/// Backstop, for a verdict whose subject could not be read when it was written: it stays disputable (the pot
+/// records whatever the mode), the call waits while it can change, and voids (BAD_VERDICT) once it is FINAL.
 #[test]
-fn wrong_mode_verdict_voids_the_call() {
+fn wrong_mode_verdict_is_refused_at_write_and_voids_only_once_final() {
+    use solana_instruction::AccountMeta;
     let mut env = Env::new();
     let (creator, stream) = creator_setup(&mut env);
     assert_eq!(env.stream(&stream).mode, 0);
+    // The raw layout onair_proof reads.
+    assert_eq!(onair_proof::CALLS_PROGRAM_ID, onair_calls::ID);
+    assert_eq!(&onair_proof::account_discriminator(b"Call")[..], <onair_calls::state::Call as anchor_lang::Discriminator>::DISCRIMINATOR);
+    assert_eq!(&onair_proof::account_discriminator(b"Stream")[..], <onair_calls::state::Stream as anchor_lang::Discriminator>::DISCRIMINATOR);
+    let raw = env.svm.get_account(&stream).unwrap().data;
+    assert_eq!(raw[onair_proof::params::STREAM_MODE_OFFSET], 0);
     let (y, n) = (env.user(1000), env.user(1000));
     let args = env.args(&stream);
     let call = env.open(&creator, &stream, args);
+    let raw = env.svm.get_account(&call).unwrap().data;
+    let so = onair_proof::params::CALL_STREAM_OFFSET;
+    assert_eq!(&raw[so..so + 32], stream.as_ref());
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
     env.warp(12);
@@ -1086,10 +1102,35 @@ fn wrong_mode_verdict_voids_the_call() {
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
     let auth = kp(&creator);
-    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 1, outcome::YES, 0));
-    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).mode, 1);
-    assert!(env.record_pot(&call).is_err());
+    let keeper = env.keeper.insecure_clone();
+    let pe = |e: onair_proof::ProofError| Some(u32::from(e));
 
+    // Wrong mode with the Call and Stream passed: refused.
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 1, outcome::YES, 0);
+    assert_eq!(err_code(&r), pe(onair_proof::ProofError::BadMode));
+    // The Stream left out, or another one passed: refused.
+    let ixs = env.stack.settle_feed_ixs(&kp(&keeper), &auth, &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
+    assert_eq!(err_code(&env.send(&ixs, &keeper, &[])), pe(onair_proof::ProofError::WrongSubject));
+    let mut wrong = ixs.clone();
+    wrong[1].accounts.push(AccountMeta::new_readonly(config_pda(), false));
+    assert_eq!(err_code(&env.send(&wrong, &keeper, &[])), pe(onair_proof::ProofError::WrongSubject));
+    // No trailing subject at all: refused.
+    let mut bare = ixs.clone();
+    bare[1].accounts.pop();
+    assert_eq!(err_code(&env.send(&bare, &keeper, &[])), pe(onair_proof::ProofError::WrongSubject));
+
+    // Backstop: the Call is unreadable while the verdict is written (simulated), so a mode-1 verdict lands.
+    let saved = env.svm.get_account(&call).unwrap();
+    env.svm.set_account(call, solana_account::Account::default()).unwrap();
+    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 1, outcome::YES, 0));
+    env.svm.set_account(call, saved).unwrap();
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).mode, 1);
+    // Still PROVISIONAL: the call waits, and the verdict can be disputed (its pot records).
+    assert_err(env.settle(&call), E::VerdictNotReady);
+    ok(env.record_pot(&call));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
+    env.set_time(v.dispute_ends_at);
+    h::ok(env.stack.finalize(&mut env.svm, &call));
     let meta = ok(env.settle(&call));
     assert_eq!(events::<events::CallVoided>(&meta.logs)[0].reason, onair_calls::state::void_reason::BAD_VERDICT);
     assert_eq!(env.call(&call).phase, phase::VOIDED);
@@ -1098,11 +1139,12 @@ fn wrong_mode_verdict_voids_the_call() {
     env.check_conservation();
 }
 
-/// N4: a losing caller's dispute with no panel to hear it (fewer than 3 resolvers) no longer freezes the
-/// call. After LAPSE_SECS anyone lapses it: the original verdict stands and the call settles on it, and the
-/// disputer gets the bond back. A Grade M verdict nobody could review lapses to VOID and the call voids.
+/// N4 / wave 1e item 3: a dispute with no panel to hear it (fewer than 3 resolvers) no longer freezes the
+/// call. After LAPSE_SECS anyone lapses it to VOID (the creator's verdict is not confirmed by an unheard
+/// dispute), the call voids and every caller is refunded, and the disputer gets the bond back. A Grade M
+/// verdict nobody could review lapses to VOID too.
 #[test]
-fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_settles() {
+fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_voids() {
     let mut env = Env::new();
     let (creator, stream) = creator_setup(&mut env);
     let auth = kp(&creator);
@@ -1127,9 +1169,9 @@ fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_settles() {
     h::ok(env.stack.lapse_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
     assert_eq!(h::token_balance(&env.svm, &dtoken), 100 * UNIT);
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
-    assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES));
+    assert_eq!((v.status, v.outcome, v.original_outcome), (status::FINAL, outcome::VOID, outcome::YES));
     ok(env.settle(&call));
-    assert_eq!(env.call(&call).phase, phase::SETTLED);
+    assert_eq!(env.call(&call).phase, phase::VOIDED);
     ok(env.claim(&call, &kp(&y)));
     ok(env.claim(&call, &kp(&n)));
 

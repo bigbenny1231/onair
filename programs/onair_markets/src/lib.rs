@@ -380,23 +380,18 @@ pub mod onair_markets {
 
     /// Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose
     /// subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM
-    /// unresolved and marks the link. A verdict the creator wrote under the wrong mode can never resolve the
-    /// market and occupies its only verdict PDA, so it voids the market at once (everyone is refunded).
+    /// unresolved and marks the link. A verdict under the wrong mode (onair_proof refuses one when the link is
+    /// passed; this is a backstop) can never resolve the market, so once it is FINAL it voids the market.
     pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
         let link = &mut ctx.accounts.link;
         require!(link.status == status::OPEN, MarketsError::NotOpen);
         let v = &ctx.accounts.verdict;
         require_keys_eq!(v.creator, creator_pda(&link.creator), MarketsError::WrongVerdict);
-        let bad_mode = v.mode != link.mode;
-        let outcome = if bad_mode {
-            onair_proof::outcome::VOID
-        } else {
-            require!(
-                v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
-                MarketsError::VerdictNotFinal
-            );
-            v.outcome
-        };
+        require!(
+            v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+            MarketsError::VerdictNotFinal
+        );
+        let outcome = if v.mode != link.mode { onair_proof::outcome::VOID } else { v.outcome };
         let side = match outcome {
             onair_proof::outcome::YES => Some(pm_amm::types::Side::Yes),
             onair_proof::outcome::NO => Some(pm_amm::types::Side::No),

@@ -497,6 +497,18 @@ pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
 
 /// Moves the clock past the verdict's committed panel slot and makes that slot's hash available, so
 /// draw_panel can run.
+/// Trailing accounts every onair_proof verdict writer takes: the subject, then its Stream when it is a Call.
+pub fn subject_metas(svm: &LiteSVM, subject: &Pubkey) -> Vec<solana_instruction::AccountMeta> {
+    let mut v = vec![solana_instruction::AccountMeta::new_readonly(*subject, false)];
+    if let Some(a) = svm.get_account(subject) {
+        if a.owner == CALLS_ID && a.data.len() >= 40 {
+            let stream = Pubkey::try_from(&a.data[8..40]).unwrap();
+            v.push(solana_instruction::AccountMeta::new_readonly(stream, false));
+        }
+    }
+    v
+}
+
 /// Who paid for the verdict's DrawSnapshot (it gets the rent back when the panel is drawn or the wait lapses).
 pub fn snapshot_payer(svm: &LiteSVM, verdict: &Pubkey) -> Pubkey {
     let a = svm.get_account(&p::snapshot(verdict)).expect("snapshot exists");

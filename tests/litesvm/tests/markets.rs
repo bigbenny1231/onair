@@ -352,16 +352,33 @@ fn no_verdict_resolves_no_side() {
 
 // ------------------------------------------------------------------ wave 1d regressions
 
-/// N2: a verdict the creator wrote under the wrong mode can never resolve the market, so resolve voids it
-/// (whatever its status) instead of failing forever; the Oracle principal then comes back.
+/// Wave 1e, item 1: onair_proof refuses a verdict under the market's wrong mode at write time (it reads
+/// MarketLink.mode from the trailing subject account). Backstop, for one whose subject could not be read when
+/// it was written: resolve waits while it can still be disputed (no early void that skips the window) and
+/// voids only once it is FINAL; the Oracle principal then comes back.
 #[test]
-fn wrong_mode_verdict_voids_the_market_and_frees_oracle_principal() {
+fn wrong_mode_verdict_is_refused_at_write_and_voids_the_market_only_once_final() {
     let mut env = Env::new();
     let k = env.create_market(9_101, 400, 5000);
     env.deposit(&k, 500 * UNIT);
+    let raw = env.svm.get_account(&k.link).unwrap().data;
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!(raw[onair_proof::params::MARKET_LINK_MODE_OFFSET], link.mode);
+    assert_eq!(link.mode, 0);
     let auth = env.creator.pubkey();
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 1, onair_proof::outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::BadMode));
+    // Backstop: the link is unreadable while the verdict is written (simulated).
+    let saved = env.svm.get_account(&k.link).unwrap();
+    env.svm.set_account(k.link, solana_account::Account::default()).unwrap();
     h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 1, onair_proof::outcome::YES, 0));
+    env.svm.set_account(k.link, saved).unwrap();
     let cr = env.keeper.insecure_clone();
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
+    assert_eq!(v.mode, 1);
+    h::set_time(&mut env.svm, v.dispute_ends_at);
+    h::ok(env.stack.finalize(&mut env.svm, &k.link));
     let meta = env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     assert_eq!(events::<MarketResolved>(&meta.logs).pop().unwrap().outcome, onair_proof::outcome::VOID);
     let link: MarketLink = env.get_anchor(&k.link);
@@ -391,6 +408,8 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     assert_eq!(u64::from_le_bytes(raw[off..off + 8].try_into().unwrap()), 200 * UNIT);
 
     let rs: Vec<_> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let ck = env.creator.insecure_clone();
+    h::bond(&mut env.svm, &ck, 0, 1_000 * UNIT);
     env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
     let auth = env.creator.pubkey();
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
@@ -402,6 +421,10 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     h::ok(env.stack.rule_dispute(&mut env.svm, &k.link, &auth, 0, &dtoken));
     let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
     assert_eq!((v.status, v.outcome), (vs::OVERTURNED, outcome::NO));
+    // Wave 1e item 4: the slash uses the same stake as the bond (the liquidity), not the 50-unit bond cap.
+    assert_eq!(v.pot, 200 * UNIT);
+    let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
+    assert_eq!(disp.slashed, 200 * UNIT);
     let cr = env.keeper.insecure_clone();
     env.warp(1_201);
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
@@ -412,10 +435,11 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     assert_eq!((link.status, link.outcome), (status::RESOLVED, outcome::NO));
 }
 
-/// N4 on a market: a dispute nobody can hear lapses after LAPSE_SECS, the original verdict stands and
-/// the market resolves on it.
+/// N4 / wave 1e item 3 on a market: a dispute nobody can hear lapses after LAPSE_SECS to VOID (the creator's
+/// verdict does not win by default), the market voids so traders and the Oracle get their money back, and the
+/// disputer gets the bond back.
 #[test]
-fn unheard_market_dispute_lapses_and_the_market_resolves() {
+fn unheard_market_dispute_lapses_to_void() {
     use onair_proof::{outcome, status as vs};
     let mut env = Env::new();
     let k = env.create_market(9_103, 1_200, 5000);
@@ -431,6 +455,10 @@ fn unheard_market_dispute_lapses_and_the_market_resolves() {
     env.warp(onair_proof::params::LAPSE_SECS);
     h::ok(env.stack.lapse_dispute(&mut env.svm, &k.link, &auth, 0, &dtoken));
     assert_eq!(env.balance(&dtoken), 100 * UNIT);
+    let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
+    assert_eq!((v.status, v.outcome, v.original_outcome), (vs::FINAL, outcome::VOID, outcome::YES));
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
-    assert_eq!(env.pm_market(&k).winning_side, 1);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!((link.status, link.outcome), (status::VOID, outcome::VOID));
+    assert!(!env.pm_market(&k).resolved);
 }

@@ -133,10 +133,17 @@ Majority: a choice wins when it has more than half of the votes cast (missed sea
 Lapse: if no panel was drawn `params::LAPSE_SECS` (6 h) after it became necessary (too few eligible
 resolvers, or nobody drew), anyone may lapse it. `lapse_review` (from `Verdict.settled_at`): a PENDING Grade M
 verdict becomes FINAL with outcome VOID, since it never had an outcome. `lapse_dispute` (from
-`Dispute.opened_at`): the dispute becomes LAPSED, the verdict FINAL with its outcome unchanged, the disputer's
-bond is refunded in full and the creator's dispute hold released. The verdict the winning side holds stands,
-because a dispute nobody heard proves nothing against it; the disputer loses nothing, because the panel's
-absence is not the disputer's fault either.
+`Dispute.opened_at`): the dispute becomes LAPSED and the verdict FINAL with outcome VOID (`original_outcome`
+keeps the creator's outcome); the disputer's bond is refunded in full and the creator's dispute hold released.
+A dispute nobody heard proves neither side right, so a subject that has not paid out refunds everyone instead
+of letting the creator's outcome win by default; a call that already settled on the PROVISIONAL verdict keeps
+its payout (nothing is clawed back). The disputer loses nothing, because the panel's absence is not the
+disputer's fault.
+
+Locks: every entry with weight > 0 in a filled snapshot counts one pending draw in `RegistryEntry.open_seats`
+until the draw, a lapse or a recommit releases it, and a resolver with `open_seats > 0` cannot unstake. A
+resolver eligible at the snapshot therefore still has its stake at the draw, so a draw only fails for want of
+resolvers when fewer than 3 were eligible when the snapshot was taken.
 
 ## 5. Grade M (AI verdict)
 
@@ -164,7 +171,8 @@ Penalties go to `ProofConfig.penalty_pool` (held in the stake vault).
 byte offset 264). Any other subject with no pot recorded cannot be disputed (`PotNotRecorded`), whoever owns
 the account (a call delegated to the ER included). `unit` is per mode in `ProofConfig.dispute_unit`:
 Play `1_000_000` (1 point), Real `10_000_000` lamports (0.01 SOL, the point-equivalent default; admin can
-change it with `update_params`). Window: `DISPUTE_WINDOW = 600 s` from `settled_at`. Overturn slashes
-`min(bond_now, max(pot, dispute_bond))` from the creator's bond into the core dispute pool, refunds the
+change it with `update_params`). Window: `DISPUTE_WINDOW = 600 s` from `settled_at`. For a market,
+`open_dispute` writes that liquidity into `Verdict.pot` (when it is 0), so `pot` is always the stake the bond was
+sized on. Overturn slashes `min(bond_now, max(pot, dispute_bond))` from the creator's bond into the core dispute pool, refunds the
 disputer's bond, and pays the disputer a reward of `min(dispute_bond, slash)`. Payouts already made under
 the original outcome are never clawed back.
