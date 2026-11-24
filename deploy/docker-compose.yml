@@ -10,7 +10,9 @@ x-logging: &logging
 
 services:
   caddy:
-    image: caddy:2.11.9
+    # Caddy with the caddy-ratelimit module (P5-05), built from deploy/caddy/Dockerfile.
+    build: ./caddy
+    image: onair/caddy:local
     restart: unless-stopped
     ports:
       - "80:80"
@@ -19,6 +21,13 @@ services:
     environment:
       ONAIR_DOMAIN: ${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+      # Per-address rate limits, events per minute (see the top of Caddyfile).
+      RL_API_EVENTS: ${RL_API_EVENTS:-600}
+      RL_LIVE_EVENTS: ${RL_LIVE_EVENTS:-600}
+      RL_RELAY_EVENTS: ${RL_RELAY_EVENTS:-120}
+      RL_PROOF_STUDIO_EVENTS: ${RL_PROOF_STUDIO_EVENTS:-30}
+      RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-600}
+      RL_STUDIO_EVENTS: ${RL_STUDIO_EVENTS:-20}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -35,6 +44,11 @@ services:
     environment:
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
       OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      # P5-17: the weights layer (GGUF blob) sha256 each model must have; see deploy/ollama/pins.env and deploy/ollama/pin.sh.
+      # A model whose digest differs is removed and the container refuses to serve it (the gateway uses Haiku meanwhile).
+      OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
+      OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
       OLLAMA_GUARD_KEEP_ALIVE: ${OLLAMA_GUARD_KEEP_ALIVE:-24h}
       # One request at a time per model on 2 vCPU; both models may be loaded together.
       OLLAMA_NUM_PARALLEL: "1"
@@ -71,6 +85,11 @@ services:
       OLLAMA_PULL_ONLY: "1"
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
       OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      # P5-17: the weights layer (GGUF blob) sha256 each model must have; see deploy/ollama/pins.env and deploy/ollama/pin.sh.
+      # A model whose digest differs is removed and the container refuses to serve it (the gateway uses Haiku meanwhile).
+      OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
+      OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
     volumes:
       - ./ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama_models:/root/.ollama
@@ -138,6 +157,8 @@ services:
       AI_GATEWAY_URL: http://ai-gateway:8787
       # Where the agents get their events (they poll; no other service has to know them). Wave 2 services; empty = source off.
       INDEXER_URL: ${AGENTS_INDEXER_URL:-http://indexer:8080}
+      # P5-10 / P5-09: sent as a bearer token on the indexer's internal views (vault-state, compact perps and markets, event kinds).
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
       PROOF_WORKER_URL: ${AGENTS_PROOF_URL:-http://proof-worker:8791}
       HOUSE_URL: ${AGENTS_HOUSE_URL:-http://house-runner:8090}
       FEEDER_ENABLED: ${FEEDER_ENABLED:-true}
@@ -227,6 +248,9 @@ services:
       DATABASE_URL: postgres://onair:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/onair
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      # P5-10: bearer token of the internal routes (agents' compact views, admin meta). The relay and the agents send it; Caddy never
+      # proxies those routes. Empty: they answer 401 to everyone.
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
       INDEXER_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-*}
       # Per-address limits (POST /v1/questions, WebSocket clients) use the client address Caddy puts in X-Forwarded-For.
       INDEXER_TRUST_PROXY: ${INDEXER_TRUST_PROXY:-true}
@@ -242,7 +266,7 @@ services:
     mem_limit: 512m
     logging: *logging
 
-  # Cranks time-driven instructions (lock, settle, record pot, finalize, panel draws, perps exits).
+  # Cranks time-driven instructions (lock, settle, record pot, finalize, panel draws, perps exits, close_* rent and dust, vault withdrawals).
   # Idempotent: a second keeper (or a restart mid-pass) only gets refusals. Needs no database.
   keeper:
     profiles: [wave2]
@@ -255,6 +279,14 @@ services:
       KEEPER_KEYPAIR: ${KEEPER_KEYPAIR:-/keys/keeper.json}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       KEEPER_INTERVAL_MS: ${KEEPER_INTERVAL_MS:-2000}
+      # P5-02: priority fee on every crank (micro-lamports per compute unit), re-broadcast period, items in flight per phase.
+      KEEPER_PRIORITY_MICROLAMPORTS: ${KEEPER_PRIORITY_MICROLAMPORTS:-1000}
+      KEEPER_REBROADCAST_MS: ${KEEPER_REBROADCAST_MS:-2000}
+      KEEPER_CONCURRENCY: ${KEEPER_CONCURRENCY:-4}
+      # P5-01: rent / dust cranks (close_*) and the vault withdrawal queues: a pass every N keeper passes, at most N closes per pass.
+      KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
+      KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
+      KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
     volumes:
       # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.
       - ./keys/keeper/keeper.json:/keys/keeper.json:ro
@@ -284,9 +316,12 @@ services:
       # Fee payer protection: verdicts one creator may land per UTC day (0 = unlimited) and the payer floor (settles wait below it).
       SETTLER_DAILY_PER_CREATOR: ${SETTLER_DAILY_PER_CREATOR:-200}
       SETTLER_MIN_BALANCE_LAMPORTS: ${SETTLER_MIN_BALANCE_LAMPORTS:-20000000}
+      # P5-03: the per-creator daily counters (budget.json) live here, so a restart keeps them.
+      SETTLER_DATA_DIR: /data
     volumes:
       # settler.json: a funded Solana keypair that pays settle fees and Verdict rent, readable by uid 1000 only.
       - ./keys/settler/settler.json:/keys/settler.json:ro
+      - settler_data:/data
     healthcheck:
       disable: true
     networks: [internal, egress]
@@ -309,6 +344,15 @@ services:
       HOUSE_HTTP_URL: http://house-runner:8090
       INDEXER_URL: http://indexer:8080
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
+      # P5-06: the relay's public WebSocket origin; chat sign-ins name it (`relay: <origin>`). Must equal new URL(VITE_RELAY_URL).origin.
+      RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-wss://${ONAIR_DOMAIN}}
+      # P5-16: the Bridge test vectors' feed key has a public private key; refused unless this is true (development only).
+      RELAY_ALLOW_FIXTURE_KEY: ${RELAY_ALLOW_FIXTURE_KEY:-false}
+      # P5-08: signed house events kept for disputers (/house/archive/...): windows, bytes, ms kept after the verdict.
+      RELAY_ARCHIVE_MAX_WINDOWS: ${RELAY_ARCHIVE_MAX_WINDOWS:-120}
+      RELAY_ARCHIVE_MAX_BYTES: ${RELAY_ARCHIVE_MAX_BYTES:-67108864}
+      RELAY_ARCHIVE_RETENTION_MS: ${RELAY_ARCHIVE_RETENTION_MS:-7200000}
       # "logging" (show every line, log it) or "gateway" (chat_moderation job on the local guard model).
       RELAY_MODERATION: ${RELAY_MODERATION:-gateway}
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
@@ -369,6 +413,9 @@ services:
       # rate limit on it (only when the TCP peer is itself private, like the other services). Without this every creator shares
       # the Caddy container's one bucket.
       PROOF_TRUST_PROXY: ${PROOF_TRUST_PROXY:-true}
+      # P5-14 / P6-20: only these source ranges may publish to the RTMP listeners (the LiveKit egress addresses). Empty: any source
+      # that reaches the port (the host firewall below is then the only gate).
+      PROOF_RTMP_ALLOW_CIDRS: ${PROOF_RTMP_ALLOW_CIDRS:-}
       PROOF_STUDIO_RTMP_PORT_BASE: ${PROOF_STUDIO_RTMP_PORT_BASE:-1955}
       PROOF_STUDIO_RTMP_PORTS: ${PROOF_STUDIO_RTMP_PORTS:-8}
       # Where ffmpeg binds inside the container, and the ingest URL creators are handed (the box's PUBLIC host, e.g.
@@ -384,11 +431,18 @@ services:
       - proof_data:/data
       # Feed keypair files (proof-feed.json, ...) in keys/proof/, readable by uid 1000 only, never committed.
       - ./keys/proof:/keys:ro
-    # Public reads go through Caddy at /proof/*. LiveKit egress pushes RTMP to 1935+ and Studio encoders to
-    # 1955+: publish only the ports you use, and only the range you set in PROOF_RTMP_PORTS /
-    # PROOF_STUDIO_RTMP_PORTS (no `ports:` block here on purpose). Every listener sits behind a stream-key gate,
-    # but a firewall allow-list for LiveKit's egress IPs is still the right second layer. Example:
-    #   ports: ["1955-1962:1955-1962"]
+    # Public reads go through Caddy at /proof/*. Two RTMP ranges (P5-14), each published on its own address and closed to the
+    # internet by default (127.0.0.1); open one on purpose in .env and firewall it (deploy/README.md, "RTMP ingest ports"):
+    #   1935-1950  LiveKit egress -> worker (PROOF_RTMP_PORT_BASE / PROOF_RTMP_PORTS, defaults 1935 and 16). Only the egress
+    #              addresses may reach it: PROOF_RTMP_BIND = the interface that faces them, host firewall = their addresses, and
+    #              PROOF_RTMP_ALLOW_CIDRS the same list for the worker's own accept check.
+    #   1955-1962  Studio: creators' encoders (PROOF_STUDIO_RTMP_PORT_BASE / _PORTS, defaults 1955 and 8). Public by nature, so
+    #              PROOF_STUDIO_RTMP_BIND=0.0.0.0 only when Studio is on; every session needs its per-stream secret, and the worker
+    #              caps protected sockets per /24 and in total (P6-20).
+    # The two ranges below match those defaults (change both together).
+    ports:
+      - "${PROOF_RTMP_BIND:-127.0.0.1}:1935-1950:1935-1950"
+      - "${PROOF_STUDIO_RTMP_BIND:-127.0.0.1}:1955-1962:1955-1962"
     networks: [internal, egress]
     cpus: 1.0
     mem_limit: 512m
@@ -436,3 +490,4 @@ volumes:
   postgres_data: {}
   proof_data: {}
   relay_data: {}
+  settler_data: {}
