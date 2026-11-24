@@ -10,6 +10,7 @@ import { engine, resolveHooks, rides, rideHooks, streamOf } from "./engine";
 import { getBundle, houseFeed, verifyBundle } from "./house";
 import { ledger } from "./ledger";
 import { Emitter, latency, sig, sleep, uid } from "./util";
+import { copy } from "../source";
 
 const round = (v: number, mode: "play" | "real") => +v.toFixed(mode === "play" ? 0 : 4);
 
@@ -299,6 +300,8 @@ export const services: Services = {
       };
       return proof;
     },
+    /** Mock data has no frames on chain, so there is nothing to check: the UI shows "Sample proof". */
+    verifyClip: async () => undefined,
   },
   resolvers: {
     list: async () => { await latency(); return resolverList.map((r) => ({ ...r })); },
@@ -332,7 +335,7 @@ export const services: Services = {
     async connectGame({ game }) { await latency(); const key = sig(44); setStudio({ bridge: { game, key, at: Date.now() } }); return { key }; },
     async postBond({ amount, mode }) { ledger.debit(mode, amount); await latency(); const bond = studio.bond + fromUnit(amount, mode); setStudio({ bond, exposureCap: bond * 0.8 }); return { tx: sig() }; },
     async *launchCoin({ sym }) {
-      for (const step of ["Name and ticker screened", "Creator bond checked", "Screening swarm signed (3 of 3)", "Coin registered with onair_coins", "DBC pool opened"]) { await sleep(700); yield { step, ok: true }; }
+      for (const step of copy.launchSteps) { await sleep(700); yield { step, ok: true }; }
       setStudio({ coinLaunched: sym }); return { tx: sig() };
     },
   },

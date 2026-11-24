@@ -77,7 +77,7 @@ if (doShots) {
     await p.getByRole("radio", { name: "Real" }).last().click(); await wait(3600);
     await p.screenshot({ path: `${OUT}/screens/${tag}-sheet-eligibility.png` });
     await p.keyboard.press("Escape"); await wait(400);
-    await p.getByRole("tab", { name: /Earn/ }).click(); await wait(600);
+    await p.getByRole("tab", { name: /Vaults/ }).click(); await wait(600);
     await p.getByText("Quorum Tempo").click(); await wait(1000);
     await p.screenshot({ path: `${OUT}/screens/${tag}-sheet-vault.png` });
     await p.keyboard.press("Escape"); await wait(400);

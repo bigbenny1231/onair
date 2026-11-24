@@ -1,0 +1,54 @@
+# @onair/sdk
+
+Typed TypeScript clients for the seven Onair programs (Codama from `idls/`, on `@solana/kit` 8) and a small
+hand-written layer that the app, the indexer and the services share. Browser-safe (no `node:` imports in `src/`).
+
+```ts
+import { Onair, actions, pda, toBase, parseEvents } from "@onair/sdk";
+
+const onair = new Onair({ rpcUrl: "http://127.0.0.1:8899" });
+const ix = await actions.calls.placeCallIx(onair.read, { owner: me.address, signer: me, stream, call, side: "YES", amount: toBase("play", 100) });
+const { signature, events } = await onair.send([ix], me);   // events: decoded Anchor events from the logs
+```
+
+## Stable API
+Everything below is the supported surface. Anything else (`callsClient`, `coreClient`, ... namespaces of
+generated code) works but follows the IDLs and can change when they do.
+
+| Area | Exports |
+|---|---|
+| Connection | `Onair` (`client`, `read`, `list`, `actions`, `send`, `now`, `exists`), `OnairClient`, `OnairTxError` (`code` = Anchor error name, `logs`), `txComputeUnits(logs)` |
+| Constants | `PROGRAM_IDS`, `MODE`, `SIDE`, `CALL_PHASE`, `RIDE_STATUS`, `GRADE`, `GRADE_LETTER`, `OUTCOME`, `VERDICT_STATUS`, `PANEL_KIND`, `COMMIT_KIND`, `DISPUTE_STATUS`, `PERP_SIDE`, `VAULT_KIND`, `PTS_DECIMALS`, `SOL_DECIMALS`, `PTS_PER_SOL`, `NATIVE_MINT`, `TOKEN_PROGRAM`, `TOKEN_2022_PROGRAM` |
+| PDAs | `pda.core.*`, `pda.calls.*`, `pda.proof.*`, `pda.vaults.*`, `pda.markets.*`, `pda.pmAmm.*`, `pda.perps.*`, `pda.coins.*`, `pda.dbc.*`, `pda.ata(owner, mint, tokenProgram?)`; `setProgramIds` for a redeploy |
+| Reads | `reader(rpc)` single accounts (`call`, `stream`, `ride`, `position`, `wallet`, `verdict`, `frameRoot`, `perpMarket`, `perpPosition`, `marketLink`, `pmMarket`, `coin`, `vault`, ... null when missing); `lister(rpc)` getProgramAccounts listings (`callsOf(stream)`, `positionsOf(owner)`, `ridersOf(owner)`, `perpPositionsOf(owner)`, `resolvers()`, `disputes()`, ...); `decode.*` |
+| User actions | `actions.calls`: `depositIxs`, `withdrawIx`, `placeCallIx`, `claimIx`, `joinRideIx`, `cashOutIx`, `createSessionIx`, `revokeSessionIx` · `actions.core`: `claimDailyIx`, `registerCreatorIx`, `postBondIxs`, `withdrawBondIx` · `actions.proof`: `openDisputeIxs(read, …)` (a call needs its pot recorded first), `stakeResolverIx`, `unstakeResolverIx`, `voteIx(read, …)` · `actions.trade`: `openPerpIxs`, `closePerpIx`, `pokeMarkIx`, `marketBuyIxs`, `marketSellIxs`, `coinBuyIxs`, `coinSellIxs` |
+| Play / Real | `toBase(mode, amount)`, `fromBase`, `toSolEq` (Play pts / 100), `modeMint`, `modeTokenAccount`, `wrapSolIxs`, `unwrapSolIxs`, `ensureAtaIx` |
+| Sessions | `planSession({ owner, nowSecs, ttlSecs, spendCap })` → `{ plan, ixs }`, `endSessionIxs`, `isLive` |
+| Events | `parseEvents(logs)`, `decodeEvent(bytes)`, `findEvent(events, name)` |
+| Math | `math.payout`, `math.feeSplit` (2% from the losing pool), `math.multiplier`, `math.rideShares` / `rideValue` / `applyStep`, `math.disputeBond` (exact bigint mirrors of `onair_math`) |
+| Proof subjects | `subjectCreator(read, subject)` (the Creator PDA that seeds Verdict / FrameRoot / Commitment: `stream.creator` for a call, `pda.core.creator(link.creator)` for a market or perp), `subjectProofPdas`; `pda.proof.verdict(creator, subject)`, `pda.proof.frames(creator, subject)`, `pda.proof.commit(creator, subject, kind)` |
+| Frames | `frameLeaf`, `frameMerkleRoot`, `frameProofShape`, `verifyFrameProof` (same rule as the proof worker and `onair_proof`) |
+| Operators | `admin.*` (bootstrap, vaults and allowances, markets, perp markets, streams, open / lock / settle calls, rides) and `settle.*` (`settleMessage`, `ed25519Ix`, `settleFeedIxs`, `finalizeIx(creator, subject)`); `admin.createPerpMarketIx` takes `pmMarket` |
+
+Amounts are base units as `bigint` (pts 6 decimals, wSOL 9). Modes are `"play" | "real"` or `0 | 1`.
+Perp opens are refused (MarkWarmingUp) until the mark covers max(TWAP window, 15 s); bundle `pokeMarkIx`
+in front of open and close. pm-AMM buys and sells can use close to 600k CU: send them with 1M.
+Real-mode builders take `wrapLamports` to wrap SOL in the same transaction. Session keys sign only
+`place_call`, `join_ride` and `cash_out`; everything else needs the owner.
+
+`settle.ts` holds the proof settlement builders alone, so a new `onair_proof` IDL only touches that file and
+`src/generated/proof` (run `npm run generate`).
+
+## Tests
+- `npm test` (in this folder): 16 unit tests, no validator (PDAs, event round trip, units, math, the 123-byte
+  settle message, the proof worker's Merkle vectors).
+- `npm run test:e2e`: solana-test-validator in Docker (`solanafoundation/anchor:v1.0.2`) with every program
+  from `target/deploy` at its real address. Bootstrap, creator + bond + stream, two opposite calls (one via a
+  session key), Grade F settle, claims with the 2% fee from the losing pool, a call refused after lock, Ride
+  join and cash out at the stepped index, Tempo and Oracle vaults, a pm-AMM market, a perp open and close, a
+  market buy and sell, a perp open refused during the mark warmup. Writes compute units per transaction to
+  `target/sdk-e2e-cu.txt`.
+
+## Regenerating
+`npm run generate` rebuilds `src/generated/*` from `idls/*.json` (DBC is trimmed to `swap` and its two
+accounts). PDA hints Anchor cannot express are derived by hand in `src/pda.ts`.

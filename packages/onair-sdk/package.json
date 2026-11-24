@@ -1,0 +1,32 @@
+{
+  "name": "@onair/sdk",
+  "version": "0.1.0",
+  "description": "Typed TypeScript clients and helpers for the seven Onair Solana programs (@solana/kit, Codama-generated).",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "ONAIR_SDK_E2E=1 vitest run test/e2e.validator.test.ts"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@solana-program/system": "^0.16.0",
+    "@solana-program/token": "^0.18.0",
+    "@solana/kit": "^8.6.0",
+    "@solana/program-client-core": "^8.6.0"
+  },
+  "devDependencies": {
+    "@codama/nodes-from-anchor": "^1.5.6",
+    "@codama/renderers-js": "^2.9.1",
+    "@types/node": "^22.19.1",
+    "codama": "^1.11.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

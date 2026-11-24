@@ -1,0 +1,74 @@
+/**
+ * Program addresses (declare_id! / Anchor.toml; the same on localnet and devnet) and protocol constants
+ * mirrored from the programs. Override addresses per cluster with `programs(...)` if a redeploy moves them.
+ */
+import { address, type Address } from "@solana/kit";
+
+export const PROGRAM_IDS = {
+  core: address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"),
+  calls: address("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"),
+  markets: address("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"),
+  perps: address("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"),
+  coins: address("FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"),
+  proof: address("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"),
+  vaults: address("4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"),
+  /** Partner programs. */
+  pmAmm: address("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"),
+  dbc: address("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"),
+  tokenMetadata: address("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"),
+} as const;
+export type ProgramName = keyof typeof PROGRAM_IDS;
+
+export const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
+export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
+export const RENT_SYSVAR = address("SysvarRent111111111111111111111111111111111");
+/** pm-AMM takes its protocol fee into this owner's collateral token account. */
+export const PM_AMM_DAO = address("4qXyczAr5DuBVaHUwmZT5Xt6hgQ6RwqBYcFGtrv8QEph");
+/** Meteora DBC pool authority (fixed address in the DBC program). */
+export const DBC_POOL_AUTHORITY = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
+
+/** Mode 0 = Play (PTS mint, 6 decimals, 1 SOL = 100 pts); mode 1 = Real (wrapped devnet SOL, 9 decimals). */
+export const MODE = { PLAY: 0, REAL: 1 } as const;
+export type ModeCode = 0 | 1;
+export type ModeName = "play" | "real";
+export const modeCode = (m: ModeName | ModeCode): ModeCode => (m === "play" || m === 0 ? 0 : 1);
+export const modeName = (m: ModeName | ModeCode): ModeName => (m === "play" || m === 0 ? "play" : "real");
+export const PTS_DECIMALS = 6;
+export const SOL_DECIMALS = 9;
+export const PTS_PER_SOL = 100;
+/** onair_core claim_daily: 1,000 points per wallet per UTC day. */
+export const DAILY_CLAIM_PTS = 1_000;
+
+export const SIDE = { YES: 1, NO: 2 } as const;
+export type SideName = "YES" | "NO";
+export const sideCode = (s: SideName): 1 | 2 => (s === "YES" ? 1 : 2);
+export const sideName = (c: number): SideName => (c === 1 ? "YES" : "NO");
+
+/** onair_calls Call.phase. */
+export const CALL_PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 } as const;
+/** onair_calls RideRound.status. */
+export const RIDE_STATUS = { ACTIVE: 0, BUSTED: 1, ENDED: 2 } as const;
+/** onair_proof grades, outcomes, statuses, panel kinds. */
+export const GRADE = { FEED: 0, COMMIT: 1, REPLAY: 2, MOMENT: 3 } as const;
+export const GRADE_LETTER = ["F", "C", "R", "M"] as const;
+export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
+export const VERDICT_STATUS = { PENDING: 0, PROVISIONAL: 1, FINAL: 2, DISPUTED: 3, OVERTURNED: 4 } as const;
+export const PANEL_KIND = { REVIEW: 0, DISPUTE: 1 } as const;
+export const COMMIT_KIND = { QUESTION: 0, CONFIG_ROOT: 1, WINDOW: 2 } as const;
+export const DISPUTE_STATUS = { OPEN: 0, UPHELD: 1, OVERTURNED: 2 } as const;
+/** onair_perps sides (PerpPosition.side). */
+export const PERP_SIDE = { LONG: 0, SHORT: 1 } as const;
+/** quorum_vaults kinds. */
+export const VAULT_KIND = { SENTINEL: 0, ORACLE: 1, TEMPO: 2, HERALD: 3 } as const;
+/** Ride index fixed point (1e9 = 1.0). */
+export const RIDE_INDEX_ONE = 1_000_000_000n;
+/** Perp marks are YES ppm (1e6 = 100%). */
+export const MARK_ONE = 1_000_000n;
+/** Longest session key lifetime (onair_calls MAX_SESSION_SECS). */
+export const MAX_SESSION_SECS = 7 * 24 * 3600;
+
+export type ProgramIds = { [K in ProgramName]: Address };

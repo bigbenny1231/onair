@@ -1,0 +1,142 @@
+/** SDK unit tests that need no validator: PDAs, event round trips, unit conversion, math, the settle message, frames. */
+import { readFileSync } from "node:fs";
+import { address, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
+import { describe, expect, it } from "vitest";
+import { callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, type FrameProof } from "../src";
+
+const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
+const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
+const ae = getAddressEncoder();
+
+describe("pda", () => {
+  it("matches the raw seed derivation for wallet, call and position", async () => {
+    const [w] = await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.calls, seeds: ["wallet", ae.encode(A), new Uint8Array([1])] });
+    expect(await pda.calls.wallet(A, 1)).toBe(w);
+    const stream = await pda.calls.stream(A, 7n);
+    const [c] = await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.calls, seeds: ["call", ae.encode(stream), getU64Encoder().encode(3n)] });
+    expect(await pda.calls.call(stream, 3)).toBe(c);
+    expect(await pda.calls.position(c, A)).not.toBe(await pda.calls.position(c, B));
+  });
+  it("derives the perp position from market, owner and the next position id", async () => {
+    const market = await pda.perps.market(A);
+    const [p] = await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.perps, seeds: ["position", ae.encode(market), ae.encode(B), getU64Encoder().encode(5n)] });
+    expect(await pda.perps.position(market, B, 5n)).toBe(p);
+  });
+  it("per-mode PDAs differ by mode", async () => {
+    expect(await pda.core.bondVault(0)).not.toBe(await pda.core.bondVault(1));
+  });
+  it("seeds proof accounts by the subject owner's Creator PDA and the subject", async () => {
+    const raw = async (seeds: Parameters<typeof getProgramDerivedAddress>[0]["seeds"]) => (await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.proof, seeds }))[0];
+    expect(await pda.proof.verdict(B, A)).toBe(await raw(["verdict", ae.encode(B), ae.encode(A)]));
+    expect(await pda.proof.frames(B, A)).toBe(await raw(["frames", ae.encode(B), ae.encode(A)]));
+    expect(await pda.proof.commit(B, A, 2)).toBe(await raw(["commit", ae.encode(B), ae.encode(A), new Uint8Array([2])]));
+    expect(await pda.proof.verdict(A, B)).not.toBe(await pda.proof.verdict(B, A));
+  });
+});
+
+describe("events", () => {
+  it("knows events from all seven programs", () => expect(eventTypeCount()).toBeGreaterThan(40));
+  it("round-trips CallPlaced through a Program data log line", () => {
+    const bytes = callsClient.getCallPlacedEventEncoder().encode({ call: A, owner: B, side: 2, amount: 100_000_000n, yesPool: 1n, noPool: 100_000_000n, session: true, balance: 900_000_000n });
+    const logs = ["Program F8AU invoke [1]", `Program data: ${getBase64Decoder().decode(bytes)}`, "Program log: noise", "Program F8AU success"];
+    const evs = parseEvents(logs);
+    expect(evs).toHaveLength(1);
+    const e = findEvent<{ owner: string; amount: bigint; session: boolean }>(evs, "CallPlaced")!;
+    expect(evs[0]!.program).toBe("calls");
+    expect(e.owner).toBe(B);
+    expect(e.amount).toBe(100_000_000n);
+    expect(e.session).toBe(true);
+  });
+  it("ignores unknown data", () => expect(parseEvents(["Program data: AAAAAAAAAAAAAAAA"])).toEqual([]));
+});
+
+describe("mode units", () => {
+  it("converts Play points (6 dp) and Real SOL (9 dp) exactly", () => {
+    expect(toBase("play", 100)).toBe(100_000_000n);
+    expect(toBase("real", 0.1)).toBe(100_000_000n);
+    expect(toBase("real", 12.46)).toBe(12_460_000_000n);
+    expect(fromBase("play", 1_500_000n)).toBe(1.5);
+    expect(fromBase(1, 2_500_000_000n)).toBe(2.5);
+  });
+  it("shows Play in SOL-equivalent at 100 pts per SOL", () => {
+    expect(toSolEq("play", toBase("play", 250))).toBe(2.5);
+    expect(toSolEq("real", toBase("real", 2.5))).toBe(2.5);
+  });
+});
+
+describe("math", () => {
+  it("takes the 2% fee from the losing pool only", () => {
+    expect(math.feeSplit(100_000_000n).total).toBe(2_000_000n);
+    expect(math.payout(100n, 100n, 100n)).toBe(198n);
+    expect(math.payout(50n, 200n, 1000n)).toBe(50n + (50n * 980n) / 200n);
+  });
+  it("multiplier is never below 1 and is 1 on an empty winning side", () => {
+    expect(math.multiplier(0n, 100n, "YES")).toBe(1);
+    expect(math.multiplier(100n, 0n, "YES")).toBe(1);
+    expect(math.multiplier(100n, 100n, "NO")).toBeCloseTo(1.98);
+  });
+  it("ride index steps by (S + 0.98 L) / S", () => {
+    const i1 = math.applyStep(math.INDEX_SCALE, 100n, 100n);
+    expect(math.indexToNumber(i1)).toBeCloseTo(1.98);
+    expect(math.rideValue(math.rideShares(1000n, math.INDEX_SCALE), i1)).toBe(1980n);
+  });
+  it("dispute bond clamps to 5..50 units", () => {
+    expect(math.disputeBond(10n, 1n)).toBe(5n);
+    expect(math.disputeBond(200n, 1n)).toBe(20n);
+    expect(math.disputeBond(10_000n, 1n)).toBe(50n);
+  });
+});
+
+describe("settle message", () => {
+  it("is 123 bytes with the domain, program id and fields at fixed offsets", () => {
+    const root = new Uint8Array(32).fill(7);
+    const m = settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n });
+    expect(m.length).toBe(123);
+    expect(new TextDecoder().decode(m.slice(0, 15))).toBe("ONAIR_SETTLE_V1");
+    expect(m[15]).toBe(0);
+    expect(toHex(m.slice(16, 48))).toBe(toHex(new Uint8Array(ae.encode(PROGRAM_IDS.proof))));
+    expect([m[48], m[49], m[82]]).toEqual([0, 1, 2]);
+    expect(toHex(m.slice(50, 82))).toBe(toHex(new Uint8Array(ae.encode(A))));
+    expect(m.slice(83, 115).every((x) => x === 7)).toBe(true);
+    expect(new DataView(m.buffer).getBigUint64(115, true)).toBe(258n);
+  });
+  it("ed25519 precompile data points inside its own instruction", () => {
+    const ix = settle.ed25519Ix(new Uint8Array(32), new Uint8Array(64), new Uint8Array(123));
+    expect(ix.data!.length).toBe(112 + 123);
+    expect(ix.data![0]).toBe(1);
+  });
+});
+
+describe("frames (proof worker vectors)", () => {
+  const v = JSON.parse(readFileSync(new URL("./vectors/frame_merkle.json", import.meta.url), "utf8")) as { trees: { frames: string[]; leaves: string[]; root: string; proofs: FrameProof[] }[] };
+  const bytes = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
+  it("recomputes every leaf, root and proof", () => {
+    expect(v.trees.length).toBeGreaterThan(3);
+    for (const t of v.trees) {
+      const leaves = t.frames.map((f) => frameLeaf(bytes(f)));
+      expect(leaves.map(toHex)).toEqual(t.leaves);
+      expect(toHex(frameMerkleRoot(leaves))).toBe(t.root);
+      for (const p of t.proofs) expect(verifyFrameProof(p, t.root)).toBe(true);
+    }
+  });
+  it("rejects a proof moved to another index or a wrong root", () => {
+    const t = v.trees.find((x) => x.proofs.length > 2)!;
+    const p = t.proofs[1]!;
+    expect(verifyFrameProof({ ...p, index: p.index + 1 }, t.root)).toBe(false);
+    expect(verifyFrameProof(p, t.root.replace(/^./, (c) => (c === "0" ? "1" : "0")))).toBe(false);
+  });
+});
+
+describe("txComputeUnits", () => {
+  it("sums top-level consumption when a CPI into a native program logs no consumed line", () => {
+    const logs = [
+      "Program ComputeBudget111111111111111111111111111111 invoke [1]", "Program ComputeBudget111111111111111111111111111111 success",
+      "Program Prog1111111111111111111111111111111111111 invoke [1]",
+      "Program 11111111111111111111111111111111 invoke [2]", "Program 11111111111111111111111111111111 success",
+      "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA invoke [2]", "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA consumed 4500 of 390000 compute units", "Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA success",
+      "Program Prog1111111111111111111111111111111111111 consumed 20000 of 400000 compute units", "Program Prog1111111111111111111111111111111111111 success",
+      "Program Prog2222222222222222222222222222222222222 invoke [1]", "Program Prog2222222222222222222222222222222222222 consumed 3000 of 380000 compute units", "Program Prog2222222222222222222222222222222222222 success",
+    ];
+    expect(txComputeUnits(logs)).toBe(23000);
+  });
+});

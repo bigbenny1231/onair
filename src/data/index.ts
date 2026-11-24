@@ -1,10 +1,12 @@
 /**
  * The data layer entry point. Components and routes only ever reach data through `api` and the hooks below;
  * nothing outside src/data imports from mock/. VITE_DATA=solana swaps `services` for src/data/solana
- * (same contracts), added in a later wave.
+ * (same contracts, on @onair/sdk), loaded with a dynamic import so the mock build carries no chain code.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { services } from "./mock";
+import { DATA_SOURCE } from "./source";
+import type { Services } from "./services/contracts";
 import { chatLines, chatNames } from "./fixtures";
 import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
 import type { ChatMsg } from "./services/contracts";
@@ -12,9 +14,10 @@ import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
 export { toUnit, fromUnit, maxLeverage, payoutMultiplier, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
 export * from "./timing";
 export * from "./fixtures";
+export { DATA_SOURCE, onChain, copy } from "./source";
 export type * from "./types";
 
-export const api = services;
+export const api: Services = DATA_SOURCE === "solana" ? (await import("./solana")).createSolanaApi(services) : services;
 /** Live perp mark (YES scale, 0 to 100). */
 export const markOf = (sym: string) => api.perps.mark(sym);
 /** The coin curve: SOL per token at s million sold. */

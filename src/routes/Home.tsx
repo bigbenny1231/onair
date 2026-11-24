@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coins, compact, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark } from "@/data";
+import { api, coins, compact, copy, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -121,7 +121,7 @@ function HeroCall({ s }: { s: Stream }) {
         <Button variant="yes" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })}>Yes <span className="num opacity-70">{yes.toFixed(0)}¢</span></Button>
         <Button variant="no" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })}>No <span className="num opacity-70">{(100 - yes).toFixed(0)}¢</span></Button>
       </div>
-      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="proof" size={13} className="text-yes" />Settled on Solana devnet by Proof of Moment</div>
+      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="proof" size={13} className="text-yes" />{copy.settledBy}</div>
     </motion.div>
   );
 }

@@ -15,7 +15,7 @@
  *  - HouseService    → house runner WebSocket (tick feed), coach cards, replay bundles for Verify replay
  *  - WalletService   → wallet adapter (Phantom/Backpack/Solflare) + eligibility pass
  */
-import type { CoachCard, Coin, Creator, Dispute, HouseTick, LiveCall, Mode, Perp, PerpQuote, Position, Proof, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry } from "../types";
+import type { ClipCheck, CoachCard, Coin, Creator, Dispute, HouseTick, LiveCall, Mode, Perp, PerpQuote, Position, Proof, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry } from "../types";
 
 export type Unsub = () => void;
 
@@ -88,7 +88,15 @@ export interface VaultService {
   log(): VaultLogEntry[];
 }
 
-export interface ProofService { get(callId: string): Promise<Proof | undefined> }
+export interface ProofService {
+  get(callId: string): Promise<Proof | undefined>;
+  /**
+   * Verify clip: fetch the call's frames and inclusion proofs from the proof worker, re-hash them here and
+   * compare with the frame root stored by onair_proof (grade F: the feed verdict on chain). `undefined` means
+   * no check can run (mock data), and the UI must not show a verified result.
+   */
+  verifyClip(callId: string): Promise<ClipCheck | undefined>;
+}
 
 export interface ResolverService {
   list(): Promise<Resolver[]>;
@@ -147,6 +155,8 @@ export interface WalletService {
   get(): WalletState;
   subscribe(cb: () => void): Unsub;
   checkEligibility(): AsyncGenerator<{ step: string; ok: boolean }, boolean>;
+  /** Solana mode: connect a Wallet Standard wallet (or the devnet Play burner). Mock has no wallet to connect. */
+  connect?(): Promise<string>;
 }
 
 export interface Services {
