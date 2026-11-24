@@ -1,0 +1,328 @@
+/**
+ * Devnet bootstrap: initializes the protocol accounts after the seven Onair programs are deployed.
+ *
+ * It runs the same init sequence as the local bootstrap (src/dev/bootstrap.ts) and the protocol part of the
+ * local seed (src/dev/seed.ts: quorum registry and the four Play vaults with the Oracle and Tempo allowances,
+ * the Meteora DBC configs and onair_coins init_config), and skips what is demo data (PTS deposits into the
+ * vaults, the house market, perp and coin, the demo creator unless --demo-creator).
+ *
+ *   - Refuses unless the RPC is devnet (genesis hash). `--allow-local-test` lifts that, only for a 127.0.0.1 RPC.
+ *   - The deployer keypair (the programs' upgrade authority) is the admin; it is read from a file and never printed.
+ *     It pays for everything and funds the operational keys by SOL transfer (no airdrop).
+ *   - Operational keys (keeper, verdict key, house authority, house feed key, settler, three fee recipients unless
+ *     DEVNET_FEE_RECIPIENTS gives addresses, the quorum vault signers, the DBC config accounts) are generated in
+ *     memory and written to the key dir (mode 600) BEFORE any transaction, so a re-run after a partial failure
+ *     reuses them. Existing key files are never overwritten.
+ *   - Idempotent: a step whose account already exists is skipped.
+ *   - Only public addresses are printed or written to the JSON output.
+ *
+ * Environment:
+ *   DEVNET_RPC_URL             default https://api.devnet.solana.com
+ *   DEVNET_DEPLOYER_KEYPAIR    path to the deployer keypair JSON (required)
+ *   DEVNET_PUBKEYS             devnet/pubkeys.json (program ids and the expected deployer address); default the repo's
+ *   BOOTSTRAP_KEYS_DIR         directory for the private operational keys (required, created with mode 700)
+ *   BOOTSTRAP_OUT_JSON         path of the public output JSON (default <repo>/devnet/bootstrap.json)
+ *   DEVNET_FEE_RECIPIENTS      three comma-separated addresses (default: generated)
+ *   DEVNET_FUND_SOL            JSON {role: SOL} overriding the funding targets, e.g. {"keeper":2}
+ *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 and 1500)
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { address, createKeyPairSignerFromBytes, generateKeyPairSigner, AccountRole, type Instruction, type KeyPairSigner } from "@solana/kit";
+import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
+import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, u64le, type ProgramIds } from "../chain/onair-client.ts";
+import { OnairIx } from "../chain/onair-ix.ts";
+import { claimDaily, PTS } from "../dev/local.ts";
+import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
+import { createDbcConfig, SEED_PROGRAMS, setAllowance, VAULTS } from "../dev/seed.ts";
+
+export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+const LAMPORTS = 1_000_000_000;
+const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+/** SOL each operational key is topped up to (a re-run tops up what was spent, never above). */
+export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
+export const DEFAULT_ALLOWANCE_PTS = { oracle: 2_000n, tempo: 1_500n };
+
+export interface DevnetBootstrapOptions {
+  admin: KeyPairSigner;
+  keysDir: string;
+  /** Lets the run proceed on a non-devnet chain, only for a 127.0.0.1 / localhost RPC (tests). */
+  allowLocalTest?: boolean;
+  rpcUrl: string;
+  feeRecipients?: string[];
+  fundSol?: Partial<typeof DEFAULT_FUND_SOL>;
+  allowancePts?: Partial<typeof DEFAULT_ALLOWANCE_PTS>;
+  demoCreator?: boolean;
+  repoRoot?: string;
+  log?: (s: string) => void;
+}
+
+export interface DevnetBootstrapResult {
+  cluster: "devnet" | "local-test";
+  programs: Record<string, string>;
+  admin: string;
+  keeper: string; verdictKey: string; house: string; houseFeed: string; settler: string; feeRecipients: string[];
+  houseCreator: string;
+  houseStreams: Record<string, string>;
+  vaults: Record<string, string>;
+  vaultSigners: Record<string, string[]>;
+  allowances: Record<string, { grantee: string; address: string }>;
+  dbcConfig: { play: string; real: string };
+  accounts: { config: Record<string, string>; created: string[]; skipped: string[] };
+  demoCreator?: { creator: string; stream: string };
+}
+
+/** Writes keys under `dir` (mode 600), reusing a file that exists. Never overwrites. */
+class KeyStore {
+  readonly dir: string;
+  constructor(dir: string) { this.dir = dir; mkdirSync(dir, { recursive: true, mode: 0o700 }); }
+  path(name: string) { return join(this.dir, `${name}.json`); }
+  has(name: string) { return existsSync(this.path(name)); }
+  async get(name: string): Promise<KeyPairSigner> {
+    if (this.has(name)) return createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(this.path(name), "utf8")) as number[]), true);
+    const k = await generateKeyPairSigner(true);
+    writeFileSync(this.path(name), JSON.stringify(await keypairJson(k)), { mode: 0o600, flag: "wx" });
+    return k;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The program account's upgrade authority, read from its ProgramData account; null if not an upgradeable program. */
+export async function upgradeAuthority(client: OnairClient, programId: string): Promise<string | null> {
+  const prog = await client.fetchRaw(programId);
+  if (!prog || prog.owner !== BPF_LOADER_UPGRADEABLE || prog.data.length < 36 || prog.data[0] !== 2) return null;
+  const pd = await client.pda(BPF_LOADER_UPGRADEABLE, [base58Decode(programId)]);
+  const raw = await client.fetchRaw(pd);
+  if (!raw || raw.data.length < 45 || raw.data[0] !== 3) return null;
+  if (raw.data[12] !== 1) return "";
+  return base58Encode(raw.data.slice(13, 45));
+}
+
+export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOptions): Promise<DevnetBootstrapResult> {
+  const log = o.log ?? (() => {});
+  const { admin } = o;
+  const p = client.pdas;
+  const repoRoot = o.repoRoot ?? REPO;
+
+  // ---- guard: devnet only
+  const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(o.rpcUrl);
+  const genesis = String(await client.rpc.getGenesisHash().send());
+  if (genesis === MAINNET_GENESIS) throw new Error("refusing: this RPC is Solana mainnet");
+  if (genesis !== DEVNET_GENESIS) {
+    if (!(o.allowLocalTest && local)) throw new Error(`refusing: RPC genesis ${genesis} is not devnet (the test override only works for a 127.0.0.1 RPC)`);
+    log("TEST MODE: local validator, devnet guard bypassed by --allow-local-test");
+  } else if (o.allowLocalTest) {
+    throw new Error("--allow-local-test is for a local validator, not devnet");
+  }
+  const cluster = genesis === DEVNET_GENESIS ? "devnet" as const : "local-test" as const;
+
+  // ---- programs exist and the deployer is their upgrade authority (the init gates require it)
+  for (const name of ONAIR_PROGRAMS) {
+    const auth = await upgradeAuthority(client, client.ids[name]);
+    if (auth === null) throw new Error(`${name} (${client.ids[name]}) is not deployed as an upgradeable program on this cluster`);
+    if (auth !== admin.address) throw new Error(`${name} upgrade authority is ${auth || "none"}, not the deployer ${admin.address}`);
+  }
+  if (!(await client.fetchRaw(SEED_PROGRAMS.dbc))) throw new Error(`Meteora DBC (${SEED_PROGRAMS.dbc}) is not on this cluster`);
+  log("programs present, deployer is the upgrade authority");
+
+  // ---- keys: all generated (or loaded) and persisted before any transaction
+  const ks = new KeyStore(o.keysDir);
+  const has = async (addr: string) => { const r = await client.fetchRaw(addr); return !!r && r.data.length > 0; };
+  const roles = ["keeper", "verdict", "house", "houseFeed", "settler"] as const;
+  if ((await has(await p.core.config())) && !roles.some((r) => ks.has(r))) {
+    throw new Error(`core is already initialized but ${o.keysDir} holds no operational keys: restore devnet/ops-keys.enc into it first (a fresh key set would not match the on-chain config)`);
+  }
+  const [keeper, verdictKey, house, houseFeed, settler] = (await Promise.all(roles.map((r) => ks.get(r)))) as [KeyPairSigner, KeyPairSigner, KeyPairSigner, KeyPairSigner, KeyPairSigner];
+  let feeRecipients: string[];
+  if (o.feeRecipients?.length) {
+    if (o.feeRecipients.length !== 3) throw new Error("feeRecipients needs exactly 3 addresses");
+    feeRecipients = o.feeRecipients.map((a) => address(a));
+  } else feeRecipients = (await Promise.all([0, 1, 2].map((i) => ks.get(`feeRecipient${i}`)))).map((k) => k.address);
+  const vaultSigners: Record<string, KeyPairSigner[]> = {};
+  for (const v of VAULTS) vaultSigners[v.id] = await Promise.all(Array.from({ length: v.quorum[1] }, (_, i) => ks.get(`vault_${v.id}_${i}`)));
+  const dbcCfg = { play: await ks.get("dbcConfigPlay"), real: await ks.get("dbcConfigReal") };
+  const demo = o.demoCreator ? { auth: await ks.get("demoCreator"), feed: await ks.get("demoCreatorFeed") } : null;
+  log(`keys ready in ${o.keysDir}`);
+
+  const created: string[] = [];
+  const skipped: string[] = [];
+  /** Runs `fn` unless `marker` already exists; retries a dropped or expired send (the marker is re-checked each time). */
+  const step = async (label: string, marker: string, fn: () => Promise<unknown>) => {
+    for (let attempt = 1; ; attempt++) {
+      if (await has(marker)) { skipped.push(label); log(`exists, skipped: ${label}`); return; }
+      try { await fn(); created.push(label); log(`done: ${label}`); return; }
+      catch (e) {
+        const permanent = (e as { permanent?: boolean }).permanent !== false && (e as { code?: number }).code !== undefined;
+        if (permanent || attempt >= 4) throw new Error(`${label}: ${(e as Error).message}`);
+        log(`retrying ${label} (${(e as Error).message.slice(0, 120)})`);
+        await sleep(1500 * attempt);
+      }
+    }
+  };
+
+  // ---- fund the operational keys from the deployer (a top-up to the target, so a re-run sends nothing extra)
+  const fund = { ...DEFAULT_FUND_SOL, ...o.fundSol };
+  const targets: [string, string, number][] = [
+    ["keeper", keeper.address, fund.keeper!], ["settler", settler.address, fund.settler!], ["house", house.address, fund.house!],
+    ["verdict", verdictKey.address, fund.verdict!], ["houseFeed", houseFeed.address, fund.houseFeed!],
+    ["vault oracle proposer", vaultSigners.oracle![0]!.address, fund.vaultProposer!], ["vault tempo proposer", vaultSigners.tempo![0]!.address, fund.vaultProposer!],
+  ];
+  if (demo) targets.push(["demo creator", demo.auth.address, fund.demoCreator!]);
+  const balanceOf = async (a: string) => BigInt((await client.rpc.getBalance(address(a)).send()).value);
+  const owed = [];
+  for (const [label, a, sol] of targets) {
+    const want = BigInt(Math.round(sol * LAMPORTS));
+    const have = await balanceOf(a);
+    if (have < want) owed.push({ label, a, amount: want - have });
+  }
+  const need = owed.reduce((n, x) => n + x.amount, 0n);
+  const reserve = BigInt(2 * LAMPORTS); // account rent for the init sequence, DBC configs, fees
+  const adminBal = await balanceOf(admin.address);
+  if (adminBal < need + reserve) throw new Error(`deployer has ${Number(adminBal) / LAMPORTS} SOL, needs about ${Number(need + reserve) / LAMPORTS} (funding ${Number(need) / LAMPORTS} + ${Number(reserve) / LAMPORTS} reserve): fund it at https://faucet.solana.com`);
+  for (const x of owed) {
+    const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(x.amount), 4);
+    await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(x.a), role: AccountRole.WRITABLE }], data } as Instruction], { payer: admin });
+    log(`funded ${x.label} ${x.a} with ${Number(x.amount) / LAMPORTS} SOL`);
+  }
+  if (!owed.length) log("operational keys already funded");
+
+  // ---- core
+  const ids = client.ids;
+  const ptsMint = await p.core.ptsMint();
+  await step("core.initialize", await p.core.config(), async () =>
+    client.send([await client.ix("onair_core", "initialize", { calls_program: ids.onair_calls, proof_program: ids.onair_proof, exposure_cap_bps: 8000 }, { admin })]));
+  for (const mode of [0, 1]) {
+    await step(`core.init_mode_vaults(${mode})`, await p.core.bondVault(mode), async () =>
+      client.send([await client.ix("onair_core", "init_mode_vaults", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, bond_vault: await p.core.bondVault(mode), dispute_pool: await p.core.disputePool(mode) })]));
+  }
+  await step("core.init_pass_mint", await p.core.passMint(), async () =>
+    client.send([await client.ix("onair_core", "init_pass_mint", {}, { admin, token_2022_program: TOKEN_2022_PROGRAM })]));
+
+  // ---- proof
+  await step("proof.initialize", await p.proof.config(), async () =>
+    client.send([await client.ix("onair_proof", "initialize", { verdict_key: verdictKey.address }, { admin, pts_mint: ptsMint })]));
+  for (const mode of [0, 1]) {
+    await step(`proof.init_escrow(${mode})`, await p.proof.escrow(mode), async () =>
+      client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]));
+  }
+
+  // ---- calls
+  await step("calls.init_config", await p.calls.config(), async () =>
+    client.send([await client.ix("onair_calls", "init_config", { keeper: keeper.address, fee_recipients: feeRecipients }, { admin })]));
+  for (const mode of [0, 1]) {
+    await step(`calls.init_treasury(${mode})`, await p.calls.treasury(mode), async () =>
+      client.send([await client.ix("onair_calls", "init_treasury", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM })]));
+  }
+
+  // ---- house creator and its three streams (ids 0, 1, 2 under the house authority, Play mode)
+  const houseCreator = await p.core.creator(house.address);
+  await step("core.register_house_creator", houseCreator, async () =>
+    client.send([await client.ix("onair_core", "register_house_creator", { feed_key: houseFeed.address }, { admin, house_authority: house })]));
+  const houseStreams: Record<string, string> = {};
+  for (const [i, ch] of HOUSE_CHANNELS.entries()) {
+    houseStreams[ch] = await p.calls.stream(house.address, i);
+    await step(`calls.create_stream(house ${ch})`, houseStreams[ch], async () =>
+      client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null }, { authority: house, treasury: await p.calls.treasury(0) })]));
+  }
+
+  // ---- quorum vaults: registry, the four Play vaults, Oracle -> markets and Tempo -> perps allowances
+  await step("vaults.init_registry", await p.vaults.registry(), async () =>
+    client.send([await client.ix("quorum_vaults", "init_registry", {}, { admin })]));
+  const vaults: Record<string, string> = {};
+  for (const v of VAULTS) {
+    vaults[v.id] = await p.vaults.vault(v.kind, 0);
+    await step(`vaults.initialize_vault(${v.id})`, vaults[v.id]!, async () =>
+      client.send([await client.ix("quorum_vaults", "initialize_vault", {
+        vault_kind: v.kind, mode: 0, signers: vaultSigners[v.id]!.map((s) => s.address), policy: { withdraw_delay: 3600n, deposit_cap: 0n, max_mark_step_bps: 200, proposal_ttl: 3600n },
+      }, { admin, vault: vaults[v.id]!, mint: ptsMint, token_program: TOKEN_PROGRAM })]));
+  }
+  const caps = { ...DEFAULT_ALLOWANCE_PTS, ...o.allowancePts };
+  const allowances: DevnetBootstrapResult["allowances"] = {};
+  for (const [vid, grantee, cap] of [["oracle", ids.onair_markets, caps.oracle], ["tempo", ids.onair_perps, caps.tempo]] as const) {
+    const v = VAULTS.find((x) => x.id === vid)!;
+    const allowance = await p.vaults.allowance(vaults[vid]!, grantee);
+    allowances[vid] = { grantee, address: allowance };
+    await step(`vaults.set_allowance(${vid} -> ${grantee === ids.onair_markets ? "onair_markets" : "onair_perps"})`, allowance, () =>
+      setAllowance(client, admin, vaults[vid]!, vaultSigners[vid]!, v.quorum[0], grantee, cap * PTS));
+  }
+
+  // ---- coins: DBC configs (Play quoted in PTS, Real in wrapped SOL), then onair_coins init_config
+  const dbcIdl = JSON.parse(readFileSync(`${repoRoot}/idls/dbc.json`, "utf8")) as Idl;
+  const dbc = new IdlCodec({ ...dbcIdl, address: SEED_PROGRAMS.dbc });
+  const curveFile = JSON.parse(readFileSync(`${repoRoot}/scripts/chain/dbc-config.json`, "utf8"));
+  const feeClaimer = await client.pda("onair_coins", ["fee_claimer"]);
+  const eventAuthority = await client.pda(SEED_PROGRAMS.dbc, ["__event_authority"]);
+  for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
+    await step(`dbc.create_config(${mode})`, dbcCfg[mode].address, () =>
+      createDbcConfig(client, { dbc, config: dbcCfg[mode], quote, admin, feeClaimer, eventAuthority, curveFile, mode }));
+  }
+  await step("coins.init_config", await client.pda("onair_coins", ["coins_config"]), async () =>
+    client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
+      params: {
+        screening_key: keeper.address, keeper: keeper.address, dbc_config: [dbcCfg.play.address, dbcCfg.real.address], quote_mint: [ptsMint, NATIVE_MINT],
+        ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
+        min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
+      },
+    }, { admin }), [dbcCfg.play.address, dbcCfg.real.address])], { computeUnits: 400_000 }));
+
+  // ---- optional demo creator (a creator with a feed key, 1,000 points of bond and one Play stream)
+  let demoCreator: DevnetBootstrapResult["demoCreator"];
+  if (demo) {
+    const creator = await p.core.creator(demo.auth.address);
+    const creatorStream = await p.calls.stream(demo.auth.address, 0);
+    await step("core.register_creator(demo)", creator, async () =>
+      client.send([await client.ix("onair_core", "register_creator", { feed_key: demo.feed.address }, { authority: demo.auth })]));
+    await step("calls.create_stream(demo creator)", creatorStream, async () => {
+      const from = await claimDaily(client, demo.auth);
+      await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: demo.auth, from, bond_vault: await p.core.bondVault(0) })]);
+      await client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]);
+    });
+    demoCreator = { creator, stream: creatorStream };
+  }
+
+  return {
+    cluster,
+    programs: Object.fromEntries(ONAIR_PROGRAMS.map((n) => [n, ids[n]])),
+    admin: admin.address, keeper: keeper.address, verdictKey: verdictKey.address, house: house.address, houseFeed: houseFeed.address, settler: settler.address, feeRecipients,
+    houseCreator, houseStreams, vaults,
+    vaultSigners: Object.fromEntries(Object.entries(vaultSigners).map(([k, v]) => [k, v.map((s) => s.address)])),
+    allowances, dbcConfig: { play: dbcCfg.play.address, real: dbcCfg.real.address },
+    accounts: {
+      config: { core: await p.core.config(), proof: await p.proof.config(), calls: await p.calls.config(), coins: await client.pda("onair_coins", ["coins_config"]), vaultRegistry: await p.vaults.registry(), ptsMint, passMint: await p.core.passMint() },
+      created, skipped,
+    },
+    ...(demoCreator ? { demoCreator } : {}),
+  };
+}
+
+/* ---------------- CLI ---------------- */
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const must = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`${k} is required`); return v; };
+  const rpcUrl = process.env.DEVNET_RPC_URL ?? "https://api.devnet.solana.com";
+  const allowLocalTest = args.includes("--allow-local-test");
+  let programIds: ProgramIds | undefined;
+  const pubkeysPath = process.env.DEVNET_PUBKEYS ?? (allowLocalTest ? undefined : join(REPO, "devnet/pubkeys.json"));
+  const pubkeys = pubkeysPath ? (JSON.parse(readFileSync(pubkeysPath, "utf8")) as Record<string, string>) : undefined;
+  if (pubkeys) programIds = Object.fromEntries(ONAIR_PROGRAMS.map((n) => [n, pubkeys[n]!]));
+  const admin = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(must("DEVNET_DEPLOYER_KEYPAIR"), "utf8")) as number[]), true);
+  if (pubkeys && admin.address !== pubkeys.deployer) throw new Error(`the deployer keypair is ${admin.address}, devnet/pubkeys.json says ${pubkeys.deployer}`);
+  const outJson = process.env.BOOTSTRAP_OUT_JSON ?? join(REPO, "devnet/bootstrap.json");
+  const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}) });
+  const result = await bootstrapDevnet(client, {
+    admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
+    feeRecipients: process.env.DEVNET_FEE_RECIPIENTS?.split(",").map((s) => s.trim()).filter(Boolean),
+    fundSol: process.env.DEVNET_FUND_SOL ? JSON.parse(process.env.DEVNET_FUND_SOL) : undefined,
+    allowancePts: process.env.DEVNET_ALLOWANCE_PTS ? Object.fromEntries(Object.entries(JSON.parse(process.env.DEVNET_ALLOWANCE_PTS) as Record<string, number>).map(([k, v]) => [k, BigInt(v)])) : undefined,
+    log: (s) => console.log(`bootstrap: ${s}`),
+  });
+  mkdirSync(dirname(outJson), { recursive: true });
+  writeFileSync(outJson, JSON.stringify(result, null, 2) + "\n");
+  console.log(`bootstrap: ${result.accounts.created.length} steps done, ${result.accounts.skipped.length} already existed; public addresses in ${outJson}`);
+}
