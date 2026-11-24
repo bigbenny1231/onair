@@ -125,7 +125,10 @@ pub struct PerpMarket {
     pub gain_cap_k: u8,
     pub bump: u8,
     pub escrow_bump: u8,
-    pub _pad: [u8; 12],
+    /// Seconds of the TWAP window the last mark covered (wave 1c; carved from the old padding).
+    /// Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
+    pub mark_weight_secs: u32,
+    pub _pad: [u8; 8],
     pub ring: [MarkSample; RING_LEN],
     pub buckets: [MarkBucket; BUCKETS],
 }
@@ -154,8 +157,8 @@ impl PerpMarket {
         self.ring[self.ring_head as usize] = MarkSample { ts: now, spot, mark: spot };
     }
 
-    fn twap(&self, now: i64) -> Option<u64> {
-        pm::twap(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, self.twap_window_secs as i64)
+    fn twap(&self, now: i64) -> Option<(u64, u64)> {
+        pm::twap_weighted(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, self.twap_window_secs as i64)
     }
 
     fn record_mark(&mut self, now: i64, mark: u32) {
@@ -188,6 +191,14 @@ impl PerpMarket {
         self.buckets
             .iter()
             .any(|b| b.start != 0 && b.start > since && pm::range_crossed(side, ko_yes, b.min as u64, b.max as u64))
+    }
+
+    /// A fresh mark that also covers its whole window: what opens trade at.
+    fn warm_mark(&self, now: i64) -> Result<u64> {
+        let mark = self.fresh_mark(now)?;
+        let need = (self.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
+        require!(self.mark_weight_secs as u64 >= need, PerpsError::MarkWarmingUp);
+        Ok(mark)
     }
 
     fn fresh_mark(&self, now: i64) -> Result<u64> {
@@ -363,6 +374,10 @@ pub enum PerpsError {
     WrongVault,
     #[msg("math overflow")]
     Overflow,
+    #[msg("verdict was not written by the market creator, or is for another mode")]
+    WrongVerdict,
+    #[msg("the average mark does not cover its window yet; poke again later")]
+    MarkWarmingUp,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -541,6 +556,15 @@ pub mod onair_perps {
         m.gain_cap_k = k;
         m.bump = ctx.bumps.perp_market;
         m.escrow_bump = ctx.bumps.escrow;
+        // Seed the mark from the pool at creation (when it already has liquidity) so the first poke
+        // averages against it. Opens still wait until the average covers its whole window.
+        let pmk = &ctx.accounts.pm_market;
+        require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
+        if let Some(spot) = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64) {
+            m.push_spot(now, spot as u32);
+            m.record_mark(now, spot as u32);
+        }
+        m.mark_weight_secs = 0;
         emit!(PerpMarketCreated {
             perp: ctx.accounts.perp_market.key(),
             sym: args.sym,
@@ -567,8 +591,9 @@ pub mod onair_perps {
         let mut m = ctx.accounts.perp_market.load_mut()?;
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
         m.push_spot(now, spot as u32);
-        let mark = m.twap(now).ok_or(PerpsError::MarkUnavailable)?;
+        let (mark, weight) = m.twap(now).ok_or(PerpsError::MarkUnavailable)?;
         m.record_mark(now, mark as u32);
+        m.mark_weight_secs = weight as u32;
         emit!(MarkPoked { perp: ctx.accounts.perp_market.key(), ts: now, spot, mark });
         Ok(())
     }
@@ -586,7 +611,7 @@ pub mod onair_perps {
             require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
             require!(now < m.cut_ts - m.close_only_secs as i64, PerpsError::CloseOnly);
             require!(now >= m.frozen_until, PerpsError::CloseOnly);
-            let entry = m.fresh_mark(now)?;
+            let entry = m.warm_mark(now)?;
             match side_e {
                 Side::Long => require!(entry <= limit_mark, PerpsError::Slippage),
                 Side::Short => require!(entry >= limit_mark, PerpsError::Slippage),
@@ -720,10 +745,13 @@ pub mod onair_perps {
         let p: PerpPosition = (**ctx.accounts.position).clone();
         let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
         let mut m = ctx.accounts.perp_market.load_mut()?;
+        // Once a result is latched (cut, outcome or void) settle_cut / settle_outcome settle every
+        // position, knock-out evidence included; a void must give collateral back.
+        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
         let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
         let mut knocked = m.crossed_since(side, p.ko_yes, p.opened_at);
         let mut mark = m.last_mark;
-        if !knocked && m.settle_kind == settle_kind::NONE {
+        if !knocked {
             if let Ok(fresh) = m.fresh_mark(now) {
                 mark = fresh;
                 knocked = settle_at(&p, fresh, borrow_due(&p, now)?, false)?.knocked;
@@ -769,8 +797,9 @@ pub mod onair_perps {
         settle_latched(&x, &mut m, &p)
     }
 
-    /// When the market's Verdict (subject = market link) is provisional or final: latch 1.0 for
-    /// Yes, 0 for No, or void (collateral back), then settle one position. Permissionless.
+    /// When the market's Verdict (subject = market link, written under the market creator) is
+    /// FINAL (past its dispute window, like onair_markets resolve): latch 1.0 for Yes, 0 for No, or
+    /// void (collateral back), then settle one position. Permissionless.
     pub fn settle_outcome(ctx: Context<SettleOutcome>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let perp_key = ctx.accounts.exit.perp_market.key();
@@ -780,10 +809,10 @@ pub mod onair_perps {
         if m.settle_kind == settle_kind::NONE {
             let v = &ctx.accounts.verdict;
             require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
-            require!(
-                v.status == onair_proof::status::PROVISIONAL || v.status == onair_proof::status::FINAL,
-                PerpsError::VerdictNotReady
-            );
+            let link = &ctx.accounts.market_link;
+            require_keys_eq!(v.creator, onair_markets::creator_pda(&link.creator), PerpsError::WrongVerdict);
+            require!(v.mode == m.mode, PerpsError::WrongVerdict);
+            require!(v.status == onair_proof::status::FINAL, PerpsError::VerdictNotReady);
             let (k, mark) = match v.outcome {
                 onair_proof::outcome::YES => (settle_kind::OUTCOME, pm::ONE),
                 onair_proof::outcome::NO => (settle_kind::OUTCOME, 0),
@@ -819,6 +848,9 @@ pub struct CreatePerpMarket<'info> {
     pub grantee_auth: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+    /// The link's pm-AMM market: seeds the mark at creation.
+    #[account(address = market_link.pm_market @ PerpsError::WrongLink)]
+    pub pm_market: Box<Account<'info, PmMarket>>,
 }
 
 #[derive(Accounts)]
@@ -918,8 +950,11 @@ impl<'info> Exit<'info> {
 #[derive(Accounts)]
 pub struct SettleOutcome<'info> {
     pub exit: Exit<'info>,
-    #[account(seeds = [onair_proof::seeds::VERDICT, exit.perp_market.load()?.subject.as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
+    #[account(seeds = [onair_proof::seeds::VERDICT, verdict.creator.as_ref(), exit.perp_market.load()?.subject.as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
     pub verdict: Box<Account<'info, Verdict>>,
+    /// The perp's market link: its creator's onair_core Creator PDA must have written the verdict.
+    #[account(address = exit.perp_market.load()?.market_link @ PerpsError::WrongLink)]
+    pub market_link: Box<Account<'info, MarketLink>>,
 }
 
 #[derive(Accounts)]
