@@ -28,6 +28,7 @@ export function Palette() {
                 <Command.Group heading="Actions">
                   <Item onSelect={() => { setPalette(false); if (mode === "play") open({ k: "eligibility" }); else setMode("play"); }} icon={<IconTile name="wallet" size={26} tone="#a6a6b2" />} label={mode === "play" ? "Switch to Real mode" : "Switch to Play mode"} />
                   <Item onSelect={() => go("/studio")} icon={<IconTile name="studio" size={26} tone="#a6a6b2" />} label="Open Creator Studio" />
+                  <Item onSelect={() => go("/resolvers")} icon={<IconTile name="resolver" size={26} tone="#a6a6b2" />} label="Resolvers and disputes" />
                   <Item onSelect={() => { setPalette(false); open({ k: "shortcuts" }); }} icon={<IconTile name="keyboard" size={26} tone="#a6a6b2" />} label="Keyboard shortcuts" hint="?" />
                 </Command.Group>
               </Command.List>
