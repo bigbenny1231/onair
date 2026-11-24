@@ -4,7 +4,8 @@
   "budgets": {
     "groups": {
       "protected": { "jobs": ["vault_review", "verdict_moment", "verdict_moment_second", "verdict_feed_check"], "maxShare": 1 },
-      "public": { "jobs": ["chat_moderation", "question_check", "coin_screening"], "maxShare": 0.15 },
+      "chat": { "jobs": ["chat_moderation"], "maxShare": 0.03 },
+      "screening": { "jobs": ["question_check", "coin_screening"], "maxShare": 0.12 },
       "content": { "jobs": ["host_lines", "coach_pick", "headline_chess"], "maxShare": 0.3 }
     },
     "perUserPaidPerHour": { "chat_moderation": 12 },

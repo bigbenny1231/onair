@@ -238,4 +238,6 @@ export interface LedgerEntry {
   latencyMs: number;
   tokensPerSecond?: number;
   dryRun: boolean;
+  /** A row in the file that stands for this many identical zero-cost calls of one minute (absent: 1). */
+  count?: number;
 }

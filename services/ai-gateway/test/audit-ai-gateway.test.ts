@@ -24,12 +24,12 @@ describe("OFFAI-1 shared cap starvation", () => {
     const other = await gateway.run("chat_moderation", { text: "hello", userId: "someone-else" });
     expect(other.status).toBe("ok");
   });
-  it("the capped public group never uses more than its share of the cap", async () => {
+  it("the capped chat group never uses more than its share of the cap", async () => {
     const haiku: Handler = answer({ verdict: "safe", categories: [] }, usage(1500, 150));
     const { gateway, ledger } = makeGateway({ config: fastConfig(1), ollama: guard("Controversial"), anthropic: haiku, capUsd: 1 });
     for (let i = 0; i < 3000; i++) await gateway.run("chat_moderation", { text: `line ${i}`, userId: `u${i}` });
-    expect(ledger.summary().byGroup.public!.usedUsd).toBeLessThanOrEqual(0.15 + 0.001);
-    expect(ledger.spentUsd()).toBeLessThan(0.16);
+    expect(ledger.summary().byGroup.chat!.usedUsd).toBeLessThanOrEqual(0.03 + 0.001);
+    expect(ledger.spentUsd()).toBeLessThan(0.04);
   });
   it("cheap public chat jobs cannot starve vault_review", async () => {
     // Guard labels every line controversial (or errors): each line is escalated to billed Haiku.
