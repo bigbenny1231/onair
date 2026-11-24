@@ -52,6 +52,7 @@ if [ -z "${NO_BUILD:-}" ]; then
   fi
   extra=()
   [ -s "$DEPLOY/dynamic_bonding_curve.so" ] || extra+=(dbc)
+  [ -s "$DEPLOY/cp_amm.so" ] || extra+=(damm)
   [ -s "$DEPLOY/mock_grantee.so" ] && [ -z "$(find tests/litesvm/mock_grantee -name '*.rs' -newer "$DEPLOY/mock_grantee.so" -print -quit)" ] || extra+=(mock_grantee)
   if [ ${#extra[@]} -gt 0 ]; then
     echo "== building ${extra[*]}"

@@ -290,7 +290,14 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
 }
 
 pub fn setup() -> T {
-    let mut env = Env::new(&[("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)]);
+    setup_with(&[])
+}
+
+/// setup() with extra programs from target/deploy loaded as well.
+pub fn setup_with(extra: &[(&str, Pubkey)]) -> T {
+    let mut programs = vec![("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)];
+    programs.extend_from_slice(extra);
+    let mut env = Env::new(&programs);
     let admin = env.funded();
     let creator = env.funded();
     // onair_core for real: its points mint is the Play quote, and the creator registers through it.
