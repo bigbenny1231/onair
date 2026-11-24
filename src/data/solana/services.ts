@@ -18,7 +18,7 @@ import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../serv
 import type { CallStatus, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry } from "../types";
 import type { Catalog, Indexer, IxPosition } from "./indexer";
 import { solanaHouse } from "./house";
-import type { ChatClient, HouseFeed } from "./relay";
+import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
 import type { CallView, ChainPort, RideView, TxResult } from "./port";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
 
@@ -34,6 +34,8 @@ export interface SolanaDeps {
   proofUrl: string; fetch?: ProofFetch; now?: () => number;
   /** services/relay: live house feed and room chat (absent: local sim, no chat). */
   feed?: HouseFeed; chat?: ChatClient; relayUrl?: string; cluster?: "devnet" | "localnet" | "mainnet";
+  /** Trust the relay-supplied drand chain key (explicit localnet on a loopback RPC only; see HouseDeps.trustRelayDrand). */
+  trustRelayDrand?: boolean;
   /** Poll interval for things with no account to subscribe to (ms). */
   pollMs?: number;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
@@ -49,6 +51,8 @@ const round = (v: number, mode: Mode) => +v.toFixed(mode === "play" ? 0 : 4);
 const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
 const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
 /** Placeholder texts the indexer serves when nobody published a question's text. */
+/** Shown when no source gives a text that hashes to the call's on-chain question hash. */
+export const UNVERIFIED = "Unverified question";
 const defaultQuestion = (q?: string | null) => !q || /^Call #\d+$/.test(q) || q === "Survives the next rung?";
 
 /** Background reads must never surface as unhandled rejections (RPC down, account missing). */
@@ -71,7 +75,23 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const now = () => { const chain = port.nowSecs() * 1000; return d.now ? Math.max(d.now(), chain) : chain; };
   const pollMs = d.pollMs ?? 5000;
   let catalog: Catalog = { streams: [], markets: [], perps: [], coins: [], vaults: [] };
-  const ready = d.catalog.then((c) => { catalog = c; return c; });
+  /**
+   * The catalog (from the indexer or a catalog file) only NAMES accounts: every address is pinned to the program-owned account it must be
+   * before it is used for a transaction (RT-E-3). An entry that fails is dropped, so nothing is built for it.
+   */
+  async function pinCatalog(c: Catalog): Promise<Catalog> {
+    if (!port.pinCatalogAddress) return c;
+    const pin = port.pinCatalogAddress.bind(port);
+    const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", house: (x: T) => boolean = () => false): Promise<T[]> =>
+      Promise.all(items.map(async (x) => {
+        const out = { ...x } as T;
+        for (const m of ["play", "real"] as Mode[]) { const a = x[m]; if (a && (await pin(kind, a, m, { house: house(x) })) === false) delete out[m]; }
+        return out;
+      })).then((xs) => xs.filter((x) => x.play || x.real));
+    const [streams, markets, perps, coins] = await Promise.all([keep(c.streams, "stream", (x) => x.id in CHANNEL_OF), keep(c.markets, "market"), keep(c.perps, "perp"), keep(c.coins, "coin")]);
+    return { ...c, streams, markets, perps, coins };
+  }
+  const ready = d.catalog.then(async (c) => { catalog = await pinCatalog(c).catch(() => ({ ...c, streams: [], markets: [], perps: [], coins: [] })); return catalog; });
 
   const addrOf = (list: ({ [k: string]: unknown } & Partial<Record<Mode, string>>)[], key: string, k: string, m: Mode) => list.find((x) => x[key] === k)?.[m];
   const streamAddr = (id: string, m: Mode) => addrOf(catalog.streams, "id", id, m);
@@ -173,19 +193,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
     calls.set(address, { address, stream, streamId: streamId ?? "", mode: m });
     return address;
   }
+  /**
+   * The question text for a call. The chain holds only sha256(text), so a text is shown ONLY when it hashes to that on-chain hash:
+   * the indexer, the relay feed and the catalog are all untrusted sources of the TEXT (RT-E-2). With none that matches, the call shows
+   * UNVERIFIED and cannot be placed. A verified text is cached under its hash, so a lie can never be cached.
+   */
   const qCache = new Map<string, string>();
   async function questionFor(streamId: string, hash: string, fromIx?: string | null): Promise<string> {
-    if (fromIx && !defaultQuestion(fromIx)) { qCache.set(hash, fromIx); return fromIx; }
-    if (qCache.has(hash)) return qCache.get(hash)!;
-    const live = d.feed?.questions.get(hash);
-    if (live) { qCache.set(hash, live); return live; }
-    for (const q of [...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : [])]) {
-      if ((await sha256HexBytes(q)) === hash) { qCache.set(hash, q); return q; }
-    }
+    const h = hash.toLowerCase();
+    if (qCache.has(h)) return qCache.get(h)!;
+    const fits = async (t?: string | null) => !!t && !defaultQuestion(t) && (await sha256HexBytes(t)) === h;
+    const known = [d.feed?.questions.get(hash), ...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : []), fromIx];
+    for (const q of known) if (await fits(q)) { qCache.set(h, q!); return q!; }
     const t = (await indexer.question(hash))?.text;
-    if (t) { qCache.set(hash, t); return t; }
-    // not cached: the house feed may publish it a moment later
-    return "What happens next?";
+    if (await fits(t)) { qCache.set(h, t!); return t!; }
+    return UNVERIFIED;
   }
 
   function statusOf(v: CallView, at: number): CallStatus {
@@ -260,7 +282,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const key = callKey(view);
       if (cur?.key === key) {
         cur.view = view;
-        if (cur.question === "What happens next?") { const q = d.feed?.questions.get(view.questionHash); if (q) { cur.question = q; qCache.set(view.questionHash, q); } }
+        if (cur.question === UNVERIFIED) cur.question = await questionFor(streamId, view.questionHash);
         emit(); return;
       }
       const ixCall = (await indexer.calls(sAddr, 1))?.find((c) => c.id === address);
@@ -346,6 +368,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const marks = new Map<string, number>();
   const markHub = new Map<string, Hub<{ time: number; value: number }>>();
   const perpAddr = (sym: string, md: Mode) => addrOf(catalog.perps, "sym", sym, md);
+  /** A quote on screen: tell the port the price being shown so the trade's floor is measured from it (debounced; one timer per kind). */
+  const quoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function noteQuote(i: Parameters<NonNullable<ChainPort["quoteRef"]>>[0]) {
+    if (!port.quoteRef || !port.owner()) return;
+    const k = i.kind === "perpClose" ? `perpClose|${i.position}` : i.kind;
+    clearTimeout(quoteTimers.get(k));
+    quoteTimers.set(k, setTimeout(() => { quoteTimers.delete(k); void quiet(port.quoteRef!(i)); }, 700));
+  }
   const fxPerp = (sym: string) => fxPerps.find((p) => p.sym === sym)!;
   const borrow = new Map<string, number>();
   async function readMark(sym: string) {
@@ -462,11 +492,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
 
     calls: {
       multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side, 0),
+      async approvalNote({ amount, mode: md }) { return port.owner() ? port.approvalNote?.({ amount: toBase(md, amount), mode: md }).catch(() => undefined) : undefined; },
       async place({ callId, streamId, side, amount, mode: md }) {
         const reg = calls.get(callId);
         if (!reg || reg.mode !== md) throw new Error("This call is not on chain in this mode");
         const live = reg.live;
         if (!live || live.status !== "open" || now() >= live.lockAt) throw new Error("This call is locked");
+        if (live.question === UNVERIFIED) throw new Error("This call's question can't be checked against the chain yet, so it can't be placed. Try again in a moment.");
         await ensureOwner();
         const position: Position = { id: `${reg.address}:${now()}`, kind: "call", label: live.question, side, size: amount, entry: 0, status: "pending", mode: md, at: now(), callId, streamId };
         addPosition(position);
@@ -486,6 +518,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async join({ streamId, amount, mode: md }) {
         const r = rides.get(streamId); const ra = r && rideAddr.get(r.id);
         if (!r || !ra || r.phase !== "boarding") throw new Error("Boards at the next rung's open phase");
+        if (r.question === UNVERIFIED) throw new Error("This ride's question can't be checked against the chain yet, so it can't be joined. Try again in a moment.");
         await ensureOwner();
         const tx = await port.joinRide({ ride: ra.address, amount: toBase(md, amount), mode: md });
         const position: Position = { id: `${ra.address}:ride`, kind: "ride", label: r.question, side: "NO", size: amount, entry: r.index, rung: r.rung, rideId: ra.address, status: "open", mode: md, at: now(), streamId, tx: tx.signature };
@@ -514,6 +547,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         // pm-AMM formula the program uses; the program's own curve sets the real fill and the receipt shows the real shares.
         const m = marketState.get(id);
         if (!m) return { shares: 0, avg: 0, after: 50 };
+        if (amount > 0) noteQuote({ kind: "marketBuy", link: m.link, side, amount: toBase(m.mode, amount), mode: m.mode });
         const amt = fromUnit(amount, m.mode); // reserves are SOL-equivalent
         const k = m.yesR * m.noR;
         const [a, b] = side === "YES" ? [m.yesR + amt, m.noR + amt] : [m.noR + amt, m.yesR + amt];
@@ -585,7 +619,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const poll = setInterval(() => void quiet(readMark(sym)), pollMs);
         return () => { off(); sub?.(); clearInterval(poll); };
       },
-      quote: ({ sym, side, collateral, lev }) => { const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
+      quote: ({ sym, side, collateral, lev }) => { const md = mode.get(); const a = perpAddr(sym, md); if (a) noteQuote({ kind: "perpOpen", perp: a, mode: md }); const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
       async open({ sym, side, collateral, lev, mode: md }) {
         await ready;
         const a = perpAddr(sym, md);
@@ -602,7 +636,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         addPosition(position); afterTx();
         return receipt(tx, position);
       },
-      pnl(pos, mark) { const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
+      pnl(pos, mark) { if (pos.status === "open" && positionById(pos.id)) noteQuote({ kind: "perpClose", position: pos.id, mode: pos.mode }); const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
       async close(id) {
         const pos = positionById(id);
         if (!pos) throw new Error("No such position");
@@ -630,8 +664,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
       price: (sym) => curvePrice(supply.get(sym) ?? 1),
       curvePrice: (s) => curvePrice(s),
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
-      quote: (sym, s) => coinQuote(sym, s),
-      sellQuote: (sym, t) => coinSellQuote(sym, t),
+      quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
+      sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** COIN_DECIMALS)), mode: md }); return coinSellQuote(sym, t); },
       held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
       async buy({ sym, sol: amt, mode: md }) {
         await ready;
@@ -830,7 +864,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
 
     shows: d.studio?.shows ?? base.shows,
     house: solanaHouse({
-      feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "localnet", fetch: d.fetch as typeof fetch | undefined,
+      feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
       resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
     }),
 

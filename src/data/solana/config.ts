@@ -2,7 +2,8 @@
  * Solana data layer settings, all from Vite env (VITE_DATA=solana turns this layer on).
  *   VITE_RPC_URL        RPC http endpoint (default http://127.0.0.1:8899)
  *   VITE_RPC_WS         RPC websocket (default: the http URL with ws:// and port + 1)
- *   VITE_CLUSTER        devnet | localnet | mainnet (burner Play keys and airdrops only off mainnet)
+ *   VITE_CLUSTER        devnet | localnet | mainnet, REQUIRED in a production build (burner Play keys and airdrops only off mainnet; only an explicit
+ *                       localnet on a loopback RPC trusts the relay's local drand key)
  *   VITE_INDEXER_URL    indexer REST base (docs/build/INDEXER_API.md); empty = getProgramAccounts fallback
  *   VITE_CATALOG_URL    catalog JSON when there is no indexer (default ./catalog.json)
  *   VITE_RELAY_URL      services/relay base (http or ws): live house feed, room chat, replay bundles, Studio's Bridge
@@ -15,6 +16,8 @@
  */
 export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
+  /** True when the cluster was set (VITE_CLUSTER or an override) rather than defaulted. Only an explicit localnet trusts local test keys. */
+  clusterExplicit: boolean;
   indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;
@@ -30,9 +33,14 @@ const wsFor = (http: string) => {
 
 export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
   const rpcUrl = over.rpcUrl ?? env.VITE_RPC_URL ?? "http://127.0.0.1:8899";
-  const cluster = (over.cluster ?? env.VITE_CLUSTER ?? "localnet") as SolanaConfig["cluster"];
+  const given = over.cluster ?? env.VITE_CLUSTER;
+  // A production build must name its cluster: a forgotten or mistyped VITE_CLUSTER must not quietly become a localnet that trusts
+  // local test keys (RT-E-5). Only the dev server and tests may default (to localnet, still untrusted unless explicit).
+  if (!given && !import.meta.env?.DEV) throw new Error("VITE_CLUSTER is not set: it must be devnet, localnet or mainnet");
+  const cluster = (given ?? "localnet") as SolanaConfig["cluster"];
+  if (!["devnet", "localnet", "mainnet"].includes(cluster)) throw new Error(`VITE_CLUSTER must be devnet, localnet or mainnet (got "${cluster}")`);
   return {
-    rpcUrl, cluster,
+    rpcUrl, cluster, clusterExplicit: !!given,
     wsUrl: over.wsUrl ?? env.VITE_RPC_WS ?? wsFor(rpcUrl),
     indexerUrl: over.indexerUrl ?? (env.VITE_INDEXER_URL || undefined),
     relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),

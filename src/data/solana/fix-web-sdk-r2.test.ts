@@ -202,7 +202,10 @@ describe("Withdraw", () => {
     expect(wallet.session).toBeDefined();
     h.keyLamports = 12_345_678n; h.sends.length = 0;
     await port.withdraw({ mode: "play" });
-    const sweep = h.sends[0]!.ixs.find((x) => x.programAddress === "11111111111111111111111111111111")!;
+    // RT-E-9: the sweep is its own transaction, after the one that moves the funds
+    expect(h.sends[0]!.ixs.map((x) => x.name ?? x.programAddress).join()).toMatch(/withdraw/);
+    expect(h.sends[0]!.ixs.some((x) => x.programAddress === "11111111111111111111111111111111")).toBe(false);
+    const sweep = h.sends[1]!.ixs.find((x) => x.programAddress === "11111111111111111111111111111111")!;
     expect(new DataView(sweep.data.buffer, sweep.data.byteOffset).getBigUint64(4, true)).toBe(12_345_678n);
     expect(wallet.session).toBeUndefined();
     expect(loadHint(wallet.owner!)).toBeUndefined();

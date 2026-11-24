@@ -16,6 +16,8 @@ import { sdkStudioPort } from "./studioPort";
 import { WalletManager } from "./wallet";
 import { streams } from "../fixtures";
 
+const isLoopback = (url: string) => { try { return ["127.0.0.1", "localhost", "[::1]", "::1"].includes(new URL(url).hostname); } catch { return false; } };
+
 export function createSolanaApi(base: BaseServices = staticBase): Services {
   const cfg = solanaConfig();
   const wallet = new WalletManager(cfg);
@@ -28,7 +30,7 @@ export function createSolanaApi(base: BaseServices = staticBase): Services {
   const studio = createSolanaStudio({ port: sdkStudioPort(cfg, wallet, port), mode, proofUrl: cfg.proofUrl, audience: cfg.studioAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase });
   return createSolanaServices({
     studio,
-    port, indexer, base, proofUrl: cfg.proofUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster,
+    port, indexer, base, proofUrl: cfg.proofUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
     catalog: loadCatalog(indexer, cfg.catalogUrl),
     mode,
   });

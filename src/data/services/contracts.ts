@@ -40,6 +40,8 @@ export interface ChatMsg {
 
 export interface CallService {
   place(input: { callId: string; streamId: string; side: Side; amount: number; mode: Mode }): Promise<Receipt>;
+  /** Solana mode: what the approval for this call will also do (first quick-call session: budget deposit, key fee, signing cap), shown before the hold. */
+  approvalNote?(input: { amount: number; mode: Mode }): Promise<string | undefined>;
   /** Parimutuel multiplier for a side at today's pools (2% fee from the losing pool, never below 1). */
   multiplier(call: LiveCall, side: Side): number;
 }

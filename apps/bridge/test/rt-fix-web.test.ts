@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Bridge } from "../src/bridge.ts";
 import { bytesToHex, randomBytes, sha256 } from "../src/bytes.ts";
 import { canonicalQuestion, type CallChain, type ChainCall } from "../src/chain.ts";
-import { TEMPLATES, validateCall, type CallSpec } from "../src/calls.ts";
+import { TEMPLATES, validateCall } from "../src/calls.ts";
 import { pubkeyBytes } from "../src/bytes.ts";
 import { MemoryLog } from "../src/log.ts";
 import { OUTCOME, type BridgeFrame } from "../src/protocol.ts";

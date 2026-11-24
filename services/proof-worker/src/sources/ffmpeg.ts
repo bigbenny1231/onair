@@ -93,6 +93,7 @@ export class FfmpegFrameSource implements FrameSource {
   private proc?: ChildProcess;
   private closed = false;
   private gate?: { close(): Promise<void> };
+  private queue?: AsyncQueue<CapturedFrame>;
 
   constructor(private readonly o: FfmpegSourceOptions) {
     this.segmentsDir = o.segmentsDir;
@@ -106,6 +107,7 @@ export class FfmpegFrameSource implements FrameSource {
       const p = this.proc;
       if (p && p.exitCode === null && p.signalCode === null) p.kill("SIGTERM");
     });
+    this.queue = queue;
     if (this.closed) {
       queue.end();
       return queue;
@@ -196,7 +198,10 @@ export class FfmpegFrameSource implements FrameSource {
     this.closed = true;
     await this.gate?.close();
     const p = this.proc;
-    if (!p || p.exitCode !== null || p.signalCode !== null) return;
+    // No publisher ever authenticated, so ffmpeg never started and nothing will end the frame queue: end it here, or the worker's
+    // stopStream (which waits for the frame loop) hangs forever on a Studio session that never went on air.
+    if (!p) { this.queue?.end(); return; }
+    if (p.exitCode !== null || p.signalCode !== null) return;
     await new Promise<void>((resolve) => {
       const t = setTimeout(() => p.kill("SIGKILL"), 3000);
       p.once("close", () => {
