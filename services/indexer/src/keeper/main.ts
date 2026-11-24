@@ -7,6 +7,8 @@ import { Keeper, runKeeper, runPokes } from "./keeper.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
 const env = process.env;
+process.on("uncaughtException", (e) => console.log(JSON.stringify({ at: new Date().toISOString(), msg: "uncaughtException (kept running)", error: String((e as Error)?.stack ?? e).slice(0, 2000) })));
+process.on("unhandledRejection", (e) => console.log(JSON.stringify({ at: new Date().toISOString(), msg: "unhandledRejection (kept running)", error: String((e as Error)?.stack ?? e).slice(0, 2000) })));
 const rpcUrl = env.SOLANA_RPC_URL;
 const keyFile = env.KEEPER_KEYPAIR;
 if (!rpcUrl || !keyFile) throw new Error("SOLANA_RPC_URL and KEEPER_KEYPAIR are required");

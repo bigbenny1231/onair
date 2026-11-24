@@ -241,3 +241,37 @@ describe("Settler round 2 (judge-off-a)", () => {
     expect(t.reports.at(-1)).toMatchObject({ type: "settled", feedKey: t.delivery.feedKey });
   });
 });
+
+describe("Settler fairness (RT-D-11)", () => {
+  it("parked settles cost one shared clock read per pass and never delay a settle that is ready", async () => {
+    const t = await setup({ notBefore: 5_000 }); // parked on a watch window that has not ended (chain clock 1000)
+    let reads = 0;
+    const base = t.c.account.bind(t.c);
+    t.c.account = async (p: any, a: string, n?: string) => (reads++, base(p, a, n));
+    let nowReads = 0;
+    t.c.now = async () => (nowReads++, t.c.clock);
+    // 200 parked settles for distinct subjects on the same call/stream/creator
+    for (let i = 0; i < 200; i++) {
+      const subject = (await generateKeyPairSigner()).address;
+      const msg = settleMessage(t.c.ids.onair_proof, 0, 0, subject, 1, bytes(32, 9), 0n);
+      t.c.calls.set(subject, { ...t.c.calls.get(t.subject), });
+      t.settler.accept({ ...t.delivery, frame: { ...t.delivery.frame, subject, settleMsg: hex(msg) } });
+    }
+    await t.settler.tick(); // first pass reads each once and parks them
+    expect(t.settler.pending).toBe(200);
+    reads = 0; nowReads = 0;
+    wall.t += 6_000; // past every nextAt
+    // a fresh settle that is ready (no parking) arrives
+    const ready = await setup({ notBefore: null });
+    for (const [k, v] of ready.c.calls) t.c.calls.set(k, v);
+    for (const [k, v] of ready.c.streams) t.c.streams.set(k, v);
+    for (const [k, v] of ready.c.creators) t.c.creators.set(k, v);
+    (t.settler as any).ixs.subjectNotBefore = async (s: string) => (s === ready.subject ? null : 5_000);
+    t.settler.accept({ ...ready.delivery, feedKey: t.delivery.feedKey });
+    t.c.creators.set(ready.creator, { feed_key: t.delivery.feedKey });
+    await t.settler.tick();
+    expect(t.c.sent.length).toBe(1); // the ready one went out in this pass
+    expect(nowReads).toBeLessThanOrEqual(1); // the 200 parked ones shared one clock read
+    expect(reads).toBeLessThan(10); // and fetched no accounts at all
+  }, 30_000);
+});

@@ -49,3 +49,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     trustProxy: env.INDEXER_TRUST_PROXY !== "false",
   };
 }
+
+/** A URL safe to log: scheme, host and port only. Provider keys live in the userinfo, the path or the query (RT-D-14). */
+export function redactUrl(u: string): string {
+  try {
+    const x = new URL(u);
+    return `${x.protocol}//${x.host}`;
+  } catch {
+    return "(unparseable url)";
+  }
+}

@@ -43,10 +43,14 @@ beforeAll(async () => {
     async putMeta(kind: string, id: string, data: Json) { stored.set(`${kind}:${id}`, { ...(stored.get(`${kind}:${id}`) ?? {}), ...data }); },
     async replaceMeta(kind: string, id: string, data: Json) { stored.set(`${kind}:${id}`, { ...data }); },
   } as unknown as Db;
-  const { server } = createApi({ db });
+  const { server } = createApi({ db, startedAtS: 0 });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  close = () => server.close();
+  // the same service after a restart 5 s from now: messages signed before it started must be refused (RT-D-15)
+  const restarted = createApi({ db, startedAtS: Math.floor(Date.now() / 1000) + 5 });
+  await new Promise<void>((r) => restarted.server.listen(0, "127.0.0.1", r));
+  baseRestarted = `http://127.0.0.1:${(restarted.server.address() as AddressInfo).port}`;
+  close = () => (server.close(), restarted.server.close());
 });
 afterAll(() => close?.());
 
@@ -57,6 +61,16 @@ async function signed(who: KeyPairSigner, over: Record<string, unknown> = {}, o:
   return { message, signature };
 }
 const post = async (b: unknown, ip?: string) => { const r = await fetch(`${base}/v1/questions`, { method: "POST", headers: { "content-type": "application/json", ...(ip ? { "x-forwarded-for": ip } : {}) }, body: JSON.stringify(b) }); return { status: r.status, body: (await r.json()) as { error?: string; ok?: boolean } }; };
+
+let baseRestarted = "";
+describe("POST /v1/questions replay across a restart (RT-D-15)", () => {
+  it("a message signed before the service started cannot be replayed after it", async () => {
+    const msg = await signed(authority, { ts: Math.floor(Date.now() / 1000) - 2 });
+    const r = await fetch(`${baseRestarted}/v1/questions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(msg) });
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { error?: string }).error).toMatch(/signed before this service started/);
+  });
+});
 
 describe("POST /v1/questions", () => {
   it("stores text, template and params for the stream authority's call", async () => {

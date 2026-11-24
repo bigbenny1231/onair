@@ -55,7 +55,14 @@ export interface SettlerOptions {
   dailyPerCreator?: number;
 }
 
-interface Entry { msg: SettleMsg; nextAt: number; attempts: number; missing: number }
+interface Entry {
+  msg: SettleMsg;
+  nextAt: number;
+  attempts: number;
+  missing: number;
+  /** Chain time (unix s) before which the chain refuses this verdict: until then a pass costs no RPC beyond the shared clock read. */
+  parkUntil?: number;
+}
 
 const HEX = /^[0-9a-f]*$/;
 const SETTLE_LEN = 123;
@@ -71,6 +78,8 @@ export class Settler {
   /** What was reported recently, so a relay that re-sends a settle after a reconnect gets its answer again. */
   private readonly done = new Map<string, Report>();
   private running = false;
+  /** Chain reads shared by every settle of one pass (the clock, a stream, a creator, the payer balance). */
+  private readonly memo = new Map<string, Promise<unknown>>();
 
   constructor(o: SettlerOptions) {
     this.o = o;
@@ -111,8 +120,11 @@ export class Settler {
     if (this.running) return;
     this.running = true;
     try {
-      for (const [k, e] of [...this.queue]) {
-        if (e.nextAt > this.now()) continue;
+      this.memo.clear();
+      // Fresh settles first, then the ones parked on their watch window, each oldest-due first: a pile of parked settles
+      // never delays one that is ready (RT-D-11).
+      const due = [...this.queue].filter(([, e]) => e.nextAt <= this.now()).sort(([, a], [, b]) => (a.parkUntil === undefined ? 0 : 1) - (b.parkUntil === undefined ? 0 : 1) || a.nextAt - b.nextAt);
+      for (const [k, e] of due) {
         const subject = e.msg.frame.subject;
         try {
           const r = await this.settleOne(e);
@@ -127,6 +139,16 @@ export class Settler {
     } finally {
       this.running = false;
     }
+  }
+
+  private shared<T>(key: string, f: () => Promise<T>): Promise<T> {
+    let p = this.memo.get(key) as Promise<T> | undefined;
+    if (!p) {
+      p = f();
+      this.memo.set(key, p);
+      p.catch(() => this.memo.delete(key));
+    }
+    return p;
   }
 
   /** A Report when the settle is finished, undefined to wait (nextAt set), throws to retry with a backoff. */
@@ -159,6 +181,16 @@ export class Settler {
     if (msg[49] !== frame.mode || msg[82] !== frame.outcome || base58Encode(msg.slice(50, 82)) !== subject || !same(msg.slice(83, 115), root)) return reject("frame fields differ from the signed settle message");
     if (!same(msg.slice(115, 123), new Uint8Array(8))) return reject("Grade F settles carry drand round 0");
 
+    // 1b. Parked on its watch window: one shared clock read per pass decides, nothing else is fetched until it is due.
+    if (e.parkUntil !== undefined) {
+      const chainNow = await this.shared("now", () => client.now());
+      if (chainNow < e.parkUntil) {
+        e.nextAt = this.now() + Math.min(5000, Math.max(500, (e.parkUntil - chainNow) * 1000));
+        return undefined;
+      }
+      e.parkUntil = undefined;
+    }
+
     // 2. The subject and who owns it, from chain.
     const call = await client.account<CallAccount>("onair_calls", subject, "Call").catch((err: Error) => {
       if (/is owned by/.test(err.message)) return "foreign" as const;
@@ -169,11 +201,11 @@ export class Settler {
       if (++e.missing >= (this.o.missingTries ?? 6)) return reject("no such call on chain");
       throw new Error("call not on chain yet");
     }
-    const stream = await client.account<StreamAccount>("onair_calls", call.stream, "Stream");
+    const stream = await this.shared(`stream:${call.stream}`, () => client.account<StreamAccount>("onair_calls", call.stream, "Stream"));
     if (!stream) throw new Error("stream not readable yet");
     if (stream.is_house) return reject("house streams are settled by the house runner, not by a Bridge feed");
     if (stream.mode !== frame.mode) return reject("the settle's mode is not the stream's mode (BadMode)");
-    const creator = await client.account<{ feed_key: string }>("onair_core", stream.creator, "Creator");
+    const creator = await this.shared(`creator:${stream.creator}`, () => client.account<{ feed_key: string }>("onair_core", stream.creator, "Creator"));
     if (!creator) throw new Error("creator not readable yet");
     if (creator.feed_key !== feedKey) return reject("the signing key is not this creator's feed key on chain");
 
@@ -184,8 +216,9 @@ export class Settler {
     // 4. The chain does not take a verdict before the watch window has ended: wait for its clock.
     const notBefore = await this.ixs.subjectNotBefore(subject);
     if (notBefore !== null) {
-      const chainNow = await client.now();
+      const chainNow = await this.shared("now", () => client.now());
       if (chainNow < notBefore) {
+        e.parkUntil = notBefore;
         e.nextAt = this.now() + Math.min(5000, Math.max(500, (notBefore - chainNow) * 1000));
         return undefined;
       }
@@ -201,7 +234,7 @@ export class Settler {
       return undefined;
     }
     const floor = this.o.minBalanceLamports ?? 20_000_000n;
-    const have = await (this.o.balance ?? (() => this.payerBalance()))();
+    const have = await this.shared("balance", () => (this.o.balance ?? (() => this.payerBalance()))());
     if (have < floor) {
       e.nextAt = this.now() + 30_000;
       if (this.now() - this.lastLowAlert > 60_000) {

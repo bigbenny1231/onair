@@ -20,7 +20,8 @@ pg.types.setTypeParser(20, (v) => Number(v));
 export class Db {
   readonly pool: pg.Pool;
   constructor(url: string, max = 8) {
-    this.pool = new pg.Pool({ connectionString: url, max });
+    // statement_timeout: no query may hold one of the few pool connections for long (RT-D-7).
+    this.pool = new pg.Pool({ connectionString: url, max, statement_timeout: 20_000 });
   }
 
   async close(): Promise<void> {
@@ -51,6 +52,7 @@ export class Db {
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
     const applied: string[] = [];
     await this.tx(async (c) => {
+      await c.query("SET LOCAL statement_timeout = 0"); // an index build on a big table may take minutes
       await c.query("SELECT pg_advisory_xact_lock(7316001)");
       await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
       const done = new Set((await c.query<{ name: string }>("SELECT name FROM schema_migrations")).rows.map((r) => r.name));

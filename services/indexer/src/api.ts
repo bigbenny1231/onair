@@ -8,6 +8,7 @@ import { getAddressEncoder, type Address } from "@solana/kit";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { AccountRow, Db, EventRow } from "./db.ts";
 import type { Ingestor } from "./ingest.ts";
+import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
 import { Views, type Mode } from "./views.ts";
 
 export interface ApiOptions {
@@ -23,14 +24,12 @@ export interface ApiOptions {
   wsMaxPerIp?: number;
   /** Believe X-Forwarded-For from a private-network peer (the Caddy container). Default true; false = always the socket address. */
   trustProxy?: boolean;
+  /** Unix seconds the process started (tests; default now): question messages signed before it are refused. */
+  startedAtS?: number;
 }
 
 /** Peers on the internal network (loopback, RFC 1918, ULA): the only ones whose X-Forwarded-For is believed. */
-export function isPrivatePeer(a: string | undefined): boolean {
-  if (!a) return false;
-  const v = a.replace(/^::ffff:/i, "").toLowerCase();
-  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v) || v === "::1" || /^f[cd][0-9a-f]{2}:/.test(v);
-}
+export const isPrivatePeer = isPrivate;
 
 /**
  * The client address of a request: the socket's, or, when the socket peer is on the internal network (Caddy), the
@@ -41,10 +40,10 @@ export function clientIp(req: IncomingMessage, trustProxy = true): { ip: string;
   const peer = req.socket.remoteAddress ?? "?";
   if (trustProxy && isPrivatePeer(peer)) {
     const xff = String(req.headers["x-forwarded-for"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-    if (xff.length) return { ip: xff[xff.length - 1]!, internal: false };
-    return { ip: peer, internal: true };
+    if (xff.length) return { ip: ipKey(xff[xff.length - 1]!), internal: false };
+    return { ip: ipKey(peer), internal: true };
   }
-  return { ip: peer, internal: false };
+  return { ip: ipKey(peer), internal: false };
 }
 
 type Handler = (p: Record<string, string>, q: URLSearchParams, req: IncomingMessage) => Promise<unknown>;
@@ -112,6 +111,9 @@ const MAX_WS_CLIENTS = 2000;
 /** Slots only internal services (the relay's call feed) may use, so a flood of public sockets cannot lock them out. */
 const WS_INTERNAL_RESERVE = 50;
 const DEFAULT_WS_PER_IP = 20;
+const WS_SKIP_BYTES = 1024 * 1024;
+const WS_TERMINATE_BYTES = 4 * 1024 * 1024;
+const HEAVY_CONCURRENCY = 2;
 const HELD_MINTS_TTL_MS = 60_000;
 const HELD_MINTS_CONCURRENCY = 4;
 const LEADERBOARD_TTL_MS = 5_000;
@@ -181,6 +183,15 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     });
   };
   const leaderboardCache = new TtlCache<unknown>(LEADERBOARD_TTL_MS, 200);
+  // Whole-table reads (catalog, markets, events, leaderboard): memoized briefly, rate limited per address (internal
+  // callers such as the relay are exempt) and with a cap on computations in flight.
+  const scanCache = new TtlCache<unknown>(2_000, 100);
+  const heavyByIp = new RateLimit(60, 60_000);
+  let heavyRunning = 0;
+  const heavyGate = (req: IncomingMessage) => {
+    const who = clientIp(req, o.trustProxy ?? true);
+    if (!who.internal && !heavyByIp.take(who.ip)) throw new HttpError(429, "slow down");
+  };
   const routes: [string, RegExp, string[], Handler][] = [];
   const route = (method: string, path: string, h: Handler) => {
     const keys: string[] = [];
@@ -189,7 +200,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   };
 
   route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
-  route("GET", "/v1/catalog", async () => views.catalog());
+  route("GET", "/v1/catalog", async (_p, _q, req) => (heavyGate(req), scanCache.get("catalog", () => views.catalog())));
   route("GET", "/v1/questions/:hash", async (p) => {
     if (!/^[0-9a-f]{64}$/.test(p.hash ?? "")) throw new HttpError(400, "hash must be 64 lowercase hex characters");
     return found(await views.question(p.hash!), "question");
@@ -210,7 +221,11 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/creators/:id/bridge-calls", async (p) => views.bridgeCalls(addr(p.id, "creator")));
   route("GET", "/v1/calls/:id", async (p) => found(await views.call(addr(p.id, "call")), "call"));
   route("GET", "/v1/rides", async (_p, q) => views.rides(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
-  route("GET", "/v1/markets", async (_p, q) => views.markets(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
+  route("GET", "/v1/markets", async (_p, q, req) => {
+    heavyGate(req);
+    const st = q.get("stream") ? addr(q.get("stream")!, "stream") : undefined;
+    return scanCache.get(`markets:${st ?? ""}`, () => views.markets(st));
+  });
   route("GET", "/v1/perps", async () => views.perps());
   route("GET", "/v1/coins", async () => views.coins());
   route("GET", "/v1/vaults", async () => views.vaults());
@@ -219,13 +234,26 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/resolvers", async () => views.resolvers());
   route("GET", "/v1/disputes", async () => views.disputes());
   route("GET", "/v1/wallets/:addr", async (p) => views.holdings(addr(p.addr, "wallet")));
-  route("GET", "/v1/leaderboard", async (_p, q) => {
+  route("GET", "/v1/leaderboard", async (_p, q, req) => {
     const m = mode(q);
     const days = intParam(q, "days", 30, 365);
     const limit = intParam(q, "limit", 50, 500);
-    return leaderboardCache.get(`${m}:${days}:${limit}`, () => views.leaderboard(m, days, limit));
+    heavyGate(req);
+    // One computation per (mode, days): the ranking is built once at full depth and every `limit` is a slice of it, so
+    // varying `limit` never costs another query (RT-D-7). Distinct computations in flight are capped.
+    const full = (await leaderboardCache.get(`${m}:${days}`, async () => {
+      if (heavyRunning >= HEAVY_CONCURRENCY) throw new HttpError(503, "busy, try again shortly");
+      heavyRunning++;
+      try {
+        return await views.leaderboard(m, days, 500);
+      } finally {
+        heavyRunning--;
+      }
+    })) as unknown[];
+    return full.slice(0, limit);
   });
-  route("GET", "/v1/events", async (_p, q) => {
+  route("GET", "/v1/events", async (_p, q, req) => {
+    heavyGate(req);
     const where: string[] = ["true"];
     const params: unknown[] = [];
     for (const k of ["program", "name", "signature"] as const) {
@@ -265,6 +293,9 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   const metaByIp = new RateLimit(30, 60_000);
   const metaByWallet = new RateLimit(12, 60_000);
   const seenSigs = new Map<string, number>();
+  // The replay guard is memory only, so a message signed before this process started is refused: whatever was captured
+  // before a restart can no longer be replayed after it (RT-D-15). The creator's client just signs a fresh one.
+  const startedAtS = o.startedAtS ?? Math.floor(Date.now() / 1000);
   route("POST", "/v1/questions", async (_p, _q, req) => {
     if (!metaByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
     const b = (await body(req, 8 * 1024)) as { message?: unknown; signature?: unknown } | null;
@@ -276,6 +307,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const authority = addr(typeof m.authority === "string" ? m.authority : undefined, "authority");
     const stream = addr(typeof m.stream === "string" ? m.stream : undefined, "stream");
     if (typeof m.ts !== "number" || Math.abs(Date.now() / 1000 - m.ts) > 300) throw new HttpError(400, "message is too old or from the future");
+    if (m.ts < startedAtS) throw new HttpError(400, "message was signed before this service started; sign it again");
     if (typeof m.text !== "string" || !m.text.trim() || m.text.length > 280) throw new HttpError(400, "text must be 1 to 280 characters");
     if (typeof m.questionHash !== "string" || !/^[0-9a-f]{64}$/.test(m.questionHash)) throw new HttpError(400, "questionHash must be 64 lowercase hex characters");
     if (createHash("sha256").update(m.text, "utf8").digest("hex") !== m.questionHash) throw new HttpError(400, "questionHash is not the sha256 of text");
@@ -312,10 +344,21 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   });
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    // Nothing in here may reject: an escaped error would be an unhandled rejection (RT-D-1).
+    try {
+      await handle(req, res);
+    } catch (e) {
+      o.log?.("request crashed", { error: String(e) });
+      if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+      res.end('{"error":"internal error"}');
+    }
+  });
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader("access-control-allow-origin", o.corsOrigin ?? "*");
     res.setHeader("access-control-allow-headers", "content-type, authorization");
     if (req.method === "OPTIONS") return void res.writeHead(204).end();
-    const url = new URL(req.url ?? "/", "http://x");
+    const url = parseTarget(req.url);
+    if (!url) return void res.writeHead(400, { "content-type": "application/json" }).end('{"error":"bad request target"}');
     try {
       for (const [m, re, keys, h] of routes) {
         if (m !== req.method) continue;
@@ -337,7 +380,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       if (status === 500) o.log?.("request failed", { path: url.pathname, error: String(e) });
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: status === 500 ? "internal error" : (e as Error).message }));
     }
-  });
+  }
 
   /* ---------------- WebSocket push: /v1/ws ---------------- */
   // Client sends {"subscribe": ["call:<stream>", "ride:<stream>", "events", "vaultlog", "disputes", "wallet:<addr>"]}
@@ -352,17 +395,25 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     if (subs.size >= MAX_WS_CLIENTS) return void ws.close(1013, "too many clients");
     if (!who.internal) perIpSockets.set(who.ip, (perIpSockets.get(who.ip) ?? 0) + 1);
     subs.set(ws, new Set());
+    let tokens = 10;
+    let tokensAt = Date.now();
     ws.on("message", (raw) => {
+      // subscribe / unsubscribe changes: a burst of ten, then two a second
+      const t = Date.now();
+      tokens = Math.min(10, tokens + ((t - tokensAt) / 1000) * 2);
+      tokensAt = t;
+      if (tokens < 1) return;
+      tokens -= 1;
       let m: { subscribe?: string[] | string; unsubscribe?: string[] | string };
       try {
         m = JSON.parse(String(raw));
       } catch {
-        return ws.send(JSON.stringify({ error: "messages must be JSON" }));
+        return sendTo(ws, JSON.stringify({ error: "messages must be JSON" }));
       }
       const set = subs.get(ws)!;
       for (const t of [m.subscribe ?? []].flat()) if (typeof t === "string" && t.length < 80 && set.size < 64 && validTopic(t)) set.add(t);
       for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
-      ws.send(JSON.stringify({ subscribed: [...set] }));
+      sendTo(ws, JSON.stringify({ subscribed: [...set] }));
     });
     ws.on("close", () => {
       subs.delete(ws);
@@ -374,9 +425,17 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     });
   });
 
+  // A reader that does not drain gets nothing more past 1 MB queued, and is cut off past 4 MB: server memory must not
+  // grow with a stalled client (RT-D-6).
+  const sendTo = (ws: WebSocket, msg: string) => {
+    if (ws.readyState !== ws.OPEN) return;
+    if (ws.bufferedAmount > WS_TERMINATE_BYTES) return void ws.terminate();
+    if (ws.bufferedAmount > WS_SKIP_BYTES) return;
+    ws.send(msg);
+  };
   const push = (topic: string, data: unknown) => {
     const msg = JSON.stringify({ topic, data });
-    for (const [ws, set] of subs) if (set.has(topic) && ws.readyState === ws.OPEN) ws.send(msg);
+    for (const [ws, set] of subs) if (set.has(topic)) sendTo(ws, msg);
   };
   const wants = (topic: string) => [...subs.values()].some((s) => s.has(topic));
 
