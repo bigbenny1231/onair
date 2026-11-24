@@ -155,7 +155,7 @@
     {
       "name": "draw_panel",
       "docs": [
-        "Draw a panel by stake x rep from the registry, deterministically from",
+        "Draw a panel by stake x rep from the DrawSnapshot taken at slot commit, deterministically from",
         "seed = messages::panel_seed(subject, evidence_root, kind, panel_slot, SlotHashes[panel_slot]). `panel_slot` was",
         "committed in the future when the panel became necessary (post_ai_verdict PENDING, open_dispute), so nobody",
         "can pick the slot that seats them. Refused before that slot; if its hash has aged out of SlotHashes,",
@@ -291,6 +291,35 @@
         {
           "name": "slot_hashes",
           "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "snapshot",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot_payer",
+          "writable": true
         }
       ],
       "args": [
@@ -683,6 +712,340 @@
       ]
     },
     {
+      "name": "lapse_dispute",
+      "docs": [
+        "Permissionless: a dispute with no panel drawn LAPSE_SECS after it opened (too few resolvers) lapses. The",
+        "verdict the winning side was paid or will be paid on stands (FINAL, outcome unchanged); nobody heard the",
+        "dispute, so the disputer's bond goes back in full and the creator's dispute hold is released."
+      ],
+      "discriminator": [
+        252,
+        41,
+        150,
+        91,
+        62,
+        93,
+        216,
+        62
+      ],
+      "accounts": [
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel"
+        },
+        {
+          "name": "snapshot",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot_payer",
+          "writable": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "proof_caller",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "disputer_token",
+          "writable": true
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "lapse_review",
+      "docs": [
+        "Permissionless: a Grade M verdict still PENDING LAPSE_SECS after it was posted, with no review panel drawn",
+        "(too few resolvers), becomes FINAL VOID: there is no outcome to keep, so everything refunds."
+      ],
+      "discriminator": [
+        102,
+        30,
+        143,
+        5,
+        163,
+        45,
+        103,
+        70
+      ],
+      "accounts": [
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel"
+        },
+        {
+          "name": "snapshot",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot_payer",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "open_dispute",
       "docs": [
         "Dispute a PROVISIONAL verdict inside its window. Bond = 10% of pot, clamped to [5, 50] units."
@@ -947,6 +1310,52 @@
         },
         {
           "name": "subject"
+        },
+        {
+          "name": "registry",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -1036,6 +1445,56 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "registry",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot",
+          "docs": [
+            "Needed exactly when the verdict goes PENDING (not on the fast path)."
+          ],
+          "writable": true,
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -1120,6 +1579,52 @@
         {
           "name": "slot_hashes",
           "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "registry",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "snapshot",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  110,
+                  97,
+                  112,
+                  115,
+                  104,
+                  111,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
         }
       ],
       "args": []
@@ -2668,6 +3173,19 @@
       ]
     },
     {
+      "name": "DrawSnapshot",
+      "discriminator": [
+        75,
+        38,
+        186,
+        71,
+        195,
+        172,
+        57,
+        138
+      ]
+    },
+    {
       "name": "FrameRoot",
       "discriminator": [
         127,
@@ -2969,6 +3487,19 @@
       ]
     },
     {
+      "name": "VerdictLapsed",
+      "discriminator": [
+        194,
+        145,
+        121,
+        133,
+        58,
+        59,
+        180,
+        79
+      ]
+    },
+    {
       "name": "VerdictSettled",
       "discriminator": [
         22,
@@ -3228,6 +3759,21 @@
       "code": 6043,
       "name": "WrongSubject",
       "msg": "Subject account does not match the verdict"
+    },
+    {
+      "code": 6044,
+      "name": "BadSnapshot",
+      "msg": "Draw snapshot missing, unexpected or stale"
+    },
+    {
+      "code": 6045,
+      "name": "LapseTooEarly",
+      "msg": "Lapse deadline not reached"
+    },
+    {
+      "code": 6046,
+      "name": "PanelDrawn",
+      "msg": "A panel was drawn; rule or tally it instead"
     }
   ],
   "types": [
@@ -3643,6 +4189,57 @@
           {
             "name": "reward",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DrawSnapshot",
+      "docs": [
+        "Registry weights frozen when a panel slot is committed (post_ai_verdict PENDING, open_dispute,",
+        "recommit_panel_slot), so stake, unstake or seat settlement after the slot hash is public cannot change the",
+        "draw. Closed to `payer` by draw_panel or a lapse."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "panel_slot",
+            "type": "u64"
+          },
+          {
+            "name": "barred",
+            "docs": [
+              "Wallets never seated on this panel (unused slots are the default key)."
+            ],
+            "type": {
+              "array": [
+                "pubkey",
+                3
+              ]
+            }
+          },
+          {
+            "name": "entries",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "SnapEntry"
+                }
+              }
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }
@@ -4272,6 +4869,25 @@
       }
     },
     {
+      "name": "SnapEntry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "weight",
+            "docs": [
+              "Draw weight at the snapshot; 0 for barred wallets (creator authority, feed key, disputer)."
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "Verdict",
       "docs": [
         "FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a",
@@ -4395,6 +5011,29 @@
           {
             "name": "verdict_subject",
             "type": "pubkey"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerdictLapsed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "docs": [
+              "panel_kind of the panel that was never drawn."
+            ],
+            "type": "u8"
           },
           {
             "name": "outcome",

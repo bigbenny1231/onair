@@ -398,12 +398,22 @@ pub mod onair_calls {
             // The PDA is derived from stream.creator; the fields must agree.
             require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
             require_keys_eq!(v.creator, a.stream.creator, CallsError::BadVerdict);
-            require!(v.mode == mode, CallsError::BadVerdict);
         }
+        // A verdict under the wrong mode occupies the call's only verdict PDA and can never settle, be disputed
+        // (no pot can be recorded on it) or be replaced. The creator wrote it: void, refund everyone.
+        let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode);
+        // House: the window account must be passed, so a missing account is never read as "nothing sealed".
+        // An absent commitment at the PDA is proven on chain: nothing was sealed, no Grade R verdict can match.
+        let window = if is_house && !bad_mode {
+            let w = a.window.as_ref().ok_or_else(|| error!(CallsError::WindowRequired))?;
+            read_commitment(&w.to_account_info())?
+        } else {
+            None
+        };
 
         use onair_proof::{outcome as o, status as st};
         let usable = verdict.as_ref().filter(|v| {
-            matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
+            !bad_mode && matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
         });
         let in_flight = verdict.as_ref().is_some_and(|v| matches!(v.status, st::PENDING | st::DISPUTED | st::PROVISIONAL));
         let house_expired = is_house && now > a.call.reveal_deadline;
@@ -411,11 +421,15 @@ pub mod onair_calls {
 
         // House: the verdict must be Grade R on this call's drand round, from the window sealed at open.
         let house_err = match usable {
-            Some(v) if is_house => house_verdict_check(v, &a.call, a.window.as_ref().map(|w| &***w)).err(),
+            Some(v) if is_house => house_verdict_check(v, &a.call, window.as_ref()).err(),
             _ => None,
         };
 
         let followups = match (usable, house_err) {
+            _ if bad_mode => {
+                let ride = ride_for(&a.call, &mut a.ride)?;
+                apply_void(call_key, &mut a.call, ride, void_reason::BAD_VERDICT, now)?
+            }
             (Some(v), None) => {
                 // The pot sizes the dispute bond; record it once while the verdict is still disputable.
                 if v.pot == 0 && v.status == st::PROVISIONAL && pot > 0 {

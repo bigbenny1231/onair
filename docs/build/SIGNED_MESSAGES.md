@@ -106,11 +106,19 @@ SlotHashes keeps about the last 512 slots. If nobody draws in time the hash ages
 slot + 8) and emits `PanelSlotCommitted`. It is refused while the old hash is still available
 (`SlotHashAvailable`).
 
+The weights are not read live. Whenever a panel slot is committed (`post_ai_verdict` PENDING, `open_dispute`,
+`recommit_panel_slot`) the program copies the registry into a `DrawSnapshot` ([b"snapshot", verdict]):
+each entry's wallet and weight, in registry order, with the barred wallets (creator authority and feed key as
+of the commit, plus the disputer) already at weight 0. `draw_panel` draws from that snapshot only, so staking,
+unstaking (which reorders the registry), seat settlement or a feed-key change after the slot hash is public
+cannot change the panel. Every pick is seated, including one that left the registry since (it has no stake
+left to lock). The draw closes the snapshot and returns its rent to whoever paid for it (`snapshot.payer`).
+
 Draw (weighted, without replacement), `draw_weighted(seed, weights, n)`:
 
-1. `weights[j] = stake / 1_000_000 * max(rep, 1)` for each registry entry; entries for the creator's
-   authority, its feed key and (for disputes) the disputer are set to 0.
-2. For `i = 0..n`: stop if the total is 0; `r = value(i) mod total`; walk the entries in registry order
+1. `weights[j] = stake / 1_000_000 * max(rep, 1)` for each snapshot entry (as stored in the DrawSnapshot);
+   entries for the creator's authority, its feed key and (for disputes) the disputer are 0.
+2. For `i = 0..n`: stop if the total is 0; `r = value(i) mod total`; walk the entries in snapshot order
    summing weights, pick the first entry where `r < running_sum`, then zero its weight.
 
 Panel size: 5 for review, 11 for disputes, fewer if fewer resolvers exist (minimum 3).
@@ -121,6 +129,14 @@ A slot leader can still withhold its own block to reroll that one slot's hash; a
 would change the version again (`ONAIR_PANEL_V3`).
 
 Majority: a choice wins when it has more than half of the votes cast (missed seats do not count).
+
+Lapse: if no panel was drawn `params::LAPSE_SECS` (6 h) after it became necessary (too few eligible
+resolvers, or nobody drew), anyone may lapse it. `lapse_review` (from `Verdict.settled_at`): a PENDING Grade M
+verdict becomes FINAL with outcome VOID, since it never had an outcome. `lapse_dispute` (from
+`Dispute.opened_at`): the dispute becomes LAPSED, the verdict FINAL with its outcome unchanged, the disputer's
+bond is refunded in full and the creator's dispute hold released. The verdict the winning side holds stands,
+because a dispute nobody heard proves nothing against it; the disputer loses nothing, because the panel's
+absence is not the disputer's fault either.
 
 ## 5. Grade M (AI verdict)
 
@@ -143,7 +159,10 @@ Penalties go to `ProofConfig.penalty_pool` (held in the stake vault).
 
 ## 7. Dispute bond
 
-`bond = clamp(pot * 10%, 5 * unit, 50 * unit)`, where `unit` is per mode in `ProofConfig.dispute_unit`:
+`bond = clamp(stake * 10%, 5 * unit, 50 * unit)`. `stake` is the verdict's recorded pot; for a market
+(subject owned by onair_markets, a MarketLink) it is the link's Oracle liquidity `lp_deposited` (read at
+byte offset 264). Any other subject with no pot recorded cannot be disputed (`PotNotRecorded`), whoever owns
+the account (a call delegated to the ER included). `unit` is per mode in `ProofConfig.dispute_unit`:
 Play `1_000_000` (1 point), Real `10_000_000` lamports (0.01 SOL, the point-equivalent default; admin can
 change it with `update_params`). Window: `DISPUTE_WINDOW = 600 s` from `settled_at`. Overturn slashes
 `min(bond_now, max(pot, dispute_bond))` from the creator's bond into the core dispute pool, refunds the

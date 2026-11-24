@@ -811,9 +811,18 @@ pub mod onair_perps {
             require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
             let link = &ctx.accounts.market_link;
             require_keys_eq!(v.creator, onair_markets::creator_pda(&link.creator), PerpsError::WrongVerdict);
-            require!(v.mode == m.mode, PerpsError::WrongVerdict);
-            require!(v.status == onair_proof::status::FINAL, PerpsError::VerdictNotReady);
-            let (k, mark) = match v.outcome {
+            // Wrong mode: the creator's verdict can never settle this market (it occupies the only verdict PDA),
+            // so void (collateral back). Overturned verdicts carry the panel's outcome, like FINAL ones.
+            let outcome = if v.mode != m.mode {
+                onair_proof::outcome::VOID
+            } else {
+                require!(
+                    v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+                    PerpsError::VerdictNotReady
+                );
+                v.outcome
+            };
+            let (k, mark) = match outcome {
                 onair_proof::outcome::YES => (settle_kind::OUTCOME, pm::ONE),
                 onair_proof::outcome::NO => (settle_kind::OUTCOME, 0),
                 onair_proof::outcome::VOID => (settle_kind::VOID, 0),

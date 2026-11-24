@@ -1989,7 +1989,8 @@
         {
           "name": "window",
           "docs": [
-            "House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash)."
+            "Required on house streams, ignored otherwise; it may not exist on chain (then nothing was sealed for this",
+            "call and no Grade R verdict can match it). Read in the handler."
           ],
           "optional": true
         },
@@ -3249,6 +3250,11 @@
       "code": 6042,
       "name": "VerdictInFlight",
       "msg": "A verdict exists for this call; it cannot void as stale"
+    },
+    {
+      "code": 6043,
+      "name": "WindowRequired",
+      "msg": "House calls need the window commitment account"
     }
   ],
   "types": [
@@ -3910,90 +3916,6 @@
           {
             "name": "refund",
             "type": "bool"
-          }
-        ]
-      }
-    },
-    {
-      "name": "Commitment",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "subject",
-            "type": "pubkey"
-          },
-          {
-            "name": "creator",
-            "type": "pubkey"
-          },
-          {
-            "name": "kind",
-            "type": "u8"
-          },
-          {
-            "name": "hash",
-            "type": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
-          },
-          {
-            "name": "committed_at",
-            "type": "i64"
-          },
-          {
-            "name": "revealed",
-            "type": "bool"
-          },
-          {
-            "name": "revealed_at",
-            "type": "i64"
-          },
-          {
-            "name": "answer",
-            "docs": [
-              "QUESTION: the revealed answer (outcome code)."
-            ],
-            "type": "u8"
-          },
-          {
-            "name": "secret",
-            "docs": [
-              "WINDOW: the revealed secret."
-            ],
-            "type": {
-              "array": [
-                "u8",
-                32
-              ]
-            }
-          },
-          {
-            "name": "drand_round",
-            "type": "u64"
-          },
-          {
-            "name": "drand_sig",
-            "docs": [
-              "drand BLS signature bytes (48 for quicknet, 96 for the default chain); verified off chain and in the browser."
-            ],
-            "type": {
-              "array": [
-                "u8",
-                96
-              ]
-            }
-          },
-          {
-            "name": "drand_sig_len",
-            "type": "u8"
-          },
-          {
-            "name": "bump",
-            "type": "u8"
           }
         ]
       }
