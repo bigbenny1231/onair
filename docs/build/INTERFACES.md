@@ -107,7 +107,12 @@ These hold across all seven programs and are asserted by `tests/litesvm/tests/e2
   dispute.reward`; the claim pays `owed * min(budget, cap) / cap`, so the dispute pool is shared pro rata and
   never overdrawn (`call.dispute_paid <= budget`). Calls CPIs core `dispute_payout` signed by its caller PDA into
   its escrow and credits the owner's wallet; `position.dispute_claimed` blocks a second claim.
-- Not covered yet: Sentinel seeds and ride riders get no dispute payout (ride rollback is not implemented).
+- Ride riders whose block was busted by a verdict that is then overturned claim through `claim_ride_dispute_payout`
+  (their shares x the rung's `rider_index`, same budget and cap as positions; the ride itself still steps and busts on the
+  provisional verdict). Not covered: Sentinel seeds (they exist only on house streams, whose bond and slash are 0, so there is no
+  budget to pay from; that needs a core/proof change), and riders of a voided rung that is later corrected (their block went back whole).
+- Rent is recoverable: `close_position`, `close_call`, `close_ride_position`, `close_ride` (permissionless, rent to the payer recorded on the
+  account, only once the verdict is FINAL or the 7-day grace after settling has passed; `close_call` sweeps rounding dust to the stream's protocol fees).
 
 ### Event names
 - Anchor derives an event's discriminator from its name alone, so every `#[event]` name must be unique across

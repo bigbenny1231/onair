@@ -26,6 +26,11 @@ pub struct OpenCallArgs {
 pub struct InitConfig<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
+    /// CHECK: this program's own program account; its ProgramData link and owner are checked in the handler.
+    #[account(address = crate::ID)]
+    pub program: UncheckedAccount<'info>,
+    /// CHECK: the program's ProgramData account; address, owner and upgrade authority checked in the handler.
+    pub program_data: UncheckedAccount<'info>,
     #[account(init, payer = admin, space = 8 + CallsConfig::INIT_SPACE, seeds = [seeds::CONFIG], bump)]
     pub config: Box<Account<'info, CallsConfig>>,
     pub system_program: Program<'info, System>,
@@ -498,4 +503,103 @@ pub struct ClaimDisputePayout<'info> {
     #[account(address = treasury.token_program)]
     pub token_program: Interface<'info, TokenInterface>,
     pub core_program: Program<'info, OnairCore>,
+}
+
+// ---------------------------------------------------------------- rider dispute payout and closes
+
+#[derive(Accounts)]
+pub struct ClaimRideDisputePayout<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(has_one = stream)]
+    pub ride: Box<Account<'info, RideRound>>,
+    #[account(mut, has_one = ride)]
+    pub rider: Box<Account<'info, RidePosition>>,
+    #[account(mut, constraint = wallet.owner == rider.owner && wallet.mode == stream.mode @ CallsError::Unauthorized)]
+    pub wallet: Box<Account<'info, Wallet>>,
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump = verdict.bump,
+        seeds::program = onair_proof::ID, constraint = verdict.creator == stream.creator @ CallsError::BadVerdict)]
+    pub verdict: Box<Account<'info, onair_proof::Verdict>>,
+    #[account(seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump, seeds::program = onair_proof::ID)]
+    pub dispute: Box<Account<'info, onair_proof::Dispute>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the dispute_payout CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::TREASURY, &[stream.mode]], bump = treasury.bump)]
+    pub treasury: Box<Account<'info, Treasury>>,
+    /// CHECK: the mode's escrow, which receives the payout and backs the wallet credit.
+    #[account(mut, address = treasury.escrow @ CallsError::BadEscrow)]
+    pub escrow: UncheckedAccount<'info>,
+    #[account(address = treasury.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+/// Closes a claimed Position and refunds its rent to whoever paid it. Permissionless.
+#[derive(Accounts)]
+pub struct ClosePosition<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(mut, has_one = call, close = rent_receiver)]
+    pub position: Box<Account<'info, Position>>,
+    /// CHECK: must be the account that paid the position's rent.
+    #[account(mut, address = position.rent_payer @ CallsError::BadRentReceiver)]
+    pub rent_receiver: UncheckedAccount<'info>,
+    /// CHECK: onair_proof Verdict PDA for this call (may not exist).
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
+}
+
+/// Closes a finished Call with no open positions; the rent goes back to the runner that opened it.
+#[derive(Accounts)]
+pub struct CloseCall<'info> {
+    #[account(mut)]
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream, close = rent_receiver)]
+    pub call: Box<Account<'info, Call>>,
+    /// CHECK: must be the account that paid the call's rent.
+    #[account(mut, address = call.rent_payer @ CallsError::BadRentReceiver)]
+    pub rent_receiver: UncheckedAccount<'info>,
+    /// CHECK: onair_proof Verdict PDA for this call (may not exist).
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
+}
+
+/// Closes a RidePosition (cashed out, or on a busted ride whose verdict can no longer be overturned).
+#[derive(Accounts)]
+pub struct CloseRidePosition<'info> {
+    #[account(mut)]
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub ride: Box<Account<'info, RideRound>>,
+    #[account(mut, has_one = ride, close = rent_receiver)]
+    pub rider: Box<Account<'info, RidePosition>>,
+    /// CHECK: must be the account that paid the rider position's rent.
+    #[account(mut, address = rider.rent_payer @ CallsError::BadRentReceiver)]
+    pub rent_receiver: UncheckedAccount<'info>,
+    /// The call that busted the ride, needed while the rider still has bust shares unclaimed.
+    pub bust_call: Option<Box<Account<'info, Call>>>,
+    /// CHECK: onair_proof Verdict PDA of the busting call (checked in the handler).
+    pub verdict: Option<UncheckedAccount<'info>>,
+}
+
+/// Closes a finished RideRound with no riders left; the rent goes back to its payer.
+#[derive(Accounts)]
+pub struct CloseRide<'info> {
+    #[account(mut)]
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream, close = rent_receiver)]
+    pub ride: Box<Account<'info, RideRound>>,
+    /// CHECK: must be the account that paid the ride's rent.
+    #[account(mut, address = ride.rent_payer @ CallsError::BadRentReceiver)]
+    pub rent_receiver: UncheckedAccount<'info>,
 }

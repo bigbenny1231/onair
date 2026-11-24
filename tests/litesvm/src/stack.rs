@@ -41,6 +41,37 @@ pub fn load(svm: &mut LiteSVM, id: Pubkey, name: &str) {
         .unwrap_or_else(|e| panic!("{name}.so missing ({e:?}); run scripts/chain/test-all.sh or the build scripts first"));
 }
 
+/// bpf_loader_upgradeable.
+pub const LOADER_V3: Pubkey = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// Deploys `target/deploy/<name>.so` the way `solana program deploy` does: a Program account linking
+/// to the ProgramData PDA, whose upgrade authority is `authority` (None = immutable). Programs whose
+/// init instruction is gated on the upgrade authority (onair_calls init_config) need this instead of `load`.
+pub fn deploy_upgradeable(svm: &mut LiteSVM, id: Pubkey, name: &str, authority: Option<Pubkey>) {
+    let elf = std::fs::read(so_path(name)).unwrap_or_else(|e| panic!("{name}.so missing ({e:?})"));
+    let pd = Pubkey::find_program_address(&[id.as_ref()], &LOADER_V3).0;
+    let mut prog = vec![];
+    prog.extend_from_slice(&2u32.to_le_bytes());
+    prog.extend_from_slice(pd.as_ref());
+    let mut data = vec![];
+    data.extend_from_slice(&3u32.to_le_bytes());
+    data.extend_from_slice(&0u64.to_le_bytes());
+    match authority {
+        Some(a) => {
+            data.push(1);
+            data.extend_from_slice(a.as_ref());
+        }
+        None => data.push(0),
+    }
+    // the ELF starts at byte 45 (ProgramData header is 45 bytes with the authority present)
+    data.resize(45, 0);
+    data.extend_from_slice(&elf);
+    let rent = |len: usize| svm.minimum_balance_for_rent_exemption(len);
+    let (pl, dl) = (rent(prog.len()), rent(data.len()));
+    svm.set_account(id, solana_account::Account { lamports: pl, data: prog, owner: LOADER_V3, executable: true, rent_epoch: 0 }).unwrap();
+    svm.set_account(pd, solana_account::Account { lamports: dl, data, owner: LOADER_V3, executable: false, rent_epoch: 0 }).unwrap();
+}
+
 /// The deployed stack: core + proof initialized, with the admin and the proof verdict key.
 pub struct Stack {
     pub core: Core,

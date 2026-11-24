@@ -53,6 +53,8 @@ pub mod onair_calls {
     // ------------------------------------------------------------ config
 
     pub fn init_config(ctx: Context<InitConfig>, keeper: Pubkey, fee_recipients: [Pubkey; 3]) -> Result<()> {
+        // First caller must not win: only the program's upgrade authority may create the config.
+        require_upgrade_authority(&ctx.accounts.program, &ctx.accounts.program_data, &ctx.accounts.admin.key())?;
         let c = &mut ctx.accounts.config;
         c.admin = ctx.accounts.admin.key();
         c.keeper = keeper;
@@ -229,11 +231,14 @@ pub mod onair_calls {
         c.reveal_deadline = if is_house { math(watch_ends_at.checked_add(m::REVEAL_GRACE_SECS))? } else { 0 };
         c.secret_hash = args.secret_hash;
         c.holder_threshold = args.holder_threshold;
+        c.rent_payer = signer;
         c.bump = ctx.bumps.call;
         a.stream.next_call = math(a.stream.next_call.checked_add(1))?;
 
         // Sentinel seeds: equal on both sides, keeper only.
         if args.seed_each > 0 {
+            // Sentinel money only seeds house streams (a creator stream has no bond to cover a bad outcome).
+            require!(is_house, CallsError::SeedNotAllowed);
             require_keys_eq!(signer, a.config.keeper, CallsError::SeedNotAllowed);
             let total = math(args.seed_each.checked_mul(2))?;
             let s = sentinel_accs(
@@ -267,6 +272,7 @@ pub mod onair_calls {
             c.ride = ride_key;
             c.survive_side = survive;
             c.rider_pool = v;
+            c.rider_index = index;
             if survive == m::SIDE_YES {
                 c.yes_pool = math(c.yes_pool.checked_add(v))?;
             } else {
@@ -336,6 +342,8 @@ pub mod onair_calls {
             p.call = call_key;
             p.owner = owner;
             p.bump = ctx.bumps.position;
+            p.rent_payer = a.signer.key();
+            c.open_positions = math(c.open_positions.checked_add(1))?;
         }
         if side == m::SIDE_YES {
             p.yes_amount = math(p.yes_amount.checked_add(amount))?;
@@ -601,6 +609,147 @@ pub mod onair_calls {
         Ok(())
     }
 
+    /// After a dispute overturned the verdict a call settled on and that verdict had busted the call's
+    /// ride, a rider whose block was lost takes their part of it (shares x the rung's index) as it would
+    /// have paid under the corrected outcome (the block's stake plus its share when the survive side
+    /// was right, a refund on a void) from the same dispute budget the positions share. Permissionless
+    /// crank; the tokens land in the mode escrow and credit the rider's wallet. The ride itself keeps
+    /// stepping and busting on the provisional verdict; this is how a wrong one is made right.
+    pub fn claim_ride_dispute_payout(ctx: Context<ClaimRideDisputePayout>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let call_key = a.call.key();
+        let mode = a.stream.mode;
+        let v = &a.verdict;
+        let d = &a.dispute;
+        require!(
+            v.status == onair_proof::status::OVERTURNED && d.status == onair_proof::dispute_status::OVERTURNED,
+            CallsError::NotOverturned
+        );
+        require!(v.mode == mode, CallsError::BadVerdict);
+        require!(a.call.outcome == v.original_outcome && v.outcome != v.original_outcome, CallsError::NotOverturned);
+        require_keys_eq!(a.call.ride, a.ride.key(), CallsError::BadRide);
+        require_keys_eq!(a.ride.bust_call, call_key, CallsError::BadRide);
+        require!(!a.rider.dispute_claimed, CallsError::AlreadyClaimed);
+        let shares = math(a.rider.shares.checked_add(a.rider.bust_shares))?;
+        let (owed, cap) = rider_dispute_owed(&a.call, shares, v.outcome)?;
+        require!(owed > 0 && cap > 0, CallsError::NothingOwed);
+        let budget = d.slashed.saturating_sub(d.reward);
+        let amount = ((owed as u128) * (budget.min(cap) as u128) / (cap as u128)) as u64;
+        require!(amount > 0, CallsError::NothingOwed);
+        let paid = math(a.call.dispute_paid.checked_add(amount))?;
+        require!(paid <= budget, CallsError::PoolExceeded);
+        dispute_pool_payout(
+            a.core_config.to_account_info(),
+            a.caller_auth.to_account_info(),
+            a.core_vault_auth.to_account_info(),
+            a.dispute_pool.to_account_info(),
+            a.escrow.to_account_info(),
+            a.token_program.to_account_info(),
+            a.stream.caller_bump,
+            mode,
+            amount,
+        )?;
+        a.call.dispute_paid = paid;
+        a.rider.dispute_claimed = true;
+        a.rider.dispute_payout = amount;
+        a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
+        emit!(RideDisputePaid { call: call_key, ride: a.ride.key(), owner: a.rider.owner, entitled: owed, amount });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ close (rent back to whoever paid it)
+
+    /// Permissionless. Closes a claimed Position and returns its rent to the account that paid it. Allowed
+    /// once nothing more can be claimed on it: the verdict is FINAL, or the position already took (or is
+    /// owed nothing from) the dispute payout, or the long grace after settling has passed.
+    pub fn close_position(ctx: Context<ClosePosition>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(a.position.claimed, CallsError::CloseNotReady);
+        require!(a.call.phase == phase::SETTLED || a.call.phase == phase::VOIDED, CallsError::CloseNotReady);
+        let verdict = read_verdict(&a.verdict.to_account_info())?;
+        let dispute_done = a.position.dispute_claimed
+            || match &verdict {
+                Some(v) if v.status == onair_proof::status::OVERTURNED => {
+                    a.call.outcome != v.original_outcome
+                        || dispute_owed(&a.call, &a.position, v.outcome).map(|(o, _)| o == 0).unwrap_or(true)
+                }
+                _ => false,
+            };
+        require!(dispute_done || claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
+        a.call.open_positions = math(a.call.open_positions.checked_sub(1))?;
+        emit!(AccountClosed { account: a.position.key(), kind: 0, rent_to: a.position.rent_payer, dust: 0 });
+        Ok(())
+    }
+
+    /// Permissionless. Closes a SETTLED or VOIDED Call once every position on it is closed and no
+    /// dispute payout can still be claimed (see close_position), refunds its rent to the runner that
+    /// opened it and sweeps the rounding dust (pool minus fees minus everything paid out) to the
+    /// stream's protocol fees.
+    pub fn close_call(ctx: Context<CloseCall>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(a.call.phase == phase::SETTLED || a.call.phase == phase::VOIDED, CallsError::CloseNotReady);
+        require!(a.call.open_positions == 0, CallsError::CloseNotReady);
+        let verdict = read_verdict(&a.verdict.to_account_info())?;
+        require!(claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
+        let used = math(a.call.paid_out.checked_add(a.call.fee_total))?;
+        let dust = math(math(a.call.total())?.checked_sub(used))?;
+        a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(dust))?;
+        emit!(AccountClosed { account: a.call.key(), kind: 1, rent_to: a.call.rent_payer, dust });
+        Ok(())
+    }
+
+    /// Permissionless. Closes a RidePosition and returns its rent to the account that paid it: after
+    /// cash_out, or (busted ride) once the busting verdict can no longer pay the block back. A busted
+    /// ride's rider need not cash out first: their shares are worth nothing and are dropped here.
+    pub fn close_ride_position(ctx: Context<CloseRidePosition>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        let busted = a.ride.status == ride_status::BUSTED;
+        require!(busted || a.rider.shares == 0, CallsError::CloseNotReady);
+        let held = if busted { math(a.rider.shares.checked_add(a.rider.bust_shares))? } else { 0 };
+        if held > 0 && !a.rider.dispute_claimed {
+            let call = a.bust_call.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
+            require_keys_eq!(call.key(), a.ride.bust_call, CallsError::BadRide);
+            let vinfo = a.verdict.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
+            let expected = Pubkey::find_program_address(&[seeds::VERDICT, a.stream.creator.as_ref(), call.key().as_ref()], &onair_proof::ID).0;
+            require_keys_eq!(vinfo.key(), expected, CallsError::BadVerdict);
+            let verdict = read_verdict(&vinfo.to_account_info())?;
+            let nothing_owed = match &verdict {
+                Some(v) if v.status == onair_proof::status::OVERTURNED => {
+                    call.outcome != v.original_outcome
+                        || rider_dispute_owed(call, held, v.outcome).map(|(o, _)| o == 0).unwrap_or(true)
+                }
+                _ => false,
+            };
+            require!(nothing_owed || claims_over(&verdict, call, now)?, CallsError::CloseNotReady);
+        }
+        if a.rider.shares > 0 {
+            a.ride.total_shares = math(a.ride.total_shares.checked_sub(a.rider.shares))?;
+        }
+        a.ride.riders = math(a.ride.riders.checked_sub(1))?;
+        if a.ride.total_shares == 0 && a.ride.status != ride_status::ACTIVE && a.ride.balance > 0 {
+            a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(a.ride.balance))?;
+            a.ride.balance = 0;
+        }
+        emit!(AccountClosed { account: a.rider.key(), kind: 2, rent_to: a.rider.rent_payer, dust: 0 });
+        Ok(())
+    }
+
+    /// Permissionless. Closes an ENDED or BUSTED RideRound with no riders left, sweeps its rounding dust
+    /// to the stream's protocol fees and returns the rent to the runner that started it.
+    pub fn close_ride(ctx: Context<CloseRide>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(a.ride.status != ride_status::ACTIVE, CallsError::CloseNotReady);
+        require!(a.ride.riders == 0 && a.ride.total_shares == 0, CallsError::CloseNotReady);
+        require!(a.ride.rung_call == Pubkey::default(), CallsError::CloseNotReady);
+        let dust = a.ride.balance;
+        a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(dust))?;
+        emit!(AccountClosed { account: a.ride.key(), kind: 3, rent_to: a.ride.rent_payer, dust });
+        Ok(())
+    }
+
     /// Voids a call so the stream can move forward: the stream runner (authority, operator or
     /// keeper) only while the call is open and before lock_at, so nobody voids once the outcome
     /// can be seen; anyone once the call is stale and no verdict exists. Stale means the reveal
@@ -647,6 +796,7 @@ pub mod onair_calls {
         r.status = ride_status::ACTIVE;
         r.index = m::INDEX_SCALE;
         r.started_at = now;
+        r.rent_payer = a.signer.key();
         r.bump = ctx.bumps.ride;
         let (stream, id) = (r.stream, r.id);
         a.stream.active_ride = ride_key;
@@ -679,6 +829,7 @@ pub mod onair_calls {
         let a = &mut *ctx.accounts;
         require!(!a.config.paused, CallsError::Paused);
         require!(stake > 0, CallsError::ZeroAmount);
+        require!(stake >= MIN_RIDE_STAKE, CallsError::RideStakeTooSmall);
         require!(a.ride.status == ride_status::ACTIVE, CallsError::RideNotActive);
         let owner = a.wallet.owner;
         ensure_not_excluded(&a.excluded.to_account_info())?;
@@ -719,6 +870,7 @@ pub mod onair_calls {
             rp.ride = ride_key;
             rp.owner = owner;
             rp.entry_index = index;
+            rp.rent_payer = a.signer.key();
             rp.bump = ctx.bumps.rider;
         } else if rp.cashed_out || rp.shares == 0 {
             rp.entry_index = index;
@@ -765,6 +917,10 @@ pub mod onair_calls {
         }
         a.ride.total_shares = math(a.ride.total_shares.checked_sub(shares))?;
         a.rider.shares = 0;
+        if a.ride.status == ride_status::BUSTED {
+            // The block was lost on this verdict; keep the shares on record so an overturn can still pay it.
+            a.rider.bust_shares = math(a.rider.bust_shares.checked_add(shares))?;
+        }
         a.rider.cashed_out = true;
         a.rider.payout = math(a.rider.payout.checked_add(value))?;
         a.wallet.balance = math(a.wallet.balance.checked_add(value))?;

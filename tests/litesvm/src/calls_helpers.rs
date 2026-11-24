@@ -72,6 +72,7 @@ pub fn caller_auth() -> Pubkey { pda(&[seeds::CALLER_AUTH], &onair_calls::ID) }
 pub fn wallet_pda(owner: &Pubkey, mode: u8) -> Pubkey { pda(&[seeds::WALLET, owner.as_ref(), &[mode]], &onair_calls::ID) }
 pub fn stream_pda(auth: &Pubkey, id: u64) -> Pubkey { pda(&[seeds::STREAM, auth.as_ref(), &id.to_le_bytes()], &onair_calls::ID) }
 pub fn call_pda(stream: &Pubkey, idx: u64) -> Pubkey { pda(&[seeds::CALL, stream.as_ref(), &idx.to_le_bytes()], &onair_calls::ID) }
+pub fn program_data_pda() -> Pubkey { pda(&[onair_calls::ID.as_ref()], &stack::LOADER_V3) }
 pub fn position_pda(call: &Pubkey, owner: &Pubkey) -> Pubkey { pda(&[seeds::POSITION, call.as_ref(), owner.as_ref()], &onair_calls::ID) }
 pub fn ride_pda(stream: &Pubkey, id: u64) -> Pubkey { pda(&[seeds::RIDE, stream.as_ref(), &id.to_le_bytes()], &onair_calls::ID) }
 pub fn rider_pda(ride: &Pubkey, owner: &Pubkey) -> Pubkey { pda(&[seeds::RIDER, ride.as_ref(), owner.as_ref()], &onair_calls::ID) }
@@ -156,6 +157,8 @@ impl Env {
         let mut svm = stack::svm_with(&[("onair_calls", onair_calls::ID), ("quorum_vaults", quorum_vaults::ID)]);
         let st = stack::init_core_proof(&mut svm);
         let admin = st.core.admin.insecure_clone();
+        // init_config is gated on the upgrade authority: deploy onair_calls upgradeable under the admin.
+        stack::deploy_upgradeable(&mut svm, onair_calls::ID, "onair_calls", Some(admin.pubkey()));
         let keeper = Keypair::new();
         let recipients = [Keypair::new(), Keypair::new(), Keypair::new()];
         svm.airdrop(&keeper.pubkey(), 100_000_000_000).unwrap();
@@ -182,6 +185,8 @@ impl Env {
         let ix = calls_ix(
             onair_calls::accounts::InitConfig {
                 admin: kp(&env.admin),
+                program: onair_calls::ID,
+                program_data: program_data_pda(),
                 config: config_pda(),
                 system_program: anchor_lang::system_program::ID,
             },
@@ -709,6 +714,101 @@ impl Env {
                 wallet: wallet_pda(owner, 0),
             },
             onair_calls::instruction::Claim {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    // ------------------------------------------------------------ close / rider dispute (audit fixes)
+    pub fn close_position(&mut self, call: &Pubkey, owner: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let pos = position_pda(call, owner);
+        let p: st::Position = self.get(&pos);
+        let ix = calls_ix(
+            onair_calls::accounts::ClosePosition {
+                stream: c.stream,
+                call: *call,
+                position: pos,
+                rent_receiver: p.rent_payer,
+                verdict: self.vpda(call),
+            },
+            onair_calls::instruction::ClosePosition {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_call(&mut self, call: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let ix = calls_ix(
+            onair_calls::accounts::CloseCall {
+                stream: c.stream,
+                call: *call,
+                rent_receiver: c.rent_payer,
+                verdict: self.vpda(call),
+            },
+            onair_calls::instruction::CloseCall {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_ride_position(&mut self, ride: &Pubkey, owner: &Pubkey) -> TxResult {
+        let r = self.ride(ride);
+        let s = self.stream(&r.stream);
+        let rp = rider_pda(ride, owner);
+        let p: st::RidePosition = self.get(&rp);
+        let busted = r.bust_call != Pubkey::default();
+        let ix = calls_ix(
+            onair_calls::accounts::CloseRidePosition {
+                stream: r.stream,
+                ride: *ride,
+                rider: rp,
+                rent_receiver: p.rent_payer,
+                bust_call: busted.then_some(r.bust_call),
+                verdict: busted.then(|| self.vpda(&r.bust_call)),
+            },
+            onair_calls::instruction::CloseRidePosition {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_ride(&mut self, ride: &Pubkey) -> TxResult {
+        let r = self.ride(ride);
+        let ix = calls_ix(
+            onair_calls::accounts::CloseRide { stream: r.stream, ride: *ride, rent_receiver: r.rent_payer },
+            onair_calls::instruction::CloseRide {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn claim_ride_dispute(&mut self, call: &Pubkey, ride: &Pubkey, owner: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let verdict = self.vpda(call);
+        let ix = calls_ix(
+            onair_calls::accounts::ClaimRideDisputePayout {
+                stream: c.stream,
+                call: *call,
+                ride: *ride,
+                rider: rider_pda(ride, owner),
+                wallet: wallet_pda(owner, s.mode),
+                verdict,
+                dispute: h::p::dispute(&verdict),
+                core_config: core_config_pda(),
+                caller_auth: caller_auth(),
+                core_vault_auth: h::p::vault_auth(),
+                dispute_pool: h::p::dispute_pool(s.mode),
+                treasury: treasury_pda(s.mode),
+                escrow: escrow_pda(s.mode),
+                token_program: spl_token::ID,
+                core_program: onair_core::ID,
+            },
+            onair_calls::instruction::ClaimRideDisputePayout {},
         );
         let k = self.keeper.insecure_clone();
         self.send(&[ix], &k, &[])

@@ -310,6 +310,7 @@ pub fn apply_outcome(
             } else {
                 r.index = 0;
                 r.status = ride_status::BUSTED;
+                r.bust_call = call_key;
                 if stream.active_ride == r.key() {
                     stream.active_ride = Pubkey::default();
                 }
@@ -416,10 +417,47 @@ fn user_stake(call: &Call, side: u8) -> Result<u64> {
     Ok(u)
 }
 
+/// True when the call settled on a verdict that busted its ride: the riders' block sat on the
+/// survive side, the outcome was the other side, and the call actually settled (not voided).
+pub fn rider_block_lost(call: &Call) -> bool {
+    call.phase == phase::SETTLED
+        && call.ride != Pubkey::default()
+        && call.rider_pool > 0
+        && call.outcome != call.survive_side
+}
+
+/// Upper bound on what every claimant of the dispute budget (user positions and, when the ride
+/// busted on a wrong verdict, the riders) can be owed after the outcome moved to `corrected`.
+fn dispute_cap(call: &Call, corrected: u8) -> Result<u64> {
+    use onair_proof::outcome as o;
+    let riders_lost = rider_block_lost(call);
+    match corrected {
+        o::YES | o::NO => {
+            let (w, l) = (call.pool(corrected), call.pool(other(corrected)));
+            let mut u = user_stake(call, corrected)?;
+            if riders_lost && call.survive_side == corrected {
+                u = math(u.checked_add(call.rider_pool))?;
+            }
+            let all = math(m::payout(u, w, l))?;
+            Ok(if call.phase == phase::VOIDED { math(all.checked_sub(u))? } else { all })
+        }
+        o::VOID => {
+            require!(call.phase == phase::SETTLED, CallsError::NotOverturned);
+            let lose = other(call.outcome);
+            let mut u = user_stake(call, lose)?;
+            if riders_lost && call.survive_side == lose {
+                u = math(u.checked_add(call.rider_pool))?;
+            }
+            Ok(u)
+        }
+        _ => err!(CallsError::BadVerdict),
+    }
+}
+
 /// What a position is owed after a dispute moved the outcome from `call.outcome` to `corrected`:
 /// what it would have received under the corrected outcome minus what it receives under the
 /// original (winners keep their payout; nothing is clawed back). Also gives `cap`, an upper bound
-/// on the sum owed to every user position, so the dispute budget is shared pro rata.
+/// on the sum owed to every claimant (positions and busted riders), so the dispute budget is shared pro rata.
 pub fn dispute_owed(call: &Call, p: &Position, corrected: u8) -> Result<(u64, u64)> {
     use onair_proof::outcome as o;
     let both = math(p.yes_amount.checked_add(p.no_amount))?;
@@ -428,20 +466,94 @@ pub fn dispute_owed(call: &Call, p: &Position, corrected: u8) -> Result<(u64, u6
         phase::VOIDED => both,
         _ => return err!(CallsError::WrongPhase),
     };
-    let (entitled, cap) = match corrected {
-        o::YES | o::NO => {
-            let (w, l) = (call.pool(corrected), call.pool(other(corrected)));
-            let entitled = math(m::payout(stake_on(p, corrected), w, l))?;
-            let u = user_stake(call, corrected)?;
-            let all = math(m::payout(u, w, l))?;
-            let cap = if call.phase == phase::VOIDED { math(all.checked_sub(u))? } else { all };
-            (entitled, cap)
-        }
-        o::VOID => {
-            require!(call.phase == phase::SETTLED, CallsError::NotOverturned);
-            (both, user_stake(call, other(call.outcome))?)
-        }
-        _ => return err!(CallsError::BadVerdict),
+    let cap = dispute_cap(call, corrected)?;
+    let entitled = match corrected {
+        o::YES | o::NO => math(m::payout(stake_on(p, corrected), call.pool(corrected), call.pool(other(corrected))))?,
+        _ => both,
     };
     Ok((entitled.saturating_sub(received), cap))
+}
+
+/// What a rider whose block was lost to a wrong verdict is owed after the dispute moved the outcome
+/// to `corrected`: their part of the block (shares x rider_index) as a winner of the corrected
+/// outcome (or refunded on a void). Riders were paid nothing under the original, so owed = entitled.
+/// A rider is only owed when the ride busted on this call and the corrected outcome is the survive
+/// side or a void; otherwise (the block would have lost anyway) nothing.
+pub fn rider_dispute_owed(call: &Call, shares: u64, corrected: u8) -> Result<(u64, u64)> {
+    use onair_proof::outcome as o;
+    require!(rider_block_lost(call), CallsError::NotOverturned);
+    let v = math(m::mul_div(shares, call.rider_index, m::INDEX_SCALE))?;
+    let cap = dispute_cap(call, corrected)?;
+    let owed = match corrected {
+        c if c == call.survive_side => math(m::payout(v, call.pool(c), call.pool(other(c))))?,
+        o::VOID => v,
+        _ => 0,
+    };
+    Ok((owed, cap))
+}
+
+/// No dispute payout can still be claimed on this call: its verdict is FINAL, or the verdict is
+/// OVERTURNED (or missing) and the long grace after settling has passed. Anything still in flight
+/// keeps the accounts open.
+pub fn claims_over(verdict: &Option<onair_proof::Verdict>, call: &Call, now: i64) -> Result<bool> {
+    let grace = now > math(call.settled_at.checked_add(CLOSE_GRACE_SECS))?;
+    Ok(match verdict {
+        Some(v) if v.status == onair_proof::status::FINAL => true,
+        Some(v) if v.status == onair_proof::status::OVERTURNED => grace,
+        Some(_) => false,
+        None => grace,
+    })
+}
+
+/// Pays `amount` out of the onair_core dispute pool into the mode escrow (the caller credits the
+/// owner's wallet). Signed by this program's CALLER_AUTH.
+#[allow(clippy::too_many_arguments)]
+pub fn dispute_pool_payout<'info>(
+    config: AccountInfo<'info>,
+    caller_auth: AccountInfo<'info>,
+    vault_auth: AccountInfo<'info>,
+    dispute_pool: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    token_program: AccountInfo<'info>,
+    caller_bump: u8,
+    mode: u8,
+    amount: u64,
+) -> Result<()> {
+    let bump = [caller_bump];
+    let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+    onair_core::cpi::dispute_payout(
+        CpiContext::new_with_signer(
+            onair_core::ID,
+            onair_core::cpi::accounts::DisputePayout { config, caller_auth, vault_auth, dispute_pool, to, token_program },
+            signer,
+        ),
+        mode,
+        amount,
+    )
+}
+
+/// bpf_loader_upgradeable program id.
+pub const LOADER_UPGRADEABLE: Pubkey = pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// Only the program's upgrade authority may initialize it: the program account must link to its
+/// ProgramData PDA, and that account's upgrade_authority_address must be `admin`.
+/// UpgradeableLoaderState (bincode): Program = tag 2 + programdata address; ProgramData = tag 3,
+/// slot u64, Option<Pubkey>.
+pub fn require_upgrade_authority(program: &AccountInfo, program_data: &AccountInfo, admin: &Pubkey) -> Result<()> {
+    let bad = || error!(CallsError::NotUpgradeAuthority);
+    require!(*program.owner == LOADER_UPGRADEABLE && *program_data.owner == LOADER_UPGRADEABLE, CallsError::NotUpgradeAuthority);
+    let expected = Pubkey::find_program_address(&[crate::ID.as_ref()], &LOADER_UPGRADEABLE).0;
+    require_keys_eq!(program_data.key(), expected, CallsError::NotUpgradeAuthority);
+    {
+        let d = program.try_borrow_data()?;
+        require!(d.len() >= 36 && d[..4] == 2u32.to_le_bytes(), CallsError::NotUpgradeAuthority);
+        require!(d[4..36] == *program_data.key.as_ref(), CallsError::NotUpgradeAuthority);
+    }
+    let d = program_data.try_borrow_data()?;
+    require!(d.len() >= 45 && d[..4] == 3u32.to_le_bytes(), CallsError::NotUpgradeAuthority);
+    if d[12] != 1 {
+        return Err(bad());
+    }
+    require!(d[13..45] == *admin.as_ref(), CallsError::NotUpgradeAuthority);
+    Ok(())
 }

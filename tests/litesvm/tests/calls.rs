@@ -672,7 +672,7 @@ fn session_keys_expiry_and_cap() {
     let ride = env.start_ride(&creator, &stream, NO);
     let ix = env.ix_join(&s3, &o, &ride, 10 * UNIT, true);
     ok(env.send(&[ix], &sk3, &[]));
-    let ix = env.ix_join(&s3, &o, &ride, 1, true);
+    let ix = env.ix_join(&s3, &o, &ride, UNIT, true);
     assert_err(env.send(&[ix], &sk3, &[]), E::SessionCapExceeded);
 }
 
