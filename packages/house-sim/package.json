@@ -1,0 +1,30 @@
+{
+  "name": "@onair/house-sim",
+  "version": "0.1.0",
+  "description": "Deterministic simulations for Onair house channels (Botball, Engine Room, Higher or Lower Live), replay bundles and verify(). Runs in Node and the browser.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./node/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "calibrate": "node scripts/calibrate.ts"
+  },
+  "dependencies": {
+    "@dimforge/rapier2d-deterministic-compat": "0.21.0",
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "chess.js": "1.4.0",
+    "stockfish": "19.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
+  }
+}
