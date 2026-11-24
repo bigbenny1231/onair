@@ -32,7 +32,7 @@ pub fn ensure_not_excluded(excluded: &AccountInfo) -> Result<()> {
 }
 
 /// The signer is the owner, or a live session for the owner with room under its cap.
-/// Returns true when a session signed. `spend` counts toward the cap.
+/// Gives true when a session signed. `spend` counts toward the cap.
 pub fn authorize(
     signer: &Pubkey,
     owner: &Pubkey,
@@ -176,7 +176,7 @@ pub fn sentinel_draw(s: &SentinelAccs, amount: u64) -> Result<()> {
 /// call drew (both seeds), `returned` the tokens the seeds came back with. A shortfall is
 /// `repay(returned, principal - returned)`; otherwise `repay(principal, 0)` closes the principal
 /// exactly and the rest is booked with `book_gain`, so it never closes another call's draw.
-/// Returns (loss, gain).
+/// Gives back (loss, gain).
 pub fn sentinel_repay(s: &SentinelAccs, principal: u64, returned: u64) -> Result<(u64, u64)> {
     let bump = [s.bump];
     let signer: &[&[&[u8]]] = &[&[seeds::GRANTEE_AUTH, &bump]];
@@ -222,7 +222,7 @@ pub fn ride_for<'a, 'info>(
     Ok(Some(r))
 }
 
-/// Void a call: every position refunds, the seed goes back whole, the riders' block returns
+/// Void a call: every position refunds, the seed goes back whole, the riders' block goes back
 /// to the ride at the unchanged index.
 pub fn apply_void(
     call_key: Pubkey,
@@ -363,6 +363,20 @@ pub fn record_pot_cpi<'info>(
     )
 }
 
+/// House calls settle only on a Grade R verdict for the call's own drand round, revealed from the
+/// window commitment sealed (hash == call.secret_hash) at or before lock.
+pub fn house_verdict_check(v: &onair_proof::Verdict, call: &Call, window: Option<&onair_proof::Commitment>) -> Result<()> {
+    require!(v.grade == onair_proof::grade::REPLAY, CallsError::HouseNeedsReplay);
+    require!(v.drand_round != 0 && v.drand_round == call.drand_round, CallsError::DrandMismatch);
+    let w = window.ok_or_else(|| error!(CallsError::WindowMismatch))?;
+    require_keys_eq!(w.creator, v.creator, CallsError::WindowMismatch);
+    require!(w.kind == onair_proof::commit_kind::WINDOW, CallsError::WindowMismatch);
+    require!(w.hash == call.secret_hash && w.revealed, CallsError::WindowMismatch);
+    require!(w.committed_at <= call.lock_at, CallsError::WindowMismatch);
+    require!(w.drand_round == v.drand_round, CallsError::DrandMismatch);
+    Ok(())
+}
+
 /// Reads the Verdict PDA if it exists (owned by onair_proof with data).
 pub fn read_verdict(info: &AccountInfo) -> Result<Option<onair_proof::Verdict>> {
     if info.owner == &onair_proof::ID && !info.data_is_empty() {
@@ -393,7 +407,7 @@ fn user_stake(call: &Call, side: u8) -> Result<u64> {
 
 /// What a position is owed after a dispute moved the outcome from `call.outcome` to `corrected`:
 /// what it would have received under the corrected outcome minus what it receives under the
-/// original (winners keep their payout; nothing is clawed back). Also returns `cap`, an upper bound
+/// original (winners keep their payout; nothing is clawed back). Also gives `cap`, an upper bound
 /// on the sum owed to every user position, so the dispute budget is shared pro rata.
 pub fn dispute_owed(call: &Call, p: &Position, corrected: u8) -> Result<(u64, u64)> {
     use onair_proof::outcome as o;

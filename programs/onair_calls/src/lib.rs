@@ -380,38 +380,43 @@ pub mod onair_calls {
         Ok(())
     }
 
-    /// Permissionless. Reads the onair_proof Verdict for the call: YES/NO pays, VOID refunds.
-    /// House calls with no usable verdict by the reveal deadline void. Also steps or busts the
-    /// ride when the call is a rung, repays the Sentinel seed, and releases creator exposure.
+    /// Permissionless. Reads the onair_proof Verdict for the call, written under the stream's own creator:
+    /// YES/NO pays, VOID refunds. House calls take only Grade R verdicts on the call's drand round and sealed
+    /// window. A house call voids at the reveal deadline only when no verdict is in flight (none exists, or
+    /// a final one that cannot settle a house call). Also steps or busts the ride when the call is a rung,
+    /// repays the Sentinel seed, and releases creator exposure.
     pub fn settle_call(ctx: Context<SettleCall>) -> Result<()> {
         let now = now()?;
         let a = &mut *ctx.accounts;
         let call_key = a.call.key();
         let mode = a.stream.mode;
+        let is_house = a.stream.is_house;
         require!(a.call.phase == phase::LOCKED, CallsError::WrongPhase);
 
         let verdict = read_verdict(&a.verdict.to_account_info())?;
+        if let Some(v) = &verdict {
+            // The PDA is derived from stream.creator; the fields must agree.
+            require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
+            require_keys_eq!(v.creator, a.stream.creator, CallsError::BadVerdict);
+            require!(v.mode == mode, CallsError::BadVerdict);
+        }
 
         use onair_proof::{outcome as o, status as st};
         let usable = verdict.as_ref().filter(|v| {
             matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
         });
-        let house_expired = a.stream.is_house && now > a.call.reveal_deadline;
+        let in_flight = verdict.as_ref().is_some_and(|v| matches!(v.status, st::PENDING | st::DISPUTED | st::PROVISIONAL));
+        let house_expired = is_house && now > a.call.reveal_deadline;
         let pot = math(a.call.total())?;
 
-        let followups = match usable {
-            Some(v) => {
-                require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
-                require!(v.mode == mode, CallsError::BadVerdict);
-                if a.stream.is_house && v.drand_round != 0 {
-                    require!(v.drand_round == a.call.drand_round, CallsError::DrandMismatch);
-                }
-                // House Grade R: the verdict must come from the window sealed when the call opened.
-                if a.stream.is_house && v.grade == onair_proof::grade::REPLAY {
-                    let w = a.window.as_ref().ok_or_else(|| error!(CallsError::WindowMismatch))?;
-                    require!(w.hash == a.call.secret_hash && w.revealed, CallsError::WindowMismatch);
-                    require!(w.committed_at <= a.call.lock_at, CallsError::WindowMismatch);
-                }
+        // House: the verdict must be Grade R on this call's drand round, from the window sealed at open.
+        let house_err = match usable {
+            Some(v) if is_house => house_verdict_check(v, &a.call, a.window.as_ref().map(|w| &***w)).err(),
+            _ => None,
+        };
+
+        let followups = match (usable, house_err) {
+            (Some(v), None) => {
                 // The pot sizes the dispute bond; record it once while the verdict is still disputable.
                 if v.pot == 0 && v.status == st::PROVISIONAL && pot > 0 {
                     let miss = || error!(CallsError::MissingProofAccounts);
@@ -438,11 +443,17 @@ pub mod onair_calls {
                     _ => return err!(CallsError::BadVerdict),
                 }
             }
-            None if house_expired => {
+            // A verdict that can never settle this house call: void once it can no longer change.
+            (Some(_), Some(_)) if house_expired && !in_flight => {
                 let ride = ride_for(&a.call, &mut a.ride)?;
                 apply_void(call_key, &mut a.call, ride, void_reason::NO_REVEAL, now)?
             }
-            None => return err!(CallsError::VerdictNotReady),
+            (Some(_), Some(e)) => return Err(e),
+            (None, _) if house_expired && !in_flight => {
+                let ride = ride_for(&a.call, &mut a.ride)?;
+                apply_void(call_key, &mut a.call, ride, void_reason::NO_REVEAL, now)?
+            }
+            (None, _) => return err!(CallsError::VerdictNotReady),
         };
         run_followups!(a, call_key, mode, followups);
         Ok(())
@@ -455,6 +466,7 @@ pub mod onair_calls {
         require!(a.call.phase != phase::OPEN, CallsError::WrongPhase);
         let v = read_verdict(&a.verdict.to_account_info())?.ok_or_else(|| error!(CallsError::VerdictNotReady))?;
         require_keys_eq!(v.subject, a.call.key(), CallsError::BadVerdict);
+        require_keys_eq!(v.creator, a.stream.creator, CallsError::BadVerdict);
         let pot = math(a.call.total())?;
         require!(pot > 0, CallsError::ZeroAmount);
         record_pot_cpi(
@@ -554,21 +566,25 @@ pub mod onair_calls {
         Ok(())
     }
 
-    /// Voids a call so the stream can move forward: the keeper any time before settle, the
-    /// stream authority or operator while the call is still open, anyone once the call is stale.
+    /// Voids a call so the stream can move forward: the stream runner (authority, operator or
+    /// keeper) only while the call is open and before lock_at, so nobody voids once the outcome
+    /// can be seen; anyone once the call is stale and no verdict exists. Stale means the reveal
+    /// deadline (or watch end) passed by STALE_VOID_SECS, longer than the full dispute window.
     pub fn void_forward(ctx: Context<VoidForward>) -> Result<()> {
         let now = now()?;
         let a = &mut *ctx.accounts;
         let signer = a.signer.key();
         let call_key = a.call.key();
         let mode = a.stream.mode;
-        let stale = now > math(a.call.watch_ends_at.checked_add(m::STALE_VOID_SECS))?;
-        let reason = if signer == a.config.keeper
-            || (is_runner(&signer, &a.stream, &a.config) && a.call.phase == phase::OPEN)
-        {
+        let last = a.call.watch_ends_at.max(a.call.reveal_deadline);
+        let stale = now > math(last.checked_add(m::STALE_VOID_SECS))?;
+        let no_verdict = read_verdict(&a.verdict.to_account_info())?.is_none();
+        let reason = if is_runner(&signer, &a.stream, &a.config) && a.call.phase == phase::OPEN && now < a.call.lock_at {
             void_reason::OPERATOR
-        } else if stale {
+        } else if stale && no_verdict {
             void_reason::STALE
+        } else if stale {
+            return err!(CallsError::VerdictInFlight);
         } else {
             return err!(CallsError::Unauthorized);
         };
