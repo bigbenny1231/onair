@@ -76,3 +76,13 @@ describe("RT-D-15 (R2): the studio audience is required in production mode", () 
     expect(dry.warn).toBeTruthy();
   });
 });
+
+describe("RT-D-15 (R2): compose wires the audience", () => {
+  it("passes AGENTS_STUDIO_AUDIENCE with a default derived from the public domain", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const compose = readFileSync(resolve(import.meta.dirname, "../../../deploy/docker-compose.yml"), "utf8");
+    const b = new RegExp("\\n  agents:\\n([\\s\\S]*?)(?=\\n  [a-z0-9-]+:\\n|\\n# |$)").exec(compose)?.[1] ?? "";
+    expect(b).toMatch(/AGENTS_STUDIO_AUDIENCE: \$\{AGENTS_STUDIO_AUDIENCE:-https:\/\/\$\{ONAIR_DOMAIN[^}]*\}\/studio\}/);
+  });
+});
