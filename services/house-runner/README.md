@@ -1,0 +1,46 @@
+# @onair/house-runner
+
+One Node 22 process that runs Botball, Engine Room and Higher or Lower Live on a fixed tick, opens a call per
+window, fixes entropy with a drand quicknet round at lock mixed with a secret sealed at open, signs a checkpoint every
+2 s with the house feed key, streams batched state over its own WebSocket and writes a replay bundle per window.
+
+```
+npm install
+npm start                        # runner (node src/main.ts)
+npm run watchdog                 # runner under the watchdog (restarts, resumes from the last committed window)
+npm test                         # vitest: timing, commit/reveal, checkpoints, bundles verify, void, resume, AI fallback, feed, watchdog
+npm run typecheck
+```
+
+Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s without it), watch 30 s, verdict 4 s.
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOUSE_FEED_KEY_FILE` | (none) | 32-byte Ed25519 seed as hex, mode 0600, house box only. Without it an in-memory key is made per process (local runs; bundles then only verify against that run's key). |
+| `DATA_DIR` | `./data` | bundles, state, private pack secrets, chain call log |
+| `PORT`, `HOST` | `8787`, `0.0.0.0` | HTTP + WebSocket (`/feed`) |
+| `PUBLIC_BASE_URL` | `http://localhost:PORT` | written into settle calls as the bundle URL |
+| `BEACON_MODE` | `drand` | `local` uses the LOCAL TEST BEACON (not drand) for offline runs |
+| `DRAND_URLS` | api.drand.sh, drand.cloudflare.com, api2/api3.drand.sh | relays, tried in order; every round is BLS-verified |
+| `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess; without it coaches are scripted and chess is engine only |
+| `AI_DEADLINE_MS` | `2000` | per-call deadline before the fallback |
+| `COACH_MODEL`, `HEADLINE_WHITE_MODEL`, `HEADLINE_BLACK_MODEL` | `claude-haiku-5-5`, `claude-haiku-5-5`, `gemini-flash` | model names passed to the gateway |
+| `ENGINE_HEADLINE_UTC` | `01:00` | daily headline game start (needs the gateway) |
+| `HOUSE_CHANNELS` | `botball,engine-room,hilo` | which channels to run |
+| `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
+
+Node's `fetch` ignores `HTTPS_PROXY`; behind a proxy set `NODE_USE_ENV_PROXY=1` (Node 22.21+).
+
+## Chain
+
+`ChainAdapter` (`src/infra.ts`) lists every write: `commitHouseConfig`, `commitPack`, `openCall`, `lockCall`,
+`settle`, `voidCall`. This wave ships `LoggingChainAdapter`, which appends each call as a JSON line to
+`DATA_DIR/chain-calls.jsonl`. The Solana adapter (onair_calls, onair_proof) plugs in behind the same interface.
+
+## Resume
+
+After every verdict or void the channel writes `DATA_DIR/state/<channel>.json` (sim snapshot, next window id, previous
+entropy, checkpoint chain head). A window that was open when the process died is voided on restart (its secret lived only
+in memory) and its id is not reused.
