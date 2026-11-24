@@ -117,18 +117,63 @@ export interface StudioState {
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };
   coinLaunched?: string;
+  // ---- appended (wave 3: Studio on chain). Optional so older consumers keep working.
+  /** "sample": mock data, nothing on chain. "chain": read from the cluster. */
+  source?: "sample" | "chain";
+  /** onair_core Creator account exists for the connected wallet. */
+  registered?: boolean;
+  /** Mode the bond, exposure and cap numbers belong to (they are SOL-equivalent, like the rest of the UI). */
+  bondMode?: Mode;
+  /** How the encoder reaches Onair, from the proof worker: LiveKit ingress or the worker's own RTMP listener. */
+  ingest?: { kind: "livekit" | "rtmp" | "sample"; whipUrl?: string; proof: "running" | "off" | "sample"; frameRoots?: boolean };
+  /** The creator's onair_calls stream for the active mode. */
+  streamAddress?: string;
+  /** Feed key on chain (public key of the Bridge or the proof worker). */
+  feedKey?: string;
+  /** Bridge connection: from the relay when one is configured, otherwise only what the chain shows. */
+  bridgeStatus?: { state: "connected" | "offline" | "key-on-chain" | "no-key"; via: "relay" | "chain" | "sample"; game?: string; lastEventAt?: number };
+  /** Unix ms when withdraw_bond is allowed again (core bond_cooldown after the last exposure change). */
+  cooldownEndsAt?: number;
+  disputesOpen?: number;
+  /** Bond that can leave now (no exposure, no open dispute, cooldown over), SOL-equivalent. */
+  withdrawable?: number;
+  /** Result of the last coin screening. `sample` in mock mode. */
+  screening?: { status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; sample?: boolean };
 }
 export interface StudioService {
   state(): StudioState;
   subscribe(cb: () => void): Unsub;
   goLive(): Promise<{ ingestUrl: string; streamKey: string }>;
   endLive(): Promise<void>;
-  connectGame(input: { game: string }): Promise<{ key: string }>;
+  /** `key` (appended): the Bridge's public key, pasted by the streamer; it becomes the feed key on chain. */
+  connectGame(input: { game: string; key?: string }): Promise<{ key: string }>;
   postBond(input: { amount: number; mode: Mode }): Promise<{ tx: string }>;
+  /** Appended: withdraw bond (amount in the mode's unit). Refused while exposure or a dispute is open, or in cooldown. */
+  withdrawBond?(input: { amount: number; mode: Mode }): Promise<{ tx: string }>;
   /** Screening swarm signs, then the coin registers and its DBC pool opens. */
   launchCoin(input: { sym: string; name: string; pitch: string; mode: Mode }): AsyncGenerator<{ step: string; ok: boolean }, { tx: string }>;
 }
 
+/** A host console row: the call opened for one pack question (appended, wave 3). */
+export interface HostCall {
+  callId: string;
+  status: "open" | "locked" | "settled" | "void";
+  /** Pools in SOL-equivalent. */
+  yes: number; no: number;
+  lockAt: number; watchEndsAt: number;
+  revealed?: boolean; answer?: Side; ok?: boolean;
+  verdict?: "provisional" | "final" | "disputed" | "overturned";
+  disputeEndsAt?: number;
+  tx?: string;
+}
+/** A dispute raised against one of the creator's verdicts (appended, wave 3). */
+export interface CreatorDispute {
+  id: string; callId: string; question?: string; bond: number; mode: Mode; opener: string;
+  status: "open" | "upheld" | "overturned"; openedAt: number;
+  panel?: { closesAt: number; votes: number; seats: number; tallied: boolean };
+  /** What the console can crank: seat the panel, or rule once it closed. */
+  next?: "draw" | "rule";
+}
 export interface ShowService {
   /** Salts and hashes every answer, then posts the pack's root before air. */
   commitPack(input: { title: string; questions: { q: string; answer: Side }[] }): Promise<ShowPack>;
@@ -138,6 +183,15 @@ export interface ShowService {
   /** Reveal answer and salt; the program re-hashes and settles. */
   reveal(index: number): Promise<{ ok: boolean; question: ShowQuestion }>;
   subscribe(cb: () => void): Unsub;
+  // ---- appended (wave 3)
+  /** Live state of each opened question's call, by question index. */
+  calls?(): Record<number, HostCall>;
+  /** Settle a revealed call once its watch window is over (permissionless settle_call). */
+  settle?(index: number): Promise<{ tx: string }>;
+  /** Disputes raised against this creator's verdicts. */
+  disputes?(): CreatorDispute[];
+  /** Crank a dispute: seat its panel or rule on it. */
+  advanceDispute?(id: string): Promise<{ tx: string }>;
 }
 
 export interface HouseService {

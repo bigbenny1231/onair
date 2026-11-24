@@ -8,11 +8,15 @@
  *   VITE_PROOF_URL      proof worker HTTP base for Verify clip (docs/build/PROOF_WORKER.md; default /proof)
  *   VITE_SESSION_KEYS   on | off: one approval, then calls and rides are signed by an in-memory session key
  *   VITE_SESSION_CAP    session spend cap in base units (default 10000000000 = 10,000 pts or 10 SOL)
+ *   VITE_AGENTS_URL     agents base for Studio coin screening (POST /studio/screen-coin); empty = launch refused
+ *   VITE_RELAY_URL      Bridge relay HTTP base for Studio's Bridge status (GET /bridges/:feedKey); empty = chain only
+ *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
  */
 export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
   indexerUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
+  agentsUrl?: string; relayUrl?: string; coinUriBase?: string;
 }
 
 const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
@@ -33,5 +37,8 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     sessionKeys: over.sessionKeys ?? env.VITE_SESSION_KEYS !== "off",
     sessionCap: over.sessionCap ?? BigInt(env.VITE_SESSION_CAP ?? "10000000000"),
     sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
+    agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
+    relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),
+    coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
   };
 }

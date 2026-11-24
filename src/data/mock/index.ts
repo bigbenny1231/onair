@@ -4,7 +4,7 @@
  */
 import { coins, creators, perps, segmentMarkets, streams, vaults } from "../fixtures";
 import type { Dispute, Position, Proof, ProofStep, Resolver, ShowPack, Side, VaultLogEntry } from "../types";
-import type { Services, StudioState } from "../services/contracts";
+import type { HostCall, Services, StudioState } from "../services/contracts";
 import { curvePrice, disputeBond, fromUnit, GRADUATION_M, knockedOut, OPEN_FEE, payoutMultiplier, perpPnl, perpQuote, sha256Hex, toUnit, winPayout } from "../math";
 import { engine, resolveHooks, rides, rideHooks, streamOf } from "./engine";
 import { getBundle, houseFeed, verifyBundle } from "./house";
@@ -90,7 +90,11 @@ let yourStake = 0;
 
 // ---------- studio + shows ----------
 const marrow = creators.find((c) => c.id === "nova")!;
-let studio: StudioState = { live: true, ingestUrl: "rtmps://ingest.onair.local/live", bond: marrow.bond, exposure: marrow.exposure, exposureCap: marrow.exposureCap, fees30d: { calls: 3.1, markets: 1.4, coin: 0.9 } };
+let studio: StudioState = {
+  live: true, ingestUrl: "rtmps://ingest.onair.local/live", bond: marrow.bond, exposure: marrow.exposure, exposureCap: marrow.exposureCap, fees30d: { calls: 3.1, markets: 1.4, coin: 0.9 },
+  source: "sample", registered: true, ingest: { kind: "sample", proof: "sample" }, bridgeStatus: { state: "no-key", via: "sample" }, withdrawable: 0, disputesOpen: 0,
+};
+const hostCalls: Record<number, HostCall> = {};
 const studioEm = new Emitter<void>();
 const setStudio = (p: Partial<StudioState>) => { studio = { ...studio, ...p }; studioEm.emit(); };
 let pack: ShowPack | undefined;
@@ -332,11 +336,12 @@ export const services: Services = {
     subscribe: (cb) => studioEm.on(cb),
     async goLive() { await latency(); const streamKey = `live_${sig(24)}`; setStudio({ live: true, streamKey }); return { ingestUrl: studio.ingestUrl, streamKey }; },
     async endLive() { await latency(); setStudio({ live: false }); },
-    async connectGame({ game }) { await latency(); const key = sig(44); setStudio({ bridge: { game, key, at: Date.now() } }); return { key }; },
+    async connectGame({ game, key }) { await latency(); const k = key?.trim() || sig(44); setStudio({ bridge: { game, key: k, at: Date.now() }, feedKey: k, bridgeStatus: { state: "key-on-chain", via: "sample", game } }); return { key: k }; },
     async postBond({ amount, mode }) { ledger.debit(mode, amount); await latency(); const bond = studio.bond + fromUnit(amount, mode); setStudio({ bond, exposureCap: bond * 0.8 }); return { tx: sig() }; },
+    async withdrawBond() { await latency(); throw new Error("Demo data: markets on your stream still count against this bond"); },
     async *launchCoin({ sym }) {
       for (const step of copy.launchSteps) { await sleep(700); yield { step, ok: true }; }
-      setStudio({ coinLaunched: sym }); return { tx: sig() };
+      setStudio({ coinLaunched: sym, screening: { status: "passed", checks: [{ id: "symbol_format", pass: true, detail: "sample check" }], sample: true } }); return { tx: sig() };
     },
   },
   shows: {
@@ -346,12 +351,23 @@ export const services: Services = {
       pack = { id: uid(), title, root, questions: qs, committedAt: Date.now() }; showEm.emit(); return pack;
     },
     pack: () => pack,
-    async open(i) { if (!pack) throw new Error("Commit a pack first"); await latency(); return { callId: `#${49000 + i}`, hash: pack.questions[i].hash! }; },
+    async open(i) {
+      if (!pack) throw new Error("Commit a pack first"); await latency();
+      const callId = `#${49000 + i}`; const t = Date.now();
+      hostCalls[i] = { callId, status: "open", yes: 0, no: 0, lockAt: t + 12_000, watchEndsAt: t + 42_000 }; showEm.emit();
+      return { callId, hash: pack.questions[i].hash! };
+    },
     async reveal(i) {
       if (!pack) throw new Error("Commit a pack first"); const q = pack.questions[i];
-      const ok = (await sha256Hex(`${q.q}|${q.answer}|${q.salt}`)) === q.hash; await latency(); return { ok, question: q };
+      const ok = (await sha256Hex(`${q.q}|${q.answer}|${q.salt}`)) === q.hash; await latency();
+      if (hostCalls[i]) { hostCalls[i] = { ...hostCalls[i], status: "settled", revealed: true, ok, answer: q.answer, verdict: "provisional" }; showEm.emit(); }
+      return { ok, question: q };
     },
     subscribe: (cb) => showEm.on(cb),
+    calls: () => hostCalls,
+    async settle() { await latency(); return { tx: sig() }; },
+    disputes: () => [],
+    async advanceDispute() { throw new Error("Demo data: no disputes"); },
   },
   house: {
     subscribeTicks: (sid, cb) => houseFeed.subscribe(sid, cb),

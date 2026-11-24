@@ -1,0 +1,211 @@
+/**
+ * StudioPort: what the six Studio screens need from the chain, in chain terms (addresses, base units, unix
+ * seconds). sdkStudioPort implements it on @onair/sdk with the same WalletManager as the viewer side; tests
+ * use a fake. Kept apart from port.ts so the viewer and Studio data layers can change independently.
+ *
+ *   Go live            register_creator, create_stream (one stream per creator and mode)
+ *   Connect your game  register_creator / set_feed_key with the Bridge's public key
+ *   Post bond          post_bond, withdraw_bond (core bond_cooldown after the last exposure change)
+ *   Launch coin        register_coin after the screening swarm's attest_screening
+ *   Show pack          commit_questions (pack root under the pack subject, then each call's commitment)
+ *   Host console       open_call, lock_call, reveal (Grade C), settle_call, finalize, disputes
+ */
+import { actions, admin, CALL_PHASE, COMMIT_KIND, ensureAtaIx, MODE, modeMint, modeName, Onair, pda, unwrapSolIxs, type Commitment } from "@onair/sdk";
+import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import type { Mode } from "../types";
+import type { SolanaConfig } from "./config";
+import type { TxResult, Unsub } from "./port";
+import type { WalletManager } from "./wallet";
+
+export interface CreatorAccount {
+  authority: string; feedKey: string; bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; slashed: Record<Mode, bigint>;
+  lastExposureAt: number; disputesOpen: number;
+}
+export interface CoreParams { bondCooldown: number; exposureCapBps: number; paused: boolean }
+export interface StudioStream { address: string; id: number; mode: Mode; nextCall: number }
+export interface StudioCall {
+  address: string; index: number; phase: number; outcome: number; questionHash: string;
+  openedAt: number; lockAt: number; watchEndsAt: number; yesPool: bigint; noPool: bigint;
+}
+export interface StudioVerdict { status: number; outcome: number; grade: number; disputeEndsAt: number; pot: bigint }
+export interface CreatorDispute {
+  verdict: string; subject: string; disputer: string; claimedOutcome: number; bond: bigint; mode: Mode; status: number; openedAt: number;
+  panel?: { closesAt: number; tallied: boolean; votes: number; seats: number };
+}
+export interface CommitmentView { hash: string; committedAt: number; revealed: boolean; answer: number }
+
+export interface StudioPort {
+  owner(): string | undefined;
+  onOwner(cb: () => void): Unsub;
+  connect(): Promise<string>;
+  nowSecs(): number;
+  /** Sign a UTF-8 message with the connected wallet (Studio requests to the proof worker and the agents). */
+  signMessage(message: Uint8Array): Promise<Uint8Array>;
+
+  coreParams(): Promise<CoreParams | undefined>;
+  creator(authority: string): Promise<CreatorAccount | undefined>;
+  registerCreator(feedKey: string): Promise<TxResult>;
+  setFeedKey(feedKey: string): Promise<TxResult>;
+  postBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
+  withdrawBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
+
+  stream(authority: string, mode: Mode): Promise<StudioStream | undefined>;
+  createStream(mode: Mode): Promise<TxResult & { stream: string }>;
+  call(address: string): Promise<StudioCall | undefined>;
+  verdict(call: string): Promise<StudioVerdict | undefined>;
+  commitment(subject: string): Promise<CommitmentView | undefined>;
+
+  commitPack(i: { subject: string; root: Uint8Array }): Promise<TxResult>;
+  /** commit_questions for the next call's subject and open_call in one transaction. */
+  openQuestion(i: { stream: string; questionHash: Uint8Array; answer: number; salt: Uint8Array }): Promise<TxResult & { call: string; commitment: string }>;
+  /** lock_call when still open, reveal (Grade C), and settle_call once the watch window is over. */
+  revealAndSettle(i: { call: string; mode: Mode; questionHash: Uint8Array; answer: number; salt: Uint8Array }): Promise<TxResult & { settled: boolean }>;
+  settle(call: string): Promise<TxResult>;
+  finalize(call: string): Promise<TxResult>;
+  disputes(authority: string): Promise<CreatorDispute[]>;
+  drawPanel(verdict: string): Promise<TxResult>;
+  ruleDispute(verdict: string): Promise<TxResult>;
+
+  /** A fresh base mint for a coin (its address goes to the screening swarm, the key signs register_coin). */
+  newMint(): Promise<{ address: string; signer: unknown }>;
+  registerCoin(i: { mint: { address: string; signer: unknown }; mode: Mode; name: string; symbol: string; uri: string }): Promise<TxResult & { coin: string; pool: string }>;
+  /** The connected creator's registered coin, if any. */
+  coinOf(authority: string): Promise<{ mint: string; symbol?: string } | undefined>;
+  onAccount(address: string, cb: () => void): Unsub;
+}
+
+const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const code = (m: Mode) => (m === "play" ? MODE.PLAY : MODE.REAL);
+const A = (s: string) => s as Address;
+
+export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number }): StudioPort {
+  const onair = new Onair({ rpcUrl: cfg.rpcUrl });
+  const { read, list } = onair;
+  const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
+  const send = async (ixs: Instruction[], computeUnits = 400_000): Promise<TxResult> => {
+    const r = await onair.send(ixs, signer(), { computeUnits });
+    return { signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) };
+  };
+  const creatorPda = (authority: string) => pda.core.creator(A(authority));
+
+  async function streamFor(authority: string, mode: Mode): Promise<StudioStream | undefined> {
+    const address = await pda.calls.stream(A(authority), code(mode));
+    const s = await read.stream(address);
+    return s ? { address, id: Number(s.id), mode: modeName(s.mode as 0 | 1), nextCall: Number(s.nextCall) } : undefined;
+  }
+
+  return {
+    owner: () => wallet.owner,
+    onOwner: (cb) => wallet.on(cb),
+    connect: () => wallet.connect(),
+    nowSecs: () => viewer.nowSecs(),
+    signMessage: (m) => wallet.signMessage(m),
+
+    async coreParams() {
+      const c = await read.coreConfig(await pda.core.config());
+      return c ? { bondCooldown: Number(c.bondCooldown), exposureCapBps: c.exposureCapBps, paused: c.paused } : undefined;
+    },
+    async creator(authority) {
+      const c = await read.creator(await creatorPda(authority));
+      if (!c) return undefined;
+      const pair = (x: readonly bigint[] | bigint[]) => ({ play: x[0] ?? 0n, real: x[1] ?? 0n });
+      return { authority: c.authority, feedKey: c.feedKey, bond: pair(c.bond), exposure: pair(c.exposure), slashed: pair(c.slashed), lastExposureAt: Number(c.lastExposureAt), disputesOpen: c.disputesOpen };
+    },
+    async registerCreator(feedKey) { return send([await actions.core.registerCreatorIx(signer(), A(feedKey))]); },
+    async setFeedKey(feedKey) { return send([await actions.core.setFeedKeyIx(signer(), A(feedKey))]); },
+    async postBond({ amount, mode }) { return send(await actions.core.postBondIxs(signer(), code(mode), amount)); },
+    async withdrawBond({ amount, mode }) {
+      const s = signer();
+      const mint = await modeMint(code(mode));
+      const pre = (await read.ownerOf(await pda.ata(s.address, mint))) ? [] : [(await ensureAtaIx(s, s.address, mint)).ix];
+      const post = mode === "real" ? await unwrapSolIxs(s) : [];
+      return send([...pre, await actions.core.withdrawBondIx(s, code(mode), amount), ...post]);
+    },
+
+    stream: streamFor,
+    async createStream(mode) {
+      const { ix, stream } = await admin.createStreamIx({ authority: signer(), id: BigInt(code(mode)), mode: code(mode) });
+      return { ...(await send([ix])), stream };
+    },
+    async call(address) {
+      const c = await read.call(A(address));
+      return c ? { address, index: Number(c.index), phase: c.phase, outcome: c.outcome, questionHash: hex(c.questionHash), openedAt: Number(c.openedAt), lockAt: Number(c.lockAt), watchEndsAt: Number(c.watchEndsAt), yesPool: c.yesPool, noPool: c.noPool } : undefined;
+    },
+    async verdict(call) {
+      const c = await read.call(A(call)); if (!c) return undefined;
+      const s = await read.stream(c.stream); if (!s) return undefined;
+      const v = await read.verdict(await pda.proof.verdict(s.creator, A(call)));
+      return v ? { status: v.status, outcome: v.outcome, grade: v.grade, disputeEndsAt: Number(v.disputeEndsAt), pot: v.pot } : undefined;
+    },
+    async commitment(subject) {
+      const owner = wallet.owner; if (!owner) return undefined;
+      const c: Commitment | null = await read.commitment(await pda.proof.commit(await creatorPda(owner), A(subject), COMMIT_KIND.QUESTION));
+      return c ? { hash: hex(c.hash), committedAt: Number(c.committedAt), revealed: c.revealed, answer: c.answer } : undefined;
+    },
+
+    async commitPack({ subject, root }) {
+      const s = signer();
+      return send([await actions.proof.commitQuestionIx({ payer: s, signer: s, creatorAuthority: s.address, subject: A(subject), hash: root })]);
+    },
+    async openQuestion({ stream, questionHash, answer, salt }) {
+      const s = signer();
+      const st = await read.stream(A(stream));
+      if (!st) throw new Error("Go live first: your stream is not on chain yet");
+      const call = await pda.calls.call(A(stream), st.nextCall);
+      const commitment = await actions.proof.questionCommitment(call, questionHash, answer, salt);
+      const commit = await actions.proof.commitQuestionIx({ payer: s, signer: s, creatorAuthority: s.address, subject: call, hash: commitment });
+      const opened = await admin.openCallIx(read, { signer: s, stream: A(stream), questionHash });
+      if (opened.call !== call) throw new Error("Another call opened first; try again");
+      return { ...(await send([commit, opened.ix])), call, commitment: hex(commitment) };
+    },
+    async revealAndSettle({ call, mode, questionHash, answer, salt }) {
+      const s = signer();
+      const c = await read.call(A(call)); if (!c) throw new Error("Call not found");
+      const now = BigInt(viewer.nowSecs());
+      const ixs: Instruction[] = [];
+      if (c.phase === CALL_PHASE.OPEN) {
+        if (now < c.lockAt) throw new Error("Calls are still open on this question");
+        ixs.push(await admin.lockCallIx(read, A(call)));
+      }
+      ixs.push(await actions.proof.revealIx({ payer: s, signer: s, creatorAuthority: s.address, subject: A(call), mode: code(mode), questionHash, answer, salt }));
+      const settled = now >= c.watchEndsAt;
+      if (settled) ixs.push(await admin.settleCallIx(read, A(call)));
+      return { ...(await send(ixs)), settled };
+    },
+    async settle(call) { return send([await admin.settleCallIx(read, A(call))]); },
+    async finalize(call) {
+      const c = await read.call(A(call)); const st = c && (await read.stream(c.stream));
+      if (!st) throw new Error("Call not found");
+      return send([await admin.finalizeIx(st.creator, A(call))]);
+    },
+    async disputes(authority) {
+      const me = await creatorPda(authority);
+      const all = await list.disputes();
+      const out: CreatorDispute[] = [];
+      for (const { data: d } of all) {
+        const v = await read.verdict(d.verdict);
+        if (!v || v.creator !== me) continue;
+        const p = await read.panel(await pda.proof.panel(d.verdict, 1));
+        out.push({
+          verdict: d.verdict, subject: v.subject, disputer: d.disputer, claimedOutcome: d.claimedOutcome, bond: d.bond, mode: modeName(d.mode as 0 | 1), status: d.status, openedAt: Number(d.openedAt),
+          panel: p ? { closesAt: Number(p.closesAt), tallied: p.tallied, votes: p.votes.filter((x) => x !== 0).length, seats: p.members.length } : undefined,
+        });
+      }
+      return out.sort((a, b) => b.openedAt - a.openedAt);
+    },
+    async drawPanel(verdict) { return send([await actions.proof.drawDisputePanelIx(read, { payer: signer(), verdict: A(verdict) })]); },
+    async ruleDispute(verdict) { return send([await actions.proof.ruleDisputeIx(read, A(verdict))]); },
+
+    async newMint() { const k = await generateKeyPairSigner(); return { address: k.address, signer: k }; },
+    async registerCoin({ mint, mode, name, symbol, uri }) {
+      const r = await actions.coins.registerCoinIx(read, { creator: signer(), baseMint: mint.signer as TransactionSigner, mode, name, symbol, uri });
+      return { ...(await send([r.ix], 600_000)), coin: r.coin, pool: r.pool };
+    },
+    async coinOf(authority) {
+      const all = await list.coins();
+      const mine = all.find((c) => c.data.creator === authority);
+      return mine ? { mint: mine.data.baseMint } : undefined;
+    },
+    onAccount: (a, cb) => viewer.onAccount(a, cb),
+  };
+}
