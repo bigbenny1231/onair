@@ -43,6 +43,7 @@ import {
   findProofAuthPda,
   findProofCallerPda,
   findProofConfigPda,
+  findRegistryPda,
   findSnapshotPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
@@ -75,6 +76,7 @@ export type LapseDisputeInstruction<
     "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountRegistry extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -122,6 +124,9 @@ export type LapseDisputeInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountRegistry extends string
+        ? WritableAccount<TAccountRegistry>
+        : TAccountRegistry,
       ...TRemainingAccounts,
     ]
   >;
@@ -171,6 +176,7 @@ export type LapseDisputeAsyncInput<
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
 > = {
   proofConfig?: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -186,6 +192,8 @@ export type LapseDisputeAsyncInput<
   disputerToken: TAccountDisputerToken;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Releases the snapshot's pending-draw locks. */
+  registry?: TAccountRegistry;
 };
 
 export async function getLapseDisputeInstructionAsync<
@@ -203,6 +211,7 @@ export async function getLapseDisputeInstructionAsync<
   TAccountDisputerToken extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseDisputeAsyncInput<
@@ -219,7 +228,8 @@ export async function getLapseDisputeInstructionAsync<
     TAccountEscrow,
     TAccountDisputerToken,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountRegistry
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -282,6 +292,10 @@ export async function getLapseDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >
 > {
@@ -360,6 +374,11 @@ export async function getLapseDisputeInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -415,6 +434,9 @@ export async function getLapseDisputeInstructionAsync<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.registry.value) {
+    accounts.registry.value = await findRegistryPda({ programAddress });
+  }
 
   return Object.freeze({
     accounts: [
@@ -432,6 +454,7 @@ export async function getLapseDisputeInstructionAsync<
       getAccountMeta("disputerToken", accounts.disputerToken),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("registry", accounts.registry),
     ],
     data: getLapseDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -492,6 +515,10 @@ export async function getLapseDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >);
 }
@@ -514,6 +541,7 @@ export type LapseDisputeInput<
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
 > = {
   proofConfig: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -529,6 +557,8 @@ export type LapseDisputeInput<
   disputerToken: TAccountDisputerToken;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Releases the snapshot's pending-draw locks. */
+  registry: TAccountRegistry;
 };
 
 export function getLapseDisputeInstruction<
@@ -546,6 +576,7 @@ export function getLapseDisputeInstruction<
   TAccountDisputerToken extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseDisputeInput<
@@ -562,7 +593,8 @@ export function getLapseDisputeInstruction<
     TAccountEscrow,
     TAccountDisputerToken,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountRegistry
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -624,6 +656,10 @@ export function getLapseDisputeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountRegistry,
+    InstructionAccountInputAddress<TAccountRegistry>
   >
 > {
   // Program address.
@@ -701,6 +737,11 @@ export function getLapseDisputeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -733,6 +774,7 @@ export function getLapseDisputeInstruction<
       getAccountMeta("disputerToken", accounts.disputerToken),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("registry", accounts.registry),
     ],
     data: getLapseDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -793,6 +835,10 @@ export function getLapseDisputeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >);
 }
@@ -817,6 +863,8 @@ export type ParsedLapseDisputeInstruction<
     disputerToken: TAccountMetas[11];
     coreProgram: TAccountMetas[12];
     tokenProgram: TAccountMetas[13];
+    /** Releases the snapshot's pending-draw locks. */
+    registry: TAccountMetas[14];
   };
   data: LapseDisputeInstructionData;
 };
@@ -829,12 +877,12 @@ export function parseLapseDisputeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedLapseDisputeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 14) {
+  if (instruction.accounts.length < 15) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 14,
+        expectedAccountMetas: 15,
       },
     );
   }
@@ -861,6 +909,7 @@ export function parseLapseDisputeInstruction<
       disputerToken: getNextAccount(),
       coreProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      registry: getNextAccount(),
     },
     data: getLapseDisputeInstructionDataDecoder().decode(instruction.data),
   };

@@ -68,7 +68,7 @@ export type RecommitPanelSlotInstruction<
         ? ReadonlyAccount<TAccountSlotHashes>
         : TAccountSlotHashes,
       TAccountRegistry extends string
-        ? ReadonlyAccount<TAccountRegistry>
+        ? WritableAccount<TAccountRegistry>
         : TAccountRegistry,
       TAccountSnapshot extends string
         ? WritableAccount<TAccountSnapshot>
@@ -181,7 +181,7 @@ export async function getRecommitPanelSlotInstructionAsync<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,
@@ -317,7 +317,7 @@ export function getRecommitPanelSlotInstruction<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,
