@@ -10,6 +10,7 @@ import {
   type SolanaRpcApi, type TransactionSigner, address, AccountRole,
 } from "@solana/kit";
 import { parseEvents, type OnairEvent } from "./events";
+import { friendlyError } from "./errors";
 
 export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
 /** ComputeBudget SetComputeUnitLimit. */
@@ -70,7 +71,7 @@ export class OnairClient {
     } catch (e) {
       const logs = extractLogs(e);
       const ae = anchorError(logs);
-      throw new OnairTxError(ae.message ?? (e as Error).message, logs, ae.code, signature);
+      throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? (e as Error).message, logs, ae.code, signature);
     }
     const deadline = Date.now() + (opts.timeoutMs ?? 60_000);
     for (;;) {
@@ -78,7 +79,7 @@ export class OnairClient {
       const st = value[0];
       if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized" || st.err)) {
         const logs = await this.logs(signature);
-        if (st.err) { const ae = anchorError(logs); throw new OnairTxError(ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
+        if (st.err) { const ae = anchorError(logs); throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
         return { signature, logs, events: parseEvents(logs), slot: st.slot };
       }
       if (Date.now() > deadline) throw new OnairTxError("transaction not confirmed in time", [], undefined, signature);

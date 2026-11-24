@@ -54,7 +54,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   };
   const dispute = async () => {
     try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${fmt(d.bond, 1)} SOL · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
-    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    catch (e) { toast({ title: "Couldn't open the dispute", body: (e as Error).message, tone: "no" }); }
   };
   return (
     <div>
