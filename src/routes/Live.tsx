@@ -7,7 +7,7 @@ import { api, compact, money, multiplier, streams, useLiveCall, useWallet } from
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
-import { CountdownRing, OnAirBug } from "@/components/broadcast";
+import { CountdownRing, OnAirBug, phaseLine } from "@/components/broadcast";
 import { Page, PageHead } from "@/components/layout/Shell";
 import { Coin } from "@/components/marks/bound";
 import { useUI } from "@/state/ui";
@@ -21,13 +21,13 @@ export default function Live() {
   return mobile ? <Feed /> : <Browse />;
 }
 
-const CATS: ("All" | Category)[] = ["All", "Music", "IRL", "Gaming", "Game Shows", "Live TV", "Chance", "Sports"];
+const CATS: ("All" | Category)[] = ["All", "Music", "IRL", "Gaming", "Game Shows", "Live TV", "Sports"];
 function Browse() {
   const [cat, setCat] = useState<(typeof CATS)[number]>("All");
   const list = streams.filter((s) => cat === "All" || s.category === cat);
   return (
     <Page className="pt-10">
-      <PageHead kicker={<span className="flex items-center gap-1.5"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streams.length} on air</span>} title="Live now." sub={`${streams.reduce((a, s) => a + s.markets, 0)} open markets. A new call every 30 seconds.`} right={
+      <PageHead kicker={<span className="flex items-center gap-1.5"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />{streams.length} on air</span>} title="Live now." sub={`${streams.reduce((a, s) => a + s.markets, 0)} open markets. 30-second calls on every stream.`} right={
         <div className="flex flex-wrap gap-2">{CATS.map((c) => (
           <button key={c} onClick={() => setCat(c)} aria-pressed={cat === c} className={cn("press relative h-9 rounded-full px-4 text-[13.5px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", cat === c ? "text-ink-0" : "bg-white/[.04] text-fg-2 hover:bg-white/[.08] hover:text-fg-1")}>
             {cat === c && <motion.span layoutId="live-cat" transition={spring.snappy} className="absolute inset-0 rounded-full bg-fg-1" />}<span className="relative">{c}</span>
@@ -94,7 +94,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         {call && (
           <motion.div initial={{ y: 20, opacity: 0 }} animate={active ? { y: 0, opacity: 1 } : {}} transition={{ ...spring.smooth, delay: 0.15 }} className="mt-3 rounded-[22px] bg-black/50 p-3.5 ring-1 ring-white/10 backdrop-blur-2xl">
             <div className="flex items-center gap-3">
-              <CountdownRing closesAt={call.closesAt} size={46} stroke={3.5} status={call.status} />
+              <CountdownRing call={call} size={46} stroke={3.5} />
               <div className="min-w-0 flex-1 text-[15.5px] font-semibold leading-snug text-white">{call.question}</div>
             </div>
             <div className="mt-3 flex h-1.5 gap-1"><motion.span className="rounded-full bg-yes" animate={{ flexGrow: yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-no" animate={{ flexGrow: 100 - yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div>
@@ -105,8 +105,8 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
                 <motion.button whileTap={{ scale: 0.96 }} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })} className="num h-12 rounded-[14px] bg-yes text-[15px] font-semibold text-ink-0">Yes {yes.toFixed(0)}¢</motion.button>
                 <motion.button whileTap={{ scale: 0.96 }} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })} className="num h-12 rounded-[14px] bg-no text-[15px] font-semibold text-white">No {(100 - yes).toFixed(0)}¢</motion.button>
               </div>
-            ) : <div className="mt-3 flex h-12 items-center justify-center rounded-[14px] bg-white/[.06] text-[14px] font-semibold text-white/70">{call.status === "resolved" ? `Result: ${call.outcome} · next call in a moment` : "Locked · verifying the moment…"}</div>}
-            <div className="mt-2 text-center text-[11px] text-white/45">{mode === "play" ? "Play mode · free points" : "Real mode · SOL"}</div>
+            ) : <div className="mt-3 flex h-12 items-center justify-center rounded-[14px] bg-white/[.06] text-[14px] font-semibold text-white/70">{phaseLine(call)}</div>}
+            <div className="mt-2 text-center text-[11px] text-white/45">{mode === "play" ? "Play mode · free points" : "Real mode · devnet test SOL, no value"}</div>
           </motion.div>
         )}
       </div>

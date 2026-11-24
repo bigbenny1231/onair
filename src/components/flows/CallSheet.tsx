@@ -53,7 +53,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   return (
     <div className="pt-1">
       <div className="flex items-start gap-4 pr-10">
-        <CountdownRing closesAt={call.closesAt} size={56} stroke={4} status={call.status} />
+        <CountdownRing call={call} size={56} stroke={4} />
         <div className="min-w-0">
           <div className="text-[12px] text-fg-3">{s.title} · {call.id}</div>
           <div className="mt-1 text-[19px] font-semibold leading-tight tracking-[-0.02em]">{call.question}</div>

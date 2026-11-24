@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import confetti from "canvas-confetti";
 import { Icon } from "@/components/icons";
-import { money, streams, useWallet } from "@/data";
+import { api, money, streams, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { useUI, type Moment } from "@/state/ui";
 import { Button, Num } from "../ui";
@@ -20,7 +20,7 @@ export function useSettlementWatcher() {
   useEffect(() => {
     for (const p of w.positions) {
       const prev = seen.current.get(p.id);
-      if (prev && prev !== p.status && (p.status === "won" || p.status === "lost") && p.kind === "call") setMoment({ position: p, outcome: p.status === "won" ? (p.side as "YES" | "NO") : p.side === "YES" ? "NO" : "YES", streamId: p.streamId! });
+      if (prev && prev !== p.status && (p.status === "won" || p.status === "lost") && (p.kind === "call" || p.kind === "ride")) setMoment({ position: p, outcome: p.status === "won" ? (p.side as "YES" | "NO") : p.side === "YES" ? "NO" : "YES", streamId: p.streamId! });
       seen.current.set(p.id, p.status);
     }
   }, [w.positions, setMoment]);
@@ -52,10 +52,21 @@ function MomentCard({ m }: { m: Moment }) {
   const s = streams.find((x) => x.id === m.streamId)!;
   const [card, setCard] = useState<string>();
   const [sharing, setSharing] = useState(false);
-  const profit = (p.payout ?? 0) - p.size;
+  const net = (p.payout ?? 0) - p.size;
+  const ride = p.kind === "ride";
+  const rideLine = ride && won ? `Rode ${p.rungs ?? 0} rungs, ${((p.payout ?? 0) / p.size).toFixed(1)}x, ${p.rungs ?? 0} proofs` : undefined;
+  // "Ride it": roll the winnings into this stream's Ride (or Botball's when this stream has none); boards at the next open phase
+  const rideTo = s.bust ? s.id : "botball";
+  const rideIt = async () => {
+    const amount = p.payout ?? p.size; setMoment(null);
+    const board = () => api.rides.join({ streamId: rideTo, amount, mode: p.mode }).then(() => toast({ title: `Riding ${money(amount, p.mode)}`, body: "Survive a rung, the index steps up. Cash out between rungs.", tone: "yes" }));
+    if (api.rides.current(rideTo)?.phase === "boarding") { board().catch((e: Error) => toast({ title: e.message, tone: "no" })); return; }
+    toast({ title: "Boarding at the next open phase", tone: "neutral" });
+    const off = api.rides.subscribe(rideTo, (r) => { if (r.phase === "boarding") { off(); board().catch((e: Error) => toast({ title: e.message, tone: "no" })); } });
+  };
   const share = async () => {
     setSharing(true);
-    const blob = await renderShareCard({ poster: s.poster, question: p.label, side: p.side as string, outcome: m.outcome, won, payout: won ? `+${money(profit, p.mode)}` : money(-p.size, p.mode), stake: money(p.size, p.mode), stream: s.title, callId: p.callId ?? "" });
+    const blob = await renderShareCard({ poster: s.poster, question: p.label, side: p.side as string, outcome: m.outcome, won, payout: won ? `+${money(net, p.mode)}` : money(-p.size, p.mode), stake: money(p.size, p.mode), stream: s.title, callId: p.callId ?? "", ride: ride && won ? { rungs: p.rungs ?? 0, index: (p.payout ?? 0) / p.size } : undefined });
     setCard(URL.createObjectURL(blob)); setSharing(false);
   };
   return (
@@ -70,26 +81,27 @@ function MomentCard({ m }: { m: Moment }) {
           <button onClick={() => setMoment(null)} className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-black/50 text-white/80 backdrop-blur-md hover:text-white" aria-label="Close"><Icon name="close" size={16} /></button>
           <motion.div initial={{ scale: 2.4, opacity: 0, rotate: -8 }} animate={{ scale: 1, opacity: 1, rotate: -4 }} transition={{ ...spring.bouncy, delay: 0.25 }}
             className={cn("absolute bottom-5 left-5 rounded-[10px] px-3 py-1.5 text-[13px] font-extrabold tracking-[.14em]", won ? "bg-yes text-ink-0 shadow-yes" : "bg-white/15 text-white backdrop-blur-md")}>
-            {won ? "CALLED IT" : `RESULT · ${m.outcome}`}
+            {ride ? (won ? "RODE IT" : "BUST") : won ? "CALLED IT" : `RESULT · ${m.outcome}`}
           </motion.div>
         </div>
         <div className="bg-ink-1 px-6 pb-6 pt-5">
-          <div className="text-[14px] text-fg-2">{p.label}</div>
+          <div className="text-[14px] text-fg-2">{rideLine ?? p.label}</div>
           <div className="mt-3 flex items-end justify-between gap-4">
             <div className="min-w-0">
               <div className="text-[13px] text-fg-3">{won ? "You won" : "Not this time"}</div>
               <div className={cn("num whitespace-nowrap text-[44px] font-semibold leading-none tracking-[-0.05em] sm:text-[54px]", won ? "text-yes" : "text-fg-2")}>
-                {won ? <>+<Num value={profit} duration={1.4} format={(n) => money(n, p.mode)} /></> : `−${money(p.size, p.mode)}`}
+                {won ? <>+<Num value={net} duration={1.4} format={(n) => money(n, p.mode)} /></> : `−${money(p.size, p.mode)}`}
               </div>
             </div>
-            <div className="shrink-0 text-right text-[12px] text-fg-3"><div>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
+            <div className="shrink-0 text-right text-[12px] text-fg-3"><div>{ride ? <>Ride · <b className="text-fg-1">{p.rungs ?? 0} rungs</b></> : <>You called <b className={p.side === "YES" ? "text-yes" : "text-no"}>{p.side}</b></>}</div><div className="num">{won ? `paid ${money(p.payout ?? 0, p.mode)}` : `stake ${money(p.size, p.mode)}`}</div></div>
           </div>
-          {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Next call opens in seconds. Streak resets; balance doesn't.</p>}
+          {!won && <p className="mt-3 text-[13px] leading-relaxed text-fg-3">{ride ? "The rung went the other way. A new Ride boards with the next call." : "Next call opens in seconds. Streak resets; balance doesn't."}</p>}
           <div className="mt-6 grid grid-cols-2 gap-2.5">
             {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
               : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Icon name="share" size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}
+            {won && <Button variant="primary" size="lg" className="col-span-2" onClick={rideIt}><Icon name="trendUp" size={17} />Ride it · {money(p.payout ?? 0, p.mode)}</Button>}
             {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(`https://onair.example/m/${p.callId?.replace("#", "")}`).catch(() => {}); toast({ title: "Link copied", body: "Demo link — nothing was posted", tone: "neutral" }); }}><Icon name="link" size={16} />Copy link</Button>}
-            <Button variant="secondary" onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><Icon name="proof" size={16} />See the proof</Button>
+            <Button variant="secondary" disabled={!p.callId} onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><Icon name="proof" size={16} />See the proof</Button>
             <Button variant={won ? "secondary" : "primary"} className={cn(!card && !won && "", card && "col-span-2")} onClick={() => setMoment(null)}><Icon name="replay" size={16} />Next call</Button>
           </div>
         </div>

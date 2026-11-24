@@ -15,7 +15,7 @@ import { spring } from "@/design/tokens";
 import { Identicon } from "@/components/marks";
 import { Coin as CoinBadge } from "@/components/marks/bound";
 import { HolderMoments, LevelPill, RisksDisclosure, ShowCoinCard, ShowCoinSteps, ShowCoinTip, TierLadder, tint, useShowCoin } from "@/components/coins";
-import { CoinBuy } from "@/components/coins/sheet";
+import { CoinTrade } from "@/components/coins/sheet";
 import { costIn } from "@/components/coins/model";
 
 export default function Coins() {
@@ -96,7 +96,7 @@ export function CoinDetail() {
           <div className="mt-4"><TierLadder c={c} held={held} mode={mode} /></div>
         </section>
         <aside className="space-y-4 lg:sticky lg:top-[88px] lg:self-start">
-          <div className="surface rounded-[24px] p-5"><CoinBuy key={`${mode}-${lvl.idx}`} sym={c.sym} /></div>
+          <div className="surface rounded-[24px] p-5"><CoinTrade sym={c.sym} /></div>
           <RisksDisclosure sym={c.sym} />
         </aside>
       </div>
@@ -114,7 +114,7 @@ export function CoinDetail() {
           <div><Micro>Curve progress</Micro><div className="num mt-1.5 text-[22px] font-semibold">{Math.round((supplyNow / c.maxSupply) * 100)}%</div><Bar value={(supplyNow / c.maxSupply) * 100} color={c.hue} className="mt-2" /></div>
         </div>
         <div className="surface mt-4 rounded-[24px] p-5 md:p-6">
-          <h3 className="text-h3">Bonding curve</h3><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought and falls as it's sold. At 100% the coin graduates to an open market.</p>
+          <h3 className="text-h3">Bonding curve</h3><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought and falls as it's sold. At 100% (47M sold) the coin graduates to an open pool with its liquidity locked for good.</p>
           <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
         </div>
       </section>

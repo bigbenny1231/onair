@@ -25,11 +25,11 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
     <div className={cn("surface relative overflow-hidden rounded-xl", dense ? "p-4" : "p-5 md:p-6")}>
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? "Settled" : call.status === "closed" ? "Locked" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
+        <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? (call.voided ? "Void" : "Settled") : call.status === "closed" ? "Locked" : call.status === "watch" ? "Watching" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
         <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">Verified by Proof of Moment</span><span className="sm:hidden">Proof</span></button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
-        <CountdownRing closesAt={call.closesAt} size={dense ? 60 : 76} status={call.status} />
+        <CountdownRing call={call} size={dense ? 60 : 76} />
         <h3 className={cn("min-w-0 flex-1 font-semibold tracking-[-0.02em] text-balance", dense ? "text-[18px] leading-tight" : "text-[21px] leading-[1.15] md:text-[24px]")}>{call.question}</h3>
       </div>
       <SplitBar yes={yes} thick className="mt-5" outcome={call.status === "resolved" ? call.outcome : undefined} />
@@ -44,7 +44,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
               <div className={cn("flex items-center gap-1.5 text-[17px] font-semibold", mine.side === "YES" ? "text-yes" : "text-no")}><Icon name={mine.side === "YES" ? "yes" : "no"} size={17} />{mine.side} · {money(mine.size, mine.mode)}</div>
             </div>
             <div className="text-right">
-              <div className="text-[13px] text-fg-2">{mine.status === "pending" ? "Confirming…" : isOpen ? "Pays if right" : call.status === "resolved" ? (call.outcome === mine.side ? "You called it" : "Settled") : "Locked · verifying"}</div>
+              <div className="text-[13px] text-fg-2">{mine.status === "pending" ? "Confirming…" : isOpen ? "Pays if right" : call.status === "resolved" ? (call.voided ? "Refunded" : call.outcome === mine.side ? "You called it" : "Settled") : call.status === "watch" ? "Watching · 30 s" : "Locked · verifying"}</div>
               <div className="num text-[17px] font-semibold">{money(mine.size * multiplier(call, mine.side as Side), mine.mode)}</div>
             </div>
           </motion.div>
@@ -64,38 +64,39 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       <ResolveStamp call={call} mine={mine?.side as Side | undefined} />
       {!dense && <div className="mt-4 flex items-center justify-between">
         <div className="flex items-center gap-1" aria-label="Last 10 results"><AnimatePresence initial={false} mode="popLayout">{call.history.map((h, i) => <motion.span layout key={`${call.id}-${call.history.length - i}`} initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={spring.snappy} className={cn("grid h-5 w-5 place-items-center rounded-[5px] text-[9.5px] font-bold", h === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{h[0]}</motion.span>)}</AnimatePresence></div>
-        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at close · ${mode === "play" ? "free points" : "SOL"}` : "Next call in a few seconds"}</span>
+        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at lock · ${mode === "play" ? "free points" : "devnet test SOL"}` : call.status === "watch" ? "Calls locked · the window decides" : "Next call in a few seconds"}</span>
       </div>}
     </div>
   );
 }
 
-/** Locked → verifying: frame hashes, AI verdict, panel quorum light up in sequence (≈ RESOLVE_MS). */
+/** Locked → 30-second watch → verifying: the steps light up in sequence. */
 function Verifier({ status }: { status: LiveCall["status"] }) {
-  const steps = [["hash", "Frames hashed"], ["spark", "AI verdict"], ["resolver", "Panel quorum"]] as const;
-  const active = status === "closed" ? 0 : 1;
+  const steps = [["lock", "Calls locked"], ["eye", "30 s window"], ["proof", "Proof"]] as const;
+  const active = status === "closed" ? 0 : status === "watch" ? 1 : 2;
   return (
     <div className="relative overflow-hidden rounded-[16px] border border-line-1 bg-white/[.025] px-4 py-3.5">
-      <div className="flex items-center justify-between text-[13px]"><span className="flex items-center gap-2 font-semibold"><Icon name="lock" size={15} className="text-fg-2" />{status === "closed" ? "Locked" : "Verifying the moment"}</span><span className="num text-[11.5px] text-fg-3">Proof of Moment</span></div>
+      <div className="flex items-center justify-between text-[13px]"><span className="flex items-center gap-2 font-semibold"><Icon name="lock" size={15} className="text-fg-2" />{status === "closed" ? "Locked" : status === "watch" ? "Watching the next 30 seconds" : "Verifying the moment"}</span><span className="num text-[11.5px] text-fg-3">Proof of Moment</span></div>
       <div className="mt-3 grid grid-cols-3 gap-2">
         {steps.map(([ic, l], i) => (
           <div key={l} className="flex items-center gap-1.5 text-[12px]">
             <motion.span className="grid h-6 w-6 place-items-center rounded-full" initial={false}
-              animate={{ backgroundColor: i < active || (status === "resolving" && i <= active) ? "rgba(35,229,161,.16)" : "rgba(255,255,255,.05)", color: i < active || (status === "resolving" && i <= active) ? "#23e5a1" : "#6c6c78" }}
-              transition={{ delay: status === "resolving" ? i * 0.75 : 0, duration: 0.3 }}><Icon name={ic} size={13} /></motion.span>
+              animate={{ backgroundColor: i < active ? "rgba(35,229,161,.16)" : i === active ? "rgba(255,255,255,.12)" : "rgba(255,255,255,.05)", color: i < active ? "#23e5a1" : i === active ? "#f5f5f7" : "#6c6c78" }}
+              transition={{ duration: 0.3 }}><Icon name={ic} size={13} /></motion.span>
             <span className="truncate text-fg-2">{l}</span>
           </div>
         ))}
       </div>
-      {status === "resolving" && <motion.div aria-hidden className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/[.06] to-transparent" animate={{ x: ["-100%", "320%"] }} transition={{ duration: 1.2, repeat: Infinity, ease: "linear" }} />}
+      {(status === "resolving" || status === "watch") && <motion.div aria-hidden className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/[.06] to-transparent" animate={{ x: ["-100%", "320%"] }} transition={{ duration: 1.2, repeat: Infinity, ease: "linear" }} />}
     </div>
   );
 }
 
 /** Resolution choreography: outcome stamps in over the panel, light sweeps, then it hands off to the next call. */
 function ResolveStamp({ call, mine }: { call: LiveCall; mine?: Side }) {
-  const show = call.status === "resolved" && !!call.outcome;
+  const show = call.status === "resolved" && (!!call.outcome || !!call.voided);
   const yes = call.outcome === "YES";
+  if (call.voided) return <AnimatePresence>{show && <motion.div key={call.id} className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[inherit] bg-ink-1/85 backdrop-blur-[6px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><div className="text-center"><div className="text-micro uppercase tracking-[.3em] text-fg-2">Void · {call.id}</div><div className="mt-2 text-[15px] font-semibold text-fg-1">Every stake refunded in full</div></div></motion.div>}</AnimatePresence>;
   return (
     <AnimatePresence>
       {show && (
@@ -107,7 +108,7 @@ function ResolveStamp({ call, mine }: { call: LiveCall; mine?: Side }) {
             <motion.div className={cn("display mt-1 text-[clamp(64px,10vw,112px)] font-[750] leading-[.9] tracking-[-0.06em]", yes ? "text-yes" : "text-no")} style={{ textShadow: yes ? "0 0 60px rgba(35,229,161,.55)" : "0 0 60px rgba(255,63,107,.55)" }}
               initial={{ scale: 1.9, opacity: 0, filter: "blur(14px)" }} animate={{ scale: 1, opacity: 1, filter: "blur(0px)" }} transition={{ type: "spring", stiffness: 380, damping: 20, delay: 0.05 }}>{call.outcome}</motion.div>
             <motion.div className="mt-2 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-fg-1" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45 }}>
-              <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === call.outcome ? "You called it" : "Not this time · next call in a moment") : "Proven on chain · next call in a moment"}
+              <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === call.outcome ? "You called it" : "Not this time · next call in a moment") : "Proof on Solana devnet · next call in a moment"}
             </motion.div>
           </div>
         </motion.div>

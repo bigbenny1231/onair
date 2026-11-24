@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, fmt, markOf, money, perps, segmentMarkets, streams, useMark, useWallet } from "@/data";
+import { api, compact, fmt, markOf, maxLeverage, money, perps, segmentMarkets, streams, useMark, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -70,8 +70,8 @@ export function PerpDetail() {
             <div className="mt-3"><LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /></div>
             <div className="mt-4 grid grid-cols-2 gap-5 border-t border-line-1 pt-5 md:grid-cols-4">
               <Stat label="Open interest" value={compact(p.oi * 100)} sub="pts" />
-              <Stat label="Funding / 1h" value={`${p.funding >= 0 ? "+" : ""}${(p.funding * 100).toFixed(2)}%`} tone={p.funding >= 0 ? "yes" : "no"} />
-              <Stat label="Index" value="TWAP" sub="AMM + live calls" />
+              <Stat label="Borrow / 1h" value={`${(p.borrowPerHour * 100).toFixed(3)}%`} sub="on notional" />
+              <Stat label="Mark" value="15s avg" sub="pm-AMM price" />
               <Stat label="Settles" value="0 or 100¢" sub="when the show ends" />
             </div>
           </div>
@@ -93,14 +93,18 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
   const w = useWallet();
   const [side, setSide] = useState<"LONG" | "SHORT">("LONG");
   const [col, setCol] = useState(mode === "play" ? 250 : 0.5);
-  const [lev, setLev] = useState(5);
+  const [levIn, setLev] = useState(5);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   useEffect(() => setCol(mode === "play" ? 250 : 0.5), [mode]);
-  const liq = side === "LONG" ? mark * (1 - 0.9 / lev) : mark * (1 + 0.9 / lev);
+  const perp = perps.find((x) => x.sym === sym)!;
+  const maxLev = maxLeverage(side === "LONG" ? mark : 100 - mark, perp.moment);
+  const lev = Math.min(levIn, maxLev);
+  const q = api.perps.quote({ sym, side, collateral: col, lev });
   const presets = mode === "play" ? [100, 250, 500, 1000] : [0.25, 0.5, 1, 2];
   const submit = async () => {
     setSt("pending");
-    const r = await api.perps.open({ sym, side, collateral: col, lev, mode });
+    const r = await api.perps.open({ sym, side, collateral: col, lev, mode }).catch((e: Error) => { toast({ title: e.message, tone: "no" }); return null; });
+    if (!r) { setSt("idle"); return; }
     setSt("done"); toast({ title: `${side === "LONG" ? "Long" : "Short"} ${sym} ${lev}× opened`, body: `entry ${mark.toFixed(2)}¢ · tx ${r.tx.slice(0, 6)}…`, tone: side === "LONG" ? "yes" : "no" });
     setTimeout(() => setSt("idle"), 1200);
   };
@@ -115,15 +119,18 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
       </div>
       <div className="mt-2 grid grid-cols-4 gap-1.5">{presets.map((x) => <button key={x} onClick={() => setCol(x)} className={cn("press num h-9 rounded-[10px] text-[12.5px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", col === x ? "bg-fg-1 text-ink-0" : "bg-white/[.05] text-fg-2 hover:bg-white/[.09] hover:text-fg-1")}>{x}</button>)}</div>
       <div className="mt-5 flex items-center justify-between text-[12.5px]"><span className="text-fg-3">Leverage</span><span className="num text-[15px] font-semibold">{lev}×</span></div>
-      <input aria-label="Leverage" type="range" min={1} max={20} value={lev} onChange={(e) => setLev(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${((lev - 1) / 19) * 100}%`, ["--fill" as string]: side === "LONG" ? "#23e5a1" : "#ff3f6b" }} />
-      <div className="num flex justify-between text-[11px] text-fg-3"><span>1×</span><span>5×</span><span>10×</span><span>20×</span></div>
+      <input aria-label="Leverage" type="range" min={1} max={Math.max(2, maxLev)} value={lev} disabled={maxLev <= 1} onChange={(e) => setLev(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${maxLev > 1 ? ((lev - 1) / (maxLev - 1)) * 100 : 0}%`, ["--fill" as string]: side === "LONG" ? "#23e5a1" : "#ff3f6b" }} />
+      <div className="num flex justify-between text-[11px] text-fg-3"><span>1×</span><span>{perp.moment ? "moment market" : maxLev < 20 ? "max shrinks near the edges" : ""}</span><span>{maxLev}×</span></div>
       <div className="mt-5 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
         <div className="flex justify-between"><span className="text-fg-3">Position size</span><span className="num font-semibold">{money(col * lev, mode)}</span></div>
         <div className="flex justify-between"><span className="text-fg-3">Entry</span><span className="num font-semibold">{mark.toFixed(2)}¢</span></div>
-        <div className="flex justify-between"><span className="text-fg-3">Liquidation</span><span className="num font-semibold text-warn">{liq.toFixed(2)}¢</span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Knock-out</span><span className="num font-semibold text-warn">{q.knockOut.toFixed(2)}¢</span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Max gain</span><span className="num font-semibold text-yes">+{money(q.maxGain, mode)} <span className="text-fg-3">at {q.maxGainAt.toFixed(1)}¢</span></span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Borrow / 1h</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.borrowPerHour, 2)} pts` : money(q.borrowPerHour, mode, 4)}</span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Open fee</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.openFee, 2)} pts` : money(q.openFee, mode, 4)}</span></div>
       </div>
-      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={col <= 0 || col > w.balance[mode]} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
-      <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">Settles when the underlying market resolves. Leverage magnifies losses too.</p>
+      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={col <= 0 || col + q.openFee > w.balance[mode]} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
+      <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">If the mark reaches the knock-out, the position closes and the collateral is gone, never more. Gains stop at the max gain. {side === "SHORT" ? "A short tracks the NO price." : ""}</p>
     </aside>
   );
 }
@@ -145,16 +152,16 @@ function PerpRow({ p, highlight }: { p: Position; highlight: boolean }) {
   const mark = useMark(p.sym!, markOf(p.sym!));
   const toast = useUI((s) => s.toast);
   const [closing, setClosing] = useState(false);
-  const dir = p.side === "LONG" ? 1 : -1;
-  const pnl = (dir * (mark - p.entry) / p.entry) * p.size * (p.lev ?? 1);
+  const out = p.status === "lost";
+  const pnl = out ? -p.size : api.perps.pnl(p, mark);
   return (
     <motion.div layout initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn("flex items-center gap-3 p-4", highlight && "bg-white/[.015]")}>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2"><span className="num text-[14px] font-semibold">{p.sym}</span><Chip tone={p.side === "LONG" ? "yes" : "no"} className="h-5 text-[10.5px]">{p.side} {p.lev}×</Chip>{p.status === "pending" && <Chip className="h-5 text-[10.5px]">confirming…</Chip>}</div>
-        <div className="num mt-1 text-[12px] text-fg-3">{money(p.size, p.mode)} · entry {p.entry.toFixed(2)}¢ → {mark.toFixed(2)}¢</div>
+        <div className="flex items-center gap-2"><span className="num text-[14px] font-semibold">{p.sym}</span><Chip tone={p.side === "LONG" ? "yes" : "no"} className="h-5 text-[10.5px]">{p.side} {p.lev}×</Chip>{p.status === "pending" && <Chip className="h-5 text-[10.5px]">confirming…</Chip>}{out && <Chip tone="warn" className="h-5 text-[10.5px]">knocked out</Chip>}</div>
+        <div className="num mt-1 text-[12px] text-fg-3">{money(p.size, p.mode)} · entry {p.entry.toFixed(2)}¢ → {mark.toFixed(2)}¢{p.knockOut != null && ` · KO ${p.knockOut.toFixed(1)}¢`}</div>
       </div>
       <span className={cn("text-[15px] font-semibold", pnl >= 0 ? "text-yes" : "text-no")}><Ticker value={pnl} format={(v) => `${v >= 0 ? "+" : "−"}${money(Math.abs(v), p.mode)}`} /></span>
-      <Button size="sm" variant="secondary" disabled={closing || p.status !== "open"} onClick={async () => { setClosing(true); const r = await api.perps.close(p.id); toast({ title: `Closed ${p.sym}`, body: `${r.pnl >= 0 ? "+" : ""}${fmt(r.pnl, p.mode === "play" ? 0 : 3)} ${p.mode === "play" ? "pts" : "SOL"} realized`, tone: r.pnl >= 0 ? "yes" : "no" }); }}>Close</Button>
+      {!out && <Button size="sm" variant="secondary" disabled={closing || p.status !== "open"} onClick={async () => { setClosing(true); const r = await api.perps.close(p.id); toast({ title: `Closed ${p.sym}`, body: `${r.pnl >= 0 ? "+" : ""}${fmt(r.pnl, p.mode === "play" ? 0 : 3)} ${p.mode === "play" ? "pts" : "SOL"} realized`, tone: r.pnl >= 0 ? "yes" : "no" }); }}>Close</Button>}
     </motion.div>
   );
 }

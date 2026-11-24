@@ -17,7 +17,7 @@ import { spring } from "@/design/tokens";
 export default function Portfolio() {
   const mode = useUI((s) => s.mode);
   const w = useWallet();
-  const [tab, setTab] = useState<"positions" | "activity" | "earn">("positions");
+  const [tab, setTab] = useState<"positions" | "activity" | "vaults">("positions");
   const mine = w.positions.filter((p) => p.mode === mode);
   const open = mine.filter((p) => p.status === "open" || p.status === "pending");
   const calls = mine.filter((p) => p.kind === "call" && (p.status === "won" || p.status === "lost"));
@@ -29,7 +29,7 @@ export default function Portfolio() {
         <motion.div key={mode} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn("pointer-events-none absolute -right-32 -top-40 h-[420px] w-[420px] rounded-full blur-[100px]", mode === "play" ? "bg-play/20" : "bg-real/20")} />
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
-            <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · SOL on Solana"}</Chip>
+            <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · devnet test SOL, no value"}</Chip>
             <div className="mt-4 text-[46px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Ticker value={w.balance[mode]} format={(n) => money(n, mode)} flash /></div>
             <p className="mt-3 text-[14px] text-fg-3">{mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`}</p>
           </div>
@@ -43,7 +43,7 @@ export default function Portfolio() {
         </div>
       </section>
 
-      <Tabs className="mt-10" value={tab} onChange={setTab} options={[{ v: "positions", l: "Positions", n: open.length }, { v: "activity", l: "Activity" }, { v: "earn", l: "Earn" }]} />
+      <Tabs className="mt-10" value={tab} onChange={setTab} options={[{ v: "positions", l: "Positions", n: open.length }, { v: "activity", l: "Activity" }, { v: "vaults", l: "Vaults" }]} />
 
       {tab === "positions" && (
         <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -62,7 +62,7 @@ export default function Portfolio() {
           {mine.length ? mine.map((p) => <ActivityRow key={p.id} p={p} />) : <div className="py-14 text-center text-[14px] text-fg-3">No activity in {mode === "play" ? "Play" : "Real"} mode yet.</div>}
         </div>
       )}
-      {tab === "earn" && <Earn />}
+      {tab === "vaults" && <VaultsTab />}
     </Page>
   );
 }
@@ -70,9 +70,9 @@ export default function Portfolio() {
 function PosRow({ p }: { p: Position }) {
 
   return (
-    <Link to={p.kind === "perp" ? `/markets/${p.sym}` : p.kind === "coin" ? `/coins/${p.sym}` : `/live/${p.streamId}`} className="group -mx-2 flex items-center gap-3 rounded-[14px] px-2 py-3 transition-colors hover:bg-white/[.03] focus-visible:bg-white/[.04] focus-visible:outline-none">
-      {p.kind === "coin" && p.sym ? <Coin sym={p.sym} size={40} /> : <IconTile name={p.kind === "perp" ? "perps" : "call"} size={40} tone={p.kind === "perp" ? "#7d9dff" : p.side === "NO" ? "#ff3f6b" : "#23e5a1"} />}
-      <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{p.label}{p.lev ? ` ${p.side} ${p.lev}×` : p.side ? ` · ${p.side}` : ""}</div><div className="num text-[12px] text-fg-3">{p.kind === "coin" ? `${fmt(p.size)} held` : money(p.size, p.mode)}{p.status === "pending" && " · confirming…"}</div></div>
+    <Link to={p.kind === "perp" ? `/markets/${p.sym}` : p.kind === "coin" ? `/coins/${p.sym}` : p.kind === "vault" ? "/portfolio" : `/live/${p.streamId}`} className="group -mx-2 flex items-center gap-3 rounded-[14px] px-2 py-3 transition-colors hover:bg-white/[.03] focus-visible:bg-white/[.04] focus-visible:outline-none">
+      {p.kind === "coin" && p.sym ? <Coin sym={p.sym} size={40} /> : <IconTile name={p.kind === "perp" ? "perps" : p.kind === "ride" ? "trendUp" : p.kind === "market" ? "markets" : p.kind === "vault" ? "vault" : "call"} size={40} tone={p.kind === "perp" || p.kind === "vault" ? "#7d9dff" : p.kind === "ride" ? "#ff4f1a" : p.side === "NO" ? "#ff3f6b" : "#23e5a1"} />}
+      <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{p.label}{p.lev ? ` ${p.side} ${p.lev}×` : p.side ? ` · ${p.side}` : ""}</div><div className="num text-[12px] text-fg-3">{p.kind === "coin" ? `${fmt(p.size)} held` : p.kind === "ride" ? `${money(p.size, p.mode)} · rung ${p.rung ?? 0} · ${p.entry.toFixed(2)}×` : p.kind === "market" && p.shares ? `${fmt(p.shares)} shares · ${money(p.size, p.mode)}` : money(p.size, p.mode)}{p.status === "pending" && " · confirming…"}</div></div>
       <Icon name="arrowUpRight" size={16} className="text-fg-3 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-fg-1" />
     </Link>
   );
@@ -95,18 +95,18 @@ function ActivityRow({ p }: { p: Position }) {
   );
 }
 
-function Earn() {
+function VaultsTab() {
   const { open, mode } = useUI();
   return (
     <div className="mt-6">
-      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">AI agents make markets with your deposit. A quorum signs every move, logged on chain.</p></div></div>
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged on Solana devnet.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {vaults.map((v, i) => (
           <motion.button key={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
             <Glow className="rounded-[22px] p-5 transition-transform duration-300 hover:-translate-y-0.5">
               <div className="relative z-[2]">
                 <div className="flex items-start gap-4"><VaultMark risk={v.risk} size={48} /><div className="min-w-0 flex-1"><div className="text-[16px] font-semibold">{v.name}</div><div className="text-[13px] text-fg-3">{v.tagline}</div></div><Chip tone={v.risk === "Low" ? "yes" : v.risk === "Medium" ? "play" : "tally"}>{v.risk} risk</Chip></div>
-                <div className="mt-5 flex items-end justify-between gap-6"><Stat label="30-day APR" value={`${v.apr}%`} tone="yes" /><div className="w-40"><Sparkline data={v.series} color="#23e5a1" height={44} /></div></div>
+                <div className="mt-5 flex items-end justify-between gap-6"><Stat label="NAV · 30 days" value={`${v.navChange30d >= 0 ? "+" : ""}${v.navChange30d}%`} tone="yes" /><div className="w-40"><Sparkline data={v.series} color="#23e5a1" height={44} /></div></div>
                 <div className="num mt-4 flex justify-between text-[12px] text-fg-3"><span>TVL {money(mode === "play" ? v.tvl * 100 : v.tvl, mode)}</span><span className="flex items-center gap-2"><span className="flex -space-x-1.5">{Array.from({ length: Math.min(4, v.agents) }, (_, k) => <Identicon key={k} seed={`${v.id}-agent-${k}`} kind="agent" size={18} />)}</span>{v.agents} agents · max DD {v.drawdown}%</span></div>
               </div>
             </Glow>

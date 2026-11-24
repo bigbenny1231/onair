@@ -16,6 +16,7 @@ const Coins = lazy(() => import("@/routes/Coins"));
 const CoinDetail = lazy(() => import("@/routes/Coins").then((m) => ({ default: m.CoinDetail })));
 const Portfolio = lazy(() => import("@/routes/Portfolio"));
 const Studio = lazy(() => import("@/routes/Studio"));
+const Resolvers = lazy(() => import("@/routes/Resolvers"));
 const Kit = lazy(() => import("@/routes/Kit"));
 const IntroSting = lazy(() => import("@/components/brand/IntroSting"));
 const Overlays = lazy(() => import("@/components/flows/Overlays"));
@@ -91,6 +92,7 @@ function Frame() {
               <Route path="/coins/:sym" element={<CoinDetail />} />
               <Route path="/portfolio" element={<Portfolio />} />
               <Route path="/studio/*" element={<Studio />} />
+              <Route path="/resolvers" element={<Resolvers />} />
               <Route path="/kit" element={<Kit />} />
               <Route path="*" element={<Home />} />
             </Routes>

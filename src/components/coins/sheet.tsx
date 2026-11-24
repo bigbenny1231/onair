@@ -12,6 +12,7 @@ import { Coin } from "@/components/marks/bound";
 import { Ticker } from "@/components/ui/Ticker";
 import { HoldButton } from "@/components/ui/HoldButton";
 import { Sheet } from "@/components/ui/Sheet";
+import { Segmented } from "@/components/ui";
 import { costIn, levelOf, momentsFor, useShowCoin } from "./model";
 import { HolderMomentCard, LevelPill, RisksDisclosure, ShowCoinTip, TierLadder, tint } from "./index";
 
@@ -71,7 +72,52 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
         onConfirm={async () => { setSt("pending"); await api.coins.buy({ sym, sol, mode }); setSt("done"); toast({ title: newly.length ? `You're a $${sym} ${lvlAfter.cur?.tier}` : `Bought ${compact(Math.round(q.tokens))} $${sym}`, body: newly.length ? `Unlocked: ${newly.map((p) => p.name.toLowerCase()).join(", ")}` : "Perks follow your balance", tone: "yes" }); onBought?.(lvlAfter.idx); setTimeout(() => setSt("idle"), 1600); }}>
         {short ? `Not enough ${mode === "play" ? "points" : "SOL"}` : `Hold to buy · ${money(roundAmt, mode)}`}
       </HoldButton></div>
-      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : "Real mode · settles in SOL on Solana"} · 1% creator fee · sell anytime</p>
+      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : "Real mode · devnet test SOL, no value"} · 1% creator fee · sell anytime</p>
+    </div>
+  );
+}
+
+/* ================= sell ================= */
+
+/** Sell back to the curve: pick a share of what you hold, see what comes back and which levels lock again. */
+export function CoinSell({ sym, className }: { sym: string; className?: string }) {
+  const v = useShowCoin(sym)!;
+  const { c, held, lvl, mode } = v;
+  const toast = useUI((s) => s.toast);
+  const [share, setShare] = useState(50);
+  const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
+  const tokens = Math.floor((held * share) / 100);
+  const q = useMemo(() => api.coins.sellQuote(c.sym, tokens), [c.sym, tokens]);
+  const out = mode === "play" ? q.sol * 100 : q.sol;
+  const lvlAfter = levelOf(c, held - tokens);
+  const lost = c.perks.filter((_, i) => i <= lvl.idx && i > lvlAfter.idx);
+  return (
+    <div className={className}>
+      <div className="flex items-center justify-between"><h3 className="text-[15px] font-semibold">How much to sell</h3><span className="num text-[12px] text-fg-3">You hold {compact(held)}</span></div>
+      <div className="mt-2.5 grid grid-cols-4 gap-2">{[25, 50, 75, 100].map((p) => <button key={p} type="button" onClick={() => { haptic(5); setShare(p); }} aria-pressed={share === p} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold", share === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2")}>{p === 100 ? "All" : `${p}%`}</button>)}</div>
+      <div className="mt-4 rounded-[16px] bg-white/[.025] p-3.5 ring-1 ring-line-1">
+        <div className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">What comes back</div>
+        <div className="num mt-2 text-[19px] font-semibold tracking-[-0.02em]">{money(out, mode)} <span className="text-[13px] font-medium text-fg-3">for {compact(tokens)} ${sym}</span></div>
+        <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>avg {pxPer1K(q.avg, mode)} / 1K</span><span>price impact {q.impact.toFixed(1)}%</span></div>
+        {lost.length > 0 && <p className="mt-3 border-t border-line-1 pt-3 text-[12px] text-warn">Locks again: {lost.map((p) => p.name.toLowerCase()).join(", ")}</p>}
+      </div>
+      <div className="mt-4"><HoldButton tone="primary" state={st} disabled={tokens <= 0}
+        onConfirm={async () => { setSt("pending"); try { const r = await api.coins.sell({ sym, tokens, mode }); toast({ title: `Sold ${compact(tokens)} $${sym}`, body: `${money(mode === "play" ? r.sol * 100 : r.sol, mode)} back to your balance`, tone: "neutral" }); setSt("done"); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); setSt("idle"); return; } setTimeout(() => setSt("idle"), 1600); }}>
+        {tokens <= 0 ? `No $${sym} to sell` : `Hold to sell · ${money(out, mode)}`}
+      </HoldButton></div>
+      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">Sells back to the curve · you may get back less than you paid</p>
+    </div>
+  );
+}
+
+/** Buy and sell share one box; Buy is the default view (the toggle shows once you hold some). */
+export function CoinTrade({ sym, focus, onBought }: { sym: string; focus?: number; onBought?: (lvlIdx: number) => void }) {
+  const v = useShowCoin(sym)!;
+  const [side, setSide] = useState<"buy" | "sell">("buy");
+  return (
+    <div>
+      {v.held > 0 && <Segmented size="sm" className="mb-4 w-full" value={side} onChange={setSide} options={[{ v: "buy", l: "Buy" }, { v: "sell", l: "Sell" }]} />}
+      {side === "sell" && v.held > 0 ? <CoinSell sym={sym} /> : <CoinBuy key={`${v.mode}-${v.lvl.idx}`} sym={sym} focus={focus} onBought={onBought} />}
     </div>
   );
 }
@@ -127,7 +173,7 @@ function CoinSheetBody({ sym, streamId, focus }: { sym: string; streamId?: strin
     </div>
   );
   const ladder = <div><div className="mb-2 flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">Holder levels</span><span className="text-[11.5px] text-fg-4">Costs from the live price</span></div><TierLadder c={c} held={held} mode={mode} focus={focus} /></div>;
-  const buy = <CoinBuy key={`${mode}-${lvl.idx}`} sym={sym} focus={focus} onBought={onBought} />;
+  const buy = <CoinTrade sym={sym} focus={focus} onBought={onBought} />;
   const footer = (
     <div className="mt-5 flex items-center justify-between gap-3 border-t border-line-1 pt-4">
       <Link to={`/coins/${sym}`} onClick={close} className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-fg-2 hover:text-fg-1">Full ${sym} page<Icon name="arrowRight" size={14} /></Link>

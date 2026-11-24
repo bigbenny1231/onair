@@ -1,16 +1,23 @@
 /** Domain model. These types are the contract between UI and the data layer. */
 export type Mode = "play" | "real";
 export type Side = "YES" | "NO";
-export type Category = "IRL" | "Gaming" | "Game Shows" | "Live TV" | "Chance" | "Sports" | "Music";
+export type Category = "IRL" | "Gaming" | "Game Shows" | "Live TV" | "Sports" | "Music";
 
-export interface Creator { id: string; name: string; handle: string; hue: string; verified: boolean; coin?: string; bondUsdc: number; exposureUsdc: number; exposureCap: number }
+/** Bond, exposure and cap are in SOL-equivalent units (Play shows them as points, 1 SOL = 100 pts). */
+export interface Creator { id: string; name: string; handle: string; hue: string; verified: boolean; coin?: string; bond: number; exposure: number; exposureCap: number; house?: boolean }
+
+/** "creator" streams come in over LiveKit; "house" streams are Onair's own channels drawn in the browser from the house tick feed. */
+export type StreamKind = "creator" | "house";
+export type StreamRenderer = "livekit" | "botball" | "chess" | "show";
 
 export interface Stream {
   id: string;
   title: string;
   creatorId: string;
   category: Category;
-  video: string; // url to looping clip
+  kind: StreamKind;
+  renderer: StreamRenderer;
+  video: string; // url to looping clip (creator streams)
   poster: string;
   vertical?: boolean;
   viewers: number;
@@ -18,26 +25,54 @@ export interface Stream {
   tagline: string;
   markets: number;
   segment: string; // e.g. "Round 7 of 12"
+  /** How a call on this stream settles: F feed, C commit, R replay, M moment (AI + panel). */
+  grade: ProofGrade;
+  /** "Bring your own game" examples that stay switched off until the game's publisher says yes in writing. */
+  notCleared?: boolean;
+  /** Streams with a Ride: the bust question each rung asks. */
+  bust?: string;
 }
 
-export type CallStatus = "open" | "closed" | "resolving" | "resolved";
+/**
+ * open: calls accepted (12 s) → closed: locked, waiting for the window to start (house channels wait for the drand round)
+ * → watch: the 30-second window plays → resolving: verdict (about 4 s) → resolved: paid, next call opens.
+ */
+export type CallStatus = "open" | "closed" | "watch" | "resolving" | "resolved";
 
 export interface LiveCall {
   id: string; // e.g. "#48213"
   streamId: string;
   question: string;
   opensAt: number;
+  /** Same instant as lockAt. Kept because every countdown in the UI counts down to it. */
   closesAt: number;
+  lockAt: number;
+  /** When the 30-second window starts (lock + beacon delay on house channels). */
+  watchAt: number;
+  watchEndsAt: number;
   yesPool: number; // SOL-denominated (points = SOL*100)
   noPool: number;
   status: CallStatus;
   outcome?: Side;
+  /** A house window whose secret was never revealed voids and refunds. */
+  voided?: boolean;
   history: Side[];
+  /** drand round fixed at lock (house channels). */
+  drandRound?: number;
 }
 
 export interface SegmentMarket { id: string; streamId: string; question: string; yes: number; volume: number; closesIn: string; kind: "Segment" | "Stream" | "Season" }
 
-export interface Perp { sym: string; title: string; streamId: string; mark: number; change24h: number; oi: number; funding: number; series: { time: number; value: number }[] }
+/** Bounded turbo perp on a market's odds. Mark is the YES price in cents. */
+export interface Perp {
+  sym: string; title: string; streamId: string; mark: number; change24h: number; oi: number;
+  /** Hourly borrow fee on notional, as a fraction (0.0002 = 0.02% per hour). Replaces funding. */
+  borrowPerHour: number;
+  /** Moment markets (odds jump on one event) cap gain at 2x collateral; continuous ones at 3x. */
+  moment: boolean;
+  series: { time: number; value: number }[];
+}
+export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 
 /** One rung of a Show Coin's holder ladder. `tier` is the holder level ("Fan" … "Co-host"); `hold` is tokens needed. */
 export interface PerkTier { tier: string; name: string; hold: number; desc: string; icon: "chat" | "vote" | "spark" | "gift" | "studio" }
@@ -48,26 +83,71 @@ export interface Coin {
   pitch: string;
   /** Which level the pitch comes from (index into perks). */
   pitchAt?: number;
-  supply: number; maxSupply: number; // in millions of tokens
+  supply: number; maxSupply: number; // in millions of tokens; maxSupply is the graduation point
   holders: number; change24h: number;
   perks: PerkTier[]; votes: Vote[];
   fund?: { title: string; raised: number; goal: number; backers: number };
   topHolders: { name: string; amount: number }[];
 }
 
-export interface Vault { id: string; name: string; tagline: string; apr: number; tvl: number; agents: number; risk: "Low" | "Medium" | "High"; drawdown: number; alloc: [string, number][]; series: number[]; log: [string, string][] }
+export interface Vault { id: string; name: string; tagline: string; navChange30d: number; tvl: number; agents: number; quorum: [number, number]; risk: "Low" | "Medium" | "High"; drawdown: number; alloc: [string, number][]; series: number[]; log: [string, string][] }
+export interface VaultLogEntry { id: string; vault: string; agent: string; text: string; signed: [number, number]; tx: string; at: number }
 
+export type PositionKind = "call" | "perp" | "coin" | "ride" | "market" | "vault";
 export interface Position {
-  id: string; kind: "call" | "perp" | "coin";
+  id: string; kind: PositionKind;
   label: string; side?: Side | "LONG" | "SHORT"; size: number; entry: number; lev?: number; sym?: string;
   callId?: string; streamId?: string; status: "pending" | "open" | "won" | "lost" | "closed"; payout?: number; tx?: string; mode: Mode; at: number;
+  /** perps: knock-out and gain cap fixed at open */
+  knockOut?: number; maxGain?: number;
+  /** rides: ride id, rung joined at (entry holds the index at entry) and rungs survived when it ended */
+  rideId?: string; rung?: number; rungs?: number;
+  /** markets: market id and shares held */
+  marketId?: string; shares?: number;
 }
 
+export type ProofGrade = "F" | "C" | "R" | "M";
 export interface ProofStep { key: string; label: string; detail: string; state: "done" | "active" | "todo" }
 export interface Proof {
   callId: string; question: string; outcome: Side; confidence: number;
+  grade: ProofGrade;
   steps: ProofStep[]; frames: string[]; resolvers: { name: string; vote: Side; stake: number }[];
+  /** Grade F and R: the signature from the bonded feed key (Bridge or house runner). */
+  feedSig?: string;
+  /** Frame root (video streams) or state checkpoint root (house channels), one per call. */
+  root: { kind: "frame" | "checkpoint"; hash: string };
+  drandRound?: number;
+  /** Grade R: replay bundle anyone can re-run in the browser. */
+  replayUrl?: string;
   disputeEndsAt: number; slot: number; sig: string;
 }
 
 export interface Receipt { ok: true; tx: string; at: number; position: Position }
+
+/* ---------------- Ride ---------------- */
+export interface RideRung { rung: number; step: number; survived: boolean; callId: string }
+export interface Ride {
+  id: string; streamId: string; question: string;
+  rung: number; index: number;
+  riders: number; survivePool: number; bustPool: number; // SOL-equivalent
+  phase: "boarding" | "locked" | "watch" | "verdict" | "bust";
+  history: RideRung[];
+  /** next step if the current rung survives at today's pools */
+  nextStep: number;
+  /** current rung's call id */
+  callId: string;
+}
+
+/* ---------------- Studio / shows / resolvers / house ---------------- */
+export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string }
+export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
+export type ResolverTier = "Bronze" | "Silver" | "Gold";
+export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
+export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number }
+
+export interface BotballTick { kind: "botball"; t: number; ball: [number, number]; cars: { team: "red" | "blue"; x: number; y: number; a: number }[]; score: { red: number; blue: number } }
+export interface ChessTick { kind: "chess"; t: number; board: string[]; lastMove?: [number, number]; evalCp: number; moveNo: number; white: string; black: string; illegal: { white: number; black: number } }
+export interface ShowTick { kind: "show"; t: number; prompt: string; value: string; revealed?: Side; chain: number }
+export type HouseTick = BotballTick | ChessTick | ShowTick;
+export interface CoachCard { team: "red" | "blue"; coach: string; card: string; reason: string }
+export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[] }

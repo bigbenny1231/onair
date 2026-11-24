@@ -44,7 +44,7 @@ async function finish(c, p, name) {
 
 /* ---------------- screenshots ---------------- */
 if (doShots) {
-  const routes = [["home", "/"], ["live", "/live"], ["room", "/live/pulse-main"], ["markets", "/markets"], ["perp", "/markets/TABLE-BIG"], ["coins", "/coins"], ["coin", "/coins/NOVA"], ["portfolio", "/portfolio"], ["studio", "/studio"], ["studio-launch", "/studio/launch"], ["kit", "/kit"]];
+  const routes = [["home", "/"], ["live", "/live"], ["room", "/live/pulse-main"], ["markets", "/markets"], ["perp", "/markets/BOTS-SWEEP"], ["coins", "/coins"], ["coin", "/coins/NOVA"], ["portfolio", "/portfolio"], ["studio", "/studio"], ["studio-launch", "/studio/launch"], ["kit", "/kit"]];
   for (const [tag, opts] of [["d", D], ["m", M]]) {
     const { c, p } = await ctx(opts);
     for (const [name, r] of routes) {
@@ -57,17 +57,17 @@ if (doShots) {
     // resolution choreography (stamp) — wait for a call to settle on its own
     { const r = await ctx(opts); await r.p.goto(BASE + "/live/night-run?call=3", { waitUntil: "networkidle" });
       await wait(1200); await r.p.evaluate(() => window.scrollTo(0, window.innerWidth < 600 ? 420 : 380));
-      try { await r.p.getByText(/Proven on chain|You called it/).first().waitFor({ timeout: 25000 }); await wait(500); await r.p.screenshot({ path: `${OUT}/screens/${tag}-resolve-stamp.png` }); } catch { errors.push(`${tag} resolve stamp not seen`); }
+      try { await r.p.getByText(/Proof on Solana devnet|You called it|Not this time/).first().waitFor({ timeout: 60000 }); await wait(500); await r.p.screenshot({ path: `${OUT}/screens/${tag}-resolve-stamp.png` }); } catch { errors.push(`${tag} resolve stamp not seen`); }
       await r.c.close(); }
     // sheets & moments
-    await go(p, BASE + "/live/fruit-machine?call=24&win=1"); await wait(1200); await p.waitForFunction(() => { const t = document.querySelector("[role=timer]"); return t && /(1[5-9]|2\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 40000 });
+    await go(p, BASE + "/live/botball?call=24"); await wait(1200); await p.waitForFunction(() => { const t = document.querySelector("[role=timer]"); return t && /(1[5-9]|2\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 40000 });
     await p.getByRole("button", { name: /^Yes/ }).first().waitFor({ state: "visible" });
     await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => /^Yes/.test(b.textContent || "") && !b.disabled), null, { timeout: 30000 });
     await p.getByRole("button", { name: /^Yes/ }).first().click(); await wait(900);
     await p.screenshot({ path: `${OUT}/screens/${tag}-sheet-call.png` });
     await hold(p, p.getByRole("button", { name: /Hold to call/ }));
-    await p.getByText("CALLED IT", { exact: true }).first().waitFor({ timeout: 40000 }); await wait(1800);
-    await p.screenshot({ path: `${OUT}/screens/${tag}-moment-win.png` });
+    await p.getByText(/^(CALLED IT|RESULT · )/).first().waitFor({ timeout: 75000 }); await wait(1800);
+    await p.screenshot({ path: `${OUT}/screens/${tag}-moment.png` });
     await p.getByRole("button", { name: /Share the moment/ }).click(); await wait(1500);
     await p.screenshot({ path: `${OUT}/screens/${tag}-moment-share.png` });
     await p.getByRole("button", { name: /See the proof/ }).click(); await wait(1800);
@@ -103,26 +103,26 @@ const flows = {
   },
   async "02-call-and-win"() {
     const { c, p } = await ctx(D, { video: true });
-    await p.goto(BASE + "/live/fruit-machine?call=14&win=1", { waitUntil: "networkidle" });
+    await p.goto(BASE + "/live/botball?call=14", { waitUntil: "networkidle" });
     await p.waitForFunction(() => { const t = document.querySelector('[role="timer"]'); return t && /([1-9]\d) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 30000 });
     await wait(1500); await smoothScroll(p, 380, 25); await wait(800);
     await p.keyboard.press("y"); await wait(1400);
     await p.getByRole("button", { name: "250" }).click(); await wait(600);
     await hold(p, p.getByRole("button", { name: /Hold to call/ }), 1000); await wait(600);
     await smoothScroll(p, -380, 25);
-    await p.getByText("CALLED IT", { exact: true }).first().waitFor({ timeout: 40000 }); await wait(3200);
+    await p.getByText(/^(CALLED IT|RESULT · )/).first().waitFor({ timeout: 75000 }); await wait(3200);
     await p.getByRole("button", { name: /Share the moment/ }).click(); await wait(2600);
     await p.getByRole("button", { name: /See the proof/ }).click(); await wait(3500);
     await finish(c, p, "02-call-and-win");
   },
   async "03-mobile-feed"() {
     const { c, p } = await ctx(M, { video: true });
-    await p.goto(BASE + "/live?call=14&win=1", { waitUntil: "networkidle" }); await wait(2500);
+    await p.goto(BASE + "/live?call=14", { waitUntil: "networkidle" }); await wait(2500);
     for (const i of [1, 2, 3, 0]) { await p.evaluate((i) => { const el = document.querySelector('[aria-label="Live feed"]'); el.scrollTo({ top: el.clientHeight * i, behavior: "smooth" }); }, i); await wait(2400); }
     await p.waitForFunction(() => { const t = document.querySelector('[role="timer"]'); return t && /([1-9]\d|[89]) seconds/.test(t.getAttribute("aria-label") || ""); }, null, { timeout: 30000 });
     await p.locator("section").first().getByRole("button", { name: /^Yes/ }).click(); await wait(1400);
     await hold(p, p.getByRole("button", { name: /Hold to call/ }), 1000);
-    await p.getByText("CALLED IT", { exact: true }).first().waitFor({ timeout: 40000 }); await wait(3500);
+    await p.getByText(/^(CALLED IT|RESULT · )/).first().waitFor({ timeout: 75000 }); await wait(3500);
     await finish(c, p, "03-mobile-feed");
   },
   async "04-perp-trade"() {

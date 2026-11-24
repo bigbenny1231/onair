@@ -9,12 +9,10 @@ All clips are from **Mixkit** (https://mixkit.co) under the **Mixkit Free Licens
 | festival-crowd | 4026 | https://mixkit.co/free-stock-video/ (id 4026) |
 | night-market | 2011 | https://mixkit.co/free-stock-video/chinatown-at-night-2011/ |
 | city-walk-vertical | 40746 | https://mixkit.co/free-stock-video/ (id 40746) |
-| fruit-machine | 4163 | https://mixkit.co/free-stock-video/a-gambling-fruit-machines-4163/ |
 | strawberry-drop | 10438 | https://mixkit.co/free-stock-video/ (id 10438) |
 | kitchen-grill | 4678 | https://mixkit.co/free-stock-video/ (id 4678) |
 | ranked-hands | 51616 | https://mixkit.co/free-stock-video/ (id 51616) |
 | ranked-streamer | 51614 | https://mixkit.co/free-stock-video/ (id 51614) |
-| final-table | 5230 | https://mixkit.co/free-stock-video/ (id 5230) |
 | dunk | 44454 | https://mixkit.co/free-stock-video/ (id 44454) |
 | skate-bowl | 1367 | https://mixkit.co/free-stock-video/ (id 1367) |
 | pour-duel-vertical | 52415 | https://mixkit.co/free-stock-video/ (id 52415) |

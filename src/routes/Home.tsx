@@ -21,7 +21,7 @@ import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
 
-const FEATURED = ["final-table", "pulse-main", "night-run"];
+const FEATURED = ["botball", "pulse-main", "night-run"];
 
 export default function Home() {
   return (
@@ -115,13 +115,13 @@ function HeroCall({ s }: { s: Stream }) {
   return (
     <motion.div key={s.id} initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.4 }} className="glass hidden rounded-[24px] p-5 shadow-float lg:block">
       <div className="flex items-center justify-between"><LiveBadge label="LIVE CALL" /><span className="num text-[12px] text-fg-3">{call.id}</span></div>
-      <div className="mt-4 flex items-center gap-4"><CountdownRing closesAt={call.closesAt} size={62} status={call.status} /><div className="text-[18px] font-semibold leading-snug tracking-[-0.02em]">{call.question}</div></div>
+      <div className="mt-4 flex items-center gap-4"><CountdownRing call={call} size={62} /><div className="text-[18px] font-semibold leading-snug tracking-[-0.02em]">{call.question}</div></div>
       <SplitBar yes={yes} className="mt-5" />
       <div className="mt-4 grid grid-cols-2 gap-2">
         <Button variant="yes" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "YES" })}>Yes <span className="num opacity-70">{yes.toFixed(0)}¢</span></Button>
         <Button variant="no" size="lg" disabled={call.status !== "open"} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })}>No <span className="num opacity-70">{(100 - yes).toFixed(0)}¢</span></Button>
       </div>
-      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="proof" size={13} className="text-yes" />Settled on Solana by Proof of Moment</div>
+      <div className="mt-3 flex items-center gap-1.5 text-[11.5px] text-fg-3"><Icon name="proof" size={13} className="text-yes" />Settled on Solana devnet by Proof of Moment</div>
     </motion.div>
   );
 }
@@ -220,7 +220,7 @@ function LeadMarket({ sym }: { sym: string }) {
 /* ================= 03 LIVE NOW ================= */
 const CATS: { k: "All" | Category; icon: IconName; tone: string }[] = [
   { k: "All", icon: "grid", tone: "#f5f5f7" }, { k: "Music", icon: "music", tone: "#c06bff" }, { k: "IRL", icon: "irl", tone: "#ff7a59" }, { k: "Gaming", icon: "gaming", tone: "#56c2ff" },
-  { k: "Game Shows", icon: "gameshow", tone: "#e7b75f" }, { k: "Live TV", icon: "tv", tone: "#ff5d8f" }, { k: "Chance", icon: "dice", tone: "#ffc43d" }, { k: "Sports", icon: "sports", tone: "#3ddc97" },
+  { k: "Game Shows", icon: "gameshow", tone: "#e7b75f" }, { k: "Live TV", icon: "tv", tone: "#ff5d8f" }, { k: "Sports", icon: "sports", tone: "#3ddc97" },
 ];
 function LiveGrid() {
   const [cat, setCat] = useState<(typeof CATS)[number]["k"]>("All");
@@ -229,7 +229,7 @@ function LiveGrid() {
   return (
     <section>
       <SectionHead n="03" kicker="Live now" title="Pick a stream. Call the moment." sub={`${streams.length} streams on air · ${streams.reduce((a, s) => a + s.markets, 0)} open markets`} to="/live" cta="Browse live" />
-      <div role="tablist" aria-label="Categories" className="scrollbar-none -mx-4 mt-8 flex gap-2.5 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:grid-cols-8 md:px-0">
+      <div role="tablist" aria-label="Categories" className="scrollbar-none -mx-4 mt-8 flex gap-2.5 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:grid-cols-7 md:px-0">
         {CATS.map((c) => { const on = cat === c.k; return (
           <button key={c.k} role="tab" aria-selected={on} onClick={() => setCat(c.k)} className={cn("press relative flex min-w-[104px] shrink-0 flex-col items-start gap-3 rounded-[18px] border p-3 text-left transition-colors md:min-w-0", on ? "border-white/25 bg-white/[.07]" : "border-line-1 bg-white/[.02] hover:border-line-2 hover:bg-white/[.04]")}>
             <IconTile name={c.icon} size={36} tone={c.tone} />
@@ -284,7 +284,7 @@ function CreatorsSection() {
             <div className="mt-3 flex items-center gap-1.5 text-[15px] font-semibold">{c.name}</div>
             <div className="text-[12.5px] text-fg-3">@{c.handle}</div>
             <div className="mt-4 grid w-full grid-cols-2 divide-x divide-line-1 rounded-[14px] bg-white/[.025] py-2.5 ring-1 ring-line-1">
-              <div><div className="num text-[14px] font-semibold">{compact(c.bondUsdc)}</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />bond</div></div>
+              <div><div className="num text-[14px] font-semibold">{fmt(c.bond)} SOL</div><div className="flex items-center justify-center gap-1 text-[11px] text-fg-3"><Icon name="bond" size={11} />bond</div></div>
               <div><div className="num flex items-center justify-center gap-1 text-[14px] font-semibold">{c.coin ? <><Coin sym={c.coin} size={15} />${c.coin}</> : "—"}</div><div className="text-[11px] text-fg-3">coin</div></div>
             </div>
             <Button size="sm" variant={on ? "ghost" : "secondary"} className="mt-4 w-full" onClick={() => { setFollowing((f) => ({ ...f, [c.id]: !on })); if (!on) toast({ title: `Following ${c.name}`, tone: "neutral" }); }}>{on ? <><Icon name="check" size={14} />Following</> : <><Icon name="bell" size={14} />Follow</>}</Button>
@@ -295,26 +295,19 @@ function CreatorsSection() {
 }
 
 /* ================= 06 PROOF BAND ================= */
-function useCounter(start: number, perSec: number) {
-  const [v, setV] = useState(start);
-  useEffect(() => { const i = setInterval(() => setV((x) => x + perSec * (0.6 + Math.random() * 0.8)), 1000); return () => clearInterval(i); }, [perSec]);
-  return v;
-}
-const FEED = [["#48211", "Three cherries on the next spin?", "NO", "1.8s"], ["#48209", "Big stack goes all in this hand?", "YES", "2.2s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "1.9s"], ["#48202", "Judge tastes before the buzzer?", "NO", "2.4s"], ["#48199", "Zone closes before he rotates?", "YES", "2.0s"]] as const;
+const FEED = [["#48211", "Does the chain break on the next card?", "NO", "4.0s"], ["#48209", "Blue concedes in the next 30 s?", "YES", "4.6s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "4.2s"], ["#48202", "Judge tastes before the buzzer?", "NO", "4.4s"], ["#48199", "PixelMarrow flags in the next 30 s?", "YES", "3.9s"]] as const;
 function ProofBand() {
-  const called = useCounter(48_210_440, 2300);
-  const settled = useCounter(1_284_902, 3);
   return (
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
       <div className="pointer-events-none absolute inset-0 opacity-[.35] [background-image:linear-gradient(rgba(255,255,255,.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.04)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(70%_70%_at_50%_40%,#000,transparent)]" />
       <div className="relative">
-        <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames hashed every two seconds. An AI verdict and a staked panel agree. Then you're paid." />
+        <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
-            { l: "Called today", v: <Ticker value={Math.round(called)} format={(n) => compact(n)} />, s: "points + SOL" },
-            { l: "Calls settled", v: <Ticker value={Math.round(settled)} format={(n) => fmt(n)} />, s: "all time" },
-            { l: "Median proof", v: "2.1s", s: "frame → payout" },
-            { l: "Disputes upheld", v: "0.02%", s: "last 30 days" },
+            { l: "Call window", v: "30s", s: "open 12 s, then lock" },
+            { l: "Proof grades", v: "4", s: "feed · commit · replay · model" },
+            { l: "Hash cadence", v: "2s", s: "frames or game state" },
+            { l: "Dispute window", v: "10 min", s: "bond-backed" },
           ].map((x) => <div key={x.l}><div className="text-micro uppercase text-fg-3">{x.l}</div><div className="mt-2 text-[clamp(30px,3.6vw,52px)] font-semibold leading-none tracking-[-0.05em]">{x.v}</div><div className="mt-2 text-[12.5px] text-fg-3">{x.s}</div></div>)}
         </div>
         <div className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -333,9 +326,9 @@ function ProofBand() {
             <div>
               <div className="text-micro uppercase text-fg-3">Resolver panel</div>
               <div className="mt-3 flex -space-x-2">{["panel-7", "panel-2", "panel-9", "panel-4", "panel-11"].map((s) => <Identicon key={s} seed={s} kind="resolver" size={36} className="rounded-[11px] ring-2 ring-ink-0" />)}</div>
-              <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Five staked resolvers and three AI agents. Wrong votes are slashed.</p>
+              <p className="mt-3 text-[13px] leading-relaxed text-fg-3">Five staked resolvers and two vision models. Wrong votes are slashed.</p>
             </div>
-            <Link to="/live/fruit-machine" className="press group flex h-11 items-center justify-center gap-2 rounded-[14px] bg-fg-1 text-[14px] font-semibold text-ink-0 hover:bg-white">Watch a call settle<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link>
+            <Link to="/live/hilo" className="press group flex h-11 items-center justify-center gap-2 rounded-[14px] bg-fg-1 text-[14px] font-semibold text-ink-0 hover:bg-white">Watch a call settle<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link>
           </div>
         </div>
       </div>
@@ -346,7 +339,7 @@ function ProofBand() {
 /* ================= 07 HOW IT WORKS ================= */
 function HowItWorks() {
   const nav = useNavigate();
-  const steps: [IconName, string, string, string][] = [["live", "Watch", "Any live stream, show or game.", "#ff4f1a"], ["call", "Call it", "Yes or no on the next 30 seconds.", "#7d9dff"], ["proof", "Proven", "Hashed on Solana. AI and panel agree.", "#23e5a1"], ["trophy", "Paid", "Winnings land instantly. Share it.", "#f2c14e"]];
+  const steps: [IconName, string, string, string][] = [["live", "Watch", "Any live stream, show or game.", "#ff4f1a"], ["call", "Call it", "Yes or no on the next 30 seconds.", "#7d9dff"], ["proof", "Proven", "Hashed on Solana, then checked.", "#23e5a1"], ["trophy", "Paid", "Payout lands when the call settles. Share it.", "#f2c14e"]];
   return (
     <section>
       <SectionHead n="07" kicker="The loop" title="Four beats. Zero friction." sub="Free in Play mode. Real mode when you're ready." />
@@ -358,7 +351,7 @@ function HowItWorks() {
           </motion.li>
         ))}
       </ol>
-      <div className="mt-8 flex justify-center"><Button variant="primary" size="lg" onClick={() => nav("/live/fruit-machine")}>Make your first call<Icon name="arrowRight" size={16} /></Button></div>
+      <div className="mt-8 flex justify-center"><Button variant="primary" size="lg" onClick={() => nav("/live/botball")}>Make your first call<Icon name="arrowRight" size={16} /></Button></div>
     </section>
   );
 }
