@@ -301,7 +301,12 @@ pub fn setup() -> T {
 /// DBC configs from the script (Play quote = `pts`, Real quote = wrapped SOL) and onair_coins
 /// init_config on an env whose onair_core is initialized and where `creator` is registered.
 pub fn setup_coins(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T {
-    let (mut env, screener, keeper, dbc_cfg) = prepare_coins(env, pts);
+    setup_coins_fee(env, admin, creator, pts, 0)
+}
+
+/// Like setup_coins, with `creation_fee` lamports of DBC pool-creation fee on both configs.
+pub fn setup_coins_fee(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey, creation_fee: u64) -> T {
+    let (mut env, screener, keeper, dbc_cfg) = prepare_coins_fee(env, pts, creation_fee);
     set_program_upgrade_authority(&mut env.svm, &COINS, &admin.pubkey());
     let m = env.ok(&[init_config_ix(&admin.pubkey(), params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts), dbc_cfg)], &[&admin]);
     assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
@@ -311,14 +316,22 @@ pub fn setup_coins(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T
 }
 
 /// Everything before onair_coins init_config: screener and keeper keys and the two DBC configs.
-pub fn prepare_coins(mut env: Env, pts: Pubkey) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
+pub fn prepare_coins(env: Env, pts: Pubkey) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
+    prepare_coins_fee(env, pts, 0)
+}
+
+pub fn prepare_coins_fee(mut env: Env, pts: Pubkey, creation_fee: u64) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
     let screener = env.funded();
     let keeper = env.funded();
     let j = load_script_config();
-    let r = create_dbc_config(&mut env, dbc_params(&j, "play"), pts);
+    let mut pp = dbc_params(&j, "play");
+    pp.pool_creation_fee = creation_fee;
+    let r = create_dbc_config(&mut env, pp, pts);
     let play = LAST_CFG.with(|c| *c.borrow());
     r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Play config from the script");
-    let r = create_dbc_config(&mut env, dbc_params(&j, "real"), NATIVE_MINT);
+    let mut rp = dbc_params(&j, "real");
+    rp.pool_creation_fee = creation_fee;
+    let r = create_dbc_config(&mut env, rp, NATIVE_MINT);
     let real = LAST_CFG.with(|c| *c.borrow());
     r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Real config from the script");
     let dbc_cfg = [play, real];
@@ -371,6 +384,11 @@ impl T {
 
     #[allow(clippy::too_many_arguments)]
     pub fn register_ix(&self, creator: &Pubkey, k: &CoinK, mode: u8, name: &str, sym: &str, uri: &str) -> Instruction {
+        self.register_ix_with(creator, k, mode, name, sym, uri, h("screened content"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_ix_with(&self, creator: &Pubkey, k: &CoinK, mode: u8, name: &str, sym: &str, uri: &str, content_hash: [u8; 32]) -> Instruction {
         ix(
             COINS,
             ca::RegisterCoin {
@@ -393,7 +411,7 @@ impl T {
                 dbc_event_authority: dbc_event_authority(),
                 dbc_program: DBC_ID,
             },
-            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into(), content_hash: h("screened content") },
+            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into(), content_hash },
         )
     }
 
@@ -511,6 +529,23 @@ impl T {
         secs: i64,
         proposer_token: Option<Pubkey>,
     ) -> Result<Pubkey, litesvm::types::FailedTransactionMetadata> {
+        let fund = if act == action::RELEASE_MILESTONE { Some(target) } else { None };
+        self.create_vote_with(k, proposer, act, target, amount, param, secs, proposer_token, fund)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_vote_with(
+        &mut self,
+        k: &CoinK,
+        proposer: &Keypair,
+        act: u8,
+        target: Pubkey,
+        amount: u64,
+        param: u64,
+        secs: i64,
+        proposer_token: Option<Pubkey>,
+        fund: Option<Pubkey>,
+    ) -> Result<Pubkey, litesvm::types::FailedTransactionMetadata> {
         let id = self.env.fetch::<Coin>(&k.coin).next_vote;
         let vote = self.vote_pda(k, id);
         self.env
@@ -524,7 +559,7 @@ impl T {
                         escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
                         base_mint: k.base,
                         base_vault: dbc_vault(&k.base, &k.pool),
-                        fund: if act == action::RELEASE_MILESTONE { Some(target) } else { None },
+                        fund,
                         proposer_token,
                         proposer: proposer.pubkey(),
                         base_token_program: TOKEN_2022,
