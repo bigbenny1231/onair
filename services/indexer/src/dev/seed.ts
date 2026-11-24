@@ -64,7 +64,7 @@ function transferIx(source: string, dest: string, owner: TransactionSigner, amou
 }
 
 /** Associated token account, created if missing (CreateIdempotent). */
-async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner: string, mint: string): Promise<{ ix: Instruction; ata: Address }> {
+export async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner: string, mint: string): Promise<{ ix: Instruction; ata: Address }> {
   const ata = await client.ata(owner, mint);
   const ix = {
     programAddress: ASSOCIATED_TOKEN_PROGRAM,
@@ -78,7 +78,7 @@ async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner:
 }
 
 /** Meteora DBC create_config from scripts/chain/dbc-config.json (the Show Coin curve) for one mode. */
-function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<string, { migration_quote_threshold: number | string; sqrt_start_price: string; curve: { sqrt_price: string; liquidity: string }[] }> }, mode: "play" | "real") {
+export function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<string, { migration_quote_threshold: number | string; sqrt_start_price: string; curve: { sqrt_price: string; liquidity: string }[] }> }, mode: "play" | "real") {
   const p = file.pool as Record<string, number> & { migration_fee: { fee_percentage: number; creator_fee_percentage: number } };
   const m = file.modes[mode]!;
   const vesting = { vesting_percentage: 0, bps_per_period: 0, number_of_periods: 0, cliff_duration_from_migration_time: 0, frequency: 0 };
@@ -96,6 +96,27 @@ function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<st
     enable_first_swap_with_min_fee: false, compounding_fee_bps: 0, padding: [0, 0],
     curve: m.curve.map((c) => ({ sqrt_price: BigInt(c.sqrt_price), liquidity: BigInt(c.liquidity) })),
   };
+}
+
+/** Meteora DBC create_config for one mode (Play quoted in PTS, Real in wrapped SOL); `config` signs its own creation. */
+export async function createDbcConfig(client: OnairClient, o: {
+  dbc: IdlCodec; config: KeyPairSigner; quote: string; admin: TransactionSigner; feeClaimer: string; eventAuthority: string;
+  curveFile: Parameters<typeof dbcConfigParams>[0]; mode: "play" | "real"; computeUnits?: number;
+}): Promise<void> {
+  const { dbc, config, quote, admin, feeClaimer, eventAuthority, curveFile, mode } = o;
+  const def = dbc.instruction("create_config");
+  const given: Record<string, { address: Address; signer?: TransactionSigner }> = {
+    config: { address: config.address, signer: config }, fee_claimer: { address: address(feeClaimer) }, leftover_receiver: { address: admin.address }, quote_mint: { address: address(quote) },
+    payer: { address: admin.address, signer: admin }, system_program: { address: SYSTEM_PROGRAM }, event_authority: { address: address(eventAuthority) }, program: { address: SEED_PROGRAMS.dbc },
+  };
+  const accounts = def.accounts.map((a) => {
+    const g = given[a.name];
+    if (!g) throw new Error(`dbc.create_config: no account for ${a.name}`);
+    const acc = a as { signer?: boolean; writable?: boolean };
+    const role = acc.signer ? (acc.writable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER) : acc.writable ? AccountRole.WRITABLE : AccountRole.READONLY;
+    return g.signer ? { address: g.address, role, signer: g.signer } : { address: g.address, role };
+  });
+  await client.send([{ programAddress: SEED_PROGRAMS.dbc, accounts, data: dbc.encodeInstruction("create_config", { config_parameters: dbcConfigParams(curveFile, mode) }) } as Instruction], { payer: admin, computeUnits: o.computeUnits ?? 600_000 });
 }
 
 export async function seedViews(client: OnairClient, chain: LocalChain, o: { repoRoot: string; log?: (s: string) => void }): Promise<SeededViews> {
@@ -187,19 +208,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
     const config = await generateKeyPairSigner();
     dbcConfigs.push(config);
-    const def = dbc.instruction("create_config");
-    const given: Record<string, { address: Address; signer?: TransactionSigner }> = {
-      config: { address: config.address, signer: config }, fee_claimer: { address: feeClaimer }, leftover_receiver: { address: admin.address }, quote_mint: { address: quote },
-      payer: { address: admin.address, signer: admin }, system_program: { address: SYSTEM_PROGRAM }, event_authority: { address: eventAuthority }, program: { address: SEED_PROGRAMS.dbc },
-    };
-    const accounts = def.accounts.map((a) => {
-      const g = given[a.name];
-      if (!g) throw new Error(`dbc.create_config: no account for ${a.name}`);
-      const acc = a as { signer?: boolean; writable?: boolean };
-      const role = acc.signer ? (acc.writable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER) : acc.writable ? AccountRole.WRITABLE : AccountRole.READONLY;
-      return g.signer ? { address: g.address, role, signer: g.signer } : { address: g.address, role };
-    });
-    await client.send([{ programAddress: SEED_PROGRAMS.dbc, accounts, data: dbc.encodeInstruction("create_config", { config_parameters: dbcConfigParams(curveFile, mode) }) } as Instruction], { payer: admin, ...cu });
+    await createDbcConfig(client, { dbc, config, quote, admin, feeClaimer, eventAuthority, curveFile, mode, computeUnits: cu.computeUnits });
   }
   await client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
     params: {
@@ -234,7 +243,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
 }
 
 /** SET_ALLOWANCE through the quorum: signer 0 proposes, signers 1..t-1 approve, signer 0 executes (the admin pays). */
-async function setAllowance(client: OnairClient, payer: TransactionSigner, vault: string, signers: KeyPairSigner[], threshold: number, grantee: string, cap: bigint): Promise<void> {
+export async function setAllowance(client: OnairClient, payer: TransactionSigner, vault: string, signers: KeyPairSigner[], threshold: number, grantee: string, cap: bigint): Promise<void> {
   const v = await client.account<{ next_proposal: bigint }>("quorum_vaults", vault, "Vault");
   if (!v) throw new Error(`vault ${vault} missing`);
   const proposal = await client.pda("quorum_vaults", ["proposal", bytes(vault), u64le(v.next_proposal)]);

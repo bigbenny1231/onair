@@ -28,8 +28,15 @@ export const TEST_ADMIN: KeyPairSigner = await generateKeyPairSigner(true);
 
 export interface Validator { name: string; rpcUrl: string; wsUrl: string; stop(): void }
 
-export async function startValidator(base: number): Promise<Validator> {
-  const programs = Object.entries(DEFAULT_PROGRAM_IDS);
+/** Partner programs some suites need at their real addresses (Meteora DBC for onair_coins' init_config). */
+export const PARTNER_PROGRAMS: Record<string, string> = {
+  dynamic_bonding_curve: "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",
+  pm_amm: "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y",
+  mpl_noop: "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s",
+};
+
+export async function startValidator(base: number, o: { partners?: boolean } = {}): Promise<Validator> {
+  const programs = Object.entries({ ...DEFAULT_PROGRAM_IDS, ...(o.partners ? PARTNER_PROGRAMS : {}) });
   for (const [p] of programs) if (!existsSync(join(REPO, "target/deploy", `${p}.so`))) throw new Error(`target/deploy/${p}.so missing (copy the prebuilt programs or build them)`);
   const name = `onair-idx-val-${process.pid}-${base}`;
   const args = [

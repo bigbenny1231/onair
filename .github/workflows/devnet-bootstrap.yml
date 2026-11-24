@@ -1,0 +1,142 @@
+# Initializes the protocol accounts on devnet after devnet-deploy has put the 7 programs there:
+# core, proof, calls, quorum vaults, coins config, the house creator and its three streams.
+# The deployer key (the programs' upgrade authority) is the admin; it is decrypted from devnet/keys.enc with the
+# DEVNET_KEY_PASSPHRASE secret and shredded at the end. The operational keys (keeper, verdict key, house keys,
+# settler, quorum vault signers, DBC config accounts) are generated on the runner, encrypted with the same
+# passphrase into devnet/ops-keys.enc and committed; the plaintext is shredded. Only public addresses are printed
+# and committed (devnet/bootstrap.json). Devnet only.
+#
+# Run: push a change to devnet/request-bootstrap on build/onair-v1.
+# Safe to re-run: an account that already exists is skipped, and keys already in devnet/ops-keys.enc are reused,
+# never replaced. A run that fails half way still commits the keys it made, so the next run finishes the job.
+name: devnet-bootstrap
+on:
+  push:
+    branches: [build/onair-v1]
+    paths: [devnet/request-bootstrap]
+permissions:
+  contents: write
+concurrency: devnet-bootstrap
+env:
+  RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
+  # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted deployer key is mounted into this image.
+  IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
+  PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
+    # and move DEVNET_KEY_PASSPHRASE into it, so no workflow edit alone can read the secret.
+    environment: devnet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check preconditions
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PASS" ]; then echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; fi
+          if [ "${#PASS}" -lt 12 ]; then echo "::error::DEVNET_KEY_PASSPHRASE is shorter than 12 characters"; exit 1; fi
+          [ -e devnet/keys.enc ] || { echo "::error::devnet/keys.enc is missing (run devnet-keys first)"; exit 1; }
+          # Deleting ops-keys.enc from the tree must not be a way to mint new operational keys: check history too.
+          # (The file may be updated, never removed: a resumed run adds keys, it replaces none.)
+          if [ ! -e devnet/ops-keys.enc ] && [ -n "$(git log --all --format=%H -- devnet/ops-keys.enc | head -1)" ]; then
+            echo "::error::devnet/ops-keys.enc existed in git history but is gone from the tree; refusing to make new operational keys"; exit 1
+          fi
+          if [ -n "$(git log --all --diff-filter=D --format=%H -- devnet/ops-keys.enc | head -1)" ]; then
+            echo "::error::devnet/ops-keys.enc was deleted in git history; refusing to make new operational keys"; exit 1
+          fi
+      - name: Check program IDs match devnet/pubkeys.json
+        run: scripts/chain/check-ids.sh devnet/pubkeys.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Install indexer dependencies
+        # Before any key is decrypted: install scripts never run next to the deployer key.
+        working-directory: services/indexer
+        run: npm ci --ignore-scripts
+      - name: Check the 7 programs are on devnet with the deployer as upgrade authority
+        run: |
+          set -euo pipefail
+          sol() { docker run --rm --network host -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" "$@"; }
+          dep=$(jq -r .deployer devnet/pubkeys.json)
+          echo "deployer: $dep, balance: $(sol balance "$dep")"
+          for p in $PROGRAMS; do
+            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
+            auth=$(sol program show "$id" --output json | jq -r '.authority // empty')
+            [ "$auth" = "$dep" ] || { echo "::error::$p ($id) is not deployed on devnet with $dep as upgrade authority (authority: ${auth:-none}); run devnet-deploy first"; exit 1; }
+            echo "$p present, upgrade authority is the deployer"
+          done
+      - name: Decrypt the deployer key and any existing operational keys
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/k" "$RUNNER_TEMP/ops"
+          # Only the deployer keypair is extracted: the 7 program keys stay in the archive.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/k" --wildcards '*deployer.json'
+          pk=$(docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen pubkey /k/deployer.json)
+          [ "$pk" = "$(jq -r .deployer devnet/pubkeys.json)" ] || { echo "::error::deployer keypair does not match devnet/pubkeys.json"; exit 1; }
+          echo "deployer key decrypted and matches the public address"
+          if [ -e devnet/ops-keys.enc ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/ops-keys.enc | tar -x -C "$RUNNER_TEMP/ops"
+            echo "resuming with $(ls "$RUNNER_TEMP/ops" | wc -l) existing operational key files"
+          fi
+          # Fingerprint of the keys that exist now: they must be unchanged after the run.
+          ( cd "$RUNNER_TEMP/ops" && find . -type f -name '*.json' -exec sha256sum {} + | sort -k2 ) > "$RUNNER_TEMP/ops.sha"
+      - name: Initialize the protocol accounts
+        working-directory: services/indexer
+        env:
+          DEVNET_RPC_URL: ${{ env.RPC }}
+          DEVNET_DEPLOYER_KEYPAIR: ${{ runner.temp }}/k/deployer.json
+          DEVNET_PUBKEYS: ${{ github.workspace }}/devnet/pubkeys.json
+          BOOTSTRAP_KEYS_DIR: ${{ runner.temp }}/ops
+          BOOTSTRAP_OUT_JSON: ${{ github.workspace }}/devnet/bootstrap.json
+        run: |
+          set -euo pipefail
+          umask 077
+          node src/devnet/bootstrap-devnet.ts
+      - name: Encrypt operational keys
+        # Runs after a failed bootstrap too, so a half-finished run keeps the keys it already used on chain.
+        if: always()
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ops="$RUNNER_TEMP/ops"
+          if [ -z "$(find "$ops" -type f -name '*.json' 2>/dev/null | head -1)" ]; then echo "no operational keys were made; nothing to encrypt"; exit 0; fi
+          # Keys that existed before must not have changed (the bootstrap never overwrites a key file).
+          if [ -s "$RUNNER_TEMP/ops.sha" ]; then ( cd "$ops" && sha256sum -c --quiet "$RUNNER_TEMP/ops.sha" ); fi
+          tar -C "$ops" -cf "$RUNNER_TEMP/ops.tar" .
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS -in "$RUNNER_TEMP/ops.tar" -out devnet/ops-keys.enc.new
+          # Prove it decrypts, and holds every key file, before it replaces anything.
+          n_new=$(openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/ops-keys.enc.new | tar -t | grep -c '\.json$')
+          n_dir=$(find "$ops" -type f -name '*.json' | wc -l)
+          [ "$n_new" -eq "$n_dir" ] || { echo "::error::encrypted archive holds $n_new key files, expected $n_dir"; exit 1; }
+          mv devnet/ops-keys.enc.new devnet/ops-keys.enc
+          echo "operational keys encrypted: $n_new files"
+      - name: Shred keys
+        if: always()
+        run: |
+          for d in "$RUNNER_TEMP/k" "$RUNNER_TEMP/ops"; do
+            [ -d "$d" ] && find "$d" -type f -exec shred -u {} + || true
+          done
+          for f in "$RUNNER_TEMP/ops.tar" "$RUNNER_TEMP/ops.sha" devnet/ops-keys.enc.new; do
+            [ -f "$f" ] && shred -u "$f" || true
+          done
+      - name: Record bootstrap
+        # Also after a partial run: ops-keys.enc must reach the branch so the next run reuses those keys.
+        if: always()
+        run: |
+          [ -f devnet/bootstrap.json ] && cat devnet/bootstrap.json || true
+          git config user.name "onair-devnet-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in devnet/ops-keys.enc devnet/bootstrap.json; do [ -f "$f" ] && git add "$f"; done || true
+          git commit -m "devnet: protocol bootstrapped, encrypted operational keys, public addresses" || exit 0
+          git pull --rebase origin build/onair-v1
+          git push origin HEAD:build/onair-v1
