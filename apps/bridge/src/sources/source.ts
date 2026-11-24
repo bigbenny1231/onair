@@ -69,7 +69,7 @@ export function mapStatus(r: RawRecord): FeedEvent {
 export const gapEvent = (atMs: number, fromMs: number, toMs: number): FeedEvent => ({ kind: "status", atMs, payload: { state: "gap", fromMs, toMs } });
 
 /** Read an NDJSON byte stream line by line (keep-alive blank lines are skipped). */
-export async function* ndjsonLines(body: AsyncIterable<Uint8Array>): AsyncGenerator<string> {
+export async function readNdjson(body: AsyncIterable<Uint8Array>, onLine: (line: string) => void): Promise<void> {
   const dec = new TextDecoder();
   let buf = "";
   for await (const chunk of body) {
@@ -78,9 +78,9 @@ export async function* ndjsonLines(body: AsyncIterable<Uint8Array>): AsyncGenera
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) yield line;
+      if (line) onLine(line);
     }
   }
   const rest = (buf + dec.decode()).trim();
-  if (rest) yield rest;
+  if (rest) onLine(rest);
 }

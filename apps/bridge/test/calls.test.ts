@@ -20,7 +20,7 @@ describe("call validation", () => {
     expect(validateCall({ ...ok, watchEndsAt: 1000 }, "rocket-league", pubkeyBytes)).toMatch(/window/);
     expect(validateCall({ ...ok, subject: "not-a-key!" }, "rocket-league", pubkeyBytes)).toMatch(/subject/);
     expect(validateCall({ ...ok, mode: 2 as 0 }, "rocket-league", pubkeyBytes)).toMatch(/mode/);
-    expect(validateCall({ ...ok, template: "slots.spin" }, "rocket-league", pubkeyBytes)).toMatch(/unknown/);
+    expect(validateCall({ ...ok, template: "chess.nope" }, "rocket-league", pubkeyBytes)).toMatch(/unknown/);
     expect(TEMPLATES.every((t) => t.question({}).endsWith("?"))).toBe(true);
   });
 });

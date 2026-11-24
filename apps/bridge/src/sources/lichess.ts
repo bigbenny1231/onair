@@ -15,7 +15,7 @@
  * only judged once every move played inside it has arrived.
  */
 import { Chess, type Move } from "chess.js";
-import { mapStatus, ndjsonLines, statusRecord, type FeedEvent, type GameSource, type Mapper, type RawRecord, type SourceHooks, type SourceStatus } from "./source.ts";
+import { mapStatus, readNdjson, statusRecord, type FeedEvent, type GameSource, type Mapper, type RawRecord, type SourceHooks, type SourceStatus } from "./source.ts";
 
 /* ---------------- mapper ---------------- */
 
@@ -321,14 +321,14 @@ export class LichessSource implements GameSource {
         }
         if (!res.ok || !res.body) throw new Error(`event stream HTTP ${res.status}`);
         this.setState("up", "watching for games");
-        for await (const line of ndjsonLines(res.body)) {
+        await readNdjson(res.body, (line) => {
           const e = JSON.parse(line) as { type?: string; game?: { gameId?: string } };
-          if (e.type !== "gameStart" && e.type !== "gameFinish") continue; // challenges are not game events
+          if (e.type !== "gameStart" && e.type !== "gameFinish") return; // challenges are not game events
           this.emit("event", line);
           const gid = e.game?.gameId;
           if (e.type === "gameStart" && gid) this.openGame(gid);
           if (e.type === "gameFinish" && gid) this.finished.add(gid);
-        }
+        });
         if (!this.ac.signal.aborted) throw new Error("event stream closed");
       } catch (err) {
         if (this.ac.signal.aborted) return;
@@ -394,11 +394,11 @@ export class LichessSource implements GameSource {
           if (res.status === 429) throw new Error("Lichess: too many game streams from this IP");
           if (!res.ok || !res.body) throw new Error(`game stream HTTP ${res.status}`);
           this.setState("up", `streaming game ${gid}`);
-          for await (const line of ndjsonLines(res.body)) {
+          await readNdjson(res.body, (line) => {
             this.emit(`game:${gid}`, line);
             const d = JSON.parse(line) as GameDesc;
             if (typeof d.id === "string" && !LIVE_STATUSES.has(statusName(d.status))) done = true;
-          }
+          });
         } catch (err) {
           if (this.ac.signal.aborted) return;
           this.setState("down", (err as Error).message);

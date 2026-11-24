@@ -1,7 +1,7 @@
 /**
  * Tiny local web UI on http://127.0.0.1:<port> for pairing and status. It binds to loopback only, refuses
  * any other Host header (DNS rebinding), and every POST needs the per-run token embedded in the page.
- * It never shows or returns the private key or the Lichess token.
+ * It never shows or sends back the private key or the Lichess token.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
