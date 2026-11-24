@@ -44,7 +44,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findGranteeAuthPda } from "../pdas";
+import { findCallerAuthPda, findGranteeAuthPda } from "../pdas";
 import { ONAIR_MARKETS_PROGRAM_ADDRESS } from "../programs";
 
 export const DEPOSIT_LIQUIDITY_DISCRIMINATOR: ReadonlyUint8Array =
@@ -79,6 +79,10 @@ export type DepositLiquidityInstruction<
     "11111111111111111111111111111111",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountCoreCreator extends string | AccountMeta<string> = string,
+  TAccountCallerAuth extends string | AccountMeta<string> = string,
+  TAccountOnairCoreProgram extends string | AccountMeta<string> =
+    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -136,6 +140,15 @@ export type DepositLiquidityInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountCoreCreator extends string
+        ? WritableAccount<TAccountCoreCreator>
+        : TAccountCoreCreator,
+      TAccountCallerAuth extends string
+        ? ReadonlyAccount<TAccountCallerAuth>
+        : TAccountCallerAuth,
+      TAccountOnairCoreProgram extends string
+        ? ReadonlyAccount<TAccountOnairCoreProgram>
+        : TAccountOnairCoreProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -198,6 +211,10 @@ export type DepositLiquidityAsyncInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
@@ -216,6 +233,10 @@ export type DepositLiquidityAsyncInput<
   pmAmmProgram?: TAccountPmAmmProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Wave 1g: the market creator's onair_core Creator (its bond carries the market's exposure). */
+  coreCreator: TAccountCoreCreator;
+  callerAuth?: TAccountCallerAuth;
+  onairCoreProgram?: TAccountOnairCoreProgram;
   amount: DepositLiquidityInstructionDataArgs["amount"];
 };
 
@@ -237,6 +258,9 @@ export async function getDepositLiquidityInstructionAsync<
   TAccountPmAmmProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: DepositLiquidityAsyncInput<
@@ -256,7 +280,10 @@ export async function getDepositLiquidityInstructionAsync<
     TAccountQuorumVaultsProgram,
     TAccountPmAmmProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountCoreCreator,
+    TAccountCallerAuth,
+    TAccountOnairCoreProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -331,6 +358,18 @@ export async function getDepositLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >
 > {
@@ -417,6 +456,21 @@ export async function getDepositLiquidityInstructionAsync<
     },
     tokenProgram: {
       value: input.tokenProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    coreCreator: {
+      value: input.coreCreator ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    callerAuth: {
+      value: input.callerAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    onairCoreProgram: {
+      value: input.onairCoreProgram ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -503,6 +557,13 @@ export async function getDepositLiquidityInstructionAsync<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.callerAuth.value) {
+    accounts.callerAuth.value = await findCallerAuthPda({ programAddress });
+  }
+  if (!accounts.onairCoreProgram.value) {
+    accounts.onairCoreProgram.value =
+      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -523,6 +584,9 @@ export async function getDepositLiquidityInstructionAsync<
       getAccountMeta("pmAmmProgram", accounts.pmAmmProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("coreCreator", accounts.coreCreator),
+      getAccountMeta("callerAuth", accounts.callerAuth),
+      getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
     ],
     data: getDepositLiquidityInstructionDataEncoder().encode(
       args as DepositLiquidityInstructionDataArgs,
@@ -597,6 +661,18 @@ export async function getDepositLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >);
 }
@@ -625,6 +701,10 @@ export type DepositLiquidityInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
@@ -643,6 +723,10 @@ export type DepositLiquidityInput<
   pmAmmProgram?: TAccountPmAmmProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Wave 1g: the market creator's onair_core Creator (its bond carries the market's exposure). */
+  coreCreator: TAccountCoreCreator;
+  callerAuth: TAccountCallerAuth;
+  onairCoreProgram?: TAccountOnairCoreProgram;
   amount: DepositLiquidityInstructionDataArgs["amount"];
 };
 
@@ -664,6 +748,9 @@ export function getDepositLiquidityInstruction<
   TAccountPmAmmProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: DepositLiquidityInput<
@@ -683,7 +770,10 @@ export function getDepositLiquidityInstruction<
     TAccountQuorumVaultsProgram,
     TAccountPmAmmProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountCoreCreator,
+    TAccountCallerAuth,
+    TAccountOnairCoreProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -757,6 +847,18 @@ export function getDepositLiquidityInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreCreator,
+    InstructionAccountInputAddress<TAccountCoreCreator>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCallerAuth,
+    InstructionAccountInputAddress<TAccountCallerAuth>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountOnairCoreProgram,
+    InstructionAccountInputAddress<TAccountOnairCoreProgram>
   >
 > {
   // Program address.
@@ -845,6 +947,21 @@ export function getDepositLiquidityInstruction<
       isSigner: false,
       isWritable: false,
     },
+    coreCreator: {
+      value: input.coreCreator ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    callerAuth: {
+      value: input.callerAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    onairCoreProgram: {
+      value: input.onairCoreProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -871,6 +988,10 @@ export function getDepositLiquidityInstruction<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.onairCoreProgram.value) {
+    accounts.onairCoreProgram.value =
+      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -891,6 +1012,9 @@ export function getDepositLiquidityInstruction<
       getAccountMeta("pmAmmProgram", accounts.pmAmmProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("coreCreator", accounts.coreCreator),
+      getAccountMeta("callerAuth", accounts.callerAuth),
+      getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
     ],
     data: getDepositLiquidityInstructionDataEncoder().encode(
       args as DepositLiquidityInstructionDataArgs,
@@ -965,6 +1089,18 @@ export function getDepositLiquidityInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >);
 }
@@ -992,6 +1128,10 @@ export type ParsedDepositLiquidityInstruction<
     pmAmmProgram: TAccountMetas[14];
     systemProgram: TAccountMetas[15];
     tokenProgram: TAccountMetas[16];
+    /** Wave 1g: the market creator's onair_core Creator (its bond carries the market's exposure). */
+    coreCreator: TAccountMetas[17];
+    callerAuth: TAccountMetas[18];
+    onairCoreProgram: TAccountMetas[19];
   };
   data: DepositLiquidityInstructionData;
 };
@@ -1004,12 +1144,12 @@ export function parseDepositLiquidityInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedDepositLiquidityInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 17) {
+  if (instruction.accounts.length < 20) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 17,
+        expectedAccountMetas: 20,
       },
     );
   }
@@ -1039,6 +1179,9 @@ export function parseDepositLiquidityInstruction<
       pmAmmProgram: getNextAccount(),
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      coreCreator: getNextAccount(),
+      callerAuth: getNextAccount(),
+      onairCoreProgram: getNextAccount(),
     },
     data: getDepositLiquidityInstructionDataDecoder().decode(instruction.data),
   };

@@ -43,6 +43,7 @@ import {
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
+  findCallerAuthPda,
   findGranteeAuthPda,
   findLpNoPda,
   findLpYesPda,
@@ -86,6 +87,11 @@ export type CollectLiquidityInstruction<
     "11111111111111111111111111111111",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountCoreConfig extends string | AccountMeta<string> = string,
+  TAccountCoreCreator extends string | AccountMeta<string> = string,
+  TAccountCallerAuth extends string | AccountMeta<string> = string,
+  TAccountOnairCoreProgram extends string | AccountMeta<string> =
+    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -153,6 +159,18 @@ export type CollectLiquidityInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountCoreConfig extends string
+        ? ReadonlyAccount<TAccountCoreConfig>
+        : TAccountCoreConfig,
+      TAccountCoreCreator extends string
+        ? WritableAccount<TAccountCoreCreator>
+        : TAccountCoreCreator,
+      TAccountCallerAuth extends string
+        ? ReadonlyAccount<TAccountCallerAuth>
+        : TAccountCallerAuth,
+      TAccountOnairCoreProgram extends string
+        ? ReadonlyAccount<TAccountOnairCoreProgram>
+        : TAccountOnairCoreProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -214,10 +232,16 @@ export type CollectLiquidityAsyncInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   cranker: TAccountCranker;
   link: TAccountLink;
   authority: TAccountAuthority;
+  /** (wave 1g; raw reads keep this context within the BPF stack). */
   pmMarket: TAccountPmMarket;
   collateralMint: TAccountCollateralMint;
   yesMint: TAccountYesMint;
@@ -237,6 +261,11 @@ export type CollectLiquidityAsyncInput<
   pmAmmProgram?: TAccountPmAmmProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  coreConfig?: TAccountCoreConfig;
+  /** address checked here, deserialized by onair_core. Unchecked to keep this context within the BPF stack. */
+  coreCreator: TAccountCoreCreator;
+  callerAuth?: TAccountCallerAuth;
+  onairCoreProgram?: TAccountOnairCoreProgram;
 };
 
 export async function getCollectLiquidityInstructionAsync<
@@ -261,6 +290,10 @@ export async function getCollectLiquidityInstructionAsync<
   TAccountPmAmmProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: CollectLiquidityAsyncInput<
@@ -284,7 +317,11 @@ export async function getCollectLiquidityInstructionAsync<
     TAccountQuorumVaultsProgram,
     TAccountPmAmmProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountCoreConfig,
+    TAccountCoreCreator,
+    TAccountCallerAuth,
+    TAccountOnairCoreProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -375,6 +412,22 @@ export async function getCollectLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >
 > {
@@ -465,6 +518,26 @@ export async function getCollectLiquidityInstructionAsync<
     },
     tokenProgram: {
       value: input.tokenProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    coreConfig: {
+      value: input.coreConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    coreCreator: {
+      value: input.coreCreator ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    callerAuth: {
+      value: input.callerAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    onairCoreProgram: {
+      value: input.onairCoreProgram ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -572,6 +645,22 @@ export async function getCollectLiquidityInstructionAsync<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.coreConfig.value) {
+    accounts.coreConfig.value = await getProgramDerivedAddress({
+      programAddress:
+        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+      seeds: [
+        getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
+      ],
+    });
+  }
+  if (!accounts.callerAuth.value) {
+    accounts.callerAuth.value = await findCallerAuthPda({ programAddress });
+  }
+  if (!accounts.onairCoreProgram.value) {
+    accounts.onairCoreProgram.value =
+      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -596,6 +685,10 @@ export async function getCollectLiquidityInstructionAsync<
       getAccountMeta("pmAmmProgram", accounts.pmAmmProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("coreConfig", accounts.coreConfig),
+      getAccountMeta("coreCreator", accounts.coreCreator),
+      getAccountMeta("callerAuth", accounts.callerAuth),
+      getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
     ],
     data: getCollectLiquidityInstructionDataEncoder().encode({}),
     programAddress,
@@ -684,6 +777,22 @@ export async function getCollectLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >);
 }
@@ -716,10 +825,16 @@ export type CollectLiquidityInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   cranker: TAccountCranker;
   link: TAccountLink;
   authority: TAccountAuthority;
+  /** (wave 1g; raw reads keep this context within the BPF stack). */
   pmMarket: TAccountPmMarket;
   collateralMint: TAccountCollateralMint;
   yesMint: TAccountYesMint;
@@ -739,6 +854,11 @@ export type CollectLiquidityInput<
   pmAmmProgram?: TAccountPmAmmProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  coreConfig: TAccountCoreConfig;
+  /** address checked here, deserialized by onair_core. Unchecked to keep this context within the BPF stack. */
+  coreCreator: TAccountCoreCreator;
+  callerAuth: TAccountCallerAuth;
+  onairCoreProgram?: TAccountOnairCoreProgram;
 };
 
 export function getCollectLiquidityInstruction<
@@ -763,6 +883,10 @@ export function getCollectLiquidityInstruction<
   TAccountPmAmmProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput,
+  TAccountCoreCreator extends InstructionAccountInput,
+  TAccountCallerAuth extends InstructionAccountInput,
+  TAccountOnairCoreProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: CollectLiquidityInput<
@@ -786,7 +910,11 @@ export function getCollectLiquidityInstruction<
     TAccountQuorumVaultsProgram,
     TAccountPmAmmProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountCoreConfig,
+    TAccountCoreCreator,
+    TAccountCallerAuth,
+    TAccountOnairCoreProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -876,6 +1004,22 @@ export function getCollectLiquidityInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreConfig,
+    InstructionAccountInputAddress<TAccountCoreConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreCreator,
+    InstructionAccountInputAddress<TAccountCoreCreator>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCallerAuth,
+    InstructionAccountInputAddress<TAccountCallerAuth>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountOnairCoreProgram,
+    InstructionAccountInputAddress<TAccountOnairCoreProgram>
   >
 > {
   // Program address.
@@ -968,6 +1112,26 @@ export function getCollectLiquidityInstruction<
       isSigner: false,
       isWritable: false,
     },
+    coreConfig: {
+      value: input.coreConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    coreCreator: {
+      value: input.coreCreator ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    callerAuth: {
+      value: input.callerAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    onairCoreProgram: {
+      value: input.onairCoreProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -990,6 +1154,10 @@ export function getCollectLiquidityInstruction<
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
+  }
+  if (!accounts.onairCoreProgram.value) {
+    accounts.onairCoreProgram.value =
+      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
   }
 
   return Object.freeze({
@@ -1015,6 +1183,10 @@ export function getCollectLiquidityInstruction<
       getAccountMeta("pmAmmProgram", accounts.pmAmmProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("coreConfig", accounts.coreConfig),
+      getAccountMeta("coreCreator", accounts.coreCreator),
+      getAccountMeta("callerAuth", accounts.callerAuth),
+      getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
     ],
     data: getCollectLiquidityInstructionDataEncoder().encode({}),
     programAddress,
@@ -1103,6 +1275,22 @@ export function getCollectLiquidityInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreCreator,
+      InstructionAccountInputAddress<TAccountCoreCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCallerAuth,
+      InstructionAccountInputAddress<TAccountCallerAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOnairCoreProgram,
+      InstructionAccountInputAddress<TAccountOnairCoreProgram>
     >
   >);
 }
@@ -1116,6 +1304,7 @@ export type ParsedCollectLiquidityInstruction<
     cranker: TAccountMetas[0];
     link: TAccountMetas[1];
     authority: TAccountMetas[2];
+    /** (wave 1g; raw reads keep this context within the BPF stack). */
     pmMarket: TAccountMetas[3];
     collateralMint: TAccountMetas[4];
     yesMint: TAccountMetas[5];
@@ -1135,6 +1324,11 @@ export type ParsedCollectLiquidityInstruction<
     pmAmmProgram: TAccountMetas[18];
     systemProgram: TAccountMetas[19];
     tokenProgram: TAccountMetas[20];
+    coreConfig: TAccountMetas[21];
+    /** address checked here, deserialized by onair_core. Unchecked to keep this context within the BPF stack. */
+    coreCreator: TAccountMetas[22];
+    callerAuth: TAccountMetas[23];
+    onairCoreProgram: TAccountMetas[24];
   };
   data: CollectLiquidityInstructionData;
 };
@@ -1147,12 +1341,12 @@ export function parseCollectLiquidityInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCollectLiquidityInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 21) {
+  if (instruction.accounts.length < 25) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 21,
+        expectedAccountMetas: 25,
       },
     );
   }
@@ -1186,6 +1380,10 @@ export function parseCollectLiquidityInstruction<
       pmAmmProgram: getNextAccount(),
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      coreConfig: getNextAccount(),
+      coreCreator: getNextAccount(),
+      callerAuth: getNextAccount(),
+      onairCoreProgram: getNextAccount(),
     },
     data: getCollectLiquidityInstructionDataDecoder().decode(instruction.data),
   };

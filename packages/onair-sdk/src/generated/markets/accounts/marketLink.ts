@@ -81,6 +81,8 @@ export type MarketLink = {
   feesToOracle: bigint;
   authBump: number;
   bump: number;
+  /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
+  voidAt: bigint;
 };
 
 export type MarketLinkArgs = {
@@ -108,6 +110,8 @@ export type MarketLinkArgs = {
   feesToOracle: number | bigint;
   authBump: number;
   bump: number;
+  /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
+  voidAt: number | bigint;
 };
 
 /** Gets the encoder for {@link MarketLinkArgs} account data. */
@@ -136,6 +140,7 @@ export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
       ["feesToOracle", getU64Encoder()],
       ["authBump", getU8Encoder()],
       ["bump", getU8Encoder()],
+      ["voidAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: MARKET_LINK_DISCRIMINATOR }),
   );
@@ -166,6 +171,7 @@ export function getMarketLinkDecoder(): FixedSizeDecoder<MarketLink> {
     ["feesToOracle", getU64Decoder()],
     ["authBump", getU8Decoder()],
     ["bump", getU8Decoder()],
+    ["voidAt", getI64Decoder()],
   ]);
 }
 
@@ -247,5 +253,5 @@ export async function fetchAllMaybeMarketLink(
 }
 
 export function getMarketLinkSize(): number {
-  return 298;
+  return 306;
 }
