@@ -32,6 +32,7 @@ export * from "./frames";
 export * from "./subject";
 export * as settle from "./settle";
 export * from "./client";
+export * from "./errors";
 export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";
 export * from "./generated";

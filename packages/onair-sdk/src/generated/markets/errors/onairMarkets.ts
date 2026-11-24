@@ -53,6 +53,8 @@ export const ONAIR_MARKETS_ERROR__OVERFLOW = 0x1780; // 6016
 export const ONAIR_MARKETS_ERROR__WRONG_VERDICT = 0x1781; // 6017
 /** VoidBeforeEnd: a void market's liquidity comes back after its end time */
 export const ONAIR_MARKETS_ERROR__VOID_BEFORE_END = 0x1782; // 6018
+/** TooFewResolvers: Real-mode markets need the onair_proof resolver registry with enough staked resolvers */
+export const ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS = 0x1783; // 6019
 
 export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__BAD_KIND
@@ -66,6 +68,7 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__NOT_OPEN
   | typeof ONAIR_MARKETS_ERROR__NOT_RESOLVED
   | typeof ONAIR_MARKETS_ERROR__OVERFLOW
+  | typeof ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS
   | typeof ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL
   | typeof ONAIR_MARKETS_ERROR__VOID_BEFORE_END
   | typeof ONAIR_MARKETS_ERROR__WRONG_MINT
@@ -89,6 +92,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__NOT_OPEN]: `market is not open`,
     [ONAIR_MARKETS_ERROR__NOT_RESOLVED]: `market is not resolved`,
     [ONAIR_MARKETS_ERROR__OVERFLOW]: `math overflow`,
+    [ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS]: `Real-mode markets need the onair_proof resolver registry with enough staked resolvers`,
     [ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL]: `verdict is not final`,
     [ONAIR_MARKETS_ERROR__VOID_BEFORE_END]: `a void market's liquidity comes back after its end time`,
     [ONAIR_MARKETS_ERROR__WRONG_MINT]: `collateral mint does not match the mode`,

@@ -5,9 +5,12 @@
  *   (one through a session key), settle by a Grade F feed signature, claims with the 2% fee from the losing
  *   pool, Ride cash out at the stepped index, a call refused after lock.
  *   Proof (wave 1d): a Grade M verdict that goes PENDING freezes the registry into a DrawSnapshot (verdict key
- *   pays), a dispute on the settled call freezes another (disputer pays); with no resolvers draw_panel answers
- *   NotEnoughResolvers and the lapses LapseTooEarly (the accounts check out; LAPSE_SECS is 6 h of real clock);
- *   a verdict under the wrong mode is refused when written (BadMode), one without the subject's Stream WrongSubject.
+ *   pays); with no resolvers draw_panel answers NotEnoughResolvers and the lapse LapseTooEarly (the accounts check
+ *   out; LAPSE_SECS is 6 h of real clock); a verdict under the wrong mode is refused when written (BadMode), one
+ *   without the subject's Stream WrongSubject. Wave 1f: no verdict before the call locks (SubjectNotReady) or for a
+ *   call that is not open yet (WrongSubject); a dispute nobody can hear is refused (NotEnoughResolvers, no bond).
+ *   Staked resolvers (wave 1f): Real opens refused below REAL_MIN_RESOLVERS (TooFewResolvers), then six resolvers
+ *   stake; a Real call opens, and a dispute on the settled call opens, freezes a snapshot and its panel draws.
  *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp
  *   opened and closed, a market buy and sell; vault invariant free + reserved == treasury.
  * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
@@ -15,9 +18,10 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
+import { stakeResolvers } from "./resolvers";
 
 const ENABLED = process.env.ONAIR_SDK_E2E === "1";
 const PTS = (n: number) => toBase("play", n);
@@ -30,6 +34,9 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
   let creator: KeyPairSigner, feed: KeyPairSigner, stream: Address;
   /** The Play call settled NO by a Grade F feed (pot recorded): the dispute subject. */
   let settledCall: Address;
+  /** Refused while no resolver could hear it; disputes once resolvers stake. */
+  let disputerK: KeyPairSigner;
+  let realStream: Address;
   /** Compute units per transaction, keyed by the Onair events it emitted (printed after the run). */
   const cuByEvents = new Map<string, number>();
   const record = <T extends { logs: string[]; events: { name: string }[] }>(r: T) => { const k = r.events.map((e) => e.name).join("+") || "(no events)"; cuByEvents.set(k, Math.max(cuByEvents.get(k) ?? 0, txComputeUnits(r.logs))); return r; };
@@ -150,15 +157,32 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send([await actions.calls.withdrawIx({ owner: b, mode: "play", amount: PTS(100) })], b);
   }, 240_000);
 
-  it("Proof: PENDING Grade M and an open dispute each freeze a DrawSnapshot; draw and lapse accounts check out; wrong mode refused", async () => {
+  it("Proof: PENDING Grade M freezes a DrawSnapshot; no early or ghost verdicts; unhearable dispute refused; wrong mode refused", async () => {
     const creatorPda = await pda.core.creator(creator.address);
     const slotPassed = async (s: bigint) => until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > s, 30_000, 300);
 
-    // Grade M on a fresh call: models disagree, so the verdict goes PENDING with a snapshot paid by the verdict key.
+    // Two fresh calls; Grade M on the first: models disagree, so the verdict goes PENDING with a snapshot paid by the verdict key.
     const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the sauce split?") });
     await send([opened.ix], creator);
     const m = opened.call;
-    const posted = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: m, mode: 0, outcome: OUTCOME.YES, evidenceRoot: await sha32(`ai:${m}`), modelsAgree: false, confidenceBps: 7000 });
+    const other = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the lid come off?") });
+    await send([other.ix], creator);
+    const aiArgs = { verdictKey, creator: creatorPda, subject: m, mode: 0 as const, outcome: OUTCOME.YES, evidenceRoot: await sha32(`ai:${m}`), modelsAgree: false, confidenceBps: 7000 };
+
+    // Wave 1f: no verdict before the call locks (SubjectNotReady), none for a call address that is not open yet (WrongSubject).
+    const mc = (await o.read.call(m))!;
+    expect(await subjectReadyAt(o.read, m)).toBe(Number(mc.lockAt));
+    await expect(assertSubjectReady(o.read, m, await o.now())).rejects.toMatchObject({ code: "SubjectNotReady" });
+    await expect(o.send([(await admin.postAiVerdictIx(o.read, aiArgs)).ix], verdictKey)).rejects.toMatchObject({ code: "SubjectNotReady" });
+    const ghost = await pda.calls.call(stream, (await o.read.stream(stream))!.nextCall);
+    await expect(subjectReadyAt(o.read, ghost)).rejects.toMatchObject({ code: "WrongSubject" });
+    const ghostFeed = await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: ghost, mode: 0, outcome: OUTCOME.VOID, evidenceRoot: new Uint8Array(32), read: o.read });
+    await expect(o.send(ghostFeed, keeper)).rejects.toMatchObject({ code: "WrongSubject" });
+    expect(await o.read.verdict(await pda.proof.verdict(creatorPda, m))).toBeNull();
+    await waitClock((await o.read.call(other.call))!.lockAt);
+    await assertSubjectReady(o.read, m, await o.now());
+
+    const posted = await admin.postAiVerdictIx(o.read, aiArgs);
     expect(posted.pending).toBe(true);
     const ap = await send([posted.ix], verdictKey);
     expect(findEvent<{ needsPanel: boolean }>(ap.events, "AiVerdictPosted")!.needsPanel).toBe(true);
@@ -172,8 +196,6 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect(snap.barred.slice(0, 2)).toEqual([creator.address, feed.address]);
     expect(snap.entries).toEqual([]);
     // A fast-path post with a snapshot, or a pending one without, is refused either way.
-    const other = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the lid come off?") });
-    await send([other.ix], creator);
     const bad = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: other.call, mode: 0, outcome: OUTCOME.YES, evidenceRoot: new Uint8Array(32), modelsAgree: true, confidenceBps: 9500 });
     const withSnap = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: other.call, mode: 0, outcome: OUTCOME.YES, evidenceRoot: new Uint8Array(32), modelsAgree: true, confidenceBps: 9500, minConfidenceBps: 10_001 });
     expect(bad.pending).toBe(false);
@@ -182,25 +204,26 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await slotPassed(v.panelSlot);
     await expect(o.send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: mv, kind: PANEL_KIND.REVIEW })], keeper, { computeUnits: 400_000 })).rejects.toMatchObject({ code: "NotEnoughResolvers" });
     await expect(o.send([await actions.proof.lapseReviewIx(o.read, mv)], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+    // The slot hash is still available, so a recommit is refused (after its accounts check out).
+    await expect(o.send([await admin.recommitPanelSlotIx(mv)], keeper)).rejects.toMatchObject({ code: "SlotHashAvailable" });
 
-    // Dispute on the settled Grade F call (pot recorded by settle_call): bond 10% of the 300 pt pot.
+    // Wave 1f: a dispute nobody can hear is refused and takes no bond. The builder checks the registry first; sent
+    // anyway, the program refuses it the same way.
     const disputer = await funded(5);
     await send([await actions.core.claimDailyIx(disputer)], disputer);
     const fv = await pda.proof.verdict(creatorPda, settledCall);
     expect((await o.read.verdict(fv))!.pot).toBe(PTS(300));
-    const od = await send(await actions.proof.openDisputeIxs(o.read, { disputer, subject: settledCall, claimedOutcome: OUTCOME.YES }), disputer);
-    expect(findEvent<{ bond: bigint }>(od.events, "DisputeOpened")!.bond).toBe(math.disputeBond(PTS(300), PTS(1)));
-    const dv = (await o.read.verdict(fv))!;
-    expect(dv.status).toBe(VERDICT_STATUS.DISPUTED);
-    const ds = (await o.read.snapshot(await pda.proof.snapshot(fv)))!;
-    expect(ds.payer).toBe(disputer.address);
-    expect(ds.barred).toContain(disputer.address);
-    expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
-    await slotPassed(dv.panelSlot);
-    await expect(o.send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: fv, kind: PANEL_KIND.DISPUTE })], keeper, { computeUnits: 400_000 })).rejects.toMatchObject({ code: "NotEnoughResolvers" });
-    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
-    // The slot hash is still available, so a recommit is refused (after its accounts check out).
-    await expect(o.send([await admin.recommitPanelSlotIx(fv)], keeper)).rejects.toMatchObject({ code: "SlotHashAvailable" });
+    expect(await drawableResolvers(o.read, { creator: creatorPda, disputer: disputer.address })).toBe(0);
+    const err = await actions.proof.openDisputeIxs(o.read, { disputer, subject: settledCall, claimedOutcome: OUTCOME.YES }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OnairTxError);
+    expect(err).toMatchObject({ code: "NotEnoughResolvers", message: expect.stringMatching(/No bond was taken/) });
+    const ptsAta = await pda.ata(disputer.address, await pda.core.ptsMint());
+    const before = await o.client.tokenBalance(ptsAta);
+    await expect(o.send(await actions.proof.openDisputeIxs(o.read, { disputer, subject: settledCall, claimedOutcome: OUTCOME.YES, preflight: false }), disputer)).rejects.toMatchObject({ code: "NotEnoughResolvers" });
+    expect(await o.client.tokenBalance(ptsAta)).toBe(before);
+    expect((await o.read.verdict(fv))!.status).toBe(VERDICT_STATUS.PROVISIONAL);
+    expect(await o.exists(await pda.proof.dispute(fv))).toBe(false);
+    disputerK = disputer;
 
     // Wave 1e: a verdict under the wrong mode is refused when written (BadMode); without the subject's Stream as a
     // trailing account the program cannot read the mode and refuses WrongSubject.
@@ -213,6 +236,48 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await expect(o.send([wrongAi.ix], verdictKey)).rejects.toMatchObject({ code: "BadMode" });
     expect(await o.read.verdict(await pda.proof.verdict(creatorPda, wrong.call))).toBeNull();
   }, 240_000);
+
+  it("Wave 1f: Real opens wait for six staked resolvers; with them a dispute opens and its panel draws", async () => {
+    const creatorPda = await pda.core.creator(creator.address);
+    const real = await admin.createStreamIx({ authority: creator, id: 2n, mode: 1 });
+    await send([real.ix], creator);
+    realStream = real.stream;
+    expect(await realOpenReady(o.read)).toEqual({ ok: false, staked: 0, needed: REAL_MIN_RESOLVERS });
+    const early = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real before resolvers?") });
+    expect(early.ix.accounts!.at(-1)!.address).toBe(await pda.proof.registry());
+    const refused = await o.send([early.ix], creator).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "TooFewResolvers", message: expect.stringMatching(/at least 6 resolvers/) });
+
+    await stakeResolvers(o, adminK, REAL_MIN_RESOLVERS);
+    expect(await realOpenReady(o.read)).toEqual({ ok: true, staked: REAL_MIN_RESOLVERS, needed: REAL_MIN_RESOLVERS });
+    const opened = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real with resolvers?") });
+    await send([opened.ix], creator);
+    expect((await o.read.call(opened.call))!.phase).toBe(CALL_PHASE.OPEN);
+    // Play opens never carry the registry.
+    const play = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Play?") });
+    const registry = await pda.proof.registry();
+    expect(play.ix.accounts!.some((a) => a.address === registry)).toBe(false);
+
+    // Dispute on the settled Grade F call (pot recorded by settle_call): bond 10% of the 300 pt pot.
+    const disputer = disputerK;
+    const fv = await pda.proof.verdict(creatorPda, settledCall);
+    expect(await drawableResolvers(o.read, { creator: creatorPda, disputer: disputer.address })).toBeGreaterThanOrEqual(MIN_PANEL);
+    const od = await send(await actions.proof.openDisputeIxs(o.read, { disputer, subject: settledCall, claimedOutcome: OUTCOME.YES }), disputer);
+    expect(findEvent<{ bond: bigint }>(od.events, "DisputeOpened")!.bond).toBe(math.disputeBond(PTS(300), PTS(1)));
+    const dv = (await o.read.verdict(fv))!;
+    expect(dv.status).toBe(VERDICT_STATUS.DISPUTED);
+    const ds = (await o.read.snapshot(await pda.proof.snapshot(fv)))!;
+    expect(ds.payer).toBe(disputer.address);
+    expect(ds.barred).toContain(disputer.address);
+    expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS);
+    expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
+    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+    await until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > dv.panelSlot, 30_000, 300);
+    await send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: fv, kind: PANEL_KIND.DISPUTE })], keeper);
+    const panel = (await o.read.panel(await pda.proof.panel(fv, PANEL_KIND.DISPUTE)))!;
+    expect(panel.members.length).toBeGreaterThanOrEqual(MIN_PANEL);
+    expect(await o.exists(await pda.proof.snapshot(fv))).toBe(false);
+  }, 300_000);
 
   it("Real: quorum vaults, a pm-AMM market, a capped perp open and close, a market buy and sell", async () => {
     const mode = 1 as const;

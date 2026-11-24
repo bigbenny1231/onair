@@ -103,6 +103,8 @@ export const ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY = 0x1799; // 6041
 export const ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT = 0x179a; // 6042
 /** WindowRequired: House calls need the window commitment account */
 export const ONAIR_CALLS_ERROR__WINDOW_REQUIRED = 0x179b; // 6043
+/** TooFewResolvers: Real-mode calls need the onair_proof resolver registry with enough staked resolvers */
+export const ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS = 0x179c; // 6044
 
 export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__ALREADY_CLAIMED
@@ -142,6 +144,7 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__SESSION_EXPIRED
   | typeof ONAIR_CALLS_ERROR__SESSION_INVALID
   | typeof ONAIR_CALLS_ERROR__TOO_EARLY
+  | typeof ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS
   | typeof ONAIR_CALLS_ERROR__UNAUTHORIZED
   | typeof ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_CALLS_ERROR__VERDICT_NOT_READY
@@ -190,6 +193,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__SESSION_EXPIRED]: `Session expired`,
     [ONAIR_CALLS_ERROR__SESSION_INVALID]: `Session signer not authorized`,
     [ONAIR_CALLS_ERROR__TOO_EARLY]: `Too early`,
+    [ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS]: `Real-mode calls need the onair_proof resolver registry with enough staked resolvers`,
     [ONAIR_CALLS_ERROR__UNAUTHORIZED]: `Not allowed`,
     [ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT]: `A verdict exists for this call; it cannot void as stale`,
     [ONAIR_CALLS_ERROR__VERDICT_NOT_READY]: `Verdict not ready`,

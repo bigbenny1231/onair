@@ -6,10 +6,11 @@
  *  - the keeper settles that call, is a no-op when run again (and when two run at once), and
  *    finalizes both verdicts once the dispute window passes;
  *  - the indexer picks up every event and the REST and WebSocket API answer in the contract shapes;
- *  - wave 1d panels: the agents adapter's review request posts a PENDING verdict with a DrawSnapshot; a dispute
- *    on a settled call freezes another; with no resolvers the keeper's draws fail NotEnoughResolvers, it lapses
- *    only once LAPSE_SECS have passed (the program's clock refuses LapseTooEarly), and the indexer stores the
- *    snapshots and serves the open dispute.
+ *  - wave 1d panels: the agents adapter's review request posts a PENDING verdict with a DrawSnapshot once the call
+ *    has locked (wave 1f: no verdict before lock_at; with no time to wait it refuses SubjectNotReady); with no
+ *    resolvers a dispute on the settled call is refused (wave 1f: NotEnoughResolvers, no bond taken), the keeper's
+ *    review draw fails NotEnoughResolvers, it lapses only once LAPSE_SECS have passed (the program's clock refuses
+ *    LapseTooEarly), and the indexer stores the snapshot and serves no dispute.
  * Run: npm run test:e2e (INDEXER_E2E=1). Takes about two minutes.
  */
 import { createHash, createPrivateKey, randomBytes, sign as edSign } from "node:crypto";
@@ -21,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { createApi } from "../src/api.ts";
 import { pubkeyBytes, toHex } from "../src/chain/idl-codec.ts";
-import { CALL_PHASE, DISPUTE_STATUS, GRADE, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type DrawSnapshotAccount } from "../src/chain/onair-client.ts";
+import { CALL_PHASE, GRADE, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DrawSnapshotAccount } from "../src/chain/onair-client.ts";
 import { OnairIx } from "../src/chain/onair-ix.ts";
 import { Db } from "../src/db.ts";
 import { airdrop, bootstrapLocalChain, claimDaily, depositPlay, PTS, type LocalChain } from "../src/dev/bootstrap.ts";
@@ -313,7 +314,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
       await save("call-placed", await sigOf("CallPlaced", "call", houseCall));
     }
   }, 120_000);
-  it("wave 1d panels: PENDING review and an open dispute freeze DrawSnapshots; the keeper draws, then lapses only after LAPSE_SECS", async () => {
+  it("wave 1d/1f panels: PENDING review after lock freezes a DrawSnapshot; an unhearable dispute is refused; the keeper draws, then lapses only after LAPSE_SECS", async () => {
     // A normal dispute window again, so the dispute below can open.
     const cfg = (await client.account<Record<string, unknown>>("onair_proof", await client.pdas.proof.config(), "ProofConfig"))!;
     await client.send([
@@ -334,6 +335,12 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     const key = AgentKey.fromSolanaKeypair([...seed, ...pubkeyBytes(chain.verdictKey.address)]);
     const agents = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], panelWaitMs: 20_000 });
     const intent = { signer: key.address, message: "", signature: "" };
+    const panelArgs = { subject: reviewCall, grade: "M" as const, reason: "models disagree", evidenceRoot: toHex(sha(new Uint8Array([9]))), rationaleHash: toHex(sha(new Uint8Array([8]))) };
+    // Wave 1f: before the call locks no verdict can be written; an adapter with no time to wait refuses, and writes nothing.
+    const impatient = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], subjectWaitMs: 0 });
+    await expect(impatient.requestPanel(panelArgs, intent)).rejects.toMatchObject({ errorName: "SubjectNotReady", permanent: false });
+    expect(await ixs.verdict(reviewCall)).toBeNull();
+    // The default adapter waits for lock_at, then posts.
     await expect(agents.requestPanel({ subject: reviewCall, grade: "M", reason: "models disagree", evidenceRoot: toHex(sha(new Uint8Array([9]))), rationaleHash: toHex(sha(new Uint8Array([8]))) }, intent)).rejects.toMatchObject({ errorName: "NotEnoughResolvers" });
     const rv = (await ixs.verdict(reviewCall))!;
     expect([rv.grade, rv.status]).toEqual([GRADE.M, VERDICT_STATUS.PENDING]);
@@ -354,43 +361,37 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     expect(settled.filter((a) => a.ok).map((a) => a.action)).toContain("settle_call");
     const disputeVerdict = await client.pdas.proof.verdict(rv.creator, disputeCall);
     expect((await ixs.verdict(disputeCall))!.pot).toBe(50n * PTS);
-    await client.send([await ixs.openDispute({ disputer: user, subject: disputeCall, claimedOutcome: 1 })], { payer: user });
-    const dv = (await ixs.verdict(disputeCall))!;
-    expect(dv.status).toBe(VERDICT_STATUS.DISPUTED);
-    const dsnap = (await client.account<DrawSnapshotAccount>("onair_proof", await client.pdas.proof.snapshot(disputeVerdict), "DrawSnapshot"))!;
-    expect(dsnap.payer).toBe(user.address);
-    expect(dsnap.barred).toContain(user.address);
-    const dispute = (await client.account<DisputeAccount>("onair_proof", await client.pdas.proof.dispute(disputeVerdict), "Dispute"))!;
-    expect(dispute.bond).toBe(5n * PTS); // 10% of a 50 pt pot, clamped to the 5 pt minimum
+    // Wave 1f: with no resolvers nobody could hear a dispute, so open_dispute is refused and takes no bond.
+    const userPts = await client.ata(user.address, await client.pdas.core.ptsMint());
+    const ptsOf = async () => new DataView((await client.fetchRaw(userPts))!.data.buffer).getBigUint64(64, true);
+    const before = await ptsOf();
+    await expect(client.send([await ixs.openDispute({ disputer: user, subject: disputeCall, claimedOutcome: 1 })], { payer: user })).rejects.toMatchObject({ errorName: "NotEnoughResolvers" });
+    expect(await ptsOf()).toBe(before);
+    expect((await ixs.verdict(disputeCall))!.status).toBe(VERDICT_STATUS.PROVISIONAL);
+    expect(await client.fetchRaw(await client.pdas.proof.dispute(disputeVerdict))).toBeNull();
+    expect(await client.fetchRaw(await client.pdas.proof.snapshot(disputeVerdict))).toBeNull();
 
-    // Keeper: both panel slots pass, both draws fail (no resolvers); no lapse yet.
-    await until(async () => BigInt(await client.rpc.getSlot({ commitment: "confirmed" }).send()) > dv.panel_slot, 30_000, 300);
+    // Keeper: the review's panel slot passes, its draw fails (no resolvers); no lapse yet; nothing on the dispute call.
+    await until(async () => BigInt(await client.rpc.getSlot({ commitment: "confirmed" }).send()) > rv.panel_slot, 30_000, 300);
     const now = await client.now();
     const pass1 = await keeper.verdicts(now);
-    expect(pass1.map((a) => [a.action, a.target, a.error])).toEqual(expect.arrayContaining([
-      ["draw_panel(review)", reviewVerdict, "NotEnoughResolvers"],
-      ["draw_panel(dispute)", disputeVerdict, "NotEnoughResolvers"],
-    ]));
+    expect(pass1.map((a) => [a.action, a.target, a.error])).toEqual(expect.arrayContaining([["draw_panel(review)", reviewVerdict, "NotEnoughResolvers"]]));
+    expect(pass1.some((a) => a.target === disputeVerdict && a.action.startsWith("draw"))).toBe(false);
     expect(pass1.some((a) => a.action.startsWith("lapse"))).toBe(false);
-    // With the keeper's clock LAPSE_SECS ahead it cranks both lapses; the program's own clock refuses them, which
-    // also shows every account (snapshot, payer, panel, escrow, disputer token) checked out.
+    // With the keeper's clock LAPSE_SECS ahead it cranks the lapse; the program's own clock refuses it, which
+    // also shows every account (snapshot, payer, panel, registry) checked out.
     const pass2 = await keeper.verdicts(now + LAPSE_SECS + 1);
-    expect(pass2.filter((a) => a.action.startsWith("lapse")).map((a) => [a.action, a.target, a.error]).sort()).toEqual([
-      ["lapse_dispute", disputeVerdict, "LapseTooEarly"],
-      ["lapse_review", reviewVerdict, "LapseTooEarly"],
-    ]);
-    expect((await client.account<DisputeAccount>("onair_proof", await client.pdas.proof.dispute(disputeVerdict), "Dispute"))!.status).toBe(DISPUTE_STATUS.OPEN);
+    expect(pass2.filter((a) => a.action.startsWith("lapse")).map((a) => [a.action, a.target, a.error])).toEqual([["lapse_review", reviewVerdict, "LapseTooEarly"]]);
 
-    // Indexer: both snapshots stored, the review's AI post flagged as needing a panel, the dispute served as open.
-    await until(async () => (await db.accountsByName("DrawSnapshot")).length === 2, 20_000, 500);
+    // Indexer: the review's snapshot stored, its AI post flagged as needing a panel, no dispute served.
+    await until(async () => (await db.accountsByName("DrawSnapshot")).length === 1, 20_000, 500);
     const snaps = await db.accountsByName("DrawSnapshot");
-    expect(snaps.map((r) => r.data.payer).sort()).toEqual([chain.verdictKey.address, user.address].sort());
+    expect(snaps.map((r) => r.data.payer)).toEqual([chain.verdictKey.address]);
     await until(async () => (await db.events("name = 'AiVerdictPosted' AND data->>'subject' = $1", [reviewCall], 1)).length === 1, 20_000, 500);
     expect((await db.events("name = 'AiVerdictPosted' AND data->>'subject' = $1", [reviewCall], 1))[0]!.data.needs_panel).toBe(true);
     expect(await get(`/v1/proofs/${reviewCall}`)).toMatchObject({ grade: "M", status: "pending" });
-    await until(async () => (await get("/v1/disputes")).some((d: any) => d.callId === disputeCall), 20_000, 500);
-    const disputes = await get("/v1/disputes");
-    expect(disputes.find((d: any) => d.callId === disputeCall)).toMatchObject({ status: "open", bond: 0.05, panel: 0, question: expect.stringMatching(/^Call #/) });
+    expect((await get("/v1/disputes")).some((d: any) => d.callId === disputeCall)).toBe(false);
+    expect(await get(`/v1/proofs/${disputeCall}`)).toMatchObject({ grade: "M", outcome: "NO" });
   }, 240_000);
 });
 

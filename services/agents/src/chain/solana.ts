@@ -5,6 +5,8 @@
  *
  *   postAiVerdict    onair_proof post_ai_verdict (verdict key; models agreed). Confidence below the
  *                    program's fast-path minimum makes the verdict PENDING on chain (panel review).
+ *                    Wave 1f: no verdict before the subject is ready (a call's lock_at, a market's end_ts);
+ *                    both verdict writes here wait up to subjectWaitMs, then refuse with SubjectNotReady.
  *   requestPanel     onair_proof post_ai_verdict(models_agree = false, outcome VOID = "no AI call")
  *                    when no verdict exists, then draw_panel(REVIEW), in one transaction.
  *   attestScreening  onair_coins attest_screening (screening key)
@@ -58,6 +60,8 @@ export interface SolanaAgentsOptions {
   screeningTtlS?: number;
   /** How long requestPanel waits for the committed panel slot before leaving the draw to the keeper. */
   panelWaitMs?: number;
+  /** How long a verdict write waits for its subject to be ready (call locked, market ended); default 20 s. */
+  subjectWaitMs?: number;
 }
 
 /** The proposal a vault move becomes: quorum_vaults propose arguments. */
@@ -125,6 +129,7 @@ export class SolanaChainAdapter implements ChainAdapter {
   private readonly keys = new Map<string, AgentKey>();
   private readonly ttl: bigint;
   private readonly panelWaitMs: number;
+  private readonly subjectWaitMs: number;
 
   constructor(o: SolanaAgentsOptions) {
     this.client = new OnairClient({ rpcUrl: o.rpcUrl, commitment: o.commitment ?? "confirmed", programIds: o.programIds });
@@ -132,6 +137,7 @@ export class SolanaChainAdapter implements ChainAdapter {
     for (const k of o.keys) this.keys.set(k.address, k);
     this.ttl = BigInt(o.screeningTtlS ?? 86_400);
     this.panelWaitMs = o.panelWaitMs ?? 15_000;
+    this.subjectWaitMs = o.subjectWaitMs ?? 20_000;
   }
 
   /**
@@ -174,6 +180,7 @@ export class SolanaChainAdapter implements ChainAdapter {
       if (existing.settled_by === signer.address && existing.ai_outcome === outcome) return { signature: "" };
       throw new ChainError(`verdict for ${args.subject} already exists (status ${existing.status})`, { program: this.client.ids.onair_proof, permanent: true });
     }
+    await this.ixs.whenSubjectReady(args.subject, this.subjectWaitMs);
     const ix = await this.ixs.postAiVerdict({
       verdictKey: signer,
       subject: args.subject,
@@ -202,6 +209,7 @@ export class SolanaChainAdapter implements ChainAdapter {
     let posted: TxResult | null = null;
     if (!v) {
       // No verdict yet: record that the AI made no call (PENDING, grade M); this commits the panel slot.
+      await this.ixs.whenSubjectReady(args.subject, this.subjectWaitMs);
       const ix = await this.ixs.postAiVerdict({ verdictKey: signer, subject: args.subject, outcome: OUTCOME.VOID, evidenceRoot: hash32(args.evidenceRoot, "evidenceRoot"), modelsAgree: false, confidenceBps: 0 });
       const r = await this.client.send([ix], { payer: signer });
       posted = { signature: r.signature, slot: Number(r.slot) };

@@ -8,7 +8,10 @@ import { COMMIT_KIND, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "../consta
 import * as pda from "../pda";
 import { modeMint, wrapSolIxs } from "../mode";
 import type { Reader } from "../accounts";
-import { subjectCreator, verdictSubjectAccounts, withRemaining } from "../subject";
+import { drawableResolvers, subjectCreator, verdictSubjectAccounts, withRemaining } from "../subject";
+import { OnairTxError } from "../client";
+import { friendlyError } from "../errors";
+import { MIN_PANEL } from "../constants";
 
 const prog = () => ({ programAddress: pda.programIds().proof });
 
@@ -17,11 +20,17 @@ const prog = () => ({ programAddress: pda.programIds().proof });
  * On a call the pot must be recorded first (settle_call does it), else the program answers PotNotRecorded. Opening
  * commits a panel slot and freezes the resolver registry into a DrawSnapshot whose rent the disputer pays (returned
  * when the panel is drawn or the dispute lapses).
+ * Since wave 1f the program refuses a dispute nobody can hear (fewer than MIN_PANEL drawable resolvers once the
+ * creator's keys and the disputer are barred) with NotEnoughResolvers and takes no bond; the builder checks the
+ * registry first and throws that same error (an OnairTxError with friendly copy) unless `preflight` is false.
  */
-export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSigner; subject: Address; claimedOutcome: number; wrapLamports?: bigint; creator?: Address }): Promise<Instruction[]> {
+export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSigner; subject: Address; claimedOutcome: number; wrapLamports?: bigint; creator?: Address; preflight?: boolean }): Promise<Instruction[]> {
   const verdictAddr = await pda.proof.verdict(i.creator ?? (await subjectCreator(read, i.subject)), i.subject);
   const v = await read.verdict(verdictAddr);
   if (!v) throw new Error("no verdict for this subject yet");
+  if (i.preflight !== false && (await drawableResolvers(read, { creator: v.creator, disputer: i.disputer.address })) < MIN_PANEL) {
+    throw new OnairTxError(friendlyError("NotEnoughResolvers")!, [], "NotEnoughResolvers");
+  }
   const mode = v.mode as ModeCode;
   const from = await pda.ata(i.disputer.address, await modeMint(mode));
   const pre = mode === 1 && i.wrapLamports ? await wrapSolIxs(i.disputer, i.wrapLamports) : [];

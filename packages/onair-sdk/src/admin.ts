@@ -10,10 +10,11 @@ import * as callsIx from "./generated/calls/instructions";
 import * as vaultsIx from "./generated/vaults/instructions";
 import * as marketsIx from "./generated/markets/instructions";
 import * as perpsIx from "./generated/perps/instructions";
-import { ASSOCIATED_TOKEN_PROGRAM, COMMIT_KIND, NATIVE_MINT, RENT_SYSVAR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, type ModeCode } from "./constants";
+import { ASSOCIATED_TOKEN_PROGRAM, COMMIT_KIND, MODE, NATIVE_MINT, RENT_SYSVAR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, type ModeCode } from "./constants";
 import * as pda from "./pda";
 import { modeMint } from "./mode";
 import type { Reader } from "./accounts";
+import { withRemaining } from "./subject";
 
 const ids = () => pda.programIds();
 const DEFAULT = "11111111111111111111111111111111" as Address;
@@ -49,6 +50,11 @@ export async function registerHouseCreatorIx(admin: TransactionSigner, house: Tr
 export async function issuePassIx(admin: TransactionSigner, wallet: Address): Promise<Instruction> {
   const passMint = await pda.core.passMint();
   return coreIx.getIssuePassInstruction({ admin, config: await pda.core.config(), wallet, profile: await pda.core.profile(wallet), excluded: await pda.core.excluded(wallet), passMint, mintAuth: await pda.core.mintAuth(), walletPass: await pda.ata(wallet, passMint, TOKEN_2022_PROGRAM), token2022Program: TOKEN_2022_PROGRAM, associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM }, { programAddress: ids().core });
+}
+
+/** Admin moves a wallet's rep by `delta` (onair_core update_reputation; Silver, 500 rep, may stake as a resolver). */
+export async function updateReputationIx(admin: TransactionSigner, wallet: Address, delta: number): Promise<Instruction> {
+  return coreIx.getUpdateReputationInstruction({ authority: admin, config: await pda.core.config(), profile: await pda.core.profile(wallet), delta }, { programAddress: ids().core });
 }
 
 export async function setExcludedIx(admin: TransactionSigner, wallet: Address, reason: number): Promise<Instruction> {
@@ -107,15 +113,24 @@ export async function marketKeys(marketId: bigint) {
   };
 }
 
-/** A registered creator opens a pm-AMM market through onair_markets. */
+/**
+ * Real-mode opens (onair_calls open_call, onair_markets create_market) take the onair_proof ResolverRegistry as the
+ * first trailing account (wave 1f, not in the IDL); the program refuses with TooFewResolvers unless it holds
+ * REAL_MIN_RESOLVERS staked resolvers (see realOpenReady). Play mode passes nothing.
+ */
+export async function realOpenAccounts(mode: number): Promise<Address[]> {
+  return mode === MODE.REAL ? [await pda.proof.registry()] : [];
+}
+
+/** A registered creator opens a pm-AMM market through onair_markets (Real mode appends the resolver registry). */
 export async function createMarketIx(i: { creator: TransactionSigner; marketId: bigint; endTs: bigint; name: string; initialPriceBps: number; kind: number; mode: ModeCode; stream: Address; segment: number }): Promise<Instruction> {
   const k = await marketKeys(i.marketId);
-  return marketsIx.getCreateMarketInstruction({
+  return withRemaining(marketsIx.getCreateMarketInstruction({
     creator: i.creator, coreCreator: await pda.core.creator(i.creator.address), coreConfig: await pda.core.config(), link: k.link, authority: k.authority, pmMarket: k.pmMarket,
     collateralMint: await modeMint(i.mode), yesMint: k.yesMint, noMint: k.noMint, pmVault: k.pmVault, yesMetadata: k.yesMeta, noMetadata: k.noMeta, feeAccount: k.fees, stage: k.stage,
     tokenMetadataProgram: ids().tokenMetadata, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM, rent: RENT_SYSVAR,
     marketId: i.marketId, endTs: i.endTs, name: i.name, initialPriceBps: i.initialPriceBps, kind: i.kind, mode: i.mode, stream: i.stream, segment: i.segment,
-  }, { programAddress: ids().markets });
+  }, { programAddress: ids().markets }), await realOpenAccounts(i.mode));
 }
 
 /** Admin moves Oracle vault liquidity into a market (draws through the Oracle allowance). */
@@ -154,7 +169,10 @@ async function exposure(stream: { isHouse: boolean; creator: Address }) {
   return stream.isHouse ? {} : { coreConfig: await pda.core.config(), creator: stream.creator, callerAuth: await pda.calls.callerAuth(), coreProgram: ids().core };
 }
 
-/** Runner opens the next call; `rideRung` puts the active ride's riders on the survive side. Gives the call address. */
+/**
+ * Runner opens the next call; `rideRung` puts the active ride's riders on the survive side. Gives the call address.
+ * A Real-mode stream's call carries the resolver registry as its trailing account (realOpenAccounts).
+ */
 export async function openCallIx(read: Reader, i: { signer: TransactionSigner; stream: Address; questionHash: Uint8Array; secretHash?: Uint8Array; holderThreshold?: bigint; rideRung?: boolean }): Promise<{ ix: Instruction; call: Address }> {
   const s = await read.stream(i.stream);
   if (!s) throw new Error("stream not found");
@@ -163,7 +181,7 @@ export async function openCallIx(read: Reader, i: { signer: TransactionSigner; s
     signer: i.signer, config: await pda.calls.config(), stream: i.stream, call, ride: i.rideRung ? s.activeRide : undefined, ...(i.rideRung ? await exposure(s) : {}),
     questionHash: i.questionHash, holderThreshold: i.holderThreshold ?? 0n, secretHash: i.secretHash ?? new Uint8Array(32), seedEach: 0n, rideRung: !!i.rideRung,
   }, { programAddress: ids().calls });
-  return { ix, call };
+  return { ix: withRemaining(ix, await realOpenAccounts(s.mode)), call };
 }
 
 export async function lockCallIx(read: Reader, call: Address): Promise<Instruction> {

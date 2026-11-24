@@ -109,6 +109,8 @@ export const ONAIR_PROOF_ERROR__BAD_SNAPSHOT = 0x179c; // 6044
 export const ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY = 0x179d; // 6045
 /** PanelDrawn: A panel was drawn; rule or tally it instead */
 export const ONAIR_PROOF_ERROR__PANEL_DRAWN = 0x179e; // 6046
+/** SubjectNotReady: Subject not ready for a verdict (a call before it locks, a market before it ends) */
+export const ONAIR_PROOF_ERROR__SUBJECT_NOT_READY = 0x179f; // 6047
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -152,6 +154,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__SEAT_SETTLED
   | typeof ONAIR_PROOF_ERROR__SLOT_HASH_AVAILABLE
   | typeof ONAIR_PROOF_ERROR__SLOT_HASH_UNAVAILABLE
+  | typeof ONAIR_PROOF_ERROR__SUBJECT_NOT_READY
   | typeof ONAIR_PROOF_ERROR__UNAUTHORIZED
   | typeof ONAIR_PROOF_ERROR__UNAUTHORIZED_CALLER
   | typeof ONAIR_PROOF_ERROR__WALLET_EXCLUDED
@@ -203,6 +206,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__SEAT_SETTLED]: `Seat already settled`,
     [ONAIR_PROOF_ERROR__SLOT_HASH_AVAILABLE]: `Committed panel slot hash is still available; draw the panel`,
     [ONAIR_PROOF_ERROR__SLOT_HASH_UNAVAILABLE]: `Committed panel slot hash is not in SlotHashes; recommit_panel_slot`,
+    [ONAIR_PROOF_ERROR__SUBJECT_NOT_READY]: `Subject not ready for a verdict (a call before it locks, a market before it ends)`,
     [ONAIR_PROOF_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
     [ONAIR_PROOF_ERROR__UNAUTHORIZED_CALLER]: `Caller PDA is not the configured program's CALLER_AUTH`,
     [ONAIR_PROOF_ERROR__WALLET_EXCLUDED]: `Wallet is on the excluded list`,

@@ -5,7 +5,11 @@
  */
 import { AccountRole, getAddressDecoder, type Address, type Instruction } from "@solana/kit";
 import type { Reader } from "./accounts";
-import { CALL_DISCRIMINATOR } from "./generated/calls/accounts";
+import { CALL_DISCRIMINATOR, getCallDecoder } from "./generated/calls/accounts";
+import { getMarketLinkDecoder, MARKET_LINK_DISCRIMINATOR } from "./generated/markets/accounts";
+import { OnairTxError } from "./client";
+import { friendlyError } from "./errors";
+import { MIN_PANEL, REAL_MIN_RESOLVERS, SYSTEM_PROGRAM } from "./constants";
 import * as pda from "./pda";
 
 /** The Creator PDA that owns `subject` (a call or a market link). Throws when the subject is neither. */
@@ -50,3 +54,49 @@ export async function verdictSubjectAccounts(read: Pick<Reader, "raw"> | null | 
 export function withRemaining<T extends Instruction>(ix: T, extra: Address[]): T {
   return { ...ix, accounts: [...(ix.accounts ?? []), ...extra.map((address) => ({ address, role: AccountRole.READONLY }))] };
 }
+
+/**
+ * Earliest unix second a verdict may be written for `subject` (wave 1f): a Call's `lock_at`, a MarketLink's
+ * `end_ts`; null for a subject the program does not time (anything else that exists). Every verdict writer
+ * (settle_feed, reveal, post_ai_verdict, Void included) is refused before it (SubjectNotReady), and for a subject
+ * that does not exist (WrongSubject), which this reports by throwing.
+ */
+export async function subjectReadyAt(read: Pick<Reader, "raw">, subject: Address): Promise<number | null> {
+  const raw = await read.raw(subject);
+  if (!raw || raw.data.length === 0 || raw.owner === SYSTEM_PROGRAM) throw new OnairTxError(friendlyError("WrongSubject")!, [], "WrongSubject");
+  if (eq8(raw.data, CALL_DISCRIMINATOR)) return Number(getCallDecoder().decode(raw.data).lockAt);
+  if (raw.owner === pda.programIds().markets && eq8(raw.data, MARKET_LINK_DISCRIMINATOR)) return Number(getMarketLinkDecoder().decode(raw.data).endTs);
+  return null;
+}
+
+/** Throws SubjectNotReady (or WrongSubject) unless a verdict for `subject` can be written at `nowSecs` (chain clock). */
+export async function assertSubjectReady(read: Pick<Reader, "raw">, subject: Address, nowSecs: number): Promise<void> {
+  const at = await subjectReadyAt(read, subject);
+  if (at !== null && nowSecs < at) throw new OnairTxError(friendlyError("SubjectNotReady")!, [], "SubjectNotReady");
+}
+
+/** Resolvers in the onair_proof registry with weight > 0 (what the Real-mode open gate counts). */
+export async function stakedResolvers(read: Pick<Reader, "registry">): Promise<number> {
+  const reg = await read.registry(await pda.proof.registry());
+  return reg ? reg.entries.filter((e) => e.weight > 0n).length : 0;
+}
+
+/** Whether Real-mode open_call / create_market would pass the resolver gate (REAL_MIN_RESOLVERS staked resolvers). */
+export async function realOpenReady(read: Pick<Reader, "registry">): Promise<{ ok: boolean; staked: number; needed: number }> {
+  const staked = await stakedResolvers(read);
+  return { ok: staked >= REAL_MIN_RESOLVERS, staked, needed: REAL_MIN_RESOLVERS };
+}
+
+/**
+ * Resolvers a dispute panel could draw for a verdict: registry entries with weight > 0 other than the subject
+ * creator's authority, its feed key and the disputer (the snapshot bars them). open_dispute refuses with fewer than
+ * MIN_PANEL (NotEnoughResolvers, no bond taken).
+ */
+export async function drawableResolvers(read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address }): Promise<number> {
+  const [reg, c] = await Promise.all([read.registry(await pda.proof.registry()), read.creator(i.creator)]);
+  if (!reg) return 0;
+  const barred = new Set<string>([i.disputer, ...(c ? [c.authority, c.feedKey] : [])]);
+  return reg.entries.filter((e) => e.weight > 0n && !barred.has(e.wallet)).length;
+}
+
+export const disputeHearable = async (read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address }) => (await drawableResolvers(read, i)) >= MIN_PANEL;

@@ -50,6 +50,12 @@ the snapshot). A lapse returns the snapshot's rent to whoever paid it (the verdi
 disputer for a dispute) and releases the snapshot's seat locks in the registry (the lapse instructions take
 the registry, resolved from its IDL seed).
 
+Since wave 1f a verdict can only be written once its subject is ready: a call at or after `lock_at`, a
+market link at or after `end_ts` (`SubjectNotReady` before that, `WrongSubject` when the subject account is
+missing). The house runner locks before it settles, and the AI verdict service waits for the subject before
+it posts, so no keeper retry is needed for either. `open_dispute` is refused (`NotEnoughResolvers`, no bond
+taken) when fewer than 3 resolvers could be drawn, so the keeper only ever lapses disputes that opened.
+
 ## Safe to run twice
 
 - Each action is chosen from state read in the same pass, and every instruction is guarded on chain

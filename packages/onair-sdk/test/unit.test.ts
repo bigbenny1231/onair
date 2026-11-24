@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -106,7 +106,7 @@ describe("wave 1d builders", () => {
   it("open_dispute carries the registry and the dispute's snapshot", async () => {
     const verdict = await pda.proof.verdict(B, A);
     const read = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A } });
-    const [ix] = await actions.proof.openDisputeIxs(read, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B });
+    const [ix] = await actions.proof.openDisputeIxs(read, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B, preflight: false });
     const keys = keysOf(ix!);
     expect(keys.slice(-2)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict)]);
   });
@@ -139,6 +139,76 @@ describe("wave 1d builders", () => {
     expect(keys[3]).toBe(await pda.proof.commit(B, call, 2));
     const creatorStream = fakeReader({ [call]: { stream, ride: DEFAULT }, [stream]: { isHouse: false, creator: B } });
     expect(keysOf(await admin.settleCallIx(creatorStream, call))[3]).toBe(PROGRAM_IDS.calls);
+  });
+});
+
+describe("wave 1f clients", () => {
+  const entries = (n: number, w = 1n) => Promise.all(Array.from({ length: n }, async (_, i) => ({ wallet: await pda.calls.stream(B, BigInt(100 + i)), weight: w, openSeats: 0 })));
+
+  it("Real open_call and create_market append the resolver registry; Play passes nothing", async () => {
+    const registry = await pda.proof.registry();
+    const stream = await pda.calls.stream(A, 1n);
+    for (const mode of [0, 1]) {
+      const read = fakeReader({ [stream]: { mode, nextCall: 3n, isHouse: false, creator: B } });
+      const { ix, call } = await admin.openCallIx(read, { signer: signer(A), stream, questionHash: new Uint8Array(32) });
+      expect(call).toBe(await pda.calls.call(stream, 3n));
+      expect(keysOf(ix).at(-1) === registry).toBe(mode === 1);
+      if (mode === 1) expect(ix.accounts!.at(-1)!.role).toBe(AccountRole.READONLY);
+      const mk = await admin.createMarketIx({ creator: signer(A), marketId: 9n, endTs: 100n, name: "m", initialPriceBps: 5000, kind: 0, mode: mode as 0 | 1, stream, segment: 0 });
+      expect(keysOf(mk).at(-1) === registry).toBe(mode === 1);
+    }
+    expect(await admin.realOpenAccounts(1)).toEqual([registry]);
+    expect(await admin.realOpenAccounts(0)).toEqual([]);
+  });
+
+  it("counts staked and drawable resolvers like the programs do", async () => {
+    const registry = await pda.proof.registry();
+    const list = await entries(7);
+    list[6]!.weight = 0n;
+    const read = fakeReader({ [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
+    expect(await realOpenReady(read)).toEqual({ ok: true, staked: 6, needed: REAL_MIN_RESOLVERS });
+    expect(await realOpenReady(fakeReader({ [registry]: { entries: await entries(5) } }))).toMatchObject({ ok: false, staked: 5 });
+    // creator authority, feed key and the disputer are barred from the snapshot
+    expect(await drawableResolvers(read, { creator: B, disputer: list[2]!.wallet })).toBe(3);
+    expect(MIN_PANEL).toBe(3);
+  });
+
+  it("open_dispute refuses up front when no panel could be drawn (NotEnoughResolvers, no bond)", async () => {
+    const verdict = await pda.proof.verdict(B, A);
+    const registry = await pda.proof.registry();
+    const list = await entries(4);
+    const thin = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A }, [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
+    const err = await actions.proof.openDisputeIxs(thin, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OnairTxError);
+    expect(err).toMatchObject({ code: "NotEnoughResolvers", message: ERROR_COPY.NotEnoughResolvers });
+    const ok = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A }, [registry]: { entries: await entries(5) }, [B]: { authority: A, feedKey: A } });
+    expect(await actions.proof.openDisputeIxs(ok, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B })).toHaveLength(1);
+  });
+
+  it("knows when a subject is ready for a verdict (call lock_at at raw 89, market end_ts at raw 248)", async () => {
+    const call = new Uint8Array(callsClient.getCallSize()); call.set(callsClient.CALL_DISCRIMINATOR, 0);
+    new DataView(call.buffer).setBigInt64(89, 1_700_000_012n, true);
+    const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
+    new DataView(link.buffer).setBigInt64(248, 1_700_003_600n, true);
+    const other = address("SysvarC1ock11111111111111111111111111111111");
+    const read = fakeReader({ [A]: { owner: PROGRAM_IDS.calls, data: call }, [B]: { owner: PROGRAM_IDS.markets, data: link }, [other]: { owner: PROGRAM_IDS.core, data: new Uint8Array(40) } });
+    expect(await subjectReadyAt(read, A)).toBe(1_700_000_012);
+    expect(await subjectReadyAt(read, B)).toBe(1_700_003_600);
+    expect(await subjectReadyAt(read, other)).toBeNull();
+    const ghost = address("SysvarRent111111111111111111111111111111111");
+    await expect(subjectReadyAt(read, ghost)).rejects.toMatchObject({ code: "WrongSubject" });
+    await expect(assertSubjectReady(read, A, 1_700_000_011)).rejects.toMatchObject({ code: "SubjectNotReady", message: ERROR_COPY.SubjectNotReady });
+    await assertSubjectReady(read, A, 1_700_000_012);
+    await assertSubjectReady(read, other, 0);
+  });
+
+  it("has plain copy for the wave 1f errors, in the generated clients too", () => {
+    for (const code of ["TooFewResolvers", "SubjectNotReady", "NotEnoughResolvers"]) expect(friendlyError(code)).toBeTruthy();
+    expect(friendlyError("NoSuchError")).toBeUndefined();
+    for (const t of Object.values(ERROR_COPY)) expect(t).not.toMatch(/\b(invest|profit|guaranteed|returns|yield|earn|earnings|launchpad)\b/i);
+    expect(proofClient.ONAIR_PROOF_ERROR__SUBJECT_NOT_READY).toBe(6047);
+    expect(callsClient.ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS).toBe(6044);
+    expect(marketsClient.ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS).toBe(6019);
   });
 });
 

@@ -8,9 +8,10 @@
  *   Post bond          post_bond, withdraw_bond (core bond_cooldown after the last exposure change)
  *   Launch coin        register_coin after the screening swarm's attest_screening
  *   Show pack          commit_questions (pack root under the pack subject, then each call's commitment)
- *   Host console       open_call, lock_call, reveal (Grade C), settle_call, finalize, disputes
+ *   Host console       open_call (Real: + resolver registry), lock_call, reveal (Grade C, only once the call
+ *                      has locked), settle_call, finalize, disputes
  */
-import { actions, admin, CALL_PHASE, COMMIT_KIND, ensureAtaIx, MODE, modeMint, modeName, Onair, pda, unwrapSolIxs, type Commitment } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, COMMIT_KIND, ensureAtaIx, ERROR_COPY, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
 import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -153,6 +154,9 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       const s = signer();
       const st = await read.stream(A(stream));
       if (!st) throw new Error("Go live first: your stream is not on chain yet");
+      // Wave 1f: Real calls open only once REAL_MIN_RESOLVERS resolvers have staked (TooFewResolvers otherwise);
+      // say so before asking the wallet to sign. openCallIx appends the resolver registry for a Real stream.
+      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
       const call = await pda.calls.call(A(stream), st.nextCall);
       const commitment = await actions.proof.questionCommitment(call, questionHash, answer, salt);
       const commit = await actions.proof.commitQuestionIx({ payer: s, signer: s, creatorAuthority: s.address, subject: call, hash: commitment });

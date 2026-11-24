@@ -62,6 +62,10 @@ export const COMMIT_KIND = { QUESTION: 0, CONFIG_ROOT: 1, WINDOW: 2 } as const;
 export const DISPUTE_STATUS = { OPEN: 0, UPHELD: 1, OVERTURNED: 2, LAPSED: 3 } as const;
 /** onair_proof params::LAPSE_SECS: a review or dispute with no panel drawn this long after it was needed may be lapsed. */
 export const LAPSE_SECS = 21_600;
+/** onair_proof params::MIN_PANEL: a review or dispute panel needs this many drawable resolvers (open_dispute refuses with fewer, no bond taken). */
+export const MIN_PANEL = 3;
+/** onair_proof params::REAL_MIN_RESOLVERS (MIN_PANEL + 3): Real-mode open_call / create_market need this many staked resolvers (TooFewResolvers). */
+export const REAL_MIN_RESOLVERS = 6;
 /** onair_calls void reasons (CallVoided.reason). BAD_VERDICT: the verdict was written under the wrong mode and can never settle the call. */
 export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
 /** onair_perps sides (PerpPosition.side). */
