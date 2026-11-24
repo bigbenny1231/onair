@@ -122,6 +122,9 @@ export interface Proof {
   disputeEndsAt: number; slot: number; sig: string;
 }
 
+/** Result of Verify clip: frames re-hashed in the browser and checked against the on-chain root. */
+export interface ClipCheck { ok: boolean; checked: number; total: number; detail: string }
+
 export interface Receipt { ok: true; tx: string; at: number; position: Position }
 
 /* ---------------- Ride ---------------- */

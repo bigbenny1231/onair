@@ -20,7 +20,7 @@ class Ledger {
   get = () => this.state;
   private set(p: Partial<WalletState>) { this.state = { ...this.state, ...p }; this.e.emit(); }
   debit(mode: Mode, amt: number) { if (this.state.balance[mode] < amt) throw new Error("Insufficient balance"); this.set({ balance: { ...this.state.balance, [mode]: +(this.state.balance[mode] - amt).toFixed(4) } }); }
-  credit(mode: Mode, amt: number, profit = 0) { this.set({ balance: { ...this.state.balance, [mode]: +(this.state.balance[mode] + amt).toFixed(4) }, pnl30: { ...this.state.pnl30, [mode]: +(this.state.pnl30[mode] + profit).toFixed(2) } }); }
+  credit(mode: Mode, amt: number, gain = 0) { this.set({ balance: { ...this.state.balance, [mode]: +(this.state.balance[mode] + amt).toFixed(4) }, pnl30: { ...this.state.pnl30, [mode]: +(this.state.pnl30[mode] + gain).toFixed(2) } }); }
   add(p: Position) { this.set({ positions: [p, ...this.state.positions] }); }
   update(id: string, patch: Partial<Position>) { this.set({ positions: this.state.positions.map((p) => (p.id === id ? { ...p, ...patch } : p)) }); }
   setEligible(v: boolean) { this.set({ eligible: v }); }

@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, money, multiplier, streams, useLiveCall, useWallet } from "@/data";
+import { api, copy, money, multiplier, streams, useLiveCall, useWallet } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -76,7 +76,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
         <Row k="Price now" v={`${price.toFixed(0)}¢`} />
         <Row k="Pays if right" v={<span className="text-yes">{money(amt * mult, mode)}</span>} />
         <Row k="Multiplier" v={`${mult.toFixed(2)}×`} />
-        <Row k="Settles" v="At close · verified on Solana" />
+        <Row k="Settles" v={copy.settles} />
       </div>
       <div className="mt-5">
         <HoldButton tone={side === "YES" ? "yes" : "no"} onConfirm={confirm} state={state} disabled={insufficient || call.status !== "open"}>

@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { compact, money, multiplier, useWallet } from "@/data";
+import { compact, copy, money, multiplier, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -108,7 +108,7 @@ function ResolveStamp({ call, mine }: { call: LiveCall; mine?: Side }) {
             <motion.div className={cn("display mt-1 text-[clamp(64px,10vw,112px)] font-[750] leading-[.9] tracking-[-0.06em]", yes ? "text-yes" : "text-no")} style={{ textShadow: yes ? "0 0 60px rgba(35,229,161,.55)" : "0 0 60px rgba(255,63,107,.55)" }}
               initial={{ scale: 1.9, opacity: 0, filter: "blur(14px)" }} animate={{ scale: 1, opacity: 1, filter: "blur(0px)" }} transition={{ type: "spring", stiffness: 380, damping: 20, delay: 0.05 }}>{call.outcome}</motion.div>
             <motion.div className="mt-2 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-fg-1" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45 }}>
-              <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === call.outcome ? "You called it" : "Not this time · next call in a moment") : "Proof on Solana devnet · next call in a moment"}
+              <Icon name="proof" size={14} className="text-yes" />{mine ? (mine === call.outcome ? "You called it" : "Not this time · next call in a moment") : copy.resultLine}
             </motion.div>
           </div>
         </motion.div>

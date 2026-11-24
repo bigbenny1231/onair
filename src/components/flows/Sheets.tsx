@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, coins, fmt, money, streams, useResource, useVaultLog, useWallet, vaults } from "@/data";
+import { api, coins, copy, fmt, money, streams, useResource, useVaultLog, useWallet, vaults } from "@/data";
 import type { Proof } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -29,6 +29,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   const [tech, setTech] = useState(false);
   const [t, setT] = useState(0.72);
   const [replay, setReplay] = useState<"idle" | "running" | "ok" | "bad">("idle");
+  const [clip, setClip] = useState<"idle" | "running">("idle");
   if (!p) return <div className="space-y-4"><div className="skeleton h-8 w-2/3" /><div className="skeleton h-24" /><div className="skeleton h-56" /></div>;
   const doneCount = p.steps.filter((x) => x.state === "done").length;
   const house = s.kind === "house";
@@ -41,6 +42,15 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     const r = await api.house.verify(b);
     setReplay(r.ok ? "ok" : "bad");
     toast({ title: r.ok ? "Replay matches" : "Replay does not match", body: r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute.", tone: r.ok ? "yes" : "no" });
+  };
+  const verifyClip = async () => {
+    setClip("running");
+    try {
+      const r = await api.proof.verifyClip(p.callId);
+      if (!r) toast({ title: "Sample proof", body: "Demo data: these frames are samples, so no clip check runs", tone: "neutral" });
+      else toast({ title: r.ok ? "Verified locally" : "Clip does not match", body: r.detail, tone: r.ok ? "yes" : "no" });
+    } catch (e) { toast({ title: "Could not check the clip", body: (e as Error).message, tone: "no" }); }
+    finally { setClip("idle"); }
   };
   const dispute = async () => {
     try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${fmt(d.bond, 1)} SOL · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
@@ -85,7 +95,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
               <input aria-label="Scrub replay" type="range" min={0} max={1} step={0.001} value={t} onChange={(e) => setT(+e.target.value)} className="absolute inset-0 w-full cursor-pointer opacity-0" />
               <motion.span className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${t * 100}%` }} />
             </div>
-            <div className="flex justify-between text-[11px] text-fg-3"><span className="num">T−30.0s</span><span>{house ? "Green ticks = state checkpoints, signed" : "Green ticks = frame hashes on Solana"}</span><span className="num">verdict</span></div>
+            <div className="flex justify-between text-[11px] text-fg-3"><span className="num">T−30.0s</span><span>{house ? "Green ticks = state checkpoints, signed" : copy.frameTicks}</span><span className="num">verdict</span></div>
           </div>
         </div>
         <div className="space-y-3">
@@ -104,7 +114,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
             <Button variant="secondary" className="flex-1" onClick={dispute}><Icon name="resolver" size={15} />Dispute · {fmt(bond, 1)} SOL</Button>
             {house
               ? <Button variant="secondary" className="flex-1" disabled={replay === "running"} onClick={verifyReplay}><Icon name={replay === "ok" ? "check" : "replay"} size={15} />{replay === "running" ? "Re-running…" : replay === "ok" ? "Replay matches" : replay === "bad" ? "Mismatch" : "Verify replay"}</Button>
-              : <Button variant="secondary" className="flex-1" onClick={() => toast({ title: "Verified locally", body: `${p.frames.length}/${p.frames.length} ${p.grade === "F" ? "feed events match the signed feed" : "frame hashes match the on-chain commits"}`, tone: "yes" })}><Icon name="fingerprint" size={15} />Verify clip</Button>}
+              : <Button variant="secondary" className="flex-1" disabled={clip === "running"} onClick={verifyClip}><Icon name="fingerprint" size={15} />{clip === "running" ? "Checking…" : "Verify clip"}</Button>}
           </div>
         </div>
       </div>
@@ -117,7 +127,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
           {p.feedSig && <div>{house ? "house key sig" : "bridge feed sig"} <span className="text-fg-2">{p.feedSig.slice(0, 44)}…</span></div>}
           {p.drandRound && <div>drand round <span className="text-fg-2">{fmt(p.drandRound)}</span> · fixed at lock</div>}
           {p.replayUrl && <div>replay bundle <span className="text-fg-2">{p.replayUrl}</span></div>}
-          <div>program <span className="text-fg-2">onair_calls · MagicBlock ER → Solana devnet</span></div>
+          <div>program <span className="text-fg-2">{copy.programLine}</span></div>
         </div></motion.div>}</AnimatePresence>
     </div>
   );

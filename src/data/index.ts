@@ -12,6 +12,7 @@ import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
 export { toUnit, fromUnit, maxLeverage, payoutMultiplier, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
 export * from "./timing";
 export * from "./fixtures";
+export { DATA_SOURCE, onChain, copy } from "./source";
 export type * from "./types";
 
 export const api = services;

@@ -3,20 +3,19 @@
  * verdict posting by a feed key. The app never calls these; local end to end, the e2e tests and the house
  * runner do. Every account comes from src/pda.ts, so the same code bootstraps a test validator or devnet.
  */
-import { address, getAddressEncoder, signBytes, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
+import { address, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as coreIx from "./generated/core/instructions";
 import * as proofIx from "./generated/proof/instructions";
 import * as callsIx from "./generated/calls/instructions";
 import * as vaultsIx from "./generated/vaults/instructions";
 import * as marketsIx from "./generated/markets/instructions";
 import * as perpsIx from "./generated/perps/instructions";
-import { ASSOCIATED_TOKEN_PROGRAM, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, NATIVE_MINT, RENT_SYSVAR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, type ModeCode } from "./constants";
+import { ASSOCIATED_TOKEN_PROGRAM, COMMIT_KIND, NATIVE_MINT, RENT_SYSVAR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, type ModeCode } from "./constants";
 import * as pda from "./pda";
 import { modeMint } from "./mode";
 import type { Reader } from "./accounts";
 
 const ids = () => pda.programIds();
-export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
 const DEFAULT = "11111111111111111111111111111111" as Address;
 
 // ------------------------------------------------------------------ bootstrap (core admin)
@@ -199,51 +198,5 @@ export async function endRideIx(i: { signer: TransactionSigner; stream: Address;
 }
 
 // ------------------------------------------------------------------ verdicts (feed key)
-
-const SETTLE_DOMAIN = new TextEncoder().encode("ONAIR_SETTLE_V1\0");
-/** The 123-byte message a feed key signs for settle_feed (onair_proof messages::settle_message). */
-export function settleMessage(i: { grade: number; mode: number; subject: Address; outcome: number; evidenceRoot: Uint8Array; drandRound: bigint }): Uint8Array {
-  const m = new Uint8Array(123);
-  m.set(SETTLE_DOMAIN, 0);
-  m.set(addrBytes(ids().proof), 16);
-  m[48] = i.grade; m[49] = i.mode;
-  m.set(addrBytes(i.subject), 50);
-  m[82] = i.outcome;
-  m.set(i.evidenceRoot, 83);
-  new DataView(m.buffer).setBigUint64(115, i.drandRound, true);
-  return m;
-}
-const addrEnc = getAddressEncoder();
-const addrBytes = (a: Address) => new Uint8Array(addrEnc.encode(a));
-
-/** Ed25519 precompile instruction with every offset inside the instruction (one signature). */
-export function ed25519Ix(pubkey: Uint8Array, signature: Uint8Array, message: Uint8Array): Instruction {
-  const head = new Uint8Array(16);
-  const dv = new DataView(head.buffer);
-  head[0] = 1; head[1] = 0;
-  [48, 0xffff, 16, 0xffff, 112, message.length, 0xffff].forEach((v, k) => dv.setUint16(2 + k * 2, v, true));
-  const data = new Uint8Array(112 + message.length);
-  data.set(head, 0); data.set(pubkey, 16); data.set(signature, 48); data.set(message, 112);
-  return { programAddress: ED25519_PROGRAM, accounts: [], data };
-}
-
-/** Grade F / R settle signed by the creator's feed key: [ed25519 precompile, settle_feed]. */
-export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPairSigner; creatorAuthority: Address; subject: Address; grade?: number; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; drandRound?: bigint }): Promise<Instruction[]> {
-  const grade = i.grade ?? GRADE.FEED;
-  const drandRound = i.drandRound ?? 0n;
-  const msg = settleMessage({ grade, mode: i.mode, subject: i.subject, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound });
-  const sig = await signBytes(i.feed.keyPair.privateKey, msg);
-  const pub = new Uint8Array(addrEnc.encode(i.feed.address));
-  return [
-    ed25519Ix(pub, new Uint8Array(sig), msg),
-    proofIx.getSettleFeedInstruction({
-      payer: i.payer, proofConfig: await pda.proof.config(), creator: await pda.core.creator(i.creatorAuthority), verdict: await pda.proof.verdict(i.subject),
-      window: grade === GRADE.REPLAY ? await pda.proof.commit(i.subject, COMMIT_KIND.WINDOW) : undefined, instructions: INSTRUCTIONS_SYSVAR,
-      subject: i.subject, grade, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound,
-    }, { programAddress: ids().proof }),
-  ];
-}
-
-export async function finalizeIx(subject: Address): Promise<Instruction> {
-  return proofIx.getFinalizeInstruction({ verdict: await pda.proof.verdict(subject) }, { programAddress: ids().proof });
-}
+// Proof settlement lives in ./settle so it can be regenerated alone when onair_proof's IDL changes.
+export { ED25519_PROGRAM, settleMessage, ed25519Ix, settleFeedIxs, finalizeIx } from "./settle";

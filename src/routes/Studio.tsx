@@ -2,7 +2,7 @@ import { useState, useSyncExternalStore } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, creatorExamples, fmt, GRADUATION_M, money, pxPer1K, streams } from "@/data";
+import { api, coins, copy, creatorExamples, fmt, GRADUATION_M, money, pxPer1K, streams } from "@/data";
 import type { Side } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
@@ -332,7 +332,7 @@ function LaunchCoin() {
   const [pitch, setPitch] = useState("Vote on the next stall and get holder-only calls on night runs.");
   const [done, setDone] = useState<string[]>([]);
   const [run, setRun] = useState<"idle" | "pending" | "done">("idle");
-  const steps = ["Name and ticker screened", "Creator bond checked", "Screening swarm signed (3 of 3)", "Coin registered with onair_coins", "DBC pool opened"];
+  const steps = copy.launchSteps;
   const go = async () => {
     setRun("pending"); setDone([]);
     const it = api.studio.launchCoin({ sym, name, pitch, mode });
