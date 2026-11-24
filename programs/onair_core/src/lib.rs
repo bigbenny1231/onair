@@ -168,6 +168,21 @@ fn init_profile_if_new(profile: &mut Profile, wallet: Pubkey, bump: u8) {
     }
 }
 
+/// onair_markets program (Anchor.toml). Wave 1g: its CALLER_AUTH PDA may add and release exposure, so a market's
+/// Oracle liquidity sits on the creator's bond like a call's pot (no config field: the PDA is derived).
+pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+
+/// onair_markets' CALLER_AUTH PDA ([CALLER_AUTH] under onair_markets).
+pub fn markets_caller() -> Pubkey {
+    Pubkey::find_program_address(&[seeds::CALLER_AUTH], &MARKETS_PROGRAM_ID).0
+}
+
+/// add/release exposure callers: onair_calls (config.calls_caller) or onair_markets (its CALLER_AUTH PDA). The
+/// account is a Signer, so only the owning program can pass it.
+fn is_exposure_caller(config: &Config, key: &Pubkey) -> bool {
+    *key == config.calls_caller || *key == markets_caller()
+}
+
 #[program]
 pub mod onair_core {
     use super::*;
@@ -424,12 +439,13 @@ pub mod onair_core {
         Ok(())
     }
 
-    /// FROZEN CPI: called by onair_calls (signed by its CALLER_AUTH PDA) when a creator stream's pools grow.
+    /// FROZEN CPI: called by onair_calls (signed by its CALLER_AUTH PDA) when a creator stream's pools grow, and
+    /// (wave 1g) by onair_markets (its CALLER_AUTH PDA) when Oracle liquidity is deposited into a creator's market.
     /// Fails if exposure would exceed exposure_cap_bps of bond.
     pub fn add_exposure(ctx: Context<Exposure>, mode: u8, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
         require!(!config.paused, CoreError::Paused);
-        require_keys_eq!(ctx.accounts.caller_auth.key(), config.calls_caller, CoreError::UnauthorizedCaller);
+        require!(is_exposure_caller(config, &ctx.accounts.caller_auth.key()), CoreError::UnauthorizedCaller);
         let m = mode_index(mode)?;
         let c = &mut ctx.accounts.creator;
         let next = c.exposure[m].checked_add(amount).ok_or(CoreError::MathOverflow)?;
@@ -444,10 +460,10 @@ pub mod onair_core {
         Ok(())
     }
 
-    /// FROZEN CPI: releases exposure when a call settles or voids.
+    /// FROZEN CPI: releases exposure when a call settles or voids, or a market's liquidity is collected.
     pub fn release_exposure(ctx: Context<Exposure>, mode: u8, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
-        require_keys_eq!(ctx.accounts.caller_auth.key(), config.calls_caller, CoreError::UnauthorizedCaller);
+        require!(is_exposure_caller(config, &ctx.accounts.caller_auth.key()), CoreError::UnauthorizedCaller);
         let m = mode_index(mode)?;
         let c = &mut ctx.accounts.creator;
         let next = c.exposure[m].checked_sub(amount).ok_or(CoreError::ExposureUnderflow)?;

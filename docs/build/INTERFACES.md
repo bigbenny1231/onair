@@ -45,8 +45,8 @@ These hold across all seven programs and are asserted by `tests/litesvm/tests/e2
 
 ### Caller PDAs
 - Core `initialize` stores `config.calls_caller` = PDA([b"onair_caller"], calls program) and
-  `config.proof_caller` = PDA([b"onair_caller"], proof program). Core `add_exposure`/`release_exposure` accept only
-  `calls_caller`; proof's `record_pot` accepts only `core_config.calls_caller`; core `dispute_payout` accepts
+  `config.proof_caller` = PDA([b"onair_caller"], proof program). Core `add_exposure`/`release_exposure` accept
+  `calls_caller` or (wave 1g) PDA([b"onair_caller"], markets program), derived in code, not stored; proof's `record_pot` accepts only `core_config.calls_caller`; core `dispute_payout` accepts
   `proof_caller` (dispute winners) or `calls_caller` (wronged side). The real IDs are in `Anchor.toml`.
 - Vault grantees sign with PDA([b"onair_grantee"], grantee program), which must equal `allowance.grantee_auth`.
   A grantee's escrow is its own PDA [b"escrow", [mode]] token account, owned by that grantee PDA, so the
@@ -273,6 +273,61 @@ errors appended (onair_proof `SubjectNotReady` 6047, onair_calls `TooFewResolver
 
 Client impact: Real-mode `open_call` / `create_market` must append the registry PDA [b"resolvers"] (onair_proof);
 verdict writers must wait for lock (calls) or end (markets).
+
+## Changes in wave 1g
+Fifth round of security fixes. Only onair_markets changed its IDL; onair_proof, onair_calls, onair_perps and
+onair_core changed doc text only (onair_perps' IDL copies MarketLink, so it shows `void_at` too).
+
+onair_markets IDL and account changes:
+- `MarketLink` appends `void_at: i64` (+8 bytes, INIT_SPACE grows; no older field moves, so proof's raw
+  offsets 85/248/264 hold). Links created before this wave have no room for it and are not migrated (devnet).
+- `deposit_liquidity` appends 3 accounts: `core_creator` (mut, PDA [b"creator", link.creator] under onair_core),
+  `caller_auth` (PDA [b"onair_caller"] under markets), `onair_core_program`.
+- `collect_liquidity` appends 4 accounts: `core_config` (PDA [b"config"] under onair_core), `core_creator`
+  (mut, as above), `caller_auth`, `onair_core_program`. `pm_market`, `yes_mint`, `no_mint` and `pm_vault` are
+  now unchecked in the IDL and checked against the pm-AMM market in the handler (`WrongTokenAccount`).
+- New `refund_void(yes: u64, no: u64)`: holder (signer, payer), link, authority, pm_market, collateral_mint,
+  yes_mint, no_mint, pm_vault, stage, lp_yes, lp_no (both init_if_needed), lp_position, holder_yes (optional,
+  needed when yes > 0), holder_no (optional, needed when no > 0), holder_collateral, pm_amm_program,
+  system_program, token_program. Emits `VoidRefunded { link, holder, yes, no, payout }`.
+- New `void_stale()`: cranker (signer), link (mut), verdict (the link's verdict PDA under its creator).
+  Emits `MarketResolved` with `verdict` = default.
+- Errors appended: `RefundNotReady` 6020, `RefundWindowOpen` 6021, `NotStale` 6022, `VerdictInFlight` 6023.
+- Constants: `VOID_REFUND_SECS` = 7 days, `MARKET_STALE_SECS` = 2 days.
+
+Behaviour:
+- Item 1, void is a refund: pm-AMM has no 50/50 resolution, so a void market (verdict VOID, a lapsed
+  dispute or `void_stale`) refunds through onair_markets. From the market's end, `refund_void` takes YES and NO
+  into the market escrow and pays (yes + no) / 2 of collateral; the first call withdraws the Oracle's LP into
+  the escrow, and every YES+NO pair there is redeemed at 1. A refund the escrow cannot cover yet fails with
+  `RefundNotReady` and moves nothing (try a smaller amount or later; the other side's refunds refill it).
+  `collect_liquidity` on a void market waits until max(end_ts, void_at) + `VOID_REFUND_SECS`
+  (`RefundWindowOpen`), then resolves pm-AMM to the side late holders hold on net (on a tie, the larger supply),
+  so late holders claim on pm-AMM directly and nothing is left there but rounding dust. A lapse on a MarketLink
+  keeps VOID (not original_outcome): VOID is now a fair refund, and keeping the original outcome would let a
+  wrong verdict win whenever its dispute goes unheard, while anyone can draw a panel.
+- Item 2, perps mark after the cut: `poke_mark` is refused at or after `cut_ts` (`PastCut`); each sample moves
+  at most 10 points from the one before; a sample counts for at most window/3 (5 s of the 15 s average); and
+  `settle_cut` takes the average at `cut_ts` and needs the whole window covered (`StaleMark`, then the perp
+  settles on the verdict). Keepers must poke at least every 5 s up to the cut for a full-weight mark.
+- Item 3, market bond: the Oracle liquidity a market draws is added to its creator's onair_core exposure at
+  deposit (`ExposureCapExceeded` over bond x cap) and released at collect, so an overturn slashes the creator
+  bond like a call. A void keeps the exposure until its refund window ends. `void_stale` voids an OPEN market
+  with no verdict account at all `MARKET_STALE_SECS` after its end (permissionless); a market with any verdict
+  resolves through `resolve` (`VerdictInFlight`).
+- Item 4, er feature: `open_dispute` on a Call subject sizes the stake from the raw Call (yes_pool + no_pool at
+  offsets 169/177) when that beats the recorded pot, for a Call owned by onair_calls or by the delegation
+  program, so a delegated call stays disputable (`PotNotRecorded` only when both are 0).
+- Item 5, panels: a review or dispute decides only with a majority of all seats, not of cast votes. A review
+  without one becomes VOID PROVISIONAL (still disputable; a re-draw was rejected because a silent minority could
+  stall it forever); a dispute without one leaves the verdict standing (UPHELD).
+- Item 6: verdicts on non-house calls wait for `watch_ends_at` (raw offset 105; house calls still `lock_at`), in
+  onair_proof `subject_gate` and in the calls `settle_call` backstop.
+
+Client impact: pass the new accounts to `deposit_liquidity` / `collect_liquidity`; the house (and any market
+creator) needs a bond covering market liquidity; add a refund UI (`refund_void`) for void markets and decode
+`void_at`/`VoidRefunded`; perps keepers poke every 5 s and stop at the cut; creator-call verdict writers wait
+for the watch end.
 
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).

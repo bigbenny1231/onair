@@ -123,6 +123,15 @@ pub mod params {
     /// MarketLink before it ends (wave 1f). Pinned by the LiteSVM suites.
     pub const CALL_LOCK_AT_OFFSET: usize = 89;
     pub const MARKET_LINK_END_TS_OFFSET: usize = 248;
+    /// Call `watch_ends_at` and Stream `is_house` byte offsets (wave 1g): a creator (non-house) call takes no
+    /// verdict before its watch window ends; a house call keeps the `lock_at` gate (its drand-sealed window
+    /// decides it). Pinned by the LiteSVM suites.
+    pub const CALL_WATCH_ENDS_AT_OFFSET: usize = 105;
+    pub const STREAM_IS_HOUSE_OFFSET: usize = 113;
+    /// Call `yes_pool` and `no_pool` byte offsets (wave 1g): open_dispute sizes a call's bond from them when no
+    /// pot was recorded, so a call delegated to the ER (where record_call_pot cannot run) stays disputable.
+    pub const CALL_YES_POOL_OFFSET: usize = 169;
+    pub const CALL_NO_POOL_OFFSET: usize = 177;
     /// Real-mode calls and markets open only while at least this many resolvers (weight > 0) are staked, so a
     /// dispute on them can be heard (wave 1f). Play mode is not gated.
     pub const REAL_MIN_RESOLVERS: usize = MIN_PANEL as usize + 3;
@@ -149,7 +158,8 @@ pub fn account_discriminator(name: &[u8]) -> [u8; 8] {
 /// onair_calls Call. The subject must exist and not be a bare system account (a verdict cannot be written ahead
 /// for a predictable Call or MarketLink address that is not open yet). A MarketLink (onair_markets: its mode, not
 /// before `end_ts`) or a Call (onair_calls, or the delegation program while on the ER: its Stream's mode, not
-/// before `lock_at`) is checked; a subject owned by any other program has neither.
+/// before `watch_ends_at` on a creator stream or `lock_at` on a house stream) is checked; a subject owned by any
+/// other program has neither.
 pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8, i64)>> {
     let s = rem.first().ok_or_else(|| error!(ProofError::WrongSubject))?;
     require_keys_eq!(*s.key, *subject, ProofError::WrongSubject);
@@ -165,15 +175,21 @@ pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8,
     }
     let so = params::CALL_STREAM_OFFSET;
     if calls_owned(s.owner) && data.len() >= so + 32 && data[..8] == account_discriminator(b"Call") {
-        let lock_at = i64_at(&data, params::CALL_LOCK_AT_OFFSET)?;
         let stream = Pubkey::try_from(&data[so..so + 32]).map_err(|_| error!(ProofError::WrongSubject))?;
         let st = rem.get(1).ok_or_else(|| error!(ProofError::WrongSubject))?;
         require_keys_eq!(*st.key, stream, ProofError::WrongSubject);
         require!(calls_owned(st.owner), ProofError::WrongSubject);
         let sd = st.try_borrow_data()?;
-        let mo = params::STREAM_MODE_OFFSET;
-        require!(sd.len() > mo && sd[..8] == account_discriminator(b"Stream"), ProofError::WrongSubject);
-        return Ok(Some((sd[mo], lock_at)));
+        let (mo, ho) = (params::STREAM_MODE_OFFSET, params::STREAM_IS_HOUSE_OFFSET);
+        require!(sd.len() > ho && sd[..8] == account_discriminator(b"Stream"), ProofError::WrongSubject);
+        // Wave 1g: a creator call is decided by what happens in its watch window, so no verdict before it ends;
+        // a house call keeps lock_at (its verdict must match the drand round sealed for the window anyway).
+        let not_before = if sd[ho] != 0 {
+            i64_at(&data, params::CALL_LOCK_AT_OFFSET)?
+        } else {
+            i64_at(&data, params::CALL_WATCH_ENDS_AT_OFFSET)?
+        };
+        return Ok(Some((sd[mo], not_before)));
     }
     Ok(None)
 }
@@ -324,15 +340,16 @@ pub fn draw_weighted(seed: &[u8; 32], weights: &[u64], n: usize) -> Vec<usize> {
 }
 
 /// Majority among cast votes (0 = no vote). Some(o) only when o has more than half of the cast votes.
+/// The outcome more than half of ALL seats voted for (wave 1g: seats that did not vote count against every
+/// outcome, so a panel decides only with a majority of its whole membership, never of the few votes cast).
 pub fn majority(votes: &[u8]) -> Option<u8> {
-    let mut count = [0u32; 4];
+    let mut count = [0usize; 4];
     for v in votes {
         if (1..=3).contains(v) {
             count[*v as usize] += 1;
         }
     }
-    let cast = count[1] + count[2] + count[3];
-    (1..=3u8).find(|o| count[*o as usize] * 2 > cast)
+    (1..=3u8).find(|o| count[*o as usize] * 2 > votes.len())
 }
 
 /// Dispute bond: 10% of pot clamped to [min_units, max_units] * unit.
@@ -1170,7 +1187,10 @@ pub mod onair_proof {
     /// nor the disputer is proven right and a subject that has not paid out refunds everyone. A call that
     /// already settled on the PROVISIONAL verdict is unaffected (calls never re-read a verdict after settle and
     /// nothing is clawed back), so its winners keep the payout. The disputer's bond goes back in full and the
-    /// creator's dispute hold is released.
+    /// creator's dispute hold is released. Wave 1g: a MarketLink subject lapses to VOID too, not to
+    /// `original_outcome`: a market void is now a fair 0.5 refund for every holder (onair_markets refund_void),
+    /// while keeping the creator's outcome would let a wrong verdict win whenever its dispute goes unheard (a draw
+    /// is permissionless and only needs MIN_PANEL drawable resolvers, so a lapse means nobody acted for 6 h).
     pub fn lapse_dispute(ctx: Context<LapseDispute>) -> Result<()> {
         let t = now()?;
         require!(ctx.accounts.verdict.status == status::DISPUTED, ProofError::BadStatus);
@@ -1232,8 +1252,10 @@ pub mod onair_proof {
         Ok(())
     }
 
-    /// Close a Grade M review panel: majority of cast votes sets the outcome (no majority = VOID) and the
-    /// verdict becomes PROVISIONAL with a fresh dispute window.
+    /// Close a Grade M review panel: a majority of all seats sets the outcome and the verdict becomes PROVISIONAL
+    /// with a fresh dispute window. Wave 1g: with no majority of all seats (seats that stay silent count against
+    /// every outcome) the result is VOID, still PROVISIONAL and disputable: everyone is refunded rather than a few
+    /// seats deciding, and a re-draw is not offered because a silent minority could then stall the subject forever.
     pub fn tally_panel(ctx: Context<TallyPanel>) -> Result<()> {
         let t = now()?;
         let p = &mut ctx.accounts.panel;
@@ -1269,16 +1291,27 @@ pub mod onair_proof {
         require!(t < v.dispute_ends_at, ProofError::DisputeWindowClosed);
         require!(claimed_outcome != v.outcome, ProofError::SameOutcome);
         // The amount at stake sizes the bond. A market (MarketLink owned by onair_markets, which never delegates)
-        // uses its Oracle liquidity. Every other subject, a call included even while it is delegated to the ER,
-        // needs its pot recorded first (onair_calls record_call_pot, permissionless), so a losing caller cannot
-        // hold a call up behind the minimum bond.
+        // uses its Oracle liquidity; a Call (onair_calls, or the delegation program while on the ER) its pools, so
+        // a losing caller cannot hold a call up behind the minimum bond. Any other subject needs its pot recorded.
         let stake = {
             let subj = &ctx.accounts.subject;
+            let data = subj.try_borrow_data()?;
+            let u64_at = |o: usize| data.get(o..o + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
+            let is_call = (*subj.owner == CALLS_PROGRAM_ID || *subj.owner == DELEGATION_PROGRAM_ID)
+                && data.len() >= 8
+                && data[..8] == account_discriminator(b"Call");
             if *subj.owner == MARKETS_PROGRAM_ID {
-                let data = subj.try_borrow_data()?;
                 let off = params::MARKET_LINK_LP_OFFSET;
                 require!(data.len() >= off + 8 && data[..8] == market_link_discriminator(), ProofError::WrongSubject);
-                u64::from_le_bytes(data[off..off + 8].try_into().unwrap())
+                u64_at(off).unwrap()
+            } else if is_call {
+                // Wave 1g: a Call's pot is read from its own pools (raw, so it also works while the call is
+                // delegated to the ER and record_call_pot cannot run there), never below a recorded pot.
+                let yes = u64_at(params::CALL_YES_POOL_OFFSET).ok_or(ProofError::WrongSubject)?;
+                let no = u64_at(params::CALL_NO_POOL_OFFSET).ok_or(ProofError::WrongSubject)?;
+                let pot = yes.checked_add(no).ok_or(ProofError::MathOverflow)?.max(v.pot);
+                require!(pot > 0, ProofError::PotNotRecorded);
+                pot
             } else {
                 require!(v.pot > 0, ProofError::PotNotRecorded);
                 v.pot
@@ -1287,8 +1320,9 @@ pub mod onair_proof {
         let mode = v.mode;
         let unit = ctx.accounts.proof_config.dispute_unit[mode as usize];
         let bond = dispute_bond(stake, unit).ok_or(ProofError::MathOverflow)?;
-        // A market's stake becomes its pot, so an overturn slashes on the same figure the bond used.
-        if ctx.accounts.verdict.pot == 0 {
+        // The stake becomes the pot (a market's liquidity, a call's pools), so an overturn slashes on the same
+        // figure the bond used.
+        if ctx.accounts.verdict.pot < stake {
             ctx.accounts.verdict.pot = stake;
         }
         token::transfer(
@@ -1342,7 +1376,7 @@ pub mod onair_proof {
         Ok(())
     }
 
-    /// Rule on a dispute once its panel closes. Majority against the verdict overturns it: status OVERTURNED,
+    /// Rule on a dispute once its panel closes. A majority of all seats against the verdict overturns it: status OVERTURNED,
     /// creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool.
     /// Otherwise the verdict stands FINAL and the disputer's bond goes to the dispute pool.
     pub fn rule_dispute(ctx: Context<RuleDispute>) -> Result<()> {
@@ -1915,7 +1949,7 @@ pub struct OpenDispute<'info> {
     pub core_program: Program<'info, OnairCore>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: the verdict's subject account; only its owner is read (an onair_calls call needs its pot recorded).
+    /// CHECK: the verdict's subject account; its owner and, for a market or a call, its raw stake fields are read.
     #[account(address = verdict.subject @ ProofError::WrongSubject)]
     pub subject: UncheckedAccount<'info>,
     #[account(mut, seeds = [seeds::REGISTRY], bump = registry.bump)]

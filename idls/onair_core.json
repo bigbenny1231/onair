@@ -10,7 +10,8 @@
     {
       "name": "add_exposure",
       "docs": [
-        "FROZEN CPI: called by onair_calls (signed by its CALLER_AUTH PDA) when a creator stream's pools grow.",
+        "FROZEN CPI: called by onair_calls (signed by its CALLER_AUTH PDA) when a creator stream's pools grow, and",
+        "(wave 1g) by onair_markets (its CALLER_AUTH PDA) when Oracle liquidity is deposited into a creator's market.",
         "Fails if exposure would exceed exposure_cap_bps of bond."
       ],
       "discriminator": [
@@ -1175,7 +1176,7 @@
     {
       "name": "release_exposure",
       "docs": [
-        "FROZEN CPI: releases exposure when a call settles or voids."
+        "FROZEN CPI: releases exposure when a call settles or voids, or a market's liquidity is collected."
       ],
       "discriminator": [
         54,

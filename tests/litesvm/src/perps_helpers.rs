@@ -40,6 +40,8 @@ pub const SYSTEM: &str = "11111111111111111111111111111111";
 pub const COMPUTE_BUDGET: &str = "ComputeBudget111111111111111111111111111111";
 pub const START_TS: i64 = 1_800_000_000;
 pub const UNIT: u64 = 1_000_000; // 1 point (6 decimals)
+/// The house creator's Play bond in these tests (wave 1g: market exposure needs bond cover).
+pub const CREATOR_BOND: u64 = 10_000_000 * UNIT;
 
 pub fn pk(s: &str) -> Pubkey {
     Pubkey::from_str(s).unwrap()
@@ -97,7 +99,9 @@ impl Env {
             svm.airdrop(&k.pubkey(), 100_000_000_000).unwrap();
         }
         // The house creator, registered by the core admin (register_house_creator).
-        let creator = st.creator(&mut svm, true, 0);
+        // Wave 1g: a market's Oracle liquidity sits on the creator's bond (onair_core exposure, capped at 80% of
+        // the bond), so the house creator posts one that covers every market these tests fund.
+        let creator = st.creator(&mut svm, true, CREATOR_BOND);
         let pts_mint = h::p::pts_mint();
         // Tempo backs perps, Oracle backs market liquidity; each grants its program through its quorum.
         let tempo = st.vault(&mut svm, quorum_vaults::kind::TEMPO, 0, pts_mint, 1_000_000 * UNIT);
@@ -355,6 +359,9 @@ impl Env {
                 pm_amm_program: pm_amm_id(),
                 system_program: system(),
                 token_program: spl_token(),
+                core_creator: self.core_creator_of(k),
+                caller_auth: markets_caller(),
+                onair_core_program: onair_core::ID,
             }
             .to_account_metas(None),
             data: onair_markets::instruction::DepositLiquidity { amount }.data(),
@@ -368,6 +375,159 @@ impl Env {
         self.ok(&[ix], &a, &[])
     }
 
+    /// The onair_core Creator PDA of a market's creator (the house creator here).
+    pub fn core_creator_of(&self, _k: &MarketKeys) -> Pubkey {
+        pda(&[onair_core::seeds::CREATOR, self.creator.pubkey().as_ref()], &onair_core::ID)
+    }
+
+    pub fn resolve_ix(&self, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: onair_markets::ID,
+            accounts: onair_markets::accounts::Resolve {
+                cranker: *cranker,
+                link: k.link,
+                authority: k.authority,
+                pm_market: k.pm_market,
+                verdict: self.verdict_of(&k.link),
+                pm_amm_program: pm_amm_id(),
+            }
+            .to_account_metas(None),
+            data: onair_markets::instruction::Resolve {}.data(),
+        }
+    }
+
+    pub fn collect_ix(&self, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: onair_markets::ID,
+            accounts: onair_markets::accounts::CollectLiquidity {
+                cranker: *cranker,
+                link: k.link,
+                authority: k.authority,
+                pm_market: k.pm_market,
+                collateral_mint: self.pts_mint,
+                yes_mint: k.yes_mint,
+                no_mint: k.no_mint,
+                pm_vault: k.pm_vault,
+                stage: k.stage,
+                lp_yes: k.lp_yes,
+                lp_no: k.lp_no,
+                ret: k.ret,
+                lp_position: k.lp_position,
+                oracle_vault: self.oracle_vault,
+                allowance: allowance(&self.oracle_vault, &onair_markets::ID),
+                oracle_treasury: self.oracle_treasury,
+                grantee_auth: grantee(&onair_markets::ID),
+                quorum_vaults_program: quorum_vaults::ID,
+                pm_amm_program: pm_amm_id(),
+                system_program: system(),
+                token_program: spl_token(),
+                core_config: core_config(),
+                core_creator: self.core_creator_of(k),
+                caller_auth: markets_caller(),
+                onair_core_program: onair_core::ID,
+            }
+            .to_account_metas(None),
+            data: onair_markets::instruction::CollectLiquidity {}.data(),
+        }
+    }
+
+    /// Wave 1g: collect a void market's liquidity. Refused while the refund window is open, then (after a warp
+    /// to its end) collected.
+    pub fn collect_void(&mut self, k: &MarketKeys, cranker: &Keypair) -> TransactionMetadata {
+        let ix = self.collect_ix(k, &cranker.pubkey());
+        self.fails(&[ix.clone()], cranker, &[], "RefundWindowOpen");
+        let link: onair_markets::MarketLink = self.get_anchor(&k.link);
+        let ends = link.refund_ends_at().unwrap();
+        assert!(ends >= link.end_ts + onair_markets::VOID_REFUND_SECS);
+        let now = self.now();
+        if ends > now {
+            self.warp(ends - 1 - now);
+            self.fails(&[ix.clone()], cranker, &[], "RefundWindowOpen");
+            self.warp(1);
+        }
+        self.ok(&[ix], cranker, &[])
+    }
+
+    /// Wave 1g: hand `yes` YES and `no` NO in to a void market for half a unit each, paid to `to`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn refund_void_ix(&self, k: &MarketKeys, holder: &Pubkey, yes_acc: Option<Pubkey>, no_acc: Option<Pubkey>, to: Pubkey, yes: u64, no: u64) -> Instruction {
+        Instruction {
+            program_id: onair_markets::ID,
+            accounts: onair_markets::accounts::RefundVoid {
+                holder: *holder,
+                link: k.link,
+                authority: k.authority,
+                pm_market: k.pm_market,
+                collateral_mint: self.pts_mint,
+                yes_mint: k.yes_mint,
+                no_mint: k.no_mint,
+                pm_vault: k.pm_vault,
+                stage: k.stage,
+                lp_yes: k.lp_yes,
+                lp_no: k.lp_no,
+                lp_position: k.lp_position,
+                holder_yes: yes_acc,
+                holder_no: no_acc,
+                holder_collateral: to,
+                pm_amm_program: pm_amm_id(),
+                system_program: system(),
+                token_program: spl_token(),
+            }
+            .to_account_metas(None),
+            data: onair_markets::instruction::RefundVoid { yes, no }.data(),
+        }
+    }
+
+    /// Wave 1g: void an open market with no verdict long after its end.
+    pub fn void_stale_ix(&self, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+        Instruction {
+            program_id: onair_markets::ID,
+            accounts: onair_markets::accounts::VoidStale { cranker: *cranker, link: k.link, verdict: self.verdict_of(&k.link) }
+                .to_account_metas(None),
+            data: onair_markets::instruction::VoidStale {}.data(),
+        }
+    }
+
+    /// pm-AMM claim_winnings for a holder (burns both sides, pays the winning side 1:1 to `coll`).
+    pub fn claim_ix(&self, k: &MarketKeys, holder: &Pubkey, yes: Pubkey, no: Pubkey, coll: Pubkey) -> Instruction {
+        Instruction {
+            program_id: pm_amm_id(),
+            accounts: onair_markets::pm_amm::client::accounts::ClaimWinnings {
+                signer: *holder,
+                market: k.pm_market,
+                collateral_mint: self.pts_mint,
+                yes_mint: k.yes_mint,
+                no_mint: k.no_mint,
+                vault: k.pm_vault,
+                user_yes: yes,
+                user_no: no,
+                user_collateral: coll,
+                token_program: spl_token(),
+            }
+            .to_account_metas(None),
+            data: onair_markets::pm_amm::client::args::ClaimWinnings { amount: 0 }.data(),
+        }
+    }
+
+    /// The house creator's onair_core Creator account.
+    pub fn core_creator(&self) -> onair_core::Creator {
+        let k = MarketKeys::derive(0);
+        self.get_anchor(&self.core_creator_of(&k))
+    }
+
+    /// Overwrite the house creator's play-mode bond (to test the exposure cap).
+    pub fn set_creator_bond(&mut self, bond: u64) {
+        let key = self.core_creator_of(&MarketKeys::derive(0));
+        let mut a = self.svm.get_account(&key).unwrap();
+        let mut c: onair_core::Creator = self.get_anchor(&key);
+        c.bond[0] = bond;
+        let mut data = Vec::new();
+        c.try_serialize(&mut data).unwrap();
+        data.resize(a.data.len(), 0);
+        a.data = data;
+        self.svm.set_account(key, a).unwrap();
+    }
+
     /// A trader with YES/NO accounts for a market.
     pub fn trader_accounts(&mut self, owner: &Pubkey, k: &MarketKeys) -> (Pubkey, Pubkey) {
         let y = Pubkey::new_unique();
@@ -379,6 +539,22 @@ impl Env {
 
     pub fn swap_ix(&self, k: &MarketKeys, trader: &Pubkey, coll: Pubkey, yes: Pubkey, no: Pubkey, buy_yes: bool, amount: u64) -> Instruction {
         use onair_markets::pm_amm::types::SwapDirection;
+        let d = if buy_yes { SwapDirection::UsdcToYes } else { SwapDirection::UsdcToNo };
+        self.swap_dir_ix(k, trader, coll, yes, no, d, amount)
+    }
+
+    /// A pm-AMM swap in any direction (selling YES or NO back for collateral included).
+    #[allow(clippy::too_many_arguments)]
+    pub fn swap_dir_ix(
+        &self,
+        k: &MarketKeys,
+        trader: &Pubkey,
+        coll: Pubkey,
+        yes: Pubkey,
+        no: Pubkey,
+        direction: onair_markets::pm_amm::types::SwapDirection,
+        amount: u64,
+    ) -> Instruction {
         Instruction {
             program_id: pm_amm_id(),
             accounts: onair_markets::pm_amm::client::accounts::Swap {
@@ -397,7 +573,7 @@ impl Env {
             }
             .to_account_metas(None),
             data: onair_markets::pm_amm::client::args::Swap {
-                direction: if buy_yes { SwapDirection::UsdcToYes } else { SwapDirection::UsdcToNo },
+                direction,
                 amount_in: amount,
                 min_output: 0,
             }
@@ -439,6 +615,11 @@ impl Default for Env {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// onair_markets' CALLER_AUTH PDA (signs onair_core exposure, wave 1g).
+pub fn markets_caller() -> Pubkey {
+    pda(&[onair_core::seeds::CALLER_AUTH], &onair_markets::ID)
 }
 
 /// z (micro) whose Phi is closest to `mark` ppm.
@@ -651,16 +832,47 @@ impl Env {
         self.ok(&[ix], &kp, &[])
     }
 
-    /// Put the pool at Phi(z) and make the 15 s average equal to it: poke, wait 16 s, poke.
+    /// Put the pool at Phi(z) and make the 15 s average equal to it. Wave 1g: a sample moves at most 10 points
+    /// from the one before and counts for at most 5 s, so poke once a second until the recorded spot reaches
+    /// Phi(z), then every 5 s for a whole window.
     pub fn settle_mark_at_z(&mut self, k: &PerpKeys, z_micro: i64) -> u64 {
-        self.set_pm_z(&k.m, z_micro);
-        self.poke(k);
-        self.warp(16);
-        self.set_pm_z(&k.m, z_micro);
-        self.poke(k);
+        let target = onair_math::perps::normal_cdf_ppm(z_micro);
+        for i in 0..12 {
+            if i > 0 {
+                self.warp(1);
+            }
+            self.set_pm_z(&k.m, z_micro);
+            self.poke(k);
+            let p = self.perp(k);
+            if p.ring[p.ring_head as usize].spot as u64 == target {
+                break;
+            }
+        }
+        self.hold_z(k, z_micro, 15);
         let mark = self.perp(k).last_mark;
-        assert_eq!(mark, onair_math::perps::normal_cdf_ppm(z_micro));
+        assert_eq!(mark, target);
         mark
+    }
+
+    /// Keep the pool at Phi(z) and poke every 5 s (the most one sample counts for) for `secs` seconds.
+    pub fn hold_z(&mut self, k: &PerpKeys, z_micro: i64, secs: i64) {
+        let mut left = secs;
+        while left > 0 {
+            let step = left.min(5);
+            self.warp(step);
+            self.set_pm_z(&k.m, z_micro);
+            self.poke(k);
+            left -= step;
+        }
+    }
+
+    /// Hold Phi(z) with a poke every 5 s up to one second before the perp's cut, so the average at the cut
+    /// covers its whole window (wave 1g: no poke at or after the cut).
+    pub fn hold_z_to_cut(&mut self, k: &PerpKeys, z_micro: i64) {
+        let cut = self.perp(k).cut_ts;
+        let secs = cut - 1 - self.now();
+        assert!(secs >= 0, "already past the cut");
+        self.hold_z(k, z_micro, secs);
     }
 
     pub fn position_key(&self, k: &PerpKeys, owner: &Pubkey, id: u64) -> Pubkey {

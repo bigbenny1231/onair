@@ -943,7 +943,9 @@
       "name": "poke_mark",
       "docs": [
         "Read the pm-AMM pool, record a spot sample and update the 15 s average mark.",
-        "Permissionless; clients bundle it in front of open and close."
+        "Permissionless; clients bundle it in front of open and close. Wave 1g: refused at or after the cut",
+        "(`PastCut`); each sample moves at most 10 points from the one before and counts for at most 5 s of the",
+        "15 s average, so a full-weight mark needs a poke at least every 5 s."
       ],
       "discriminator": [
         250,
@@ -969,8 +971,10 @@
     {
       "name": "settle_cut",
       "docs": [
-        "After the scheduled cut: latch the average mark (if nothing settled the perp yet) and",
-        "settle one position at the latched result. Permissionless."
+        "After the scheduled cut: latch the average mark at the cut (if nothing settled the perp yet) and",
+        "settle one position at the latched result. Permissionless. Wave 1g: the average is taken at `cut_ts` from",
+        "the samples poked before it and must cover its whole window (`StaleMark` otherwise; the perp then settles",
+        "on the market's verdict through settle_outcome)."
       ],
       "discriminator": [
         54,
@@ -2174,6 +2178,13 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "void_at",
+            "docs": [
+              "When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at)."
+            ],
+            "type": "i64"
           }
         ]
       }

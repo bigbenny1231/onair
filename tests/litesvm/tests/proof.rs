@@ -357,7 +357,10 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn majority_draw_bond_and_drand_helpers() {
     use onair_proof::{dispute_bond, draw_weighted, drand_round_time, majority};
-    assert_eq!(majority(&[1, 1, 2, 0, 0]), Some(1));
+    // wave 1g: a majority of ALL seats; silent seats count against every outcome
+    assert_eq!(majority(&[1, 1, 2, 0, 0]), None);
+    assert_eq!(majority(&[1, 1, 1, 0, 0]), Some(1));
+    assert_eq!(majority(&[1, 0, 0]), None);
     assert_eq!(majority(&[1, 2, 0]), None);
     assert_eq!(majority(&[0, 0]), None);
     assert_eq!(majority(&[3, 3, 3, 1, 2]), Some(3));
@@ -955,6 +958,52 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     // Now the seat is settled, the resolver may leave (with what is left of the stake).
     ok(send(&mut env.svm, &[unstake], kp(&mem[0]), &[]));
     assert_eq!(token_balance(&env.svm, &to), params::RESOLVER_STAKE);
+}
+
+/// Wave 1g item 5: a panel decides only with a majority of all its seats. One colluding seat voting while the
+/// rest stay silent no longer sets a Grade M outcome (the review ends VOID, still PROVISIONAL and disputable),
+/// and no longer overturns a verdict on dispute (it stands).
+#[test]
+fn one_seat_cannot_decide_a_panel() {
+    // review panel: 5 seats, a single YES vote
+    let mut env = setup();
+    let creator = p::creator(&env.auth.pubkey());
+    let rs: Vec<Keypair> = (0..5).map(|_| make_resolver(&mut env)).collect();
+    let s = subject(&mut env.svm);
+    let vk = env.verdict_key.insecure_clone();
+    ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
+    let payer = funded(&mut env.svm);
+    ready_panel_slot(&mut env.svm, &vp(&s));
+    ok(send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s, &creator, panel_kind::REVIEW, false, &vk.pubkey())], &payer, &[]));
+    let vkey = vp(&s);
+    let panel_key = p::panel(&vkey, panel_kind::REVIEW);
+    let panel: Panel = fetch(&env.svm, &panel_key);
+    assert_eq!(panel.members.len(), 5);
+    let w = panel.members[0];
+    let k = rs.iter().find(|k| k.pubkey() == w).unwrap();
+    ok(send(&mut env.svm, &[vote_ix(&w, &panel_key, outcome::NO)], k, &[]));
+    warp(&mut env.svm, 60);
+    let tally = ix(PROOF_ID, a::TallyPanel { proof_config: p::proof_config(), panel: panel_key, verdict: vkey }, i::TallyPanel {});
+    ok(send(&mut env.svm, &[tally], &payer, &[]));
+    let panel: Panel = fetch(&env.svm, &panel_key);
+    assert!(!panel.has_majority);
+    let v: Verdict = fetch(&env.svm, &vkey);
+    assert_eq!((v.outcome, v.status), (outcome::VOID, status::PROVISIONAL), "no majority of seats: VOID, disputable");
+
+    // dispute panel: one seat votes to overturn, the rest stay silent: the verdict stands
+    let mut d = dispute_setup();
+    let creator = p::creator(&d.env.auth.pubkey());
+    let dk = d.disputer.pubkey();
+    ok(send(&mut d.env.svm, &[open_dispute_ix(&dk, &d.subj, &creator, &d.dtoken, 0, outcome::NO)], &d.disputer, &[]));
+    let payer = funded(&mut d.env.svm);
+    ready_panel_slot(&mut d.env.svm, &vp(&d.subj));
+    ok(send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]));
+    vote_all(&mut d, panel_kind::DISPUTE, &[outcome::NO]);
+    warp(&mut d.env.svm, 61);
+    ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken)], &payer, &[]));
+    let v: Verdict = fetch(&d.env.svm, &vp(&d.subj));
+    assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES), "one overturn vote of several seats does not overturn");
+    assert_eq!(fetch::<Dispute>(&d.env.svm, &p::dispute(&vp(&d.subj))).status, dispute_status::UPHELD);
 }
 
 // ------------------------------------------------------------------ disputes
