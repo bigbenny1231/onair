@@ -37,7 +37,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findSnapshotPda } from "../pdas";
+import { findRegistryPda, findSnapshotPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const LAPSE_REVIEW_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -56,6 +56,7 @@ export type LapseReviewInstruction<
   TAccountPanel extends string | AccountMeta<string> = string,
   TAccountSnapshot extends string | AccountMeta<string> = string,
   TAccountSnapshotPayer extends string | AccountMeta<string> = string,
+  TAccountRegistry extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -73,6 +74,9 @@ export type LapseReviewInstruction<
       TAccountSnapshotPayer extends string
         ? WritableAccount<TAccountSnapshotPayer>
         : TAccountSnapshotPayer,
+      TAccountRegistry extends string
+        ? WritableAccount<TAccountRegistry>
+        : TAccountRegistry,
       ...TRemainingAccounts,
     ]
   >;
@@ -110,11 +114,14 @@ export type LapseReviewAsyncInput<
   TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
   TAccountSnapshotPayer extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
 > = {
   verdict: TAccountVerdict;
   panel: TAccountPanel;
   snapshot?: TAccountSnapshot;
   snapshotPayer: TAccountSnapshotPayer;
+  /** Releases the snapshot's pending-draw locks. */
+  registry?: TAccountRegistry;
 };
 
 export async function getLapseReviewInstructionAsync<
@@ -122,13 +129,15 @@ export async function getLapseReviewInstructionAsync<
   TAccountPanel extends InstructionAccountInput,
   TAccountSnapshot extends InstructionAccountInput,
   TAccountSnapshotPayer extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseReviewAsyncInput<
     TAccountVerdict,
     TAccountPanel,
     TAccountSnapshot,
-    TAccountSnapshotPayer
+    TAccountSnapshotPayer,
+    TAccountRegistry
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -151,6 +160,10 @@ export async function getLapseReviewInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSnapshotPayer,
       InstructionAccountInputAddress<TAccountSnapshotPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >
 > {
@@ -180,6 +193,11 @@ export async function getLapseReviewInstructionAsync<
     },
     snapshotPayer: {
       value: input.snapshotPayer ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    registry: {
+      value: input.registry ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -201,6 +219,9 @@ export async function getLapseReviewInstructionAsync<
       { programAddress },
     );
   }
+  if (!accounts.registry.value) {
+    accounts.registry.value = await findRegistryPda({ programAddress });
+  }
 
   return Object.freeze({
     accounts: [
@@ -208,6 +229,7 @@ export async function getLapseReviewInstructionAsync<
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("snapshot", accounts.snapshot),
       getAccountMeta("snapshotPayer", accounts.snapshotPayer),
+      getAccountMeta("registry", accounts.registry),
     ],
     data: getLapseReviewInstructionDataEncoder().encode({}),
     programAddress,
@@ -228,6 +250,10 @@ export async function getLapseReviewInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSnapshotPayer,
       InstructionAccountInputAddress<TAccountSnapshotPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >);
 }
@@ -238,11 +264,14 @@ export type LapseReviewInput<
   TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
   TAccountSnapshotPayer extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
 > = {
   verdict: TAccountVerdict;
   panel: TAccountPanel;
   snapshot: TAccountSnapshot;
   snapshotPayer: TAccountSnapshotPayer;
+  /** Releases the snapshot's pending-draw locks. */
+  registry: TAccountRegistry;
 };
 
 export function getLapseReviewInstruction<
@@ -250,13 +279,15 @@ export function getLapseReviewInstruction<
   TAccountPanel extends InstructionAccountInput,
   TAccountSnapshot extends InstructionAccountInput,
   TAccountSnapshotPayer extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseReviewInput<
     TAccountVerdict,
     TAccountPanel,
     TAccountSnapshot,
-    TAccountSnapshotPayer
+    TAccountSnapshotPayer,
+    TAccountRegistry
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -278,6 +309,10 @@ export function getLapseReviewInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSnapshotPayer,
     InstructionAccountInputAddress<TAccountSnapshotPayer>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountRegistry,
+    InstructionAccountInputAddress<TAccountRegistry>
   >
 > {
   // Program address.
@@ -309,6 +344,11 @@ export function getLapseReviewInstruction<
       isSigner: false,
       isWritable: true,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -321,6 +361,7 @@ export function getLapseReviewInstruction<
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("snapshot", accounts.snapshot),
       getAccountMeta("snapshotPayer", accounts.snapshotPayer),
+      getAccountMeta("registry", accounts.registry),
     ],
     data: getLapseReviewInstructionDataEncoder().encode({}),
     programAddress,
@@ -341,6 +382,10 @@ export function getLapseReviewInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSnapshotPayer,
       InstructionAccountInputAddress<TAccountSnapshotPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
     >
   >);
 }
@@ -355,6 +400,8 @@ export type ParsedLapseReviewInstruction<
     panel: TAccountMetas[1];
     snapshot: TAccountMetas[2];
     snapshotPayer: TAccountMetas[3];
+    /** Releases the snapshot's pending-draw locks. */
+    registry: TAccountMetas[4];
   };
   data: LapseReviewInstructionData;
 };
@@ -367,12 +414,12 @@ export function parseLapseReviewInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedLapseReviewInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 4) {
+  if (instruction.accounts.length < 5) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 4,
+        expectedAccountMetas: 5,
       },
     );
   }
@@ -389,6 +436,7 @@ export function parseLapseReviewInstruction<
       panel: getNextAccount(),
       snapshot: getNextAccount(),
       snapshotPayer: getNextAccount(),
+      registry: getNextAccount(),
     },
     data: getLapseReviewInstructionDataDecoder().decode(instruction.data),
   };

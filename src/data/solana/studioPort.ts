@@ -169,7 +169,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
         if (now < c.lockAt) throw new Error("Calls are still open on this question");
         ixs.push(await admin.lockCallIx(read, A(call)));
       }
-      ixs.push(await actions.proof.revealIx({ payer: s, signer: s, creatorAuthority: s.address, subject: A(call), mode: code(mode), questionHash, answer, salt }));
+      ixs.push(await actions.proof.revealIx({ payer: s, signer: s, creatorAuthority: s.address, subject: A(call), mode: code(mode), questionHash, answer, salt, stream: c.stream }));
       const settled = now >= c.watchEndsAt;
       if (settled) ixs.push(await admin.settleCallIx(read, A(call)));
       return { ...(await send(ixs)), settled };

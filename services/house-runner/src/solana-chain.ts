@@ -295,7 +295,7 @@ export class SolanaHouseChain implements ChainAdapter {
         const ixs = [
           ...(await this.ixs.settleFeed({
             payer: keeper, feed: this.o.feed, creator, subject: call, grade: GRADE.R, mode: s.mode, outcome,
-            evidenceRoot: v.checkpointRoot, drandRound: v.drandRound, window,
+            evidenceRoot: v.checkpointRoot, drandRound: v.drandRound, window, stream: locked.stream,
           })),
         ];
         const what = `${a.channel} #${a.windowId} ${a.outcome} (grade R, root ${bytesToHex(v.checkpointRoot).slice(0, 12)}…)`;

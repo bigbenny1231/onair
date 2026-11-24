@@ -133,7 +133,7 @@ export type OpenDisputeInstruction<
         ? ReadonlyAccount<TAccountSubject>
         : TAccountSubject,
       TAccountRegistry extends string
-        ? ReadonlyAccount<TAccountRegistry>
+        ? WritableAccount<TAccountRegistry>
         : TAccountRegistry,
       TAccountSnapshot extends string
         ? WritableAccount<TAccountSnapshot>
@@ -402,7 +402,7 @@ export async function getOpenDisputeInstructionAsync<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,
@@ -805,7 +805,7 @@ export function getOpenDisputeInstruction<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,

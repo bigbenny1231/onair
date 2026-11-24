@@ -8,8 +8,8 @@
  *
  * Canonical copy: services/indexer/src/chain/onair-ix.ts (synced into house-runner and agents).
  */
-import type { Instruction, TransactionSigner } from "@solana/kit";
-import { DEFAULT_PUBKEY, pubkeyBytes } from "./idl-codec.ts";
+import { AccountRole, address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { DEFAULT_PUBKEY, base58Encode, pubkeyBytes } from "./idl-codec.ts";
 import {
   COMMIT_KIND,
   u64le,
@@ -56,6 +56,8 @@ export interface SettleFeedParams {
   drandRound: bigint;
   /** Window commitment account (house calls); null for creator calls. */
   window: string | null;
+  /** The subject call's Stream (null: the subject is no call); read from chain when omitted. */
+  stream?: string | null;
 }
 
 export interface AiVerdictParams {
@@ -99,6 +101,25 @@ export class OnairIx {
   async callOwner(call: string): Promise<{ call: CallAccount; stream: StreamAccount; streamAddr: string }> {
     const c = await this.call(call);
     return { call: c, stream: await this.stream(c.stream), streamAddr: c.stream };
+  }
+
+  /**
+   * Trailing accounts every verdict writer (settle_feed, reveal, post_ai_verdict) takes since wave 1e: the
+   * subject, then its Stream when the subject is an onair_calls Call (the program checks the verdict's mode
+   * against it: BadMode, or WrongSubject when missing). A Call is recognized by its discriminator, so a call
+   * delegated to the ER works too.
+   */
+  async verdictSubjectAccounts(subject: string, stream?: string | null): Promise<string[]> {
+    if (stream !== undefined) return stream ? [subject, stream] : [subject];
+    const raw = await this.client.fetchRaw(subject);
+    const disc = this.client.codec("onair_calls").accountDiscriminator("Call");
+    if (raw && raw.data.length >= 40 && disc.every((b, i) => raw.data[i] === b)) return [subject, base58Encode(raw.data.slice(8, 40))];
+    return [subject];
+  }
+
+  /** `ix` with read-only accounts appended after its IDL accounts. */
+  static withRemaining(ix: Instruction, extra: string[]): Instruction {
+    return { ...ix, accounts: [...(ix.accounts ?? []), ...extra.map((a) => ({ address: address(a), role: AccountRole.READONLY }))] } as Instruction;
   }
 
   /* ---------------- onair_calls ---------------- */
@@ -187,20 +208,20 @@ export class OnairIx {
       { subject: p.subject, grade_: p.grade, mode: p.mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, drand_round: p.drandRound },
       { payer: p.payer, creator: p.creator, window: p.window },
     );
-    return [pre, settle];
+    return [pre, OnairIx.withRemaining(settle, await this.verdictSubjectAccounts(p.subject, p.stream))];
   }
 
   /* ---------------- onair_proof: AI verdicts, panels, disputes ---------------- */
 
   /** Mode and Creator PDA of a proof subject (a call, or a market link). */
-  async subjectInfo(subject: string): Promise<{ creator: string; mode: number }> {
+  async subjectInfo(subject: string): Promise<{ creator: string; mode: number; stream: string | null }> {
     const raw = await this.client.fetchRaw(subject);
     if (raw?.owner === this.client.ids.onair_markets) {
       const link = await this.client.account<{ mode: number }>("onair_markets", subject, "MarketLink");
-      return { creator: await this.client.subjectCreator(subject), mode: link!.mode };
+      return { creator: await this.client.subjectCreator(subject), mode: link!.mode, stream: null };
     }
-    const { stream } = await this.callOwner(subject);
-    return { creator: stream.creator, mode: stream.mode };
+    const { stream, streamAddr } = await this.callOwner(subject);
+    return { creator: stream.creator, mode: stream.mode, stream: streamAddr };
   }
 
   /**
@@ -209,7 +230,7 @@ export class OnairIx {
    * fast path must not pass it (BadSnapshot either way), so the builder decides which from the config.
    */
   async postAiVerdict(p: AiVerdictParams): Promise<Instruction> {
-    const { creator, mode } = await this.subjectInfo(p.subject);
+    const { creator, mode, stream } = await this.subjectInfo(p.subject);
     let min = p.minConfidenceBps;
     if (min === undefined) {
       const cfg = await this.client.account<{ min_confidence_bps: number }>("onair_proof", await this.client.pdas.proof.config(), "ProofConfig");
@@ -218,12 +239,14 @@ export class OnairIx {
     }
     const pending = !(p.modelsAgree && p.confidenceBps >= min);
     const verdict = await this.client.pdas.proof.verdict(creator, p.subject);
-    return this.client.ix(
+    const ix = await this.client.ix(
       "onair_proof",
       "post_ai_verdict",
       { subject: p.subject, mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, models_agree: p.modelsAgree, confidence_bps: p.confidenceBps },
       { verdict_key: p.verdictKey, creator, verdict, snapshot: pending ? await this.client.pdas.proof.snapshot(verdict) : null },
     );
+    // Wave 1e: the subject (and a call's Stream) trail the IDL accounts so the program can check the mode.
+    return OnairIx.withRemaining(ix, await this.verdictSubjectAccounts(p.subject, stream));
   }
 
   /** The DrawSnapshot of a verdict waiting on a panel, with the payer its rent goes back to. */
@@ -266,7 +289,10 @@ export class OnairIx {
     });
   }
 
-  /** lapse_review: a PENDING Grade M verdict with no review panel LAPSE_SECS after it was posted becomes FINAL VOID. */
+  /**
+   * lapse_review: a PENDING Grade M verdict with no review panel LAPSE_SECS after it was posted becomes FINAL VOID.
+   * The registry (seat locks released) is resolved from its IDL seed, like every PDA here.
+   */
   async lapseReview(verdict: string): Promise<Instruction> {
     return this.client.ix("onair_proof", "lapse_review", {}, {
       verdict,
@@ -276,8 +302,9 @@ export class OnairIx {
   }
 
   /**
-   * lapse_dispute: a dispute with no panel LAPSE_SECS after it opened lapses; the verdict stands, the bond goes back
-   * to the disputer's mode token account (default: its ATA) and the creator's dispute hold is released.
+   * lapse_dispute: a dispute with no panel LAPSE_SECS after it opened lapses: the verdict becomes FINAL VOID (wave 1e;
+   * original_outcome keeps the creator's), the bond goes back to the disputer's mode token account (default: its
+   * ATA), the creator's dispute hold and the snapshot's seat locks are released (registry from its IDL seed).
    */
   async lapseDispute(verdict: string, disputerToken?: string): Promise<Instruction> {
     const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");

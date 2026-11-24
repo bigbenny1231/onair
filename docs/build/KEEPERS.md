@@ -20,14 +20,14 @@ Every decision is made from fresh chain reads in that pass, in this order:
 | calls | OPEN and now >= lock_at | `lock_call`, then the same pass carries on to settlement |
 | calls | LOCKED, usable verdict (PROVISIONAL, FINAL or OVERTURNED with an outcome) and the watch window over, or a VOID verdict | `settle_call` |
 | calls | LOCKED house call, no verdict account, now > reveal_deadline | `settle_call` (voids with NO_REVEAL) |
-| calls | LOCKED, verdict written under the wrong mode | `settle_call` (voids with BAD_VERDICT, reason 6) |
+| calls | LOCKED, FINAL (or OVERTURNED) verdict written under the wrong mode (a backstop: since wave 1e the write itself is refused BadMode) | `settle_call` (voids with BAD_VERDICT, reason 6) |
 | calls | LOCKED creator call, no verdict account, now > max(watch end, reveal deadline) + 900 s | `void_forward` (STALE) |
 | calls | SETTLED, verdict PROVISIONAL with pot 0, pools non-empty | `record_call_pot` (open_dispute needs the pot) |
 | verdicts | PROVISIONAL and now >= dispute_ends_at (10 minute window) | `finalize` |
 | verdicts | PENDING grade M (review) or DISPUTED with an OPEN dispute, panel slot passed, no panel yet | `draw_panel` (draws from the DrawSnapshot, closes it to its payer) |
 | verdicts | that draw refused with SlotHashUnavailable (slot older than SlotHashes' 512), lapse not yet due | `recommit_panel_slot` (refills the snapshot) |
 | verdicts | still no panel and now >= Verdict.settled_at + LAPSE_SECS (6 h), review | `lapse_review` (verdict FINAL VOID; calls then void) |
-| verdicts | still no panel and now >= Dispute.opened_at + LAPSE_SECS, dispute | `lapse_dispute` (verdict FINAL, outcome unchanged; bond back to the disputer's mode ATA; creator hold released) |
+| verdicts | still no panel and now >= Dispute.opened_at + LAPSE_SECS, dispute | `lapse_dispute` (verdict FINAL VOID, `original_outcome` kept; an unsettled call voids on the next pass; bond back to the disputer's mode ATA; creator hold released) |
 | panels | not tallied, every seat voted or closes_at passed | `tally_panel` (review) or `rule_dispute` (dispute) |
 | panels | tallied, seat not settled | `settle_seat` per seat |
 | perps | market latched (settle_kind 1 cut, 2 or 3 outcome) | `settle_cut` / `settle_outcome` per position |
@@ -47,7 +47,8 @@ whether or not a commitment exists there.
 Once a lapse is due the keeper still tries the draw first (a panel that can be drawn is heard), and
 lapses only when the draw is refused (typically `NotEnoughResolvers`, fewer than 3 eligible resolvers in
 the snapshot). A lapse returns the snapshot's rent to whoever paid it (the verdict key for a review, the
-disputer for a dispute).
+disputer for a dispute) and releases the snapshot's seat locks in the registry (the lapse instructions take
+the registry, resolved from its IDL seed).
 
 ## Safe to run twice
 

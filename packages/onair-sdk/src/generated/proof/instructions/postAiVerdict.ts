@@ -100,7 +100,7 @@ export type PostAiVerdictInstruction<
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
       TAccountRegistry extends string
-        ? ReadonlyAccount<TAccountRegistry>
+        ? WritableAccount<TAccountRegistry>
         : TAccountRegistry,
       TAccountSnapshot extends string
         ? WritableAccount<TAccountSnapshot>
@@ -180,6 +180,7 @@ export type PostAiVerdictAsyncInput<
   creator: TAccountCreator;
   verdict?: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
+  /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
   registry?: TAccountRegistry;
   /** Needed exactly when the verdict goes PENDING (not on the fast path). */
   snapshot?: TAccountSnapshot;
@@ -287,7 +288,7 @@ export async function getPostAiVerdictInstructionAsync<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,
@@ -400,6 +401,7 @@ export type PostAiVerdictInput<
   creator: TAccountCreator;
   verdict: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
+  /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
   registry: TAccountRegistry;
   /** Needed exactly when the verdict goes PENDING (not on the fast path). */
   snapshot?: TAccountSnapshot;
@@ -505,7 +507,7 @@ export function getPostAiVerdictInstruction<
     registry: {
       value: input.registry ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     snapshot: {
       value: input.snapshot ?? null,
@@ -585,6 +587,7 @@ export type ParsedPostAiVerdictInstruction<
     creator: TAccountMetas[2];
     verdict: TAccountMetas[3];
     systemProgram: TAccountMetas[4];
+    /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
     registry: TAccountMetas[5];
     /** Needed exactly when the verdict goes PENDING (not on the fast path). */
     snapshot?: TAccountMetas[6] | undefined;
