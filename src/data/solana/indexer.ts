@@ -1,6 +1,6 @@
 /**
  * Indexer REST client (docs/build/INDEXER_API.md) and the catalog that maps app ids to on-chain accounts.
- * Every method returns undefined when no indexer is configured or the call fails, so callers fall back to
+ * Every method gives undefined when no indexer is configured or the call fails, so callers fall back to
  * RPC reads (getProgramAccounts / single accounts) through the ChainPort.
  */
 import type { Mode } from "../types";

@@ -34,6 +34,9 @@ const round = (v: number, mode: Mode) => +v.toFixed(mode === "play" ? 0 : 4);
 const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
 const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
 
+/** Background reads must never surface as unhandled rejections (RPC down, account missing). */
+const quiet = (p: Promise<unknown>) => p.catch(() => undefined);
+
 class Hub<T> {
   private s = new Set<(v: T) => void>();
   on(cb: (v: T) => void): Unsub { this.s.add(cb); return () => { this.s.delete(cb); }; }
@@ -78,13 +81,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
     }
     setWallet(patch);
   }
-  port.onOwner(() => { void refreshWallet(); });
-  const walletPoll = setInterval(() => { if (port.owner()) void refreshWallet(); }, pollMs * 2);
+  port.onOwner(() => { void quiet(refreshWallet()); });
+  const walletPoll = setInterval(() => { if (port.owner()) void quiet(refreshWallet()); }, pollMs * 2);
   void walletPoll;
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
   const receipt = (tx: TxResult, position: Position) => ({ ok: true as const, tx: tx.signature, at: now(), position: { ...position, status: "open" as const, tx: tx.signature } });
-  const afterTx = () => { void refreshWallet(); };
+  const afterTx = () => { void quiet(refreshWallet()); };
 
   // ---------------------------------------------------------------- calls: registry, questions, live state
   const calls = new Map<string, { address: string; stream: string; streamId: string; mode: Mode; view?: CallView; live?: LiveCall }>();
@@ -160,7 +163,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const live = toLive(cur.view, streamId, cur.question, cur.history);
       const reg = calls.get(cur.key); if (reg) reg.live = live;
       cb(live);
-      if (live.status === "resolved") void onResolved(cur.key, cur.view);
+      if (live.status === "resolved") void quiet(onResolved(cur.key, cur.view));
     };
     const reloadCall = async (address: string) => { const v = await port.call(address); if (v && cur && cur.view.address === address) { cur.view = v; emit(); } };
     const load = async () => {
@@ -179,13 +182,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
       calls.set(key, { address, stream: sAddr, streamId, mode: m, view });
       drop();
       cur = { key, view, question, history };
-      subs.push(port.onAccount(address, () => void reloadCall(address)), port.onAccount(sAddr, () => void load()));
+      subs.push(port.onAccount(address, () => void quiet(reloadCall(address))), port.onAccount(sAddr, () => void quiet(load())));
       emit();
     };
-    void load();
+    void quiet(load());
     const clock = setInterval(emit, 1000);
-    const poll = setInterval(() => void load(), pollMs);
-    const offMode = mode.subscribe(() => { cur = undefined; drop(); void load(); });
+    const poll = setInterval(() => void quiet(load()), pollMs);
+    const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
     return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
   }
 
@@ -223,12 +226,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
       rides.set(streamId, r); rideAddr.set(r.id, { address: rv.address, mode: m });
       if (rv.status === RIDE_STATUS.BUSTED) for (const p of wallet.positions) if (p.kind === "ride" && p.rideId === rv.address && p.status === "open") updatePosition(p.id, { status: "lost", payout: 0, rungs: rv.rungs - (p.rung ?? 1) + 1 });
       subs.forEach((u) => u());
-      subs = [port.onAccount(rv.address, () => void load()), ...(rv.rungCall ? [port.onAccount(rv.rungCall, () => void load())] : [])];
+      subs = [port.onAccount(rv.address, () => void quiet(load())), ...(rv.rungCall ? [port.onAccount(rv.rungCall, () => void quiet(load()))] : [])];
       if (alive) cb(r);
     };
-    void load();
-    const poll = setInterval(() => void load(), pollMs);
-    const offMode = mode.subscribe(() => void load());
+    void quiet(load());
+    const poll = setInterval(() => void quiet(load()), pollMs);
+    const offMode = mode.subscribe(() => void quiet(load()));
     return () => { alive = false; subs.forEach((u) => u()); clearInterval(poll); offMode(); };
   }
 
@@ -415,8 +418,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!markHub.has(sym)) markHub.set(sym, new Hub());
         const off = markHub.get(sym)!.on(cb);
         let sub: Unsub | undefined;
-        void ready.then(() => { const a = perpAddr(sym, mode.get()); if (a) sub = port.onAccount(a, () => void readMark(sym)); void readMark(sym); });
-        const poll = setInterval(() => void readMark(sym), pollMs);
+        void ready.then(() => { const a = perpAddr(sym, mode.get()); if (a) sub = port.onAccount(a, () => void quiet(readMark(sym))); void quiet(readMark(sym)); });
+        const poll = setInterval(() => void quiet(readMark(sym)), pollMs);
         return () => { off(); sub?.(); clearInterval(poll); };
       },
       quote: ({ sym, side, collateral, lev }) => { const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
@@ -455,7 +458,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return fxCoins.filter((c) => coinMint(c.sym, md)).map((c): Coin => {
           const row = ix?.find((x) => x.sym === c.sym && x.mode === md);
           if (row) supply.set(c.sym, Number(BigInt(row.supply)) / 10 ** COIN_DECIMALS / 1e6);
-          void refreshHeld(c.sym, md);
+          void quiet(refreshHeld(c.sym, md));
           return row ? { ...c, supply: supply.get(c.sym)!, holders: row.holders, change24h: row.change24h, topHolders: row.topHolders.map((h) => ({ name: shortAddr(h.owner), amount: Number(BigInt(h.amount)) / 10 ** COIN_DECIMALS })) } : { ...c, supply: supply.get(c.sym)! };
         });
       },
@@ -516,7 +519,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         addPosition(prev ? { ...position, size: prev.size + amount } : position); afterTx();
         return receipt(tx, position);
       },
-      subscribeLog(cb) { const off = vlogHub.on(cb); void pollVaultLog(); const t = setInterval(() => void pollVaultLog(), pollMs + 2000); return () => { off(); clearInterval(t); }; },
+      subscribeLog(cb) { const off = vlogHub.on(cb); void quiet(pollVaultLog()); const t = setInterval(() => void quiet(pollVaultLog()), pollMs + 2000); return () => { off(); clearInterval(t); }; },
       log: () => vlog,
     },
 
@@ -601,7 +604,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
 
     studio: {
       state: () => ({ ...base.studio.state(), ...studioChain }),
-      subscribe: (cb) => { const a = base.studio.subscribe(cb); const b = studioHub.on(cb); void refreshStudio(); return () => { a(); b(); }; },
+      subscribe: (cb) => { const a = base.studio.subscribe(cb); const b = studioHub.on(cb); void quiet(refreshStudio()); return () => { a(); b(); }; },
       goLive: () => base.studio.goLive(),
       endLive: () => base.studio.endLive(),
       connectGame: (i) => base.studio.connectGame(i),

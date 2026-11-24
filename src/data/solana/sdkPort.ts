@@ -45,16 +45,28 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return actions.calls.depositIxs({ owner, mode: code(m), amount: amount - have });
   }
 
-  /** Signer and fee payer for a quick action: a live session key, else the wallet itself (burner or extension). */
-  async function quickSigner(m: Mode, amount: bigint, pre: Instruction[]): Promise<{ s: TransactionSigner; pre: Instruction[] }> {
+  /**
+   * Signer, fee payer and pre-instructions for a quick action (call, ride). Without sessions the owner signs
+   * the top-up and the action together. With sessions the first approval tops up the internal Wallet for the
+   * whole session (up to the cap and what the owner holds) and creates the session key; later actions are
+   * signed by the key with no approval until the cap, the expiry or the balance runs out.
+   */
+  async function quickSigner(m: Mode, amount: bigint): Promise<{ s: TransactionSigner; pre: Instruction[] }> {
     const owner = signer();
-    if (!wallet.wantsSession) return { s: owner, pre };
+    if (!wallet.wantsSession) return { s: owner, pre: await topUp(owner, m, amount) };
     const live = wallet.liveSession(nowSecs(), amount);
-    if (live) { if (pre.length) await send(pre, owner); return { s: live.key, pre: [] }; }
+    if (live) {
+      const pre = await topUp(owner, m, amount);
+      if (pre.length) await send(pre, owner);
+      return { s: live.key, pre: [] };
+    }
+    const held = m === "play" ? await tokenBal(owner.address, await modeMint(0)) : (await onair.client.lamports(owner.address)) - 80_000_000n; // keep fees + session funding
+    const have = await internal(owner.address, m);
+    const avail = have + (held > 0n ? held : 0n);
+    const target = amount > avail ? amount : avail < cfg.sessionCap ? avail : cfg.sessionCap;
     const { plan, ixs } = await planSession({ owner, nowSecs: nowSecs(), ttlSecs: cfg.sessionTtlSecs, spendCap: cfg.sessionCap });
-    await send([...pre, ...ixs], owner); // the one approval: top-up plus create_session
+    await send([...(await topUp(owner, m, target)), ...ixs], owner); // the one approval
     wallet.session = { key: plan.signer, expiresAt: Number(plan.expiresAt), cap: plan.spendCap, spent: 0n };
-    void m;
     return { s: plan.signer, pre: [] };
   }
   const spend = (amount: bigint) => { if (wallet.session) wallet.session.spent += amount; };
@@ -153,10 +165,9 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
 
     async placeCall({ stream, call, side, amount, mode: m }) {
       const owner = signer();
-      const pre = await topUp(owner, m, amount);
-      const { s, pre: left } = await quickSigner(m, amount, pre);
+      const { s, pre } = await quickSigner(m, amount);
       const ix = await actions.calls.placeCallIx(read, { owner: owner.address, signer: s, stream: A(stream), call: A(call), side, amount });
-      const r = await send([...left, ix], s);
+      const r = await send([...pre, ix], s);
       spend(amount);
       return r;
     },
@@ -166,7 +177,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     async joinRide({ ride, amount, mode: m }) {
       const owner = signer();
-      const { s, pre } = await quickSigner(m, amount, await topUp(owner, m, amount));
+      const { s, pre } = await quickSigner(m, amount);
       const r = await send([...pre, await actions.calls.joinRideIx(read, { owner: owner.address, signer: s, ride: A(ride), stake: amount })], s);
       spend(amount);
       return r;

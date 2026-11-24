@@ -30,7 +30,7 @@ SDK `lister` / `reader` (same shapes, slower, no history or 30-day PnL), and loa
 Display data (titles, posters, perks) stays in the app for now. The static `catalog.json` has the same shape.
 
 ## Calls and rides
-| Route | Returns |
+| Route | Response |
 |---|---|
 | `GET /v1/streams/:stream/calls` | newest first: `{ address, index, phase, outcome, question, questionHash, openedAt, lockAt, watchStartsAt, watchEndsAt, drandRound, yesPool, noPool, ride, mode, settledAt }` |
 | `GET /v1/streams/:stream/rides/current` | `{ address, id, status, surviveSide, question, index, rungs, riders, balance, rungCall, history: [{ rung, call, survived, step }] }` or 404 |
@@ -40,7 +40,7 @@ Display data (titles, posters, perks) stays in the app for now. The static `cata
 `step` is the ride index multiplier for that rung as a decimal string (e.g. `"1.874"`).
 
 ## Wallets
-| Route | Returns |
+| Route | Response |
 |---|---|
 | `GET /v1/wallets/:owner` | `{ balances: { play, real }, eligible, pnl30: { play, real } }` (internal `onair_calls` Wallet balances; `eligible` = holds the eligibility pass) |
 | `GET /v1/wallets/:owner/positions?mode=` | newest first, one list across products (below) |
@@ -56,7 +56,7 @@ Position item: `{ id, kind, mode, status, at, tx, ... }` with `kind`:
 `id` is the account address (call/ride/perp) or `link:side` / `mint` / `vault`. `tx` is the opening signature.
 
 ## Markets, perps, coins, vaults
-| Route | Returns |
+| Route | Response |
 |---|---|
 | `GET /v1/markets` | `{ link, pmMarket, stream, mode, kind, status, outcome, yesPriceBps, volume, endTs }` |
 | `GET /v1/perps` | `{ address, sym, mode, mark, change24h, oiLong, oiShort, borrowBpsHour, moment, settled }` (`mark` YES ppm) |
@@ -66,7 +66,7 @@ Position item: `{ id, kind, mode, status, at, tx, ... }` with `kind`:
 | `GET /v1/vaults/log` | `{ id, vault, agent, text, signed: [m, n], tx, at }` newest first |
 
 ## Proof, resolvers, disputes
-| Route | Returns |
+| Route | Response |
 |---|---|
 | `GET /v1/proofs/:subject` | `{ subject, grade, status, outcome, confidenceBps, modelsAgree, evidenceRoot, frameRoot, frameCount, drandRound, settledAt, disputeEndsAt, slot, tx, feedSig, panel: [{ wallet, vote, stake }] }` |
 | `GET /v1/resolvers` | `{ wallet, stake, votesCorrect, votesWrong, votesMissed, joinedAt, onPanel }` |
