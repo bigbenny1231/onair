@@ -918,6 +918,12 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "pm_market",
+          "docs": [
+            "Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows."
+          ]
         }
       ],
       "args": [
@@ -1898,6 +1904,33 @@
       }
     },
     {
+      "name": "Extreme",
+      "docs": [
+        "Audit PMP-6: one step of a monotone staircase of recorded marks (see `PerpMarket::lows`)."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "mark",
+            "type": "u32"
+          },
+          {
+            "name": "_pad",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
       "name": "MarkBucket",
       "serialization": "bytemuck",
       "repr": {
@@ -2222,7 +2255,7 @@
     {
       "name": "PerpMarket",
       "docs": [
-        "One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 5 KB)."
+        "One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 6 KB)."
       ],
       "serialization": "bytemuck",
       "repr": {
@@ -2430,6 +2463,45 @@
                 32
               ]
             }
+          },
+          {
+            "name": "lows",
+            "docs": [
+              "Audit PMP-6 (appended): knock-out evidence that outlives the ring and the buckets. `lows` is a staircase of",
+              "rising marks (entry i is the lowest mark recorded from its time on), `highs` of falling marks; every poke",
+              "feeds both. A long was knocked if the lowest mark since it opened reached its trigger, a short the highest."
+            ],
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "Extreme"
+                  }
+                },
+                32
+              ]
+            }
+          },
+          {
+            "name": "highs",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "Extreme"
+                  }
+                },
+                32
+              ]
+            }
+          },
+          {
+            "name": "lows_len",
+            "type": "u32"
+          },
+          {
+            "name": "highs_len",
+            "type": "u32"
           }
         ]
       }

@@ -213,6 +213,31 @@ pub enum MarketsError {
     NotStale,
     #[msg("a verdict exists for this market; it resolves through resolve")]
     VerdictInFlight,
+    #[msg("create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market")]
+    FundingMissing,
+    #[msg("the void refund window has closed; the liquidity is collected from now")]
+    RefundWindowClosed,
+}
+
+/// Audit PMP-1: pm-AMM lets anyone bootstrap and trade a pool the moment it exists, so a market must be funded
+/// by the Oracle in the very transaction that creates it: the next top-level instruction is this program's
+/// `deposit_liquidity` for this link, and this instruction itself runs at the top level.
+fn require_funded_next(ix_sysvar: &AccountInfo, link: &Pubkey) -> Result<()> {
+    use anchor_lang::compat::solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
+    let idx = load_current_index_checked(ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))? as usize;
+    let me = load_instruction_at_checked(idx, ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))?;
+    require_keys_eq!(me.program_id, crate::ID, MarketsError::FundingMissing);
+    let next = load_instruction_at_checked(idx + 1, ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))?;
+    let disc = <crate::instruction::DepositLiquidity as anchor_lang::Discriminator>::DISCRIMINATOR;
+    let amount = next.data.get(8..16).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(u64::from_le_bytes).unwrap_or(0);
+    require!(
+        next.program_id == crate::ID
+            && next.data.get(..8) == Some(disc)
+            && amount > 0
+            && next.accounts.get(2).map(|a| a.pubkey) == Some(*link),
+        MarketsError::FundingMissing
+    );
+    Ok(())
 }
 
 /// onair_core Creator PDA of a creator wallet: the key a market's verdict is written under.
@@ -520,6 +545,7 @@ pub mod onair_markets {
         link.created_at = now;
         link.auth_bump = auth_bump;
         link.bump = ctx.bumps.link;
+        require_funded_next(&ctx.accounts.instructions, &link.key())?;
         emit!(MarketCreated {
             link: link.key(),
             pm_market: pm_key,
@@ -824,7 +850,12 @@ pub mod onair_markets {
     pub fn refund_void(ctx: Context<RefundVoid>, yes: u64, no: u64) -> Result<()> {
         let a = &ctx.accounts;
         require!(a.link.status == status::VOID, MarketsError::NotResolved);
-        require!(Clock::get()?.unix_timestamp >= a.link.end_ts, MarketsError::VoidBeforeEnd);
+        let now = Clock::get()?.unix_timestamp;
+        require!(now >= a.link.end_ts, MarketsError::VoidBeforeEnd);
+        // Audit PMP-5: refunds and the collection never overlap (refund_void runs only before `refund_ends_at`,
+        // collect_liquidity only from it), so nobody can change the escrow's composition, which decides the void
+        // winner, in the collect transaction.
+        require!(now < a.link.refund_ends_at().ok_or(MarketsError::Overflow)?, MarketsError::RefundWindowClosed);
         let total = yes.checked_add(no).ok_or(MarketsError::Overflow)?;
         require!(total > 0, MarketsError::ZeroAmount);
         check_pm_keys(&a.pm_market, &a.yes_mint.key(), &a.no_mint.key(), &a.pm_vault.key())?;
@@ -871,6 +902,25 @@ pub mod onair_markets {
         )?;
         emit!(VoidRefunded { link: a.link.key(), holder: a.holder.key(), yes, no, payout });
         Ok(())
+    }
+
+    /// Audit PMP-8: after the liquidity is collected, whatever the market authority PDA still holds above its
+    /// rent-exempt minimum (the unspent Metaplex allowance) goes back to the market creator who paid it.
+    /// Permissionless.
+    pub fn sweep_authority(ctx: Context<SweepAuthority>) -> Result<()> {
+        let floor = Rent::get()?.minimum_balance(0);
+        let excess = ctx.accounts.authority.lamports().saturating_sub(floor);
+        require!(excess > 0, MarketsError::NothingToRoute);
+        let pm_key = ctx.accounts.link.pm_market;
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[ctx.accounts.link.auth_bump]]];
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.system_program.key(),
+                system_program::Transfer { from: ctx.accounts.authority.to_account_info(), to: ctx.accounts.creator.to_account_info() },
+                signer,
+            ),
+            excess,
+        )
     }
 
     /// Wave 1g: an open market with no verdict at all `MARKET_STALE_SECS` after its end voids, so its
@@ -939,6 +989,9 @@ pub struct CreateMarket<'info> {
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
     pub rent: Sysvar<'info, Rent>,
+    /// CHECK: the instructions sysvar (audit PMP-1: create_market must be followed by the Oracle deposit).
+    #[account(address = anchor_lang::compat::solana_instructions_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1144,6 +1197,19 @@ pub struct RefundVoid<'info> {
     pub pm_amm_program: Program<'info, PmAmm>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct SweepAuthority<'info> {
+    #[account(has_one = authority, constraint = link.status == status::COLLECTED @ MarketsError::NotResolved)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority.
+    #[account(mut)]
+    pub authority: SystemAccount<'info>,
+    /// CHECK: the market creator's wallet, matched to the link.
+    #[account(mut, address = link.creator @ MarketsError::WrongTokenAccount)]
+    pub creator: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

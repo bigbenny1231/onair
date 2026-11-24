@@ -31,7 +31,8 @@ fn pm_deposit_ix(env: &Env, k: &MarketKeys, who: &Pubkey, coll: Pubkey, amount: 
 /// attacker's expected value (fair prior 50/50 on his tokens minus what he spent).
 fn scenario(attack: bool, id: u64, dust: u64) -> (u64, i128) {
     let mut env = Env::new();
-    let k = env.create_market(id, 1_200, 5000);
+    // the market only exists funded: the Oracle's 1000 PTS land in the creating transaction
+    let k = env.create_market_funded(id, 1_200, 5000, 1_000 * UNIT);
     let (att, coll) = env.user(2_000 * UNIT);
     let (ay, an) = env.trader_accounts(&att.pubkey(), &k);
     if attack {
@@ -43,7 +44,6 @@ fn scenario(attack: bool, id: u64, dust: u64) -> (u64, i128) {
         let m = env.pm_market(&k);
         println!("after dust skew: reserve_yes={} reserve_no={}", m.reserve_yes >> 48, m.reserve_no >> 48);
     }
-    env.deposit(&k, 1_000 * UNIT);
     let m = env.pm_market(&k);
     println!("after oracle deposit: reserve_yes={} reserve_no={}", m.reserve_yes >> 48, m.reserve_no >> 48);
     let c0 = env.balance(&coll);
@@ -87,13 +87,14 @@ fn pmp1_pre_seeded_skewed_pool_does_not_hurt_oracle_lp() {
 #[test]
 fn pmp1_dust_skew_cannot_block_oracle_deposit() {
     let mut env = Env::new();
-    let k = env.create_market(9_803, 1_200, 5000);
+    let k = env.create_market_funded(9_803, 1_200, 5000, 1_000 * UNIT);
     let (att, coll) = env.user(2_000 * UNIT);
     let (ay, an) = env.trader_accounts(&att.pubkey(), &k);
     let ix = pm_deposit_ix(&env, &k, &att.pubkey(), coll, 1_000);
     env.ok(&[ix], &att, &[]);
     let ix = env.swap_ix(&k, &att.pubkey(), coll, ay, an, true, 20_000);
     env.ok(&[ix], &att, &[]);
+    // a later Oracle top-up still works
     let ix = env.deposit_ix(&k, 1_000 * UNIT);
     let a = env.admin.insecure_clone();
     env.send(&[ix], &a, &[]).expect("Oracle deposit must still work after a third party seeded the pool");
@@ -120,6 +121,38 @@ fn pm_withdraw_all_ix(env: &Env, k: &MarketKeys, who: &Pubkey, yes: Pubkey, no: 
         .to_account_metas(None),
         data: onair_markets::pm_amm::client::args::WithdrawLiquidity { shares_to_burn: shares }.data(),
     }
+}
+
+/// PMP-1: a market cannot be created without the Oracle deposit in the same transaction, and the deposit must be
+/// for this market, so no window exists in which a third party can bootstrap or skew the pool.
+#[test]
+fn pmp1_create_market_requires_the_oracle_deposit_in_the_same_tx() {
+    let mut env = Env::new();
+    let k = MarketKeys::derive(9_804);
+    let c = env.creator.insecure_clone();
+    let a = env.admin.insecure_clone();
+    let create = env.create_market_ix(&k, 9_804, 1_200, 5000);
+    env.fails(&[create.clone()], &c, &[], "FundingMissing");
+    // a deposit for another market does not count
+    let other = MarketKeys::derive(9_805);
+    let wrong = env.deposit_ix(&other, 1_000 * UNIT);
+    env.fails(&[create.clone(), wrong], &c, &[&a], "FundingMissing");
+    // a zero amount does not count
+    let zero = env.deposit_ix(&k, 0);
+    env.fails(&[create.clone(), zero], &c, &[&a], "FundingMissing");
+    // not adjacent does not count
+    let dep = env.deposit_ix(&k, 1_000 * UNIT);
+    // an unrelated instruction in between (a 1 lamport system transfer)
+    let mut data = vec![2u8, 0, 0, 0];
+    data.extend_from_slice(&1u64.to_le_bytes());
+    let pad = Instruction {
+        program_id: system(),
+        accounts: vec![meta(c.pubkey(), true, true), meta(a.pubkey(), true, false)],
+        data,
+    };
+    env.fails(&[create.clone(), pad, dep.clone()], &c, &[&a], "FundingMissing");
+    env.ok(&[create, dep], &c, &[&a]);
+    assert_eq!(env.pm_market(&k).l_zero >> 48 > 0, true);
 }
 
 /// PMP-2: depth that is withdrawn after listing must not keep the perp's open-interest cap high.
@@ -168,7 +201,9 @@ fn pmp4_perp_spot_matches_pm_amm_price_after_quiet_time() {
     let spot = |env: &Env| {
         let m = env.pm_market(&k);
         let now = env.now();
-        onair_math::perps::pm_amm_price_ppm(m.reserve_yes, m.reserve_no, m.l_zero, (m.end_ts - now) as u64).unwrap()
+        let _ = now;
+        // the stored reserves are valid for end_ts - last_accrual_ts (what pm-AMM's accrue would use)
+        onair_math::perps::pm_amm_price_ppm(m.reserve_yes, m.reserve_no, m.l_zero, (m.end_ts - m.last_accrual_ts) as u64).unwrap()
     };
     let stale = spot(&env);
     let ix = Instruction {
@@ -181,6 +216,23 @@ fn pmp4_perp_spot_matches_pm_amm_price_after_quiet_time() {
     let fresh = spot(&env);
     println!("perp-style spot on raw reserves={stale} ppm, after pm-AMM accrue={fresh} ppm (initial 700000)");
     assert!((stale as i64 - fresh as i64).abs() < 5_000, "stale spot {stale} vs real {fresh}");
+}
+
+/// PMP-4 (program side): the mark poke_mark records in a quiet market follows the real pm-AMM price.
+#[test]
+fn pmp4_poke_mark_records_accrual_aware_spot() {
+    let mut env = Env::new();
+    let k = env.create_market_funded(9_831, 1_200, 7000, 1_000 * UNIT);
+    let now = env.now();
+    let cut = onair_perps::latest_cut(now, now + 1_200);
+    let (ix, pk) = env.create_perp_ix(&k, onair_perps::kind::CONTINUOUS, cut, false, 0);
+    let a = env.admin.insecure_clone();
+    env.ok(&[ix], &a, &[]);
+    env.warp(800);
+    env.poke(&pk);
+    let mark = env.perp(&pk).last_mark;
+    println!("mark after 800 quiet seconds = {mark} (pool price 700000)");
+    assert!((mark as i64 - 700_000).abs() < 5_000, "mark {mark} drifted from the real price");
 }
 
 /// PMP-3: a trader who does not poke can close at a mark up to 30 s old after the pool has moved against him.
@@ -291,13 +343,20 @@ fn pmp5_void_winner_cannot_be_flipped_in_the_collect_transaction() {
     let ix2 = env.collect_ix(&k, &att.kp.pubkey());
     let r = env.send(&[ix1, ix2], &att.kp, &[]);
     println!("flip+collect ok={}", r.is_ok());
+    // the fix: refunds are closed from the moment the window ends, so there is nothing to flip with
+    let blocked = match &r {
+        Err(e) => e.meta.logs.join("\n").contains("RefundWindowClosed"),
+        Ok(_) => false,
+    };
+    assert!(blocked, "refund_void must be refused once the refund window has ended");
+    let ix2 = env.collect_ix(&k, &att.kp.pubkey());
+    env.ok(&[ix2], &att.kp, &[]);
     let p_no = env.balance(&pas.no);
     let before = env.balance(&pas.coll);
     let ix = env.claim_ix(&k, &pas.kp.pubkey(), pas.yes, pas.no, pas.coll);
     let _ = env.send(&[ix], &pas.kp, &[]);
     let paid = env.balance(&pas.coll) - before;
     println!("passive NO holder: {p_no} NO tokens, claim paid {paid}; winning side {}", env.pm_market(&k).winning_side);
-    assert!(r.is_ok(), "setup: flip+collect must go through for the test to be meaningful");
     assert!(paid >= p_no / 2, "passive holder was flipped to {paid} of {p_no}");
 }
 
@@ -317,8 +376,30 @@ fn pmp8_authority_lamports_are_returned_after_collect() {
     let cr = env.keeper.insecure_clone();
     let ix = env.resolve_ix(&k, &cr.pubkey());
     env.ok(&[ix], &cr, &[]);
+    // not before the collection
+    let sweep = |env: &Env| Instruction {
+        program_id: onair_markets::ID,
+        accounts: onair_markets::accounts::SweepAuthority {
+            link: k.link,
+            authority: k.authority,
+            creator: env.creator.pubkey(),
+            system_program: system(),
+        }
+        .to_account_metas(None),
+        data: onair_markets::instruction::SweepAuthority {}.data(),
+    };
+    let ix = sweep(&env);
+    env.fails(&[ix], &cr, &[], "NotResolved");
     let ix = env.collect_ix(&k, &cr.pubkey());
     env.ok(&[ix], &cr, &[]);
+    let before = env.svm.get_account(&env.creator.pubkey()).unwrap().lamports;
+    let ix = sweep(&env);
+    env.ok(&[ix], &cr, &[]);
+    let gained = env.svm.get_account(&env.creator.pubkey()).unwrap().lamports - before;
+    println!("creator got {gained} lamports back");
+    assert!(gained > 10_000_000, "the creator must get the unspent allowance back");
+    let ix = sweep(&env);
+    env.fails(&[ix], &cr, &[], "NothingToRoute");
     let lam = env.svm.get_account(&k.authority).unwrap().lamports;
     let floor = 890_880; // rent-exempt minimum for a 0-byte account
     println!("authority lamports after collect: {lam}");

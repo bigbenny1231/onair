@@ -57,6 +57,11 @@ pub const RING_LEN: usize = 256;
 pub const BUCKETS: usize = 32;
 pub const TWAP_WINDOW_SECS: u32 = 15;
 pub const MAX_STALENESS_SECS: u32 = 30;
+/// Audit PMP-3: `open` and `close` trade only at a mark at most this old (clients bundle `poke_mark` in front of
+/// them), so a pool that moved against the trader cannot be ignored for up to `MAX_STALENESS_SECS`.
+pub const TRADE_MAX_AGE_SECS: i64 = 5;
+/// Audit PMP-6: entries kept per side of the persistent knock-out evidence (see `PerpMarket::lows`).
+pub const EXTREMES: usize = 32;
 pub const BUCKET_SECS: u32 = 30;
 /// Opens stop this long before the scheduled cut (close-only near the end).
 pub const CLOSE_ONLY_SECS: u32 = 60;
@@ -112,6 +117,26 @@ pub fn oi_fits(side_oi: u64, oi_cap: u64, side: Side, entry: u64) -> bool {
 pub fn latest_cut(now: i64, end_ts: i64) -> i64 {
     end_ts.saturating_sub(MIN_CUT_GAP_SECS.max(end_ts.saturating_sub(now) / CUT_GAP_DIVISOR))
 }
+/// Audit PMP-4: pm-AMM's spot price in ppm now. The stored reserves are valid for `end_ts - last_accrual_ts` (pm-AMM
+/// rescales them at constant price whenever it accrues, and nothing here cranks accrue), so the price is read at
+/// that time base: exactly what pm-AMM's own accrue would leave, without a CPI.
+pub fn live_spot_ppm(pmk: &PmMarket, now: i64) -> Option<u64> {
+    let from = if pmk.last_accrual_ts <= 0 { now } else { pmk.last_accrual_ts.min(now) };
+    let secs = pmk.end_ts.checked_sub(from)?;
+    if secs <= 0 {
+        return None;
+    }
+    pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, secs as u64)
+}
+
+/// Audit PMP-2: the cap only ever ratchets down to what the pool's live depth supports (third parties can
+/// withdraw liquidity at any time).
+fn ratchet_cap(m: &mut PerpMarket, pmk: &PmMarket) {
+    let live = oi_cap_for(pmk.l_zero, pmk.end_ts, m.cut_ts);
+    if live < m.oi_cap {
+        m.oi_cap = live;
+    }
+}
 const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
 #[zero_copy]
@@ -133,7 +158,48 @@ pub struct MarkBucket {
     pub max: u32,
 }
 
-/// One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 5 KB).
+/// Audit PMP-6: one step of a monotone staircase of recorded marks (see `PerpMarket::lows`).
+#[zero_copy]
+#[derive(Default, Debug)]
+pub struct Extreme {
+    pub ts: i64,
+    pub mark: u32,
+    pub _pad: u32,
+}
+
+/// Insert `(ts, mark)` into a monotone staircase: `low` keeps rising marks (the running minimum since each entry's
+/// time), else falling marks (the running maximum). Dominated entries are dropped; when full, the entry closest to
+/// its successor goes (the evidence for older opens is then off by that gap, in the trader's favour).
+fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32, low: bool) {
+    let mut n = *len as usize;
+    while n > 0 && (if low { arr[n - 1].mark >= mark } else { arr[n - 1].mark <= mark }) {
+        n -= 1;
+    }
+    if n == EXTREMES {
+        let mut best = 0usize;
+        let mut gap = u32::MAX;
+        for i in 0..n - 1 {
+            let g = arr[i].mark.abs_diff(arr[i + 1].mark);
+            if g < gap {
+                gap = g;
+                best = i;
+            }
+        }
+        for i in best..n - 1 {
+            arr[i] = arr[i + 1];
+        }
+        n -= 1;
+    }
+    arr[n] = Extreme { ts, mark, _pad: 0 };
+    *len = (n + 1) as u32;
+}
+
+/// The extreme mark recorded at or after `since` (the first staircase entry that old), if any.
+fn extreme_since(arr: &[Extreme; EXTREMES], len: u32, since: i64) -> Option<u32> {
+    arr[..len as usize].iter().find(|e| e.ts >= since).map(|e| e.mark)
+}
+
+/// One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 6 KB).
 #[account(zero_copy)]
 pub struct PerpMarket {
     pub keeper: Pubkey,
@@ -182,6 +248,13 @@ pub struct PerpMarket {
     pub oi_cap: u64,
     pub ring: [MarkSample; RING_LEN],
     pub buckets: [MarkBucket; BUCKETS],
+    /// Audit PMP-6 (appended): knock-out evidence that outlives the ring and the buckets. `lows` is a staircase of
+    /// rising marks (entry i is the lowest mark recorded from its time on), `highs` of falling marks; every poke
+    /// feeds both. A long was knocked if the lowest mark since it opened reached its trigger, a short the highest.
+    pub lows: [Extreme; EXTREMES],
+    pub highs: [Extreme; EXTREMES],
+    pub lows_len: u32,
+    pub highs_len: u32,
 }
 
 impl PerpMarket {
@@ -275,12 +348,24 @@ impl PerpMarket {
             b.min = b.min.min(mark);
             b.max = b.max.max(mark);
         }
+        push_extreme(&mut self.lows, &mut self.lows_len, now, mark, true);
+        push_extreme(&mut self.highs, &mut self.highs_len, now, mark, false);
         self.last_mark = mark as u64;
         self.last_mark_ts = now;
     }
 
     /// Mark-history evidence that `ko_yes` was reached at or after `since`.
     pub fn crossed_since(&self, side: Side, ko_yes: u64, since: i64) -> bool {
+        // Audit PMP-6: the persistent staircase first (it outlives the ring and the buckets).
+        let ext = match side {
+            Side::Long => extreme_since(&self.lows, self.lows_len, since),
+            Side::Short => extreme_since(&self.highs, self.highs_len, since),
+        };
+        if let Some(e) = ext {
+            if pm::is_knocked(side, ko_yes, e as u64) {
+                return true;
+            }
+        }
         for s in self.newest_first() {
             if s.ts < since {
                 break;
@@ -296,11 +381,20 @@ impl PerpMarket {
 
     /// A fresh mark that also covers its whole window: what opens trade at.
     fn warm_mark(&self, now: i64) -> Result<u64> {
-        let mark = self.fresh_mark(now)?;
+        let mark = self.trade_mark(now)?;
         require!(!self.lagging(), PerpsError::MarkLagging);
         let need = (self.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
         require!(self.mark_weight_secs as u64 >= need, PerpsError::MarkWarmingUp);
         Ok(mark)
+    }
+
+    /// Audit PMP-3: the mark a trade (open or close) prices at must be at most `TRADE_MAX_AGE_SECS` old.
+    fn trade_mark(&self, now: i64) -> Result<u64> {
+        require!(
+            self.last_mark_ts > 0 && now - self.last_mark_ts <= TRADE_MAX_AGE_SECS.min(self.max_staleness_secs as i64),
+            PerpsError::StaleMark
+        );
+        Ok(self.last_mark)
     }
 
     fn fresh_mark(&self, now: i64) -> Result<u64> {
@@ -670,7 +764,7 @@ pub mod onair_perps {
         // averages against it. Opens still wait until the average covers its whole window.
         let pmk = &ctx.accounts.pm_market;
         require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
-        if let Some(spot) = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64) {
+        if let Some(spot) = live_spot_ppm(pmk, now) {
             m.push_spot(now, spot as u32);
             m.record_mark(now, spot as u32);
         }
@@ -698,10 +792,10 @@ pub mod onair_perps {
         let now = Clock::get()?.unix_timestamp;
         let pmk = &ctx.accounts.pm_market;
         require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
-        let spot = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64)
-            .ok_or(PerpsError::MarkUnavailable)?;
+        let spot = live_spot_ppm(pmk, now).ok_or(PerpsError::MarkUnavailable)?;
         let mut m = ctx.accounts.perp_market.load_mut()?;
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        ratchet_cap(&mut m, pmk);
         // Wave 1g: no sample at or after the cut. settle_cut averages the samples taken before it, so nothing
         // done once trading has stopped (close is refused after the cut) can move the settlement mark.
         require!(now < m.cut_ts, PerpsError::PastCut);
@@ -794,7 +888,9 @@ pub mod onair_perps {
                 Side::Long => m.oi_long = m.oi_long.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
                 Side::Short => m.oi_short = m.oi_short.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
             }
-            // Wave 1h: the side's open notional stays within the cap set from the pool's depth.
+            // Wave 1h: the side's open notional stays within the cap set from the pool's depth. Audit PMP-2: the
+            // cap follows the pool's live depth (it only goes down).
+            ratchet_cap(&mut m, &ctx.accounts.pm_market);
             let side_oi = if side_e == Side::Long { m.oi_long } else { m.oi_short };
             require!(oi_fits(side_oi, m.oi_cap, side_e, entry), PerpsError::OpenInterestCap);
             m.open_positions += 1;
@@ -848,7 +944,7 @@ pub mod onair_perps {
         let mut m = ctx.accounts.perp_market.load_mut()?;
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
         require!(now < m.cut_ts, PerpsError::PastCut);
-        let mark = m.fresh_mark(now)?;
+        let mark = m.trade_mark(now)?;
         // Wave 1h: no close at a mark that is still catching up with the pool (either way).
         require!(!m.lagging(), PerpsError::MarkLagging);
         let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
@@ -1052,6 +1148,9 @@ pub struct Open<'info> {
     pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+    /// Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows.
+    #[account(constraint = pm_market.key() == perp_market.load()?.pm_market @ PerpsError::WrongLink)]
+    pub pm_market: Box<Account<'info, PmMarket>>,
 }
 
 /// Shared by close, knockout and settle_cut (and embedded in settle_outcome).
