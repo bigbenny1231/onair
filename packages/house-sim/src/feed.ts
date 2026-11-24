@@ -27,6 +27,8 @@ export interface OpenMsg {
   windowId: number;
   openAtMs: number;
   lockAtMs: number;
+  /** Live sim tick when the window opened. With the drand round it fixes the start tick (startTickFor), before the beacon exists. */
+  openTick: number;
   secretHash: Uint8Array;
   questionId: number;
   questionHash: Uint8Array;
@@ -40,6 +42,7 @@ export function encodeOpen(m: OpenMsg): Uint8Array {
     .u64(m.windowId)
     .i64(m.openAtMs)
     .i64(m.lockAtMs)
+    .u64(m.openTick)
     .bytes(m.secretHash, 32)
     .u16(m.questionId)
     .bytes(m.questionHash, 32)

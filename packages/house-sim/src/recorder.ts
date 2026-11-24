@@ -61,6 +61,7 @@ export class WindowRecorder {
   drand?: { round: number; signature: string };
   initial?: BundleInitial;
   startTick?: number;
+  liveAnchor?: ReplayBundle["liveAnchor"];
   initialStateHash?: Uint8Array;
   checkpoints: (SignedCheckpoint & { digest: Uint8Array })[] = [];
 
@@ -69,12 +70,12 @@ export class WindowRecorder {
   }
 
   /** Seal the window and hand back the signed open message bytes for the chain adapter. */
-  sealOpen(p: { openAtMs: number; lockAtMs: number; question: BundleQuestion; secret: Uint8Array }): { msg: Uint8Array; sig: Uint8Array } {
+  sealOpen(p: { openAtMs: number; lockAtMs: number; openTick: number; question: BundleQuestion; secret: Uint8Array }): { msg: Uint8Array; sig: Uint8Array } {
     const sh = secretHash(p.secret);
     const qh = questionHash(p.question.text);
-    const msg = encodeOpen({ channel: this.init.channel, windowId: this.init.windowId, openAtMs: p.openAtMs, lockAtMs: p.lockAtMs, secretHash: sh, questionId: p.question.id, questionHash: qh, configRoot: this.init.configRoot });
+    const msg = encodeOpen({ channel: this.init.channel, windowId: this.init.windowId, openAtMs: p.openAtMs, lockAtMs: p.lockAtMs, openTick: p.openTick, secretHash: sh, questionId: p.question.id, questionHash: qh, configRoot: this.init.configRoot });
     const sig = this.init.signer.sign(msg);
-    this.open = { openAtMs: p.openAtMs, lockAtMs: p.lockAtMs, secretHash: bytesToHex(sh), questionId: p.question.id, questionHash: bytesToHex(qh), sig: bytesToHex(sig) };
+    this.open = { openAtMs: p.openAtMs, lockAtMs: p.lockAtMs, openTick: p.openTick, secretHash: bytesToHex(sh), questionId: p.question.id, questionHash: bytesToHex(qh), sig: bytesToHex(sig) };
     this.question = p.question;
     this.secret = p.secret;
     return { msg, sig };
@@ -91,7 +92,8 @@ export class WindowRecorder {
     this.drand = { round, signature: signatureHex.toLowerCase() };
   }
 
-  start(run: WindowRun, initial: BundleInitial): void {
+  start(run: WindowRun, initial: BundleInitial, liveAnchor: ReplayBundle["liveAnchor"]): void {
+    this.liveAnchor = liveAnchor;
     this.initial = structuredClone(initial);
     this.startTick = run.startTick;
     this.initialStateHash = run.initialStateHash;
@@ -103,7 +105,7 @@ export class WindowRecorder {
 
   /** Sign the verdict and assemble the bundle. */
   finish(p: { outcome: Outcome; finalStateHash: Uint8Array; reveal?: { answer: string; salt: string }; display?: Record<string, unknown> }): { bundle: ReplayBundle; verdictMsg: Uint8Array; verdictSig: Uint8Array } {
-    if (!this.open || !this.question || !this.secret || !this.drand || !this.initial || this.startTick === undefined || !this.initialStateHash) {
+    if (!this.open || !this.question || !this.secret || !this.drand || !this.initial || !this.liveAnchor || this.startTick === undefined || !this.initialStateHash) {
       throw new Error("window recorder is incomplete");
     }
     const root = merkleRoot(this.checkpoints.map((c) => c.digest));
@@ -133,6 +135,7 @@ export class WindowRecorder {
       drand: this.drand,
       secret: bytesToHex(this.secret),
       startTick: this.startTick,
+      liveAnchor: this.liveAnchor,
       initial: this.initial,
       inputs: this.inputs,
       checkpoints: this.checkpoints.map(({ tick, stateHash, prevDigest, sig }) => ({ tick, stateHash, prevDigest, sig })),

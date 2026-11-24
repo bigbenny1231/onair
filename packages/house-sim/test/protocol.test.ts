@@ -85,8 +85,8 @@ describe("secret commit and reveal", () => {
 describe("canonical messages", () => {
   const sh = seed("a");
   it("have the documented byte lengths and layouts (docs/build/HOUSE_FEED.md)", () => {
-    const open = encodeOpen({ channel: "botball", windowId: 9, openAtMs: 1000, lockAtMs: 13000, secretHash: sh, questionId: 101, questionHash: sh, configRoot: sh });
-    expect(open.length).toBe(19 + 1 + 8 + 8 + 8 + 32 + 2 + 32 + 32);
+    const open = encodeOpen({ channel: "botball", windowId: 9, openAtMs: 1000, lockAtMs: 13000, openTick: 300, secretHash: sh, questionId: 101, questionHash: sh, configRoot: sh });
+    expect(open.length).toBe(19 + 1 + 8 + 8 + 8 + 8 + 32 + 2 + 32 + 32);
     expect(new TextDecoder().decode(open.subarray(0, 19))).toBe("ONAIR/HOUSE/OPEN/v1");
     expect(open[19]).toBe(0);
     expect(new DataView(open.buffer).getBigUint64(20, true)).toBe(9n);
@@ -99,8 +99,8 @@ describe("canonical messages", () => {
   });
 
   it("golden vector: the open message bytes and their Ed25519 signature are stable", () => {
-    const open = encodeOpen({ channel: "botball", windowId: 1, openAtMs: 1_764_000_000_000, lockAtMs: 1_764_000_012_000, secretHash: sh, questionId: 101, questionHash: sh, configRoot: sh });
-    expect(bytesToHex(sha256(open))).toMatchInlineSnapshot(`"ed69cd36abd71a12ec0c38ef93f8a2843b4961995f612f66c43774bb63f9b6de"`);
+    const open = encodeOpen({ channel: "botball", windowId: 1, openAtMs: 1_764_000_000_000, lockAtMs: 1_764_000_012_000, openTick: 300, secretHash: sh, questionId: 101, questionHash: sh, configRoot: sh });
+    expect(bytesToHex(sha256(open))).toMatchInlineSnapshot(`"b8994913733e58b7b198689058a020bf3e5d77692dd300c4500ccbce6bbbf1de"`);
     const sig = signer.sign(open);
     expect(verifySig(signer.publicKey, open, sig)).toBe(true);
     open[30] = open[30]! ^ 1;
