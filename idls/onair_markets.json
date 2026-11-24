@@ -2054,46 +2054,51 @@
     },
     {
       "code": 6017,
+      "name": "SeedPriceOutOfBand",
+      "msg": "A creator's market must open at a seed price of 45% to 55% (house markets may set any price)"
+    },
+    {
+      "code": 6018,
       "name": "WrongVerdict",
       "msg": "verdict was not written by the market creator, or is for another mode"
     },
     {
-      "code": 6018,
+      "code": 6019,
       "name": "VoidBeforeEnd",
       "msg": "a void market's liquidity comes back after its end time"
     },
     {
-      "code": 6019,
+      "code": 6020,
       "name": "TooFewResolvers",
       "msg": "Real-mode markets need the onair_proof resolver registry with enough staked resolvers"
     },
     {
-      "code": 6020,
+      "code": 6021,
       "name": "RefundNotReady",
       "msg": "not enough paired collateral yet to refund this much; try a smaller amount or later"
     },
     {
-      "code": 6021,
+      "code": 6022,
       "name": "RefundWindowOpen",
       "msg": "the void refund window is still open"
     },
     {
-      "code": 6022,
+      "code": 6023,
       "name": "NotStale",
       "msg": "the market is not stale yet"
     },
     {
-      "code": 6023,
+      "code": 6024,
       "name": "VerdictInFlight",
       "msg": "a verdict exists for this market; it resolves through resolve"
     },
     {
-      "code": 6024,
+      "code": 6025,
       "name": "FundingMissing",
       "msg": "create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market"
     },
     {
-      "code": 6025,
+      "code": 6026,
       "name": "RefundWindowClosed",
       "msg": "the void refund window has closed; the liquidity is collected from now"
     }
@@ -2867,6 +2872,17 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
           }
         ]
       }

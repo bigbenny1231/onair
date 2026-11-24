@@ -8,6 +8,117 @@
   },
   "instructions": [
     {
+      "name": "claim_dispute_refund",
+      "docs": [
+        "The disputer pulls the bond (and overturn reward) that a ruling parked in the escrow because their",
+        "associated token account could not take it (RT-A-1). Any token account of the mode's mint will do."
+      ],
+      "discriminator": [
+        22,
+        202,
+        39,
+        12,
+        42,
+        145,
+        135,
+        68
+      ],
+      "accounts": [
+        {
+          "name": "disputer",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "dispute"
+          ]
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "dispute.verdict",
+                "account": "Dispute"
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "commit_frames",
       "docs": [
         "The creator's feed key posts the Merkle root of a call's frame hashes."
@@ -958,62 +1069,11 @@
           "name": "disputer_token",
           "docs": [
             "The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by",
-            "`payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2)."
+            "`payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).",
+            "created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling",
+            "cannot be frozen by the disputer (RT-A-1)."
           ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "disputer"
-              },
-              {
-                "kind": "account",
-                "path": "token_program"
-              },
-              {
-                "kind": "account",
-                "path": "mint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
+          "writable": true
         },
         {
           "name": "mint"
@@ -1946,6 +2006,58 @@
       ]
     },
     {
+      "name": "request_unstake_resolver",
+      "docs": [
+        "Announce an exit. The stake can be taken back `EXIT_DELAY_SECS` later (`unstake_resolver`); the resolver stays",
+        "drawable meanwhile, so every Real call opened before the announcement can still be heard."
+      ],
+      "discriminator": [
+        128,
+        243,
+        64,
+        101,
+        197,
+        138,
+        149,
+        140
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "signer": true,
+          "relations": [
+            "resolver"
+          ]
+        },
+        {
+          "name": "resolver",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "reveal",
       "docs": [
         "Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL.",
@@ -2406,62 +2518,11 @@
           "name": "disputer_token",
           "docs": [
             "The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by",
-            "`payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2)."
+            "`payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).",
+            "created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling",
+            "cannot be frozen by the disputer (RT-A-1)."
           ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "account",
-                "path": "disputer"
-              },
-              {
-                "kind": "account",
-                "path": "token_program"
-              },
-              {
-                "kind": "account",
-                "path": "mint"
-              }
-            ],
-            "program": {
-              "kind": "const",
-              "value": [
-                140,
-                151,
-                37,
-                143,
-                78,
-                36,
-                137,
-                241,
-                187,
-                61,
-                16,
-                41,
-                20,
-                142,
-                13,
-                131,
-                11,
-                90,
-                19,
-                153,
-                218,
-                255,
-                16,
-                132,
-                4,
-                142,
-                123,
-                216,
-                219,
-                233,
-                248,
-                89
-              ]
-            }
-          }
+          "writable": true
         },
         {
           "name": "mint"
@@ -3313,8 +3374,11 @@
     {
       "name": "unstake_resolver",
       "docs": [
-        "Leave the registry and take the stake back. Not while seated on an unsettled panel or included in a",
-        "pending draw's snapshot (`open_seats` counts both)."
+        "Leave the registry and take the stake back. Needs a prior `request_unstake_resolver` at least",
+        "`EXIT_DELAY_SECS` old. Not while seated on an unsettled panel or included in a pending draw's snapshot",
+        "(`open_seats` counts both). While a verdict is still disputable the registry must keep enough drawable",
+        "resolvers for a dispute panel, but that floor can hold a resolver for at most `MAX_FLOOR_LOCK_SECS` past",
+        "the delay, so a stream of cheap verdicts cannot lock stakes for ever."
       ],
       "discriminator": [
         135,
@@ -3798,6 +3862,19 @@
       ]
     },
     {
+      "name": "DisputeRefundClaimed",
+      "discriminator": [
+        201,
+        208,
+        7,
+        47,
+        220,
+        24,
+        217,
+        112
+      ]
+    },
+    {
       "name": "DisputeRuled",
       "discriminator": [
         20,
@@ -3925,6 +4002,19 @@
         198,
         112,
         250
+      ]
+    },
+    {
+      "name": "ResolverExitRequested",
+      "discriminator": [
+        188,
+        18,
+        173,
+        200,
+        149,
+        254,
+        109,
+        158
       ]
     },
     {
@@ -4305,6 +4395,26 @@
       "code": 6051,
       "name": "CooldownBelowDisputeWindow",
       "msg": "onair_core bond_cooldown must be at least the dispute window"
+    },
+    {
+      "code": 6052,
+      "name": "ExitNotRequested",
+      "msg": "Announce the exit first (request_unstake_resolver)"
+    },
+    {
+      "code": 6053,
+      "name": "ExitTooEarly",
+      "msg": "The exit was announced less than EXIT_DELAY_SECS ago"
+    },
+    {
+      "code": 6054,
+      "name": "ExitAlreadyRequested",
+      "msg": "This resolver already announced its exit"
+    },
+    {
+      "code": 6055,
+      "name": "NothingOwed",
+      "msg": "Nothing is owed"
     }
   ],
   "types": [
@@ -4682,6 +4792,15 @@
               "(holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer."
             ],
             "type": "bool"
+          },
+          {
+            "name": "refund_owed",
+            "docs": [
+              "Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not",
+              "take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never",
+              "depends on an account the disputer controls."
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -4710,6 +4829,26 @@
           {
             "name": "mode",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeRefundClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "dispute",
+            "type": "pubkey"
+          },
+          {
+            "name": "disputer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
           }
         ]
       }
@@ -5359,6 +5498,29 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "exit_requested_at",
+            "docs": [
+              "When the resolver announced its exit (0 = not leaving)."
+            ],
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ResolverExitRequested",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "at",
+            "type": "i64"
           }
         ]
       }

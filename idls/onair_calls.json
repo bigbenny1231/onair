@@ -2336,6 +2336,117 @@
       "args": []
     },
     {
+      "name": "release_call_exposure",
+      "docs": [
+        "Permissionless. Releases the creator exposure that `settle_call` kept on a settled call while its verdict",
+        "was disputable (RT-A-2), once that verdict can no longer be overturned: FINAL, OVERTURNED, or PROVISIONAL",
+        "with its dispute window over (open_dispute refuses it then). A DISPUTED verdict keeps its exposure."
+      ],
+      "discriminator": [
+        69,
+        133,
+        132,
+        244,
+        46,
+        227,
+        254,
+        181
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config"
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "caller_auth"
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "revoke_session",
       "discriminator": [
         86,
@@ -4847,6 +4958,15 @@
               "(holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer."
             ],
             "type": "bool"
+          },
+          {
+            "name": "refund_owed",
+            "docs": [
+              "Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not",
+              "take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never",
+              "depends on an account the disputer controls."
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -5873,6 +5993,17 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
           }
         ]
       }

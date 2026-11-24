@@ -2775,6 +2775,21 @@
     },
     {
       "code": 6034,
+      "name": "VoteTooLate",
+      "msg": "A money vote cannot be pushed past its maximum length by a last-minute yes vote"
+    },
+    {
+      "code": 6035,
+      "name": "SpendCap",
+      "msg": "The holder fund's spend limit for this period is used up"
+    },
+    {
+      "code": 6036,
+      "name": "PayeeBar",
+      "msg": "A spend to the creator or the proposer needs a larger yes vote"
+    },
+    {
+      "code": 6037,
       "name": "NotUpgradeAuthority",
       "msg": "Not the program's upgrade authority"
     }
@@ -2868,6 +2883,17 @@
           {
             "name": "holder_fund_bump",
             "type": "u8"
+          },
+          {
+            "name": "spend_period_start",
+            "docs": [
+              "Holder-fund spend period (RT-B-4): when it started and what was paid out in it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "spend_period_out",
+            "type": "u64"
           }
         ]
       }
@@ -3829,6 +3855,13 @@
             "name": "quorum_floor",
             "docs": [
               "Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "payee_floor",
+            "docs": [
+              "Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes."
             ],
             "type": "u64"
           }

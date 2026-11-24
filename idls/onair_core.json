@@ -1097,6 +1097,34 @@
           }
         },
         {
+          "name": "feed_key_claim",
+          "docs": [
+            "One creator per feed key: a second registration with the same key fails here (RT-C-8)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "feed_key"
+              }
+            ]
+          }
+        },
+        {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
         }
@@ -1217,6 +1245,31 @@
                   100,
                   101,
                   100
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "feed_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "feed_key_claim",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
                 ]
               },
               {
@@ -1509,6 +1562,7 @@
       "accounts": [
         {
           "name": "authority",
+          "writable": true,
           "signer": true,
           "relations": [
             "creator"
@@ -1561,6 +1615,67 @@
               }
             ]
           }
+        },
+        {
+          "name": "new_feed_key_claim",
+          "docs": [
+            "Claims the new key for this creator; fails when another creator already holds it (RT-C-8)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "new_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "old_feed_key_claim",
+          "docs": [
+            "before claims existed."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator.feed_key",
+                "account": "Creator"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
@@ -2037,6 +2152,19 @@
         70,
         173,
         11
+      ]
+    },
+    {
+      "name": "FeedKeyClaim",
+      "discriminator": [
+        199,
+        117,
+        67,
+        5,
+        69,
+        220,
+        154,
+        179
       ]
     },
     {
@@ -2922,6 +3050,27 @@
           {
             "name": "cap",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeedKeyClaim",
+      "docs": [
+        "Claims a creator feed key for exactly one Creator: the relay maps a signing key to its creator and refuses an",
+        "ambiguous key, so a second registration of the same public key must not exist (RT-C-8). Created by",
+        "register_creator / register_house_creator / set_feed_key, closed when the key is rotated away."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }

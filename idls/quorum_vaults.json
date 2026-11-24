@@ -1879,6 +1879,11 @@
       "code": 6032,
       "name": "NotUpgradeAuthority",
       "msg": "Not the program's upgrade authority"
+    },
+    {
+      "code": 6033,
+      "name": "RequestTooSmall",
+      "msg": "Withdrawal request is below the minimum size (0.01% of shares, or your whole balance)"
     }
   ],
   "types": [
@@ -2765,6 +2770,17 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
           }
         ]
       }
@@ -2895,6 +2911,14 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "assets_cap",
+            "docs": [
+              "What the shares were worth when requested: the payout is min(this, their worth at processing), so a NAV",
+              "raised after the request cannot be cashed out by it (RT-B-1)."
+            ],
+            "type": "u64"
           }
         ]
       }
