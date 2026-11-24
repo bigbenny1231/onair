@@ -45,6 +45,7 @@ macro_rules! run_followups {
     }};
 }
 
+#[cfg_attr(feature = "er", ephemeral_rollups_sdk::anchor::ephemeral)]
 #[program]
 pub mod onair_calls {
     use super::*;
@@ -735,5 +736,25 @@ pub mod onair_calls {
         require!(is_runner(&a.signer.key(), &a.stream, &a.config), CallsError::Unauthorized);
         emit!(BatchCommitted { stream: a.stream.key(), next_call: a.stream.next_call, at: now()?, ephemeral: false });
         Ok(())
+    }
+
+    // ------------------------------------------------------------ MagicBlock ER (feature `er`)
+
+    /// Delegates a Stream / Call / RideRound (runner) or Wallet / Position / RidePosition (owner).
+    #[cfg(feature = "er")]
+    pub fn delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> Result<()> {
+        er::handle_delegate_state(ctx, account_kind)
+    }
+
+    /// Inside the ER: commit the stream and the remaining accounts to the base layer.
+    #[cfg(feature = "er")]
+    pub fn commit_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
+        er::handle_commit_state(ctx)
+    }
+
+    /// Inside the ER: commit and undelegate the remaining accounts.
+    #[cfg(feature = "er")]
+    pub fn undelegate_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
+        er::handle_undelegate_state(ctx)
     }
 }
