@@ -312,6 +312,9 @@ fn settle_message_layout_is_stable() {
     println!("window_commitment   = {}", hex(&w));
     println!("panel_seed          = {}", hex(&s));
     println!("draw_value(seed,0)  = {}", messages::draw_value(&s, 0));
+    // Pinned in docs/build/SIGNED_MESSAGES.md section 4 (ONAIR_PANEL_V2, slot hash [0x55; 32]).
+    assert_eq!(hex(&s), "9e6c285b0f522d7c652d8edd6016735d8b05bade1f546c104edcd1ec845674e3");
+    assert_eq!(messages::draw_value(&s, 0), 17920149036290002451);
     assert_ne!(q, w);
 }
 

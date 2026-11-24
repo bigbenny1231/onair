@@ -144,7 +144,7 @@ pub mod messages {
     pub const SETTLE_MSG_LEN: usize = 16 + 32 + 1 + 1 + 32 + 1 + 32 + 8;
     pub const COMMIT_Q_DOMAIN: &[u8; 16] = b"ONAIR_COMMIT_Q1\0";
     pub const WINDOW_DOMAIN: &[u8; 16] = b"ONAIR_WINDOW_V1\0";
-    pub const PANEL_DOMAIN: &[u8; 16] = b"ONAIR_PANEL_V1\0\0";
+    pub const PANEL_DOMAIN: &[u8; 16] = b"ONAIR_PANEL_V2\0\0";
 
     /// The message a feed key signs for Grade F / Grade R settlement (123 bytes):
     /// domain(16) | proof_program_id(32) | grade(1) | mode(1) | subject(32) | outcome(1) |
