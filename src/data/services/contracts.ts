@@ -86,6 +86,16 @@ export interface CoinService {
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number };
   held(sym: string, mode: Mode): number;
+  /** Solana mode: lock the wallet's tokens of `sym` on a side of a holder vote (option 0 is the first option), until the vote ends. */
+  castVote?(input: { sym: string; voteId: string; option: 0 | 1; mode: Mode }): Promise<{ tx: string; locked: number }>;
+  /** Solana mode: settle an ended vote, or take the tokens a lock holds back once it ended. */
+  settleVote?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: back a creator fund (a viewer challenge) with `amount` in the mode's unit. */
+  backFund?(input: { sym: string; fundId: string; amount: number; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: a backer's refund of a failed or unfunded fund. */
+  refundFund?(input: { sym: string; fundId: string; mode: Mode }): Promise<{ tx: string; refunded: number }>;
+  /** Solana mode: every fund of a coin, newest first (the stream room lists them as challenges). */
+  funds?(sym: string, mode: Mode): Promise<(NonNullable<Coin["fund"]> & { chain: NonNullable<NonNullable<Coin["fund"]>["chain"]> })[]>;
   buy(input: { sym: string; sol: number; mode: Mode }): Promise<Receipt>;
   sell(input: { sym: string; tokens: number; mode: Mode }): Promise<{ sol: number; tx: string; note?: string }>;
 }
@@ -121,6 +131,13 @@ export interface ResolverService {
   /** Joining takes Silver rep and a stake. The stake is paid in points (PTS) in both modes (10,000 by default, read from the chain on solana). */
   requirements(mode: Mode): { stake: number; tier: "Silver"; yourTier: "Bronze" | "Silver" | "Gold" };
   join(input: { stake: number; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: the wallet's own resolver stake and where its exit stands (undefined when it is not staked). `exitReadyAt` is unix ms. */
+  self?(): Promise<{ stake: number; exitRequestedAt?: number; exitReadyAt?: number } | undefined>;
+  /** Solana mode: announce an exit (the stake stays drawable for the exit delay), then take the stake back with `unstake`. */
+  requestExit?(): Promise<{ tx: string }>;
+  unstake?(): Promise<{ tx: string }>;
+  /** Solana mode: pull the bond or reward a ruling parked in the escrow for this wallet (claim_dispute_refund). */
+  claimRefund?(input: { disputeId: string }): Promise<{ tx: string }>;
   /** Bond is 10% of the pot, at least 0.05 and at most 0.5 SOL-equivalent (5 to 50 dispute units: 0.01 SOL in Real, 1 point in Play). */
   disputeBond(callId: string): number;
   openDispute(input: { callId: string; mode: Mode }): Promise<Dispute>;

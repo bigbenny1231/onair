@@ -42,6 +42,20 @@ export interface ResolverView { wallet: string; stake: bigint; votesCorrect: num
 export interface WithdrawRequestView { address: string; vault: string; kind: number; mode: Mode; seq: number; shares: bigint; requestedAt: number; readyAt: number }
 export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 
+/** onair_coins Vote (a holder vote on a Show Coin), `lock` is the owner's own tokens locked on it. */
+export interface CoinVoteView {
+  address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
+  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean;
+  lock?: { option: number; amount: bigint; unlocksAt: number };
+}
+/** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
+export interface CoinFundView {
+  address: string; id: number; creator: string; titleHash: string; goal: bigint; raised: bigint; released: bigint; deadline: number;
+  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint;
+}
+/** The owner's resolver account: what a staked resolver sees of its exit. */
+export interface ResolverSelfView { stake: bigint; exitRequestedAt: number }
+
 export interface ChainPort {
   /** Connected owner (wallet or burner), undefined until connected. */
   owner(): string | undefined;
@@ -130,4 +144,31 @@ export interface ChainPort {
   vaultRequests(owner: string): Promise<WithdrawRequestView[]>;
   vaultRequestWithdraw(i: { kind: number; mode: Mode; shares: bigint }): Promise<TxResult>;
   vaultCancelWithdraw(i: { kind: number; mode: Mode; request: string }): Promise<TxResult>;
+  /** The vault's NAV per share (quote base units per share base unit as a ratio of two bigints): total value held over shares outstanding. Absent without a reader. */
+  vaultNav?(i: { kind: number; mode: Mode }): Promise<{ assets: bigint; shares: bigint } | undefined>;
+
+  // ---- P6-02 / P6-03: instructions that had no path in the app
+  /** The disputer pulls a bond or reward the ruling parked in the escrow because their token account could not take it (claim_dispute_refund). */
+  claimDisputeRefund?(i: { verdict: string }): Promise<TxResult>;
+  /** Disputes (by the Dispute account's address) where a ruling parked money for `owner`, with the verdict to claim it on. */
+  refundsDue?(owner: string): Promise<{ dispute: string; verdict: string; amount: bigint; mode: Mode }[]>;
+  /** Resolver exit: request_unstake_resolver, then unstake_resolver once the delay is over. */
+  resolverSelf?(owner: string): Promise<ResolverSelfView | undefined>;
+  requestUnstakeResolver?(): Promise<TxResult>;
+  unstakeResolver?(): Promise<TxResult>;
+  /** Show Coin holder votes and creator funds (onair_coins), by the coin's base mint. */
+  coinVotes?(i: { mint: string; owner?: string }): Promise<CoinVoteView[]>;
+  coinFunds?(i: { mint: string; owner?: string }): Promise<CoinFundView[]>;
+  castCoinVote?(i: { mint: string; vote: string; option: 0 | 1; amount: bigint }): Promise<TxResult>;
+  executeCoinVote?(i: { vote: string }): Promise<TxResult>;
+  unlockCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
+  /** A holder opens a Signal or SpawnMarket vote on a coin they hold at the proposer level. */
+  proposeCoinVote?(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number }): Promise<TxResult & { vote: string }>;
+  contributeToFund?(i: { mint: string; fund: string; amount: bigint; mode: Mode }): Promise<TxResult>;
+  refundFund?(i: { mint: string; fund: string }): Promise<TxResult>;
+  releaseFundMilestone?(i: { mint: string; fund: string; vote: string }): Promise<TxResult>;
+  /** The DBC pool's partner surplus / migration fee into the coin's holder fund (permissionless). */
+  claimCoinPartner?(i: { mint: string; kind: "surplus" | "migration" }): Promise<TxResult>;
+  /** Pay an executed HOLDER_BASE_SPEND / HOLDER_FUND_SPEND vote to its target (permissionless). */
+  payCoinSpend?(i: { mint: string; vote: string; kind: "base" | "fund" }): Promise<TxResult>;
 }

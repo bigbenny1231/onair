@@ -30,7 +30,7 @@ export function createSolanaApi(base: BaseServices = staticBase): Services {
   const studio = createSolanaStudio({ port: sdkStudioPort(cfg, wallet, port), mode, proofUrl: cfg.proofUrl, feedKeyPins: cfg.proofFeedKeys, audience: cfg.studioAudience, agentsAudience: cfg.agentsAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase });
   return createSolanaServices({
     studio,
-    port, indexer, base, proofUrl: cfg.proofUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
+    port, indexer, base, proofUrl: cfg.proofUrl, textUrl: cfg.agentsUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
     catalog: loadCatalog(indexer, cfg.catalogUrl),
     mode,
   });

@@ -5,7 +5,7 @@
  */
 import { getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as ix from "../generated/coins/instructions";
-import { DBC_POOL_AUTHORITY, SYSTEM_PROGRAM as SYSTEM_PROGRAM_ADDR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, modeCode, type ModeCode, type ModeName } from "../constants";
+import { FUND_STATUS, VOTE_ACTION, VOTE_STATUS, DBC_POOL_AUTHORITY, SYSTEM_PROGRAM as SYSTEM_PROGRAM_ADDR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, modeCode, type ModeCode, type ModeName } from "../constants";
 import * as pda from "../pda";
 import type { Reader } from "../accounts";
 
@@ -56,11 +56,7 @@ export async function registerCoinIx(read: Reader, i: { creator: TransactionSign
 
 import { ensureAtaIx } from "../mode";
 
-/** onair_coins `action` codes of a Vote. */
-export const VOTE_ACTION = { SIGNAL: 0, SPAWN_MARKET: 1, HOLDER_CALL: 2, HOLDER_FUND_SPEND: 3, RELEASE_MILESTONE: 4, HOLDER_BASE_SPEND: 5 } as const;
-/** onair_coins `vote_status` and `fund_status`. */
-export const VOTE_STATUS = { OPEN: 0, PASSED: 1, FAILED: 2 } as const;
-export const FUND_STATUS = { RAISING: 0, FAILED: 1, DONE: 2 } as const;
+export { VOTE_ACTION, VOTE_STATUS, FUND_STATUS };
 
 /** sha256 of a UTF-8 title or question (what the program stores as title_hash / question_hash). */
 export async function textHash(text: string): Promise<Uint8Array> {

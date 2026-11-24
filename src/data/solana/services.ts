@@ -9,13 +9,13 @@
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
  */
-import { CALL_PHASE, DISPUTE_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, OUTCOME, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS } from "@onair/sdk";
+import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
 import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
-import type { CallStatus, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry } from "../types";
+import type { CallStatus, ChainFundState, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry, Vote } from "../types";
 import type { Catalog, Indexer, IxPosition } from "./indexer";
 import { solanaHouse } from "./house";
 import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
@@ -38,6 +38,8 @@ export interface SolanaDeps {
   trustRelayDrand?: boolean;
   /** Poll interval for things with no account to subscribe to (ms). */
   pollMs?: number;
+  /** The agents service base (its GET /text/:hash serves the text of a fund title or a vote question; the indexer serves call questions). */
+  textUrl?: string;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
   studio?: { studio: Services["studio"]; shows: Services["shows"] };
 }
@@ -428,6 +430,58 @@ export function createSolanaServices(d: SolanaDeps): Services {
     return n;
   }
 
+  // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
+  const texts = new Map<string, string>();
+  async function textOf(hash: string): Promise<string | undefined> {
+    const hit = texts.get(hash); if (hit) return hit;
+    let t = (await indexer.question(hash).catch(() => undefined))?.text;
+    if (!t && d.textUrl) {
+      try { const r = await fetch(`${d.textUrl.replace(/\/$/, "")}/text/${hash}`); if (r.ok) t = ((await r.json()) as { text?: string }).text; } catch { /* no text store */ }
+    }
+    // A text is only believed when it hashes to what the chain holds
+    if (t && (await sha256HexBytes(t)) === hash) { texts.set(hash, t); return t; }
+    return undefined;
+  }
+  const FUND_STATUS_NAME = (f: { status: number; raised: bigint; goal: bigint }): ChainFundState["status"] =>
+    f.status === FUND_STATUS.DONE ? "done" : f.status === FUND_STATUS.FAILED ? "failed" : f.raised >= f.goal ? "funded" : "raising";
+  const govCache = new Map<string, { at: number; votes: Vote[]; funds: NonNullable<Coin["fund"]>[] }>();
+  const GOV_TTL = 15_000;
+  async function refreshGov(sym: string, md: Mode, force = false) {
+    const mint = coinMint(sym, md); if (!mint || !port.coinVotes || !port.coinFunds) return;
+    const key = `${sym}:${md}`;
+    const hit = govCache.get(key);
+    if (!force && hit && Date.now() - hit.at < GOV_TTL) return;
+    govCache.set(key, { at: Date.now(), votes: hit?.votes ?? [], funds: hit?.funds ?? [] }); // one read in flight per TTL
+    const owner = port.owner();
+    const [vs, fs] = await Promise.all([port.coinVotes({ mint, owner }), port.coinFunds({ mint, owner })]);
+    const t = now();
+    const votes: Vote[] = await Promise.all(vs.map(async (v) => {
+      const q = (await textOf(v.questionHash)) ?? `Holder vote #${v.id}`;
+      const [yes, no] = [Number(v.tally[0]) / 10 ** COIN_DECIMALS, Number(v.tally[1]) / 10 ** COIN_DECIMALS];
+      const open = v.status === VOTE_STATUS.OPEN;
+      const left = Math.max(0, v.endsAt - t);
+      return {
+        id: v.address, q, options: ["Yes", "No"] as [string, string], split: yes + no > 0 ? Math.round((yes / (yes + no)) * 100) : 50,
+        endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
+        chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt, tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
+      };
+    }));
+    const funds = await Promise.all(fs.map(async (f) => {
+      const title = (await textOf(f.titleHash)) ?? `Challenge #${f.id}`;
+      const status = FUND_STATUS_NAME(f);
+      const failedByTime = f.status === FUND_STATUS.RAISING && t >= f.deadline && f.raised < f.goal;
+      const sole = (v: bigint) => toSolEq(md, v);
+      return {
+        title, raised: sole(f.raised), goal: sole(f.goal), backers: f.backers,
+        chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime) },
+      };
+    }));
+    govCache.set(key, { at: Date.now(), votes, funds });
+    resHub.emit();
+  }
+  const govOf = (sym: string, md: Mode) => govCache.get(`${sym}:${md}`);
+  const fundOf = (sym: string, md: Mode, id: string) => { const f = govOf(sym, md)?.funds.find((x) => x.chain?.id === id); if (!f) throw new Error("This challenge is not on chain"); return f; };
+
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
   function coinQuote(sym: string, solIn: number) {
@@ -488,6 +542,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const bond = sol(md, c.bond[md]);
     studioChain = { bond, exposure: sol(md, c.exposure[md]), exposureCap: bond * 0.8 };
     studioHub.emit();
+  }
+
+  async function disputesRaw(): Promise<Dispute[]> {
+        const ix = await indexer.disputes();
+        const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
+        const reg = (address: string | undefined) => [...calls.entries()].find(([, c]) => c.address === address);
+        if (ix) return ix.map((x) => { const r = reg(x.callId); return { ...x, callId: r?.[0] ?? shortAddr(x.callId), streamId: r?.[1].streamId || undefined }; });
+        return (await port.disputes()).map((x) => { const r = reg(x.subject); return { id: x.address, callId: r?.[0] ?? shortAddr(x.subject ?? x.verdict), streamId: r?.[1].streamId || undefined, question: r?.[1].live?.question ?? "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }; });
+      }
+  /** A ruling parks a bond or reward in the escrow when the disputer's token account could not take it: say so on that dispute (claim_dispute_refund pulls it). */
+  async function withRefunds(rows: Dispute[]): Promise<Dispute[]> {
+    const owner = port.owner();
+    const due = owner && port.refundsDue ? await port.refundsDue(owner).catch(() => []) : [];
+    return due.length ? rows.map((r) => { const x = due.find((y) => y.dispute === r.id); return x ? { ...r, refundDue: sol(x.mode, x.amount) } : r; }) : rows;
   }
 
   return {
@@ -674,7 +742,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
           // them only where meta was published; otherwise the coin shows no holder numbers rather than samples.
           if (row?.supply) supply.set(c.sym, row.supply);
           void quiet(refreshHeld(c.sym, md)); void quiet(refreshSupply(c.sym, md));
-          return { ...c, supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
+          // Votes and the fund come from onair_coins, never from the sample fixtures (nothing sample on chain)
+          void quiet(refreshGov(c.sym, md));
+          const gov = govOf(c.sym, md);
+          const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
+          const { fund: _fund, ...rest } = c;
+          return { ...rest, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}), supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
         });
       },
       price: (sym) => curvePrice(supply.get(sym) ?? 1),
@@ -683,6 +756,55 @@ export function createSolanaServices(d: SolanaDeps): Services {
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
       sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** COIN_DECIMALS)), mode: md }); return coinSellQuote(sym, t); },
       held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
+      async castVote({ sym, voteId, option, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.castCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        // The whole holding goes on the side: weight is what a holder carries, and the tokens come back when the vote ends
+        const have = await refreshHeld(sym, md);
+        const base = BigInt(Math.floor(have * 10 ** COIN_DECIMALS));
+        if (base <= 0n) throw new Error(`Hold some $${sym} to vote`);
+        const tx = await port.castCoinVote({ mint, vote: voteId, option, amount: base });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature, locked: have };
+      },
+      async settleVote({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.executeCoinVote || !port.unlockCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain) throw new Error("This vote is not on chain");
+        // an ended vote is settled first (anyone may), then the wallet's own lock is released
+        const tx = v.chain.open ? await port.executeCoinVote({ vote: voteId }) : v.chain.mine?.canUnlock ? await port.unlockCoinVote({ mint, vote: voteId }) : undefined;
+        if (!tx) throw new Error("Nothing to settle on this vote yet");
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async backFund({ sym, fundId, amount, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.contributeToFund) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canBack) throw new Error("This challenge is closed");
+        const tx = await port.contributeToFund({ mint, fund: fundId, amount: toBase(md, toUnit(amount, md)), mode: md });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async refundFund({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.refundFund) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canRefund) throw new Error("Nothing to refund on this challenge");
+        const tx = await port.refundFund({ mint, fund: fundId });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature, refunded: f.chain.mine ?? 0 };
+      },
+      async funds(sym, md) { await ready; await refreshGov(sym, md, true).catch(() => undefined); return (govOf(sym, md)?.funds ?? []) as never; },
       async buy({ sym, sol: amt, mode: md }) {
         await ready;
         const mint = coinMint(sym, md);
@@ -828,17 +950,27 @@ export function createSolanaServices(d: SolanaDeps): Services {
           return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol("play", r.stake), accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: r.onPanel ? "panel" : "active" };
         });
       },
-      async disputes() {
-        const ix = await indexer.disputes();
-        const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
-        const reg = (address: string | undefined) => [...calls.entries()].find(([, c]) => c.address === address);
-        if (ix) return ix.map((x) => { const r = reg(x.callId); return { ...x, callId: r?.[0] ?? shortAddr(x.callId), streamId: r?.[1].streamId || undefined }; });
-        return (await port.disputes()).map((x) => { const r = reg(x.subject); return { id: x.address, callId: r?.[0] ?? shortAddr(x.subject ?? x.verdict), streamId: r?.[1].streamId || undefined, question: r?.[1].live?.question ?? "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }; });
-      },
+      disputes: async () => withRefunds(await disputesRaw()),
       subscribe: (cb) => resHub.on(cb),
       // onair_proof: the stake is ProofConfig.resolver_stake in PTS in both modes, and the tier comes from the profile's rep.
       requirements: () => ({ stake: proofStake, tier: "Silver", yourTier: yourTier }),
       async join() { await ensureOwner(); const tx = await port.stakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async self() {
+        const owner = port.owner(); if (!owner || !port.resolverSelf) return undefined;
+        const r = await port.resolverSelf(owner); if (!r) return undefined;
+        return { stake: ui("play", r.stake), ...(r.exitRequestedAt ? { exitRequestedAt: r.exitRequestedAt * 1000, exitReadyAt: (r.exitRequestedAt + RESOLVER_EXIT_DELAY_SECS) * 1000 } : {}) };
+      },
+      async requestExit() { await ensureOwner(); if (!port.requestUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.requestUnstakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async unstake() { await ensureOwner(); if (!port.unstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.unstakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async claimRefund({ disputeId }) {
+        await ensureOwner();
+        if (!port.claimDisputeRefund) throw new Error("Dispute refunds are not available here");
+        const owed = (await port.refundsDue?.(port.owner()!))?.find((x) => x.dispute === disputeId);
+        if (!owed) throw new Error("Nothing is waiting for you on this dispute");
+        const tx = await port.claimDisputeRefund({ verdict: owed.verdict });
+        resHub.emit(); afterTx();
+        return { tx: tx.signature };
+      },
       disputeBond(callId) { const c = calls.get(callId)?.live; return disputeBond(c ? c.yesPool + c.noPool : 0); },
       async openDispute({ callId }) {
         const reg = calls.get(callId);

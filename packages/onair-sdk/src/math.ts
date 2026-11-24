@@ -44,3 +44,15 @@ export function disputeBond(pot: bigint, unit: bigint): bigint {
   const b = pot / 10n;
   return b < 5n * unit ? 5n * unit : b > 50n * unit ? 50n * unit : b;
 }
+
+/** quorum_vaults NAV (onair_math vault::nav): free + reserved + outstanding + deployed + nav_adjust, never below zero. */
+export function vaultNav(v: { free: bigint; reserved: bigint; outstanding: bigint; deployed: bigint; navAdjust: bigint }): bigint {
+  const n = v.free + v.reserved + v.outstanding + v.deployed + v.navAdjust;
+  return n < 0n ? 0n : n;
+}
+/** Assets paid for redeeming `shares` out of `totalShares` at NAV `nav` (onair_math vault::assets_for_shares: floor, capped at NAV). */
+export function assetsForShares(shares: bigint, totalShares: bigint, nav: bigint): bigint {
+  if (shares > totalShares) throw new Error("more shares than exist");
+  const v = (shares * (nav + 1n)) / (totalShares + 1n);
+  return v < nav ? v : nav;
+}
