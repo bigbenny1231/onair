@@ -372,13 +372,17 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // The text is built by the SDK's canonical function, the very one the Bridge rebuilds from template + params to pin the call (RT-C-2).
       const question = canonicalQuestionText(template, params ?? {});
       if (!question) throw new Error("That is not a question your Bridge can judge");
+      // The Bridge reads template + params from the indexer (the chain holds only the question hash), so without it the call could never be judged.
+      if (!d.indexerUrl) throw new Error("Connect the indexer first: your Bridge reads this question's template from it, and without it nobody can judge this call");
       const owner = await ensureOwner();
       if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
       if (st.bridgeStatus?.state === "no-key") throw new Error("Connect your game first: your Bridge's key must be your feed key, or nobody can settle this call");
       const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
       if (!stream) throw new Error("Go live first: calls open on your stream");
       const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(question), answer: outcomeOf("NO"), salt: rand(32) }); // the sealed answer is never revealed: the Bridge's signed settle decides
-      void publishQuestion(stream, { q: question, template, params }).catch(() => undefined);
+      // The indexer only accepts the text once the call is on chain, so it is published right after; the call is not announced on the stream until the Bridge can judge it.
+      const published = await publishQuestion(stream, { q: question, template, params }).catch(() => false);
+      if (!published) throw new Error("Your call is open but its question could not be published to the indexer, so your Bridge cannot judge it. It will void when its window ends; try again.");
       if (streamKey) {
         const c = await port.call(r.call);
         if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);

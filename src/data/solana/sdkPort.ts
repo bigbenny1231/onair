@@ -516,13 +516,18 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const refKey = `po|${perp}`;
       const bps = BigInt(slippageBps()); const fresh = await freshMark(perp, owner); const mark = refGet(refKey) ?? fresh;
       refPut(refKey, fresh);
-      const up = (mark * (10_000n + bps)) / 10_000n;
-      const limitMark = side === "LONG" ? (up > 1_000_000n ? 1_000_000n : up) : (mark * (10_000n - bps)) / 10_000n;
-      const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
-      // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
-      const sent = await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]));
-      refs.delete(refKey);
-      return { ...sent, position };
+      // A refused open (the program's limit, a lagging mark, a failed build) drops the reference as well: it holds the first price seen for 2 minutes, so a retry
+      // would be measured from the old price and refused again however the market now stands. The next quote shown records the current one (R2).
+      try {
+        const up = (mark * (10_000n + bps)) / 10_000n;
+        const limitMark = side === "LONG" ? (up > 1_000_000n ? 1_000_000n : up) : (mark * (10_000n - bps)) / 10_000n;
+        const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
+        // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
+        const sent = await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]));
+        return { ...sent, position };
+      } finally {
+        refs.delete(refKey);
+      }
     },
     async perpClose({ position, mode: m }) {
       const owner = signer();
