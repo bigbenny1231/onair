@@ -498,6 +498,36 @@ export function createSolanaServices(d: SolanaDeps): Services {
       return v;
     } catch { return undefined; }
   }
+  /**
+   * Call activity lines in a room ("YES 100 on ...") are what the chain says: the indexer's CallPlaced events for this stream's calls, polled while the room
+   * is open (RT-E-13). The relay's own lines never count as activity. The first poll only notes where the chain is, so a room opens with no replay.
+   */
+  function watchCallActivity(sid: string, cb: (m: ChatMsg) => void): Unsub {
+    if (!indexer.enabled) return () => undefined;
+    let stopped = false; let lastSlot: number | undefined; const seen = new Set<string>();
+    const tick = async () => {
+      if (stopped) return;
+      const rows = await indexer.events("CallPlaced", lastSlot, 200).catch(() => undefined);
+      if (!rows || stopped) return;
+      const fresh = rows.filter((e) => !seen.has(`${e.signature}:${e.seq}`));
+      if (lastSlot !== undefined) {
+        for (const e of [...fresh].reverse()) {
+          const addr = String(e.data.call ?? ""); const reg = [...calls.values()].find((r) => r.address === addr);
+          if (!reg || reg.streamId !== sid) continue;
+          const side = Number(e.data.side) === OUTCOME.YES ? "YES" : "NO";
+          const owner = String(e.data.owner ?? "");
+          cb({ id: `chain:${e.signature}:${e.seq}`, who: owner === port.owner() ? "you" : shortAddr(owner), text: "", kind: "call", side, amount: ui(reg.mode, BigInt(String(e.data.amount ?? "0"))), mode: reg.mode });
+        }
+      }
+      for (const e of fresh) seen.add(`${e.signature}:${e.seq}`);
+      if (seen.size > 2000) for (const k of [...seen].slice(0, 1000)) seen.delete(k);
+      const top = rows.reduce((m, e) => Math.max(m, e.slot), lastSlot ?? 0);
+      if (top > 0) lastSlot = top;
+    };
+    void tick();
+    const t = setInterval(() => void tick(), 4000);
+    return () => { stopped = true; clearInterval(t); };
+  }
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
   function coinQuote(sym: string, solIn: number) {
@@ -574,6 +604,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
     return due.length ? rows.map((r) => { const x = due.find((y) => y.dispute === r.id); return x ? { ...r, refundDue: sol(x.mode, x.amount) } : r; }) : rows;
   }
 
+  const houseSvc = solanaHouse({
+    feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
+    resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
+  });
+
   return {
     streams: {
       list: base.streams.list,
@@ -582,7 +617,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       subscribeCall,
       subscribeChat(sid: string, cb: (m: ChatMsg) => void) {
-        if (d.chat) return d.chat.subscribe(sid, cb);
+        if (d.chat) { const offChat = d.chat.subscribe(sid, cb); const offAct = watchCallActivity(sid, cb); return () => { offChat(); offAct(); }; }
         // No relay configured: there is no chat to show, and no sample chat either.
         const t = setTimeout(() => cb({ id: "no-relay", who: "Onair", text: "Chat is off: this deployment has no relay (VITE_RELAY_URL)", kind: "system" }), 0);
         return () => clearTimeout(t);
@@ -599,6 +634,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const live = reg.live;
         if (!live || live.status !== "open" || now() >= live.lockAt) throw new Error("This call is locked");
         if (live.question === UNVERIFIED) throw new Error("This call's question can't be checked against the chain yet, so it can't be placed. Try again in a moment.");
+        // A house channel's window is judged from its live feed: with the feed down there is nothing to judge, so no call is taken (the same predicate the page uses to close the call panel).
+        if (streamId in CHANNEL_OF && houseSvc.online && !houseSvc.online(streamId)) throw new Error("This channel's live feed is offline, so calls are closed until it is back");
         await ensureOwner();
         const position: Position = { id: `${reg.address}:${now()}`, kind: "call", label: live.question, side, size: amount, entry: 0, status: "pending", mode: md, at: now(), callId, streamId };
         addPosition(position);
@@ -1030,10 +1067,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
 
     shows: d.studio?.shows ?? base.shows,
-    house: solanaHouse({
-      feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
-      resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
-    }),
+    house: houseSvc,
 
     wallet: {
       get: () => wallet,

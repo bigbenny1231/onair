@@ -82,7 +82,7 @@ describe("chat client", () => {
     ws.push({ type: "hello", nonce: "ab".repeat(32), auth: "ONAIR/CHAT/AUTH/v1", maxLen: 280 });
     expect(ws.sent[0]).toEqual({ type: "join", room: "botball" });
     await chat.send("botball", "go red");
-    expect(signMessage).toHaveBeenCalledWith(new TextEncoder().encode(chatAuthMessage(wallet, "ab".repeat(32))));
+    expect(signMessage).toHaveBeenCalledWith(new TextEncoder().encode(chatAuthMessage(wallet, "ab".repeat(32), "ws://relay")));
     expect(ws.sent[1]).toMatchObject({ type: "auth", wallet });
     expect(ws.sent[2]).toMatchObject({ type: "msg", room: "botball", text: "go red" });
     ws.push({ type: "authed", wallet, nonce: "cd".repeat(32) });
@@ -90,10 +90,12 @@ describe("chat client", () => {
     expect(signMessage).toHaveBeenCalledTimes(1);
     ws.push({ type: "msg", room: "botball", id: "m1", wallet, who: "Wa11…1111", text: "go red", badges: { holder: true } });
     ws.push({ type: "msg", room: "botball", id: "m2", wallet: "Other", who: "Othe…ther", text: "hi", badges: null });
-    ws.push({ type: "call", room: "botball", id: "c1", wallet: "Other", who: "Othe…ther", side: "YES", amount: 2.5, mode: "real" });
+    ws.push({ type: "call", room: "botball", id: "c1", wallet: "Other", who: "Othe…ther", side: "YES", amount: 2.5, mode: "real", text: "YES 2.5 SOL" });
     ws.push({ type: "error", message: "slow down", code: "rate" });
-    expect(got.map((m) => [m.who, m.kind, m.holder])).toEqual([["you", "msg", true], ["Othe…ther", "msg", false], ["Othe…ther", "call", undefined], ["Onair", "system", undefined]]);
-    expect(got[2]).toMatchObject({ side: "YES", amount: 2.5, mode: "real" });
+    expect(got.map((m) => [m.who, m.kind, m.holder])).toEqual([["you", "msg", true], ["Othe…ther", "msg", false], ["Othe…ther", "msg", undefined], ["Onair", "system", undefined]]);
+    // RT-E-13: the relay's "call" line is chat text only: no side, no amount, no call activity
+    expect(got[2]).toMatchObject({ kind: "msg", text: "YES 2.5 SOL" });
+    expect(got[2]).not.toHaveProperty("side");
     off();
   });
 });

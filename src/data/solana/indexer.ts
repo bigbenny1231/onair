@@ -40,6 +40,8 @@ export type IxProof = Proof & { feedKey?: string; status: "pending" | "provision
 export type IxResolver = Resolver & { wallet: string };
 /** Dispute whose callId is the call address. */
 export type IxDispute = Dispute;
+/** `GET /v1/events` (the public raw feed): `data` is the decoded event, u64 as decimal strings. */
+export interface IxEvent { signature: string; seq: number; slot: number; block_time: number | null; program: string; name: string; data: Record<string, unknown> }
 export interface IxLeader { rank: number; wallet: string; name: string; pnl: number; wins: number; calls: number; staked: number; winRate: number }
 export interface IxBadges { wallet: string; holder: boolean; coins: { mint: string; sym: string }[]; resolver: boolean; creator: boolean }
 
@@ -74,6 +76,8 @@ export class Indexer {
     } catch { return undefined; }
   }
   catalog = () => this.get<Catalog>("/v1/catalog");
+  /** Newest first. */
+  events = (name: string, sinceSlot?: number, limit = 100) => this.get<IxEvent[]>(`/v1/events?name=${encodeURIComponent(name)}${sinceSlot !== undefined ? `&sinceSlot=${sinceSlot}` : ""}&limit=${limit}`);
   calls = (stream: string, limit = 12) => this.get<IxCall[]>(`/v1/streams/${stream}/calls?limit=${limit}`);
   currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/ride`);
   question = (hash: string) => this.get<{ text: string }>(`/v1/questions/${hash}`);
