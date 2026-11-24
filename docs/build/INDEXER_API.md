@@ -43,6 +43,7 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 | `GET /v1/streams/:id/ride` | `RideRound`, the stream's newest ride | `RideService` |
 | `GET /v1/streams/:id/markets` | `SegmentMarket[]` | `StreamService.segmentMarkets` |
 | `GET /v1/creators`, `/v1/creators/:id` | `Creator[]`, `Creator` | |
+| `GET /v1/creators/:id/bridge-calls` | open calls on the creator's own streams: `{subject, streamId, mode, questionHash, question?, template?, params?, watchAt, watchEndsAt}[]` (the relay sends these to the Bridge) | |
 | `GET /v1/calls/:id` | `LiveCall` | |
 | `GET /v1/rides?stream=` | `RideRound[]` | |
 | `GET /v1/markets?stream=` | `SegmentMarket[]` | `MarketService.list` |

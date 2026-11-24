@@ -76,8 +76,8 @@ Relay to Bridge:
 | --- | --- | --- |
 | `hello` | `nonce` (hex 32), `serverTimeMs?`, `resume?: {sessionId, nextSeq}` | first message. `resume` = what the relay already holds |
 | `ack` | `seq` | cumulative: every event up to `seq` is stored |
-| `settle_ack` | `subject` | the settle was accepted (forwarded or queued for chain) |
-| `call` | `call: {subject, mode, template, params?, question?, watchAt, watchEndsAt}` | open a call (ms timestamps) |
+| `settle_ack` | `subject` | the verdict for `subject` is confirmed on chain (or the chain refused it for good, and the relay told the rooms). Sent only after that, never when the settle was merely queued; a Bridge that has not seen it keeps the settle and resends it, and the relay answers a settle it has already finished at once |
+| `call` | `call: {subject, mode, template, params?, question?, watchAt, watchEndsAt}` | open a call (ms timestamps). Sent by the relay for every OPEN or LOCKED call on the creator's own (non-house) streams, read from chain through the indexer (`GET /v1/creators/:id/bridge-calls`): `subject` is the Call account, `mode` the stream's mode, `watchAt` / `watchEndsAt` the call's `watch_starts_at` / `watch_ends_at` in ms. `template`, `params`, `question` come from the question meta the operator published for the call's `question_hash` (`POST /v1/admin/meta`, kind `question`, `{text, template, params?}`); a call with no template published is not sent (it refunds). Sent again on every new connection; a repeat answers `call_rejected` "already open" |
 | `cancel` | `subject` | cancel a call |
 | `error` | `message` | the relay is closing the connection |
 
@@ -113,3 +113,22 @@ settleSig, ed25519Ix}`; `call_rejected {subject, reason}` when a call is not val
 feed has passed the window end, VOID if the feed was down, gapped or resynced in the window, if nothing was being
 played, or if the feed never catches up within `maxLagMs`. Until templates (`*.win`, `*.match_win`,
 `*.round_win`) wait for the end event.
+
+## Settling on chain (relay and settler)
+
+1. The relay checks the settle frame (FeedChecker, plus: the frame's `subject`, `mode`, `outcome` and `evidenceRoot`
+   equal the signed `settleMsg`, and the first leaf is that subject's own `call` event).
+2. It writes the settle to its durable queue (`RELAY_SETTLE_QUEUE`, a JSON file on a volume; survives restarts) together
+   with the evidence-leaf messages taken from the checked session, and hands it to every connected settler
+   (`WS /settlers`, `Authorization: Bearer RELAY_SETTLE_TOKEN`; `?token=` still works). Unfinished settles are re-sent
+   to settlers on connect and every 20 s. A settle older than 24 h is refused and the Bridge acked.
+3. The settler (`services/indexer/src/settler`) re-checks the frame against chain (the call exists on a non-house stream,
+   the mode matches, the signing key is the creator's `feed_key`), skips it when the Verdict already exists, waits for
+   the watch window to end, then sends `[Ed25519 precompile, settle_feed]` built from the Bridge's own signature, signed
+   only by the settler's fee payer (`SETTLER_KEYPAIR`, `SOLANA_RPC_URL`). It retries transient failures.
+4. It tells the relay `{"type":"settled","subject","signature"}` once the transaction is confirmed (or
+   `{"type":"rejected","subject","reason"}` when the chain can never take it). Only then does the relay send
+   `settle_ack` to the Bridge. The keeper cranks `settle_call` once the verdict exists.
+
+Evidence for disputers: `GET /relay/settles/<subject>/leaves` returns `{subject, evidenceRoot, leaves, leafMessages}`
+(hex of each leaf event message, in `leaves` order); they rebuild `evidenceRoot` from it.

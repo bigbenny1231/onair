@@ -352,7 +352,8 @@ export class BridgeHub {
     w.add(key);
     this.waiting.set(sub, w);
     if (known) return; // pending: the ack follows the chain result
-    const d: SettleDelivery = { creator: s.creator.id, feedKey: key.split(":")[0]!, sessionId: key.split(":")[1]!, frame: f, at: this.now() };
+    const leafMessages = f.leaves.map((q) => Buffer.from(s.checker.messages.get(q) ?? new Uint8Array(0)).toString("hex"));
+    const d: SettleDelivery = { creator: s.creator.id, feedKey: key.split(":")[0]!, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages };
     try {
       this.store.add(d);
     } catch (e) {
@@ -476,6 +477,14 @@ export class BridgeHub {
   /** A Bridge socket closed. */
   closed(sock: BridgeSocket): void {
     for (const s of this.sessions.values()) if (s.sock === sock) s.sock = undefined;
+  }
+
+  /** The evidence-leaf event messages of a settled subject (public: a disputer rebuilds evidenceRoot from them). */
+  leavesOf(subject: string): { subject: string; evidenceRoot: string; leaves: number[]; leafMessages: string[] } | undefined {
+    const e = this.store.get(subject);
+    if (!e?.delivery.leafMessages) return undefined;
+    const f = e.delivery.frame;
+    return { subject, evidenceRoot: f.evidenceRoot, leaves: f.leaves, leafMessages: e.delivery.leafMessages };
   }
 
   /** Live state of every session of one feed key (connected while any of its sockets is open). */

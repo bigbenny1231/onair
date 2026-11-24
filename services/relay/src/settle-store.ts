@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import type { SettleFrame } from "@onair/bridge/src/protocol.ts";
 
-export interface SettleDelivery { creator: string; feedKey: string; sessionId: string; frame: SettleFrame; at: number }
+export interface SettleDelivery { creator: string; feedKey: string; sessionId: string; frame: SettleFrame; at: number; /** hex of each evidence-leaf event message, in `leaves` order (taken from the checked session, not from the frame) */ leafMessages?: string[] }
 
 export type SettleState = "pending" | "settled" | "rejected";
 export interface SettleEntry { delivery: SettleDelivery; state: SettleState; signature?: string; reason?: string; doneAt?: number; sentAt?: number }

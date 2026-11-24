@@ -6,7 +6,7 @@
  *   /chat                  room chat (hello with nonce, auth, join, msg; server msg / call / bridge / system lines)
  *   /bridge?feedKey&sessionId   Onair Bridge feeds (BRIDGE_FEED.md relay protocol)
  *   /settlers?token        accepted Bridge settles for whoever settles them on chain
- * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /bridges/<feedKey>
+ * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /bridges/<feedKey>, /settles/<subject>/leaves
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -84,6 +84,11 @@ export function createRelayServer(d: ServerDeps): Server {
     if (url.pathname === "/house/verdicts") return send(200, d.house.recentVerdicts());
     const b = /^\/bridges\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
     if (b) return send(200, d.bridge.live(b[1]!));
+    const lv = /^\/settles\/([1-9A-HJ-NP-Za-km-z]{32,44})\/leaves$/.exec(url.pathname);
+    if (lv) {
+      const r = d.bridge.leavesOf(lv[1]!);
+      return r ? send(200, r) : send(404, { error: "no evidence stored for this subject" });
+    }
     const m = /^\/house\/bundle\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
     if (m) {
       const r = await d.house.bundle(m[1]!);
