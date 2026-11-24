@@ -482,6 +482,22 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const govOf = (sym: string, md: Mode) => govCache.get(`${sym}:${md}`);
   const fundOf = (sym: string, md: Mode, id: string) => { const f = govOf(sym, md)?.funds.find((x) => x.chain?.id === id); if (!f) throw new Error("This challenge is not on chain"); return f; };
 
+  /** The agents' recheck of a coin's screened metadata, kept for a minute here (the agents keep it five). Never throws: no answer is "unknown". */
+  const rechecks = new Map<string, { at: number; status: "unchanged" | "changed" | "unavailable" | "unknown" }>();
+  async function recheckCoin(sym: string, md: Mode): Promise<"unchanged" | "changed" | "unavailable" | "unknown" | undefined> {
+    const mint = coinMint(sym, md);
+    if (!mint || !d.textUrl) return undefined;
+    const hit = rechecks.get(mint);
+    if (hit && Date.now() - hit.at < 60_000) return hit.status;
+    try {
+      const r = await fetch(`${d.textUrl.replace(/[/]+$/, "")}/studio/screening/${mint}?recheck=1`);
+      if (!r.ok) return undefined;
+      const status = ((await r.json()) as { recheck?: { status?: string } }).recheck?.status;
+      const v = status === "changed" || status === "unchanged" || status === "unavailable" ? status : "unknown";
+      rechecks.set(mint, { at: Date.now(), status: v });
+      return v;
+    } catch { return undefined; }
+  }
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
   function coinQuote(sym: string, solIn: number) {
@@ -805,10 +821,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return { tx: tx.signature, refunded: f.chain.mine ?? 0 };
       },
       async funds(sym, md) { await ready; await refreshGov(sym, md, true).catch(() => undefined); return (govOf(sym, md)?.funds ?? []) as never; },
+      async screening(sym, md) { await ready; const status = await recheckCoin(sym, md); return status ? { status } : undefined; },
       async buy({ sym, sol: amt, mode: md }) {
         await ready;
         const mint = coinMint(sym, md);
         if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        // The screening judged one set of bytes; if the host now serves others the coin is not what was screened (RT-C-11)
+        if ((await recheckCoin(sym, md)) === "changed") throw new Error(`$${sym}'s page changed after it was screened, so buying is paused until it is screened again`);
         await ensureOwner();
         const tx = await port.coinBuy({ mint, amount: toBase(md, toUnit(amt, md)), mode: md });
         const tokens = Number(tx.tokens) / 10 ** COIN_DECIMALS;

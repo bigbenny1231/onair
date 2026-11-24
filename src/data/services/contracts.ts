@@ -86,6 +86,11 @@ export interface CoinService {
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number };
   held(sym: string, mode: Mode): number;
+  /**
+   * Solana mode: has the coin's metadata (and image) changed since the screener judged it? The agents refetch the screened URI and compare digests
+   * (cached 5 min there). "changed": the screening no longer describes what the page shows, and buying is refused until it is screened again.
+   */
+  screening?(sym: string, mode: Mode): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown" } | undefined>;
   /** Solana mode: lock the wallet's tokens of `sym` on a side of a holder vote (option 0 is the first option), until the vote ends. */
   castVote?(input: { sym: string; voteId: string; option: 0 | 1; mode: Mode }): Promise<{ tx: string; locked: number }>;
   /** Solana mode: settle an ended vote, or take the tokens a lock holds back once it ended. */

@@ -71,6 +71,8 @@ export interface StudioPort {
 
   /** A fresh base mint for a coin (its address goes to the screening swarm, the key signs register_coin). */
   newMint(): Promise<{ address: string; signer: unknown }>;
+  /** The fresh mint key's own signature over `message` (the screening request carries it: proof the creator holds the mint key, RT-C-4). */
+  signWithMint(mint: { address: string; signer: unknown }, message: Uint8Array): Promise<Uint8Array>;
   registerCoin(i: { mint: { address: string; signer: unknown }; mode: Mode; name: string; symbol: string; uri: string }): Promise<TxResult & { coin: string; pool: string }>;
   /** The connected creator's registered coin, if any (its mode and quote mint are what a fund or a vote on it uses). */
   coinOf(authority: string): Promise<{ mint: string; symbol?: string; coin?: string; mode?: Mode; quoteMint?: string } | undefined>;
@@ -227,6 +229,13 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     async ruleDispute(verdict) { return send([await actions.proof.ruleDisputeIx(read, A(verdict), signer())]); },
 
     async newMint() { const k = await generateKeyPairSigner(); return { address: k.address, signer: k }; },
+    async signWithMint(mint, message) {
+      const k = mint.signer as { signMessages(m: { content: Uint8Array; signatures: Record<string, never> }[]): Promise<Record<string, Uint8Array>[]> };
+      const [sig] = await k.signMessages([{ content: message, signatures: {} }]);
+      const out = sig?.[mint.address];
+      if (!out) throw new Error("The new coin's key could not sign the request");
+      return out;
+    },
     async registerCoin({ mint, mode, name, symbol, uri }) {
       const r = await actions.coins.registerCoinIx(read, { creator: signer(), baseMint: mint.signer as TransactionSigner, mode, name, symbol, uri });
       return { ...(await send([r.ix], 600_000)), coin: r.coin, pool: r.pool };

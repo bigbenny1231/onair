@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
@@ -97,6 +97,8 @@ function CoinView({ c }: { c: Coin }) {
           </div>
         </div>
       </div>
+
+      <ScreeningBanner sym={c.sym} />
 
       {/* 2 — what you get + how to buy */}
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -203,5 +205,21 @@ function FundActions({ sym, fund }: { sym: string; fund: NonNullable<Coin["fund"
       {ch.canRefund && api.coins.refundFund && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.refundFund!({ sym, fundId: ch.id, mode }), "Refunded")}>Take my share back</Button>}
       {ch.mine ? <span className="num text-[12px] text-fg-3">you backed {money(mode === "play" ? ch.mine * 100 : ch.mine, mode)}</span> : null}
     </div>
+  );
+}
+
+/** On chain: the agents refetch the screened metadata when the coin page opens; if the host serves other bytes now, say so (the screening no longer describes the coin). */
+function ScreeningBanner({ sym }: { sym: string }) {
+  const mode = useUI((s) => s.mode);
+  const [status, setStatus] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    setStatus(undefined);
+    void api.coins.screening?.(sym, mode).then((r) => live && setStatus(r?.status), () => undefined);
+    return () => { live = false; };
+  }, [sym, mode]);
+  if (status !== "changed") return null;
+  return (
+    <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>This coin's metadata changed after it was screened. What you see here is not what the screener judged, so buying is paused until it is screened again.</span></div>
   );
 }

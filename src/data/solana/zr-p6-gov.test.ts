@@ -35,7 +35,8 @@ async function setup(o: { votes?: CoinVoteView[]; funds?: CoinFundView[]; texts?
     port, indexer: new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", textUrl: "http://agents.test", now: () => (T0 + 2) * 1000, pollMs: 60_000,
     mode: { get: () => "play" as Mode, subscribe: () => () => {} },
   });
-  return { port, api, setHeld: (n: bigint) => { held = n; }, setOwner: (a?: string) => { owner = a; }, fetchText };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return { port: port as any, api, setHeld: (n: bigint) => { held = n; }, setOwner: (a?: string) => { owner = a; }, fetchText };
 }
 const flush = () => new Promise((r) => setTimeout(r, 40));
 
@@ -137,5 +138,25 @@ describe("dispute refund and resolver exit", () => {
     expect(await api.resolvers.self!()).toMatchObject({ exitRequestedAt: (T0 - 100) * 1000, exitReadyAt: (T0 - 100 + 6 * 3600) * 1000 });
     await api.resolvers.unstake!();
     expect(port.unstakeResolver).toHaveBeenCalled();
+  });
+});
+
+describe("P6-08 coin metadata recheck (swap after pass)", () => {
+  it("asks the agents to recheck, tells the page when the metadata changed, and refuses a buy until it is screened again", async () => {
+    const { api, port, fetchText } = await setup();
+    fetchText.mockImplementation(async (u: string) => new Response(JSON.stringify({ recheck: { status: u.includes("MintNova") ? "changed" : "unchanged" } })));
+    expect(await api.coins.screening!("NOVA", "play")).toEqual({ status: "changed" });
+    expect(fetchText).toHaveBeenCalledWith("http://agents.test/studio/screening/MintNova?recheck=1");
+    await expect(api.coins.buy({ sym: "NOVA", sol: 1, mode: "play" })).rejects.toThrow(/changed after it was screened/);
+    expect(port.coinBuy ?? undefined).toBeUndefined();
+  });
+  it("an unchanged coin, an unreachable agents service or a coin the agents never screened does not stop a buy", async () => {
+    const { api, fetchText } = await setup();
+    fetchText.mockImplementation(async () => new Response(JSON.stringify({ recheck: { status: "unchanged" } })));
+    expect(await api.coins.screening!("NOVA", "play")).toEqual({ status: "unchanged" });
+    fetchText.mockImplementation(async () => { throw new Error("offline"); });
+    const fresh = await setup();
+    fresh.fetchText.mockImplementation(async () => { throw new Error("offline"); });
+    expect(await fresh.api.coins.screening!("NOVA", "play")).toBeUndefined();
   });
 });

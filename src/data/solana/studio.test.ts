@@ -80,6 +80,7 @@ function fakePort() {
     ruleDispute: vi.fn(async (v) => { const d = st.disputes.find((x) => x.verdict === v)!; d.status = DISPUTE_STATUS.UPHELD; d.panel!.tallied = true; return tx(); }),
     lapseDispute: vi.fn(async (v) => { st.disputes.find((x) => x.verdict === v)!.status = 3; return tx(); }),
     newMint: async () => ({ address: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", signer: {} }),
+    signWithMint: vi.fn(async () => new Uint8Array(64).fill(9)),
     registerCoin: vi.fn(async (i) => { st.coins.push({ mint: i.mint.address, symbol: i.symbol }); return { ...tx(), coin: "Coin1", pool: "Pool1" }; }),
     coinOf: async () => st.coins[0],
     onAccount: () => () => {},
@@ -266,6 +267,15 @@ describe("Launch coin", () => {
     const busy = setup({ screen: () => ({ status: 503, body: { error: "The screening service is busy; try again in a minute" } }) });
     await busy.studio.goLive(); await busy.studio.postBond({ amount: 1000, mode: "play" });
     await expect((async () => { const g = busy.studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" }); for (;;) { const r = await g.next(); if (r.done) break; } })()).rejects.toThrow(/busy/);
+  });
+  it("the mint key signs the very same message and the signature rides along (P6-14)", async () => {
+    let body: any;
+    const { port, studio } = setup({ screen: (b) => { body = b; return passed(b); } });
+    await studio.goLive(); await studio.postBond({ amount: 1000, mode: "play" });
+    const it = studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" });
+    for (;;) { const r = await it.next(); if (r.done) break; }
+    expect(body.mintSignature).toBe("09".repeat(64));
+    expect(port.signWithMint).toHaveBeenCalledWith(expect.objectContaining({ address: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq" }), new TextEncoder().encode(body.message));
   });
   it("screens with a signed request, then registers the coin with the screened uri", async () => {
     let seen: any;

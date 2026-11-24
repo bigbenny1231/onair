@@ -256,8 +256,11 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       yield { step: "Creator bond checked", ok: true };
       const mint = await port.newMint();
       const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
+      // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
+      const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
+      const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));
       const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[] }>(
-        `${d.agentsUrl}/studio/screen-coin`, await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience),
+        `${d.agentsUrl}/studio/screen-coin`, { ...signedReq, mintSignature },
       );
       set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
       if (r.status === "failed") throw new Error(`Screening said no: ${r.checks.filter((x) => !x.pass).map((x) => x.detail ?? x.id).join("; ") || (r.reasons ?? []).join("; ") || "see the checks"}`);
