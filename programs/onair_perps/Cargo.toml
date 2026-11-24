@@ -1,0 +1,32 @@
+[package]
+name = "onair-perps"
+version = "0.1.0"
+description = "Onair onair_perps program"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "onair_perps"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "quorum-vaults/idl-build", "onair-markets/idl-build", "onair-proof/idl-build"]
+custom-heap = []
+custom-panic = []
+anchor-debug = []
+
+[dependencies]
+anchor-lang.workspace = true
+onair-math.workspace = true
+anchor-spl.workspace = true
+quorum-vaults = { path = "../quorum_vaults", features = ["cpi"] }
+onair-markets = { path = "../onair_markets", features = ["cpi"] }
+onair-proof = { path = "../onair_proof", features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

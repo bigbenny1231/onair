@@ -1,0 +1,31 @@
+[toolchain]
+anchor_version = "1.2.2"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+onair_core = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+onair_calls = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"
+onair_markets = "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"
+onair_perps = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"
+onair_coins = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
+onair_proof = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+quorum_vaults = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+
+[programs.devnet]
+onair_core = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+onair_calls = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"
+onair_markets = "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"
+onair_perps = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"
+onair_coins = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
+onair_proof = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+quorum_vaults = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "cargo test -p onair-litesvm-tests"

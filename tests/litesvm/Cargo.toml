@@ -1,0 +1,26 @@
+[package]
+name = "onair-litesvm-tests"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+litesvm = "0.18"
+anchor-lang.workspace = true
+onair-math.workspace = true
+solana-keypair = "*"
+solana-signer = "*"
+solana-message = "*"
+solana-transaction = "*"
+solana-instruction = "*"
+solana-pubkey = "*"
+onair-core = { path = "../../programs/onair_core", features = ["no-entrypoint"] }
+onair-calls = { path = "../../programs/onair_calls", features = ["no-entrypoint"] }
+onair-markets = { path = "../../programs/onair_markets", features = ["no-entrypoint"] }
+onair-perps = { path = "../../programs/onair_perps", features = ["no-entrypoint"] }
+onair-coins = { path = "../../programs/onair_coins", features = ["no-entrypoint"] }
+onair-proof = { path = "../../programs/onair_proof", features = ["no-entrypoint"] }
+quorum-vaults = { path = "../../programs/quorum_vaults", features = ["no-entrypoint"] }

@@ -1,0 +1,11 @@
+[package]
+name = "onair-math"
+version = "0.1.0"
+description = "Pure fixed-point math shared by Onair programs, services and tests"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
