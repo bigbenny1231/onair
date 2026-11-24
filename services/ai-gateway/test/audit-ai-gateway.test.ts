@@ -14,10 +14,27 @@ const vaultInput = {
 };
 
 describe("OFFAI-1 shared cap starvation", () => {
+  // Note: a Sonnet vault_review reserves ~$0.0206 worst case (2000 max tokens), so the cap in the first
+  // test is $0.05: the original $0.02 could never fit one review even on an empty ledger.
+  it("a per-user paid limit stops one user from escalating unbounded chat lines", async () => {
+    const haiku: Handler = answer({ verdict: "safe", categories: [] }, usage(1500, 150));
+    const { gateway, providers } = makeGateway({ config: fastConfig(1), ollama: guard("Controversial"), anthropic: haiku, capUsd: 30 });
+    for (let i = 0; i < 40; i++) await gateway.run("chat_moderation", { text: `line ${i}`, userId: "spammer" });
+    expect(providers.anthropic!.calls.length).toBe(12);
+    const other = await gateway.run("chat_moderation", { text: "hello", userId: "someone-else" });
+    expect(other.status).toBe("ok");
+  });
+  it("the capped public group never uses more than its share of the cap", async () => {
+    const haiku: Handler = answer({ verdict: "safe", categories: [] }, usage(1500, 150));
+    const { gateway, ledger } = makeGateway({ config: fastConfig(1), ollama: guard("Controversial"), anthropic: haiku, capUsd: 1 });
+    for (let i = 0; i < 3000; i++) await gateway.run("chat_moderation", { text: `line ${i}`, userId: `u${i}` });
+    expect(ledger.summary().byGroup.public!.usedUsd).toBeLessThanOrEqual(0.15 + 0.001);
+    expect(ledger.spentUsd()).toBeLessThan(0.16);
+  });
   it("cheap public chat jobs cannot starve vault_review", async () => {
     // Guard labels every line controversial (or errors): each line is escalated to billed Haiku.
     const haiku: Handler = (req) => (req.job === "vault_review" ? { text: JSON.stringify({ approve: true, reasons: ["ok"], riskFlags: [] }), usage: usage(500, 100) } : { text: JSON.stringify({ verdict: "safe", categories: [] }), usage: usage(1500, 150) });
-    const { gateway } = makeGateway({ config: fastConfig(1), ollama: guard("Controversial"), anthropic: haiku, capUsd: 0.02 });
+    const { gateway } = makeGateway({ config: fastConfig(1), ollama: guard("Controversial"), anthropic: haiku, capUsd: 0.05 });
     for (let i = 0; i < 500; i++) await gateway.run("chat_moderation", { text: `line ${i}`, userId: `u${i}` });
     const r = await gateway.run("vault_review", vaultInput);
     expect(r.capped).toBe(false);

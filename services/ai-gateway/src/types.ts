@@ -78,6 +78,12 @@ export interface RouteStep {
   /** "off" disables thinking (Haiku) or uses between_tools (Sonnet); "adaptive" leaves it on. */
   thinking?: "off" | "adaptive";
   maxTokens?: number;
+  /**
+   * Run this step only after an earlier step answered and asked to escalate (escalateWhen). A step
+   * that merely failed (guard down, timeout) does not unlock it, so an outage cannot turn every
+   * public chat line into a paid call.
+   */
+  onlyAfterEscalation?: boolean;
 }
 
 export interface EscalateRule {
@@ -99,9 +105,21 @@ export interface JobRoute {
   judgingWeek?: { steps: RouteStep[]; deadlineMs?: number };
 }
 
+/**
+ * Partition of the monthly cap. Jobs in a group with maxShare < 1 may spend at most that share of
+ * the cap, so public, cheap-to-trigger jobs can never use up what vault reviews and verdicts need.
+ * The shares of the capped groups must add up to less than 1 (the rest is the protected floor).
+ */
+export interface BudgetsConfig {
+  groups: Record<string, { jobs: JobName[]; maxShare: number }>;
+  /** Paid (billed) calls one userId may cause per hour, per job. */
+  perUserPaidPerHour?: Partial<Record<JobName, number>>;
+}
+
 export interface RoutesConfig {
   version: number;
   monthlyCapUsd: number;
+  budgets?: BudgetsConfig;
   judgingWeek: { start: string; end: string };
   models: Record<string, Omit<ModelSpec, "alias" | "id"> & { id?: string; idEnv?: string }>;
   jobs: Record<JobName, JobRoute>;

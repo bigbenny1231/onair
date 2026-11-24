@@ -29,23 +29,26 @@ describe("chat moderation fallback chain", () => {
     expect(providers.anthropic!.calls[0]!.userText).toContain("<data");
   });
 
-  it("goes to Haiku when the local model is slower than its 20 s timeout (scaled)", async () => {
+  // OFFAI-1: a guard that is merely down or slow holds the line; only a guard that answered
+  // "controversial" unlocks the paid second look, so an outage cannot bill every public chat line.
+  it("holds (and does not pay Haiku) when the local model is slower than its 20 s timeout (scaled)", async () => {
     const cfg = fastConfig(0.01); // 20 s -> 200 ms local timeout, 300 ms job deadline
     const { gateway } = makeGateway({ config: cfg, ollama: slow(5_000), anthropic: haikuSafe });
     const t0 = Date.now();
     const r = await gateway.run("chat_moderation", { text: "nice" });
     const ms = Date.now() - t0;
     expect(r.attempts[0]).toMatchObject({ model: "qwen3guard-0.6b", outcome: "timeout" });
-    expect(r).toMatchObject({ status: "ok", model: "haiku-5-5" });
+    expect(r).toMatchObject({ status: "held", output: { action: "hold" } });
     expect(ms).toBeGreaterThanOrEqual(190);
     expect(ms).toBeLessThan(1000);
   });
 
-  it("goes to Haiku when the local model errors or answers garbage", async () => {
+  it("holds when the local model errors or answers garbage, without calling Haiku", async () => {
     const down = makeGateway({ ollama: () => Promise.reject(new Error("connect ECONNREFUSED")), anthropic: haikuSafe });
-    expect((await down.gateway.run("chat_moderation", { text: "a" })).attempts.map((a) => a.outcome)).toEqual(["error", "ok"]);
+    expect((await down.gateway.run("chat_moderation", { text: "a" })).attempts.map((a) => a.outcome)).toEqual(["error", "unconfigured"]);
+    expect(down.providers.anthropic!.calls).toHaveLength(0);
     const garbage = makeGateway({ ollama: answer("I think this is fine"), anthropic: haikuSafe });
-    expect((await garbage.gateway.run("chat_moderation", { text: "a" })).attempts.map((a) => a.outcome)).toEqual(["invalid_output", "ok"]);
+    expect((await garbage.gateway.run("chat_moderation", { text: "a" })).attempts.map((a) => a.outcome)).toEqual(["invalid_output", "unconfigured"]);
   });
 
   it("holds the message for review when the cap is spent and Haiku would be needed", async () => {
@@ -63,7 +66,7 @@ describe("chat moderation fallback chain", () => {
   it("holds when the local model times out at the cap", async () => {
     const { gateway } = makeGateway({ config: fastConfig(0.01), ollama: slow(5000), anthropic: haikuSafe, capUsd: 0 });
     const r = await gateway.run("chat_moderation", { text: "gg" });
-    expect(r).toMatchObject({ status: "held", capped: true });
+    expect(r).toMatchObject({ status: "held", output: { action: "hold" } });
   });
 });
 

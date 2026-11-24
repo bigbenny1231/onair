@@ -29,6 +29,13 @@ export interface Reservation {
   id: number;
   amountUsd: number;
   month: string;
+  group?: string;
+}
+
+export interface LedgerBudgets {
+  groupOf: Record<string, string>;
+  /** Share of the cap per group for the month; groups without one are bound by the total cap only. */
+  ceilingShare: Record<string, number>;
 }
 
 export interface UsageSummary {
@@ -39,6 +46,7 @@ export interface UsageSummary {
   remainingUsd: number;
   calls: number;
   byJob: Record<string, { calls: number; costUsd: number }>;
+  byGroup: Record<string, { usedUsd: number; ceilingUsd: number | null }>;
   byModel: Record<string, { calls: number; costUsd: number; inputTokens: number; outputTokens: number; cacheReadTokens: number }>;
 }
 
@@ -60,6 +68,12 @@ export class Ledger {
     private readonly path: string | null,
     private readonly now: () => Date = () => new Date(),
     private readonly dryRun = false,
+    private budgets: LedgerBudgets = { groupOf: {}, ceilingShare: {} },
+    /**
+     * Floor for this month's spend (GATEWAY_MIN_SPENT_USD). A lost or empty ledger file would
+     * otherwise read as $0 spent; the floor lets the operator restate what the provider already billed.
+     */
+    private readonly minSpentUsd = 0,
   ) {
     if (path && existsSync(path)) {
       const month = monthKey(this.now());
@@ -86,7 +100,20 @@ export class Ledger {
 
   spentUsd(): number {
     this.rollMonth();
-    return this.entries.reduce((s, e) => s + e.costUsd, 0);
+    return Math.max(this.minSpentUsd, this.entries.reduce((s, e) => s + e.costUsd, 0));
+  }
+
+  setBudgets(b: LedgerBudgets) {
+    this.budgets = b;
+  }
+
+  /** Spend plus open reservations of one budget group this month. */
+  groupUsedUsd(group: string): number {
+    this.rollMonth();
+    let s = 0;
+    for (const e of this.entries) if (this.budgets.groupOf[e.job] === group) s += e.costUsd;
+    for (const r of this.reservations.values()) if (r.group === group) s += r.amountUsd;
+    return s;
   }
 
   reservedUsd(): number {
@@ -102,10 +129,14 @@ export class Ledger {
   }
 
   /** Reserve a worst-case amount, or return null when it would cross the cap. */
-  reserve(amountUsd: number): Reservation | null {
+  reserve(amountUsd: number, job?: JobName): Reservation | null {
     if (!(amountUsd >= 0)) throw new Error("reservation must be non-negative");
     if (this.spentUsd() + this.reservedUsd() + amountUsd > this.capUsd + 1e-12) return null;
-    const r: Reservation = { id: this.nextId++, amountUsd, month: monthKey(this.now()) };
+    const group = job ? this.budgets.groupOf[job] : undefined;
+    const share = group !== undefined ? this.budgets.ceilingShare[group] : undefined;
+    const ceiling = share !== undefined ? this.capUsd * share : undefined;
+    if (group !== undefined && ceiling !== undefined && this.groupUsedUsd(group) + amountUsd > ceiling + 1e-12) return null;
+    const r: Reservation = { id: this.nextId++, amountUsd, month: monthKey(this.now()), ...(group !== undefined ? { group } : {}) };
     this.reservations.set(r.id, r);
     return r;
   }
@@ -144,6 +175,8 @@ export class Ledger {
       m.outputTokens += e.outputTokens;
       m.cacheReadTokens += e.cacheReadTokens;
     }
+    const byGroup: UsageSummary["byGroup"] = {};
+    for (const g of new Set(Object.values(this.budgets.groupOf))) byGroup[g] = { usedUsd: round6(this.groupUsedUsd(g)), ceilingUsd: this.budgets.ceilingShare[g] !== undefined ? round6(this.capUsd * this.budgets.ceilingShare[g]!) : null };
     return {
       month: monthKey(this.now()),
       capUsd: this.capUsd,
@@ -152,6 +185,7 @@ export class Ledger {
       remainingUsd: round6(Math.max(0, this.capUsd - spent - reserved)),
       calls: this.entries.length,
       byJob,
+      byGroup,
       byModel,
     };
   }
