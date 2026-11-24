@@ -24,7 +24,7 @@ export interface Config {
   defaultCreator: string | null;
   proofProgramId: string | null;
   commitment: "confirmed" | "finalized";
-  /** LiveKit: egress pushes RTMP to an ffmpeg listener here; {port} and {streamId} are filled per stream. */
+  /** LiveKit: egress pushes RTMP to an ffmpeg listener here; {port}, {streamId} and {streamKey} (a per-stream secret the listener demands from the publisher) are filled per stream; the push URL must carry {streamKey}. */
   livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number } | null;
   /**
    * Studio ingest (PROOF_STUDIO=on). With LiveKit configured, each session gets a LiveKit Ingress
@@ -37,6 +37,11 @@ export interface Config {
     livekitInput: "rtmp" | "whip";
     rtmp: { listenUrl: string; publicUrl: string; portBase: number; ports: number };
     coreProgramId: string;
+    callsProgramId?: string;
+    /** the worker's name in signed Studio messages (aud); required with PROOF_CHAIN=solana */
+    audience?: string;
+    replayFile: string;
+    limits: { minStartIntervalMs: number; maxStartsPerHour: number; idleMs: number; maxSessionMs: number; maxCallsPerSession: number };
   } | null;
 }
 
@@ -85,7 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           url: lkUrl,
           apiKey: s(env.LIVEKIT_API_KEY) ?? "",
           apiSecret: s(env.LIVEKIT_API_SECRET) ?? "",
-          listenUrl: env.PROOF_RTMP_LISTEN_URL ?? "rtmp://0.0.0.0:{port}/live/{streamId}",
+          listenUrl: env.PROOF_RTMP_LISTEN_URL ?? "rtmp://0.0.0.0:{port}/live/{streamKey}",
           pushUrl: s(env.PROOF_RTMP_PUSH_URL) ?? "",
           portBase: num(env.PROOF_RTMP_PORT_BASE, 1935, "PROOF_RTMP_PORT_BASE", 1),
           ports: num(env.PROOF_RTMP_PORTS, 16, "PROOF_RTMP_PORTS", 1),
@@ -102,6 +107,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             ports: num(env.PROOF_STUDIO_RTMP_PORTS, 8, "PROOF_STUDIO_RTMP_PORTS", 1),
           },
           coreProgramId: s(env.ONAIR_CORE_PROGRAM_ID) ?? "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+          callsProgramId: s(env.ONAIR_CALLS_PROGRAM_ID) ?? undefined,
+          audience: s(env.PROOF_STUDIO_AUDIENCE) ?? undefined,
+          replayFile: env.PROOF_STUDIO_REPLAY_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-replay.log`,
+          limits: {
+            minStartIntervalMs: num(env.PROOF_STUDIO_MIN_START_INTERVAL_MS, 10_000, "PROOF_STUDIO_MIN_START_INTERVAL_MS"),
+            maxStartsPerHour: num(env.PROOF_STUDIO_MAX_STARTS_PER_HOUR, 20, "PROOF_STUDIO_MAX_STARTS_PER_HOUR", 1),
+            idleMs: num(env.PROOF_STUDIO_IDLE_MS, 15 * 60_000, "PROOF_STUDIO_IDLE_MS", 1000),
+            maxSessionMs: num(env.PROOF_STUDIO_MAX_SESSION_MS, 12 * 3_600_000, "PROOF_STUDIO_MAX_SESSION_MS", 1000),
+            maxCallsPerSession: num(env.PROOF_STUDIO_MAX_CALLS, 200, "PROOF_STUDIO_MAX_CALLS", 1),
+          },
         }
       : null,
   };
@@ -111,6 +126,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (cfg.livekit && (!cfg.livekit.apiKey || !cfg.livekit.apiSecret || !cfg.livekit.pushUrl)) {
     throw new Error("LIVEKIT_URL needs LIVEKIT_API_KEY, LIVEKIT_API_SECRET and PROOF_RTMP_PUSH_URL");
+  }
+  if (cfg.livekit && cfg.livekit.listenUrl.includes("{streamKey}") && !cfg.livekit.pushUrl.includes("{streamKey}")) {
+    throw new Error("PROOF_RTMP_PUSH_URL must contain {streamKey} (the listener only accepts a publisher that uses it), e.g. rtmp://host:{port}/live/{streamKey}");
+  }
+  if (cfg.studio && chain === "solana" && !cfg.payerKeypair) {
+    throw new Error("PROOF_STUDIO=on with PROOF_CHAIN=solana needs a dedicated PROOF_PAYER_KEYPAIR (it pays FrameRoot rent; never the feed key)");
+  }
+  if (cfg.studio && chain === "solana" && !cfg.studio.audience) {
+    throw new Error("PROOF_STUDIO=on with PROOF_CHAIN=solana needs PROOF_STUDIO_AUDIENCE (this worker's public URL; Studio requests must sign it as aud)");
   }
   return cfg;
 }

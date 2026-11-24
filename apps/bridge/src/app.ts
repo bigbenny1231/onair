@@ -2,6 +2,8 @@
 import { join } from "node:path";
 import { bytesToHex, randomBytes } from "./bytes.ts";
 import { Bridge } from "./bridge.ts";
+import { sdkCallChain } from "./chain.ts";
+import { FileLedger } from "./ledger.ts";
 import type { BridgeConfig } from "./config.ts";
 import type { FeedKey } from "./keystore.ts";
 import { MemoryLog, type Log } from "./log.ts";
@@ -87,7 +89,7 @@ export async function startApp(o: { dir: string; config: BridgeConfig; secrets: 
   const source = o.source ?? createSource(c, o.secrets);
   const mapper = createMapper(c.game, mapperOptions(c));
   const recorder = new SessionRecorder(sessionFile);
-  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId });
+  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl) : undefined, trustRelayCalls: c.trustRelayCalls });
   let ui: LocalUi | null = null;
   if (c.ui) {
     ui = new LocalUi({ bridge, source, transport, feedKey: o.secrets.key.publicKeyBase58, keyBackend: o.secrets.backend, logs, sessionFile, saveLichessToken: o.secrets.saveLichessToken, allowTestCalls: !c.relayUrl });

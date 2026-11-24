@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AsyncQueue } from "../src/sources/queue.js";
@@ -14,17 +15,21 @@ export const tmp = (prefix = "pw-") => mkdtempSync(join(tmpdir(), prefix));
 let cached: string | null = null;
 export function testVideo(seconds = 16): string {
   if (cached && existsSync(cached)) return cached;
-  const dir = join(tmpdir(), "onair-proof-worker-fixtures");
+  // One directory per test file (process): test files run in parallel, and a shared directory raced (one
+  // file could read a half-written clip). The clip is written to a temp name and renamed into place.
+  const dir = join(tmpdir(), `onair-proof-worker-fixtures-${process.pid}`);
   mkdirSync(dir, { recursive: true });
   const out = join(dir, `testsrc-${seconds}s.mp4`);
   if (!existsSync(out)) {
+    const part = join(dir, `testsrc-${seconds}s.${randomBytes(4).toString("hex")}.part.mp4`);
     execFileSync("ffmpeg", [
       "-hide_banner", "-loglevel", "error", "-y",
       "-f", "lavfi", "-i", `testsrc=size=854x480:rate=25:duration=${seconds}`,
       "-f", "lavfi", "-i", `sine=frequency=440:duration=${seconds}`,
       "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
-      "-c:a", "aac", "-shortest", out,
+      "-c:a", "aac", "-shortest", part,
     ]);
+    renameSync(part, out);
   }
   cached = out;
   return out;

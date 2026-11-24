@@ -1,8 +1,10 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdirSync } from "node:fs";
+import { createServer } from "node:net";
 import type { Readable } from "node:stream";
 import { JpegSplitter } from "./jpeg.js";
 import { AsyncQueue } from "./queue.js";
+import { startRtmpGate } from "./rtmpgate.js";
 import type { CapturedFrame, FrameSource } from "./types.js";
 
 export interface FfmpegSourceOptions {
@@ -19,7 +21,11 @@ export interface FfmpegSourceOptions {
   inputArgs?: string[];
   /** Read the input at its native rate (-re), for files that stand in for a live stream. */
   realtime?: boolean;
-  /** Wait for a publisher (-listen 1), used for RTMP pushed by LiveKit egress. */
+  /**
+   * Wait for a publisher (-listen 1), used for RTMP pushed by LiveKit egress and the Studio. For an rtmp:// input
+   * the listener sits behind a gate that only lets a publisher through whose stream name is the last path
+   * segment(s) of `input` (the secret stream key); ffmpeg itself listens on loopback only.
+   */
   listen?: boolean;
   /**
    * "wallclock" stamps each frame when it arrives (live inputs). "stream" stamps frame i at
@@ -34,6 +40,20 @@ export interface FfmpegSourceOptions {
   /** Segment files kept before ffmpeg reuses a name (32 x 2 s = 64 s of history). */
   segmentWrap?: number;
   now?: () => number;
+  /** Tests only: let ffmpeg's own (unauthenticated) listener face the network. */
+  ungatedListen?: boolean;
+}
+
+/** A port nothing listens on right now, on loopback. */
+function freeLoopbackPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
 }
 
 export const SEGMENT_SECONDS = 2;
@@ -84,6 +104,8 @@ export class FfmpegFrameSource implements FrameSource {
   readonly segmentsDir?: string;
   private proc?: ChildProcessByStdio<null, Readable, Readable>;
   private closed = false;
+  private gate?: { close(): Promise<void>; setUpstream(port: number): void };
+  private readonly discarded = new WeakSet<object>();
 
   constructor(private readonly o: FfmpegSourceOptions) {
     this.segmentsDir = o.segmentsDir;
@@ -93,6 +115,7 @@ export class FfmpegFrameSource implements FrameSource {
   frames(): AsyncIterable<CapturedFrame> {
     if (this.proc) throw new Error("frames() can only be called once");
     const queue = new AsyncQueue<CapturedFrame>(() => {
+      void this.gate?.close();
       const p = this.proc;
       if (p && p.exitCode === null && p.signalCode === null) p.kill("SIGTERM");
     });
@@ -104,44 +127,95 @@ export class FfmpegFrameSource implements FrameSource {
     const now = this.o.now ?? Date.now;
     const intervalMs = (this.o.intervalSec ?? 2) * 1000;
     const startTs = this.o.startTs ?? now();
-    const proc = spawn(this.o.ffmpegPath ?? "ffmpeg", ffmpegArgs(this.o), { stdio: ["ignore", "pipe", "pipe"] });
-    this.proc = proc;
     let stderr = "";
     let index = 0;
     let failed = false;
     const splitter = new JpegSplitter();
 
-    proc.stdout.on("data", (chunk: Buffer) => {
-      try {
-        for (const jpeg of splitter.push(chunk)) {
-          const ts = this.o.timestamps === "stream" ? startTs + index * intervalMs : now();
-          index++;
-          queue.push({ ts, jpeg });
+    const launch = (input: string, onExit: () => void) => {
+      const proc = spawn(this.o.ffmpegPath ?? "ffmpeg", ffmpegArgs({ ...this.o, input }), { stdio: ["ignore", "pipe", "pipe"] });
+      this.proc = proc;
+      proc.stdout.on("data", (chunk: Buffer) => {
+        try {
+          for (const jpeg of splitter.push(chunk)) {
+            const ts = this.o.timestamps === "stream" ? startTs + index * intervalMs : now();
+            index++;
+            queue.push({ ts, jpeg });
+          }
+        } catch (err) {
+          failed = true;
+          queue.fail(err);
+          proc.kill("SIGKILL");
         }
-      } catch (err) {
+      });
+      proc.stderr.on("data", (c: Buffer) => {
+        stderr = (stderr + c.toString("utf8")).slice(-4000);
+      });
+      proc.on("error", (err) => {
         failed = true;
         queue.fail(err);
-        proc.kill("SIGKILL");
-      }
-    });
-    proc.stderr.on("data", (c: Buffer) => {
-      stderr = (stderr + c.toString("utf8")).slice(-4000);
-    });
-    proc.on("error", (err) => {
-      failed = true;
-      queue.fail(err);
-    });
-    proc.on("close", (code, signal) => {
-      if (!failed && !this.closed && code !== 0) {
-        queue.fail(new Error(`ffmpeg exited with ${code ?? signal}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`));
-      }
-      queue.end();
-    });
+      });
+      proc.on("close", (code, signal) => {
+        if (this.discarded.has(proc)) return; // replaced by a fresh listener after a refused publisher
+        onExit();
+        if (!failed && !this.closed && code !== 0) {
+          queue.fail(new Error(`ffmpeg exited with ${code ?? signal}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`));
+        }
+        queue.end();
+      });
+    };
+
+    if (this.o.listen && /^rtmp:\/\//i.test(this.o.input) && !this.o.ungatedListen) {
+      void this.launchGated(launch, queue);
+    } else launch(this.o.input, () => undefined);
     return queue;
+  }
+
+  /** Gate the RTMP listener: public side on the URL's host and port, ffmpeg on a loopback port of its own. */
+  private async launchGated(launch: (input: string, onExit: () => void) => void, queue: AsyncQueue<CapturedFrame>) {
+    try {
+      const u = new URL(this.o.input);
+      const parts = u.pathname.split("/").filter(Boolean);
+      if (parts.length < 2) throw new Error("an RTMP listen URL needs /<app>/<stream key>");
+      const name = decodeURIComponent(parts.slice(1).join("/"));
+      let upstreamPort = await freeLoopbackPort();
+      // A refused (or abandoned) connection uses up ffmpeg's single `-listen 1` accept: start a fresh listener.
+      let relaunching = false;
+      const relaunch = async () => {
+        if (relaunching || this.closed) return;
+        relaunching = true;
+        try {
+          const old = this.proc;
+          if (old && old.exitCode === null && old.signalCode === null) {
+            this.discarded.add(old);
+            await new Promise<void>((r) => { old.once("close", () => r()); old.kill("SIGKILL"); });
+          }
+          if (this.closed) return;
+          upstreamPort = await freeLoopbackPort();
+          gate.setUpstream(upstreamPort);
+          start();
+        } finally {
+          relaunching = false;
+        }
+      };
+      const gate = await startRtmpGate({ host: u.hostname.replace(/^\[|\]$/g, ""), port: Number(u.port || 1935), upstreamPort, streamName: name, onReject: () => void relaunch() });
+      this.gate = gate;
+      const start = () => launch(`rtmp://127.0.0.1:${upstreamPort}${u.pathname}`, () => void gate.close());
+      if (this.closed) {
+        await gate.close();
+        queue.end();
+        return;
+      }
+      start();
+    } catch (err) {
+      queue.fail(err);
+      queue.end();
+    }
   }
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.gate?.close();
     const p = this.proc;
     if (!p || p.exitCode !== null || p.signalCode !== null) return;
     await new Promise<void>((resolve) => {

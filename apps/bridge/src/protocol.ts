@@ -11,7 +11,7 @@
  * Signatures are Ed25519 (RFC 8032) over the raw message bytes.
  */
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { bytesToHex, canonicalJson, concatBytes, equalBytes, fromBase58, hexToBytes, Reader, sha256, Writer } from "./bytes.ts";
+import { bytesToHex, canonicalJson, concatBytes, equalBytes, fromBase58, hexToBytes, pubkeyBytes, Reader, sha256, Writer } from "./bytes.ts";
 
 /* ---------------- constants ---------------- */
 
@@ -270,6 +270,11 @@ export interface SettleFrame {
   settleMsg: string; // the 123-byte on-chain message
   settleSig: string;
   ed25519Ix: string; // ready-made precompile instruction data
+  /**
+   * The signed event messages (hex) of `leaves`, in the same order. Published with the settle so the relay
+   * can store and serve the evidence a disputer needs to rebuild `evidenceRoot` (OFF-PROOF-BRIDGE-4).
+   */
+  leafMessages?: string[];
 }
 export type BridgeFrame = SessionFrame | EventFrame | SettleFrame;
 
@@ -331,6 +336,9 @@ export class FeedChecker {
       if (e.atMs < this.lastAtMs) throw new Error(`event ${e.seq}: time went backwards`);
       if (Number(e.atMs) > nowMs + maxSkewMs) throw new Error(`event ${e.seq}: from the future`);
       if (BigInt(frame.seq) !== e.seq) throw new Error("event: frame seq differs from signed seq");
+      // write-once: a resumed session may never replace a message the relay already holds (evidence stays fixed)
+      const held = this.messages.get(Number(e.seq));
+      if (held && !equalBytes(held, msg)) throw new Error(`event ${e.seq}: differs from the message already held`);
       this.messages.set(Number(e.seq), msg);
       this.prevDigest = digest(msg);
       this.nextSeq = e.seq + 1n;
@@ -342,12 +350,20 @@ export class FeedChecker {
     const s = decodeSettleMessage(sm);
     if (!equalBytes(s.programId, this.programId)) throw new Error("settle: other deployment");
     if (s.grade !== GRADE.F || s.drandRound !== 0n) throw new Error("settle: the Bridge signs Grade F only");
+    // the unsigned frame fields must say what the signed message says (the relay dedups and forwards by them)
+    let frameSubject: Uint8Array;
+    try { frameSubject = pubkeyBytes(frame.subject); } catch { throw new Error("settle: bad subject"); }
+    if (!equalBytes(frameSubject, s.subject)) throw new Error("settle: frame subject differs from the signed message");
+    if (frame.mode !== s.mode || frame.outcome !== s.outcome) throw new Error("settle: frame mode/outcome differ from the signed message");
     const leaves = frame.leaves.map((q) => {
       const m = this.messages.get(q);
       if (!m) throw new Error(`settle: unknown leaf ${q}`);
       return m;
     });
     if (!equalBytes(evidenceRoot(leaves), s.evidenceRoot)) throw new Error("settle: evidence root mismatch");
+    if (frame.leafMessages) {
+      if (frame.leafMessages.length !== leaves.length || frame.leafMessages.some((h, i) => !equalBytes(hexToBytes(h), leaves[i]!))) throw new Error("settle: published leaf messages differ from the signed events");
+    }
     const rec = this.messages.get(frame.seq);
     if (!rec) throw new Error("settle: decision event not received");
     const p = JSON.parse(decodeEventMessage(rec).payload) as { settleMsg?: string };
