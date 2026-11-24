@@ -975,7 +975,8 @@
         {
           "name": "bust_call",
           "docs": [
-            "The call that busted the ride, needed while the rider still has bust shares unclaimed."
+            "rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself",
+            "was closed (close_call only runs once claims are over, so a closed call means nothing is claimable)."
           ],
           "optional": true
         },
@@ -4678,6 +4679,20 @@
           {
             "name": "vault_auth_bump",
             "type": "u8"
+          },
+          {
+            "name": "dispute_forfeited",
+            "docs": [
+              "Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with",
+              "`record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may",
+              "take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
           }
         ]
       }

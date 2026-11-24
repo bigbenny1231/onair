@@ -2085,7 +2085,7 @@
       "name": "release_milestone",
       "docs": [
         "Settles the next milestone with its executed holder vote. Passed: pays that milestone's share",
-        "of what was raised to the creator. Failed: the fund fails and backers can take refunds.",
+        "of what was raised to the creator. Failed: starts the failure grace clock (the fund fails after FAIL_GRACE_SECS unless a passing vote releases the milestone first; `refund` applies it).",
         "Anyone may call; the payout only goes to the creator's own token account."
       ],
       "discriminator": [
@@ -3403,6 +3403,14 @@
             "docs": [
               "Deadline at creation, then the time of the last milestone release: the next milestone's vote must",
               "start at or after it, and the stall refund clock runs from it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "fail_marked_at",
+            "docs": [
+              "When the first failed milestone vote since the last release was settled (0 = none). The fund fails",
+              "FAIL_GRACE_SECS later unless a passing vote releases the milestone first."
             ],
             "type": "i64"
           }
