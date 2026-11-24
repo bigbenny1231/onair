@@ -1,9 +1,11 @@
 /**
  * Chain check for calls the relay sends (OFF-PROOF-BRIDGE-2). The Bridge signs a settle for whatever call it is
- * given, so before it accepts a relay call it reads the Call account (subject = the Call PDA) with the Onair SDK
+ * given, so before it accepts a relay call it reads the Call account (subject = the Call PDA) over RPC
  * and compares lock time, watch window, stream mode and the stream creator's feed key with what the relay said.
- * The SDK is loaded lazily and only when an RPC URL is configured; tests pass a fake CallChain.
+ * Used only when an RPC URL is configured; tests pass a fake CallChain.
  */
+import { base58 } from "@scure/base";
+import { sha256 } from "@noble/hashes/sha2.js";
 import type { CallSpec } from "./calls.ts";
 
 export interface ChainCall {
@@ -48,24 +50,56 @@ export async function checkAgainstChain(spec: CallSpec, chain: CallChain, feedKe
   return null;
 }
 
-/** CallChain over the Onair SDK (`@onair/sdk`), loaded on first use. */
-export function sdkCallChain(rpcUrl: string, sdkModule = "@onair/sdk"): CallChain {
-  let rd: Promise<{ call(a: string): Promise<unknown>; stream(a: string): Promise<unknown>; creator(a: string): Promise<unknown> }> | null = null;
-  const reader = () =>
-    (rd ??= (async () => {
-      const sdk = (await import(/* @vite-ignore */ sdkModule)) as { OnairClient: new (c: { rpcUrl: string }) => { rpc: unknown }; reader: (rpc: unknown) => never };
-      return sdk.reader(new sdk.OnairClient({ rpcUrl }).rpc);
-    })());
+const sha8 = (name: string) => sha256(new TextEncoder().encode(`account:${name}`)).subarray(0, 8);
+const CALL_DISC = sha8("Call");
+const STREAM_DISC = sha8("Stream");
+const CREATOR_DISC = sha8("Creator");
+const sameBytes = (d: Uint8Array, disc: Uint8Array) => disc.every((b, i) => d[i] === b);
+
+/** Program ids the reader checks account owners against (defaults: the repo's ids; override with ONAIR_PROGRAM_IDS). */
+export interface ChainProgramIds { calls: string; core: string }
+export const DEFAULT_CHAIN_PROGRAMS: ChainProgramIds = { calls: "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo", core: "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" };
+
+/**
+ * CallChain over plain JSON-RPC (no SDK import: the SDK is TypeScript source with bundler-style imports that plain Node
+ * cannot load). Reads the Call, its Stream and the stream creator's Creator account, checks each one's owner program and
+ * Anchor discriminator, and decodes the fields it needs at the offsets of the generated account layouts
+ * (packages/onair-sdk/src/generated/calls/accounts call.ts / stream.ts, core creator.ts; the same offsets the proof worker
+ * uses). Fields appended to those accounts by later program versions do not move them.
+ */
+export function sdkCallChain(rpcUrl: string, programs: Partial<ChainProgramIds> = {}, fetchImpl: typeof fetch = fetch): CallChain {
+  const ids = { ...DEFAULT_CHAIN_PROGRAMS, ...programs };
+  let seq = 0;
+  const account = async (addr: string, owner: string, disc: Uint8Array, minLen: number, what: string): Promise<Uint8Array | null> => {
+    const res = await fetchImpl(rpcUrl, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++seq, method: "getAccountInfo", params: [addr, { encoding: "base64", commitment: "confirmed" }] }),
+    });
+    if (!res.ok) throw new Error(`rpc ${res.status}`);
+    const j = (await res.json()) as { error?: { message: string }; result?: { value: { owner: string; data: [string, string] } | null } };
+    if (j.error) throw new Error(j.error.message);
+    const v = j.result?.value;
+    if (!v) return null;
+    if (v.owner !== owner) throw new Error(`${what} ${addr} is owned by ${v.owner}, not ${owner}`);
+    const d = new Uint8Array(Buffer.from(v.data[0], "base64"));
+    if (d.length < minLen || !sameBytes(d, disc)) throw new Error(`${addr} is not a ${what}`);
+    return d;
+  };
   return {
     async readCall(subject) {
-      const r = await reader();
-      const call = (await r.call(subject)) as { stream: string; lockAt: bigint; watchStartsAt: bigint; watchEndsAt: bigint; outcome: number } | null;
-      if (!call) return null;
-      const stream = (await r.stream(call.stream)) as { creator: string; mode: number; isHouse: boolean } | null;
-      if (!stream) return null;
-      const creator = (await r.creator(stream.creator)) as { feedKey: string } | null;
-      if (!creator) return null;
-      return { stream: call.stream, mode: stream.mode, isHouse: stream.isHouse, feedKey: String(creator.feedKey), lockAt: Number(call.lockAt), watchStartsAt: Number(call.watchStartsAt), watchEndsAt: Number(call.watchEndsAt), outcome: call.outcome };
+      const c = await account(subject, ids.calls, CALL_DISC, 243, "Call");
+      if (!c) return null;
+      const cv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+      const stream = base58.encode(c.subarray(8, 40));
+      const s = await account(stream, ids.calls, STREAM_DISC, 114, "Stream");
+      if (!s) return null;
+      const creatorAddr = base58.encode(s.subarray(40, 72));
+      const cr = await account(creatorAddr, ids.core, CREATOR_DISC, 72, "Creator");
+      if (!cr) return null;
+      return {
+        stream, mode: s[112]!, isHouse: s[113] === 1, feedKey: base58.encode(cr.subarray(40, 72)),
+        lockAt: Number(cv.getBigInt64(89, true)), watchStartsAt: Number(cv.getBigInt64(97, true)), watchEndsAt: Number(cv.getBigInt64(105, true)), outcome: c[242]!,
+      };
     },
   };
 }
