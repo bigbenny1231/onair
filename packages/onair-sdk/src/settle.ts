@@ -5,8 +5,10 @@
  */
 import { address, getAddressEncoder, signBytes, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
 import * as proofIx from "./generated/proof/instructions";
-import { COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, type ModeCode } from "./constants";
+import { COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "./constants";
 import * as pda from "./pda";
+import { modeMint } from "./mode";
+import type { Reader } from "./accounts";
 
 const ids = () => pda.programIds();
 export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
@@ -60,4 +62,84 @@ export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPair
 /** `creator` is the subject owner's Creator PDA (see subjectCreator). */
 export async function finalizeIx(creator: Address, subject: Address): Promise<Instruction> {
   return proofIx.getFinalizeInstruction({ verdict: await pda.proof.verdict(creator, subject) }, { programAddress: ids().proof });
+}
+
+// ------------------------------------------------------------------ Grade M, panels and lapses
+
+/**
+ * post_ai_verdict signed by ProofConfig.verdict_key. The fast path (PROVISIONAL) is taken when the models agree
+ * and `confidenceBps >= ProofConfig.min_confidence_bps`; otherwise the verdict goes PENDING, commits a panel slot
+ * and freezes the resolver registry into a DrawSnapshot paid by the verdict key. The snapshot account must be
+ * passed exactly in the PENDING case (else BadSnapshot), so the builder reads the threshold from ProofConfig
+ * unless `minConfidenceBps` is given. `creator` is the subject owner's Creator PDA (see subjectCreator).
+ */
+export async function postAiVerdictIx(read: Reader | null, i: { verdictKey: TransactionSigner; creator: Address; subject: Address; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; modelsAgree: boolean; confidenceBps: number; minConfidenceBps?: number }): Promise<{ ix: Instruction; pending: boolean }> {
+  let min = i.minConfidenceBps;
+  if (min === undefined) {
+    if (!read) throw new Error("postAiVerdictIx needs a reader or minConfidenceBps");
+    const cfg = await read.proofConfig(await pda.proof.config());
+    if (!cfg) throw new Error("proof config missing");
+    min = cfg.minConfidenceBps;
+  }
+  const pending = !(i.modelsAgree && i.confidenceBps >= min);
+  const verdict = await pda.proof.verdict(i.creator, i.subject);
+  const ix = proofIx.getPostAiVerdictInstruction({
+    verdictKey: i.verdictKey, proofConfig: await pda.proof.config(), creator: i.creator, verdict, registry: await pda.proof.registry(),
+    snapshot: pending ? await pda.proof.snapshot(verdict) : undefined,
+    subject: i.subject, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, modelsAgree: i.modelsAgree, confidenceBps: i.confidenceBps,
+  }, { programAddress: ids().proof });
+  return { ix, pending };
+}
+
+/** The snapshot of a verdict waiting on a panel, and who gets its rent back when it closes. */
+async function snapshotAccounts(read: Reader, verdict: Address): Promise<{ snapshot: Address; snapshotPayer: Address }> {
+  const snapshot = await pda.proof.snapshot(verdict);
+  const snap = await read.snapshot(snapshot);
+  if (!snap) throw new Error("no draw snapshot for this verdict (no panel is waiting)");
+  return { snapshot, snapshotPayer: snap.payer };
+}
+
+/**
+ * draw_panel (anyone, once Verdict.panel_slot has passed): kind 0 review (PENDING Grade M), 1 dispute (DISPUTED).
+ * Draws from the DrawSnapshot and closes it to its payer. Needs about 200k CU with a full registry.
+ */
+export async function drawPanelIx(read: Reader, i: { payer: TransactionSigner; verdict: Address; kind: number }): Promise<Instruction> {
+  const v = await read.verdict(i.verdict);
+  if (!v) throw new Error("verdict not found");
+  const dispute = await pda.proof.dispute(i.verdict);
+  const hasDispute = i.kind === PANEL_KIND.DISPUTE || (await read.ownerOf(dispute)) !== null;
+  return proofIx.getDrawPanelInstruction({
+    payer: i.payer, proofConfig: await pda.proof.config(), verdict: i.verdict, creator: v.creator, registry: await pda.proof.registry(),
+    dispute: hasDispute ? dispute : undefined, panel: await pda.proof.panel(i.verdict, i.kind), ...(await snapshotAccounts(read, i.verdict)), kind: i.kind,
+  }, { programAddress: ids().proof });
+}
+
+/** recommit_panel_slot (anyone) once the committed slot's hash aged out of SlotHashes; refills the snapshot. */
+export async function recommitPanelSlotIx(verdict: Address): Promise<Instruction> {
+  return proofIx.getRecommitPanelSlotInstruction({ verdict, registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdict) }, { programAddress: ids().proof });
+}
+
+/** lapse_review (anyone, LAPSE_SECS after a Grade M verdict went PENDING with no review panel): FINAL VOID. */
+export async function lapseReviewIx(read: Reader, verdict: Address): Promise<Instruction> {
+  return proofIx.getLapseReviewInstruction({ verdict, panel: await pda.proof.panel(verdict, PANEL_KIND.REVIEW), ...(await snapshotAccounts(read, verdict)) }, { programAddress: ids().proof });
+}
+
+/**
+ * lapse_dispute (anyone, LAPSE_SECS after a dispute opened with no panel): the verdict stands (FINAL, outcome
+ * unchanged), the disputer's bond goes back to `disputerToken` (default: the disputer's mode ATA, which must exist)
+ * and the creator's dispute hold is released.
+ */
+export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disputerToken?: Address }): Promise<Instruction> {
+  const v = await read.verdict(i.verdict);
+  if (!v) throw new Error("verdict not found");
+  const disputeAddr = await pda.proof.dispute(i.verdict);
+  const d = await read.dispute(disputeAddr);
+  if (!d) throw new Error("no dispute on this verdict");
+  const mode = d.mode as ModeCode;
+  return proofIx.getLapseDisputeInstruction({
+    proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
+    ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
+    proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))),
+    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM,
+  }, { programAddress: ids().proof });
 }

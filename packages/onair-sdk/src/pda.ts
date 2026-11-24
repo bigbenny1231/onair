@@ -81,6 +81,8 @@ export const proof = {
   resolver: (wallet: Address) => pda(ids.proof, ["resolver", wallet]),
   panel: (verdict: Address, kind: number) => pda(ids.proof, ["panel", verdict, { u8: kind }]),
   dispute: (verdict: Address) => pda(ids.proof, ["dispute", verdict]),
+  /** DrawSnapshot: registry weights frozen when a panel slot is committed (closed by draw_panel or a lapse). */
+  snapshot: (verdict: Address) => pda(ids.proof, ["snapshot", verdict]),
   callerAuth: () => callerAuth(ids.proof),
 };
 
