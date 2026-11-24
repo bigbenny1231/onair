@@ -36,6 +36,11 @@ export interface RunOptions {
   requestId?: string;
   /** A caller may tighten (never extend) the job deadline. */
   deadlineMs?: number;
+  /**
+   * Name of the authenticated caller (from its own bearer token). The per-user paid limit is keyed on it together with
+   * the userId the caller vouches for, so a client cannot pick or rotate the key; a caller-wide ceiling bounds the rest.
+   */
+  caller?: string;
 }
 
 const IMAGE_TOKENS = 1600;
@@ -119,7 +124,11 @@ export class Gateway {
     let escalated: { output: unknown; model: ModelSpec } | null = null;
 
     // Who may cause paid calls: a userId's paid escalations are bounded per hour (anonymous = shared bucket).
-    const userKey = `${j}:${String((input as { userId?: unknown } | null)?.userId ?? "anon")}`;
+    // The userId is only as trustworthy as the service that sends it (the relay passes the verified wallet), so the key
+    // also holds the caller's name, and a caller-wide ceiling (perCallerPaidPerHour) bounds anyone rotating ids.
+    const caller = opts.caller ?? "anon-caller";
+    const userKey = `${j}:${caller}:${String((input as { userId?: unknown } | null)?.userId ?? "anon").slice(0, 64)}`;
+    const callerKey = `${j}:${caller}:*`;
     for (const step of route.steps) {
       const model = this.deps.config.models[step.model]!;
       if (step.onlyAfterEscalation && !escalated) {
@@ -155,7 +164,8 @@ export class Gateway {
       let reserveUsd = 0;
       if (paid) {
         const limit = this.deps.config.perUserPaidPerHour[j];
-        if (limit !== undefined && !this.userMayPay(userKey, limit)) {
+        const callerLimit = this.deps.config.perCallerPaidPerHour[j];
+        if ((limit !== undefined && !this.userMayPay(userKey, limit)) || (callerLimit !== undefined && !this.userMayPay(callerKey, callerLimit))) {
           capped = true;
           attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0, detail: "per-user paid limit" });
           continue;
@@ -168,6 +178,7 @@ export class Gateway {
           continue;
         }
         if (limit !== undefined) this.noteUserPaid(userKey);
+        if (callerLimit !== undefined) this.noteUserPaid(callerKey);
       }
 
       const timeoutMs = Math.max(1, Math.min(step.timeoutMs ?? remaining, remaining));

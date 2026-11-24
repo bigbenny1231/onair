@@ -28,6 +28,8 @@ export interface LoadedConfig {
   groupOf: Record<string, string>;
   groupCeilingShare: Record<string, number>;
   perUserPaidPerHour: Record<string, number>;
+  /** Paid calls per hour one authenticated caller (service token) may cause per job, whatever userIds it sends. */
+  perCallerPaidPerHour: Record<string, number>;
   /** "auto" follows the date window; "on"/"off" force it (GATEWAY_JUDGING_WEEK). */
   judgingWeekMode: "auto" | "on" | "off";
 }
@@ -106,6 +108,8 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
   if (cappedShare >= 1) throw new ConfigError("budget groups with a ceiling must leave part of the cap unassigned (protected floor)");
   const perUserPaidPerHour: Record<string, number> = {};
   for (const [j, n2] of Object.entries(raw.budgets?.perUserPaidPerHour ?? {})) perUserPaidPerHour[j] = num(n2, `perUserPaidPerHour.${j}`);
+  const perCallerPaidPerHour: Record<string, number> = {};
+  for (const [j, n2] of Object.entries(raw.budgets?.perCallerPaidPerHour ?? {})) perCallerPaidPerHour[j] = num(n2, `perCallerPaidPerHour.${j}`);
 
   return {
     raw,
@@ -113,6 +117,7 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
     groupOf,
     groupCeilingShare,
     perUserPaidPerHour,
+    perCallerPaidPerHour,
     models,
     judgingWeek: { start, end },
     judgingWeekMode: jw as LoadedConfig["judgingWeekMode"],

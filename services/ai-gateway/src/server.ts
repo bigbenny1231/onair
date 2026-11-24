@@ -22,9 +22,9 @@ export function parseCallerTokens(v: string | undefined): { name: string; token:
   });
 }
 
-function callerFor(req: IncomingMessage, token: string | null, callers: { name: string; token: string; jobs: string[] }[]): { jobs: string[] } | null {
-  if (!token && !callers.length) return { jobs: ["*"] };
-  if (authorized(req, token)) return { jobs: ["*"] };
+function callerFor(req: IncomingMessage, token: string | null, callers: { name: string; token: string; jobs: string[] }[]): { name: string; jobs: string[] } | null {
+  if (!token && !callers.length) return { name: "open", jobs: ["*"] };
+  if (authorized(req, token)) return { name: "admin", jobs: ["*"] };
   for (const c of callers) if (authorized(req, c.token)) return c;
   return null;
 }
@@ -86,7 +86,7 @@ export function createGatewayServer(opts: ServerOptions): Server {
         if (!mayRun(body.job)) return send(res, 403, { error: "this token may not run that job" });
         const requestId = typeof body.requestId === "string" ? body.requestId.slice(0, 64) : undefined;
         const deadlineMs = typeof body.deadlineMs === "number" && body.deadlineMs > 0 ? body.deadlineMs : undefined;
-        const result = await opts.gateway.run(body.job, body.input, { requestId, deadlineMs });
+        const result = await opts.gateway.run(body.job, body.input, { requestId, deadlineMs, caller: caller.name });
         return send(res, 200, result);
       }
       return send(res, 404, { error: "not found" });

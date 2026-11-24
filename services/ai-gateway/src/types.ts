@@ -114,6 +114,7 @@ export interface BudgetsConfig {
   groups: Record<string, { jobs: JobName[]; maxShare: number }>;
   /** Paid (billed) calls one userId may cause per hour, per job. */
   perUserPaidPerHour?: Partial<Record<JobName, number>>;
+  perCallerPaidPerHour?: Partial<Record<JobName, number>>;
 }
 
 export interface RoutesConfig {
