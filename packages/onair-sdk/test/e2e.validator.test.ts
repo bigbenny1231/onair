@@ -7,7 +7,7 @@
  *   Proof (wave 1d): a Grade M verdict that goes PENDING freezes the registry into a DrawSnapshot (verdict key
  *   pays), a dispute on the settled call freezes another (disputer pays); with no resolvers draw_panel answers
  *   NotEnoughResolvers and the lapses LapseTooEarly (the accounts check out; LAPSE_SECS is 6 h of real clock);
- *   a feed verdict written under the wrong mode voids its call with BAD_VERDICT.
+ *   a verdict under the wrong mode is refused when written (BadMode), one without the subject's Stream WrongSubject.
  *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp
  *   opened and closed, a market buy and sell; vault invariant free + reserved == treasury.
  * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
@@ -15,7 +15,7 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, VOID_REASON, DISPUTE_STATUS, GRADE } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 
@@ -116,7 +116,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
 
     settledCall = call;
     const root = await sha32(`evidence:${call}`);
-    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: root }), keeper);
+    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: root, read: o.read }), keeper);
     const st = await send([await admin.settleCallIx(o.read, call)], keeper);
     expect(st.events.map((e) => e.name)).toEqual(expect.arrayContaining(["CallSettled", "RideStepped"]));
     c = (await o.read.call(call))!;
@@ -150,7 +150,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send([await actions.calls.withdrawIx({ owner: b, mode: "play", amount: PTS(100) })], b);
   }, 240_000);
 
-  it("Proof: PENDING Grade M and an open dispute each freeze a DrawSnapshot; draw and lapse accounts check out; wrong mode voids", async () => {
+  it("Proof: PENDING Grade M and an open dispute each freeze a DrawSnapshot; draw and lapse accounts check out; wrong mode refused", async () => {
     const creatorPda = await pda.core.creator(creator.address);
     const slotPassed = async (s: bigint) => until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > s, 30_000, 300);
 
@@ -202,16 +202,16 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     // The slot hash is still available, so a recommit is refused (after its accounts check out).
     await expect(o.send([await admin.recommitPanelSlotIx(fv)], keeper)).rejects.toMatchObject({ code: "SlotHashAvailable" });
 
-    // A Grade F verdict signed under Real mode on a Play call can never settle it: settle_call voids BAD_VERDICT.
+    // Wave 1e: a verdict under the wrong mode is refused when written (BadMode); without the subject's Stream as a
+    // trailing account the program cannot read the mode and refuses WrongSubject.
     const wrong = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Is the plate blue?") });
     await send([wrong.ix], creator);
-    const wc = (await o.read.call(wrong.call))!;
-    await waitClock(wc.lockAt);
-    await send([await admin.lockCallIx(o.read, wrong.call)], keeper);
-    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: wrong.call, mode: 1, outcome: OUTCOME.YES, evidenceRoot: await sha32("wrong mode") }), keeper);
-    const vt = await send([await admin.settleCallIx(o.read, wrong.call)], keeper);
-    expect(findEvent<{ reason: number }>(vt.events, "CallVoided")!.reason).toBe(VOID_REASON.BAD_VERDICT);
-    expect((await o.read.call(wrong.call))!.phase).toBe(CALL_PHASE.VOIDED);
+    const feedArgs = { payer: keeper, feed, creatorAuthority: creator.address, subject: wrong.call, outcome: OUTCOME.YES, evidenceRoot: await sha32("wrong mode") };
+    await expect(o.send(await admin.settleFeedIxs({ ...feedArgs, mode: 1, read: o.read }), keeper)).rejects.toMatchObject({ code: "BadMode" });
+    await expect(o.send(await admin.settleFeedIxs({ ...feedArgs, mode: 0, stream: null }), keeper)).rejects.toMatchObject({ code: "WrongSubject" });
+    const wrongAi = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: wrong.call, mode: 1, outcome: OUTCOME.YES, evidenceRoot: new Uint8Array(32), modelsAgree: true, confidenceBps: 9500 });
+    await expect(o.send([wrongAi.ix], verdictKey)).rejects.toMatchObject({ code: "BadMode" });
+    expect(await o.read.verdict(await pda.proof.verdict(creatorPda, wrong.call))).toBeNull();
   }, 240_000);
 
   it("Real: quorum vaults, a pm-AMM market, a capped perp open and close, a market buy and sell", async () => {

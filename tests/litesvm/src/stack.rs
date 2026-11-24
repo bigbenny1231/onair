@@ -144,11 +144,14 @@ impl Stack {
     /// Ed25519 precompile instruction in the same transaction.
     pub fn settle_feed(&self, svm: &mut LiteSVM, creator_auth: &Pubkey, subject: &Pubkey, g: u8, mode: u8, out: u8, round: u64) -> TxResult {
         let payer = funded(svm);
-        let ixs = self.settle_feed_ixs(&payer.pubkey(), creator_auth, subject, g, mode, out, round);
+        let mut ixs = self.settle_feed_ixs(&payer.pubkey(), creator_auth, subject, g, mode, out, round);
+        // settle_feed_ixs appends the subject; a Call also needs its Stream.
+        ixs[1].accounts.extend(subject_metas(svm, subject).into_iter().skip(1));
         send(svm, &ixs, &payer, &[])
     }
 
     /// The two instructions of a settle_feed (Ed25519 precompile + settle_feed), for composing with others.
+    /// The subject is appended as the first trailing account; for a Call, append its Stream after it.
     #[allow(clippy::too_many_arguments)]
     pub fn settle_feed_ixs(&self, payer: &Pubkey, creator_auth: &Pubkey, subject: &Pubkey, g: u8, mode: u8, out: u8, round: u64) -> Vec<Instruction> {
         let feed = self.feed(creator_auth);
@@ -167,6 +170,8 @@ impl Stack {
             },
             pi::SettleFeed { subject: *subject, grade_: g, mode, outcome_: out, evidence_root: root, drand_round: round },
         );
+        let mut settle = settle;
+        settle.accounts.push(AccountMeta::new_readonly(*subject, false));
         vec![ed25519_ix(&feed, &msg), settle]
     }
 
@@ -222,6 +227,8 @@ impl Stack {
             },
             pi::PostAiVerdict { subject: *subject, mode, outcome_: out, evidence_root: evidence_root(subject, out), models_agree: agree, confidence_bps: conf },
         );
+        let mut i = i;
+        i.accounts.extend(subject_metas(svm, subject));
         send(svm, &[i], &self.verdict_key, &[])
     }
 
@@ -436,6 +443,7 @@ impl Stack {
                 disputer_token: *disputer_token,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
+                registry: p::registry(),
             },
             pi::LapseDispute {},
         );
@@ -453,6 +461,7 @@ impl Stack {
                 panel: p::panel(&v, panel_kind::REVIEW),
                 snapshot: p::snapshot(&v),
                 snapshot_payer: snapshot_payer(svm, &v),
+                registry: p::registry(),
             },
             pi::LapseReview {},
         );

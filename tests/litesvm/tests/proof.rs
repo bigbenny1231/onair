@@ -89,8 +89,16 @@ fn setup() -> Env {
     Env { svm, core, verdict_key, auth, feed }
 }
 
-fn subject() -> Pubkey {
-    Keypair::new().pubkey()
+/// A verdict subject: onair_proof refuses a missing or bare system account (wave 1f), so give it an account
+/// owned by an unrelated program (no mode, no timing).
+fn subject(svm: &mut litesvm::LiteSVM) -> Pubkey {
+    let k = Keypair::new().pubkey();
+    svm.set_account(
+        k,
+        solana_account::Account { lamports: 1_000_000, data: vec![1u8; 8], owner: Pubkey::new_from_array([9u8; 32]), executable: false, rent_epoch: 0 },
+    )
+    .unwrap();
+    k
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -108,6 +116,18 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, subj: &Pubkey, g: u8, mode: u8, o
         },
         i::SettleFeed { subject: *subj, grade_: g, mode, outcome_: out, evidence_root: root, drand_round: round },
     )
+    .with_subject(subj)
+}
+
+/// Verdict writers take the subject as a trailing account (an existing, non-system account since wave 1f).
+trait WithSubject {
+    fn with_subject(self, subj: &Pubkey) -> Instruction;
+}
+impl WithSubject for Instruction {
+    fn with_subject(mut self, subj: &Pubkey) -> Instruction {
+        self.accounts.push(solana_instruction::AccountMeta::new_readonly(*subj, false));
+        self
+    }
 }
 
 fn msg(g: u8, mode: u8, subj: &Pubkey, out: u8, root: &[u8; 32], round: u64) -> Vec<u8> {
@@ -116,7 +136,7 @@ fn msg(g: u8, mode: u8, subj: &Pubkey, out: u8, root: &[u8; 32], round: u64) -> 
 
 /// Grade F settle signed by the env creator's feed key. Gives back the subject.
 fn settle_f(env: &mut Env, out: u8) -> Pubkey {
-    let s = subject();
+    let s = subject(&mut env.svm);
     let root = [7u8; 32];
     let m = msg(grade::FEED, 0, &s, out, &root, 0);
     let payer = funded(&mut env.svm);
@@ -166,6 +186,7 @@ fn ai_ix(vk: &Pubkey, auth: &Pubkey, subj: &Pubkey, out: u8, agree: bool, conf: 
         },
         i::PostAiVerdict { subject: *subj, mode: 0, outcome_: out, evidence_root: [9u8; 32], models_agree: agree, confidence_bps: conf },
     )
+    .with_subject(subj)
 }
 
 /// Makes a Silver, pass-holding wallet with 10,000 points and stakes it as a resolver.
@@ -413,7 +434,7 @@ fn initialize_links_core_and_requires_core_admin() {
 #[test]
 fn settle_feed_grade_f_with_ed25519_precompile() {
     let mut env = setup();
-    let s = subject();
+    let s = subject(&mut env.svm);
     let root = [7u8; 32];
     let creator = p::creator(&env.auth.pubkey());
     let payer = funded(&mut env.svm);
@@ -443,7 +464,7 @@ fn settle_feed_grade_f_with_ed25519_precompile() {
     expect_fail(again);
 
     // The precompile instruction may sit after the settle instruction too.
-    let s2 = subject();
+    let s2 = subject(&mut env.svm);
     let m2 = msg(grade::FEED, 1, &s2, outcome::VOID, &root, 0);
     ok(send(
         &mut env.svm,
@@ -460,7 +481,7 @@ fn settle_feed_rejects_missing_forged_wrong_key_and_wrong_message() {
     let creator = p::creator(&env.auth.pubkey());
     let payer = funded(&mut env.svm);
     let root = [7u8; 32];
-    let s = subject();
+    let s = subject(&mut env.svm);
     let good = msg(grade::FEED, 0, &s, outcome::YES, &root, 0);
     let settle = settle_ix(&payer.pubkey(), &creator, &s, grade::FEED, 0, outcome::YES, root, 0, false);
 
@@ -488,7 +509,7 @@ fn settle_feed_rejects_missing_forged_wrong_key_and_wrong_message() {
         msg(grade::FEED, 0, &s, outcome::NO, &root, 0),
         msg(grade::FEED, 1, &s, outcome::YES, &root, 0),
         msg(grade::REPLAY, 0, &s, outcome::YES, &root, 0),
-        msg(grade::FEED, 0, &subject(), outcome::YES, &root, 0),
+        msg(grade::FEED, 0, &subject(&mut env.svm), outcome::YES, &root, 0),
         msg(grade::FEED, 0, &s, outcome::YES, &[8u8; 32], 0),
         msg(grade::FEED, 0, &s, outcome::YES, &root, 5),
         messages::settle_message(&CORE_ID, grade::FEED, 0, &s, outcome::YES, &root, 0).to_vec(),
@@ -537,7 +558,7 @@ fn grade_r_needs_house_window_reveal_and_matching_drand_round() {
     let (house, hfeed) = register_house(&mut env.svm, &core);
     let hcreator = p::creator(&house.pubkey());
     let payer = funded(&mut env.svm);
-    let s = subject();
+    let s = subject(&mut env.svm);
     let secret = [42u8; 32];
 
     // Open: house seals the window secret hash. Non-house creators cannot post window commitments.
@@ -607,7 +628,7 @@ fn grade_r_needs_house_window_reveal_and_matching_drand_round() {
     assert_eq!((v.grade, v.outcome, v.status, v.drand_round), (grade::REPLAY, outcome::NO, status::PROVISIONAL, round));
 
     // An ordinary creator cannot use Grade R even with a valid feed signature.
-    let s2 = subject();
+    let s2 = subject(&mut env.svm);
     let m2 = msg(grade::REPLAY, 0, &s2, outcome::YES, &root, round);
     let nonhouse = settle_ix(&payer.pubkey(), &ccreator, &s2, grade::REPLAY, 0, outcome::YES, root, round, false);
     expect_code(send(&mut env.svm, &[ed25519_ix(&env.feed, &m2), nonhouse], &payer, &[]), pe(ProofError::HouseOnly));
@@ -620,7 +641,7 @@ fn grade_c_commit_and_reveal() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
     let payer = funded(&mut env.svm);
-    let s = subject();
+    let s = subject(&mut env.svm);
     let q = [3u8; 32];
     let salt = [9u8; 32];
     let hash = messages::question_commitment(&s, &q, outcome::NO, &salt);
@@ -656,6 +677,7 @@ fn grade_c_commit_and_reveal() {
             },
             i::Reveal { subject: s, mode: 0, question_hash: q, answer, salt },
         )
+        .with_subject(&s)
     };
     warp(&mut env.svm, 42);
     expect_code(send(&mut env.svm, &[reveal(env.feed.pubkey(), outcome::YES, salt)], &payer, &[&env.feed]), pe(ProofError::CommitmentMismatch));
@@ -674,7 +696,7 @@ fn grade_c_commit_and_reveal() {
     // The house can post a config root (stored only).
     let admin_kp = env.core.admin.insecure_clone();
     let (house, hfeed) = register_house(&mut env.svm, &Core { admin: admin_kp });
-    let cfg_id = subject();
+    let cfg_id = subject(&mut env.svm);
     ok(send(
         &mut env.svm,
         &[commit_ix(&payer.pubkey(), &hfeed.pubkey(), &p::creator(&house.pubkey()), &cfg_id, commit_kind::CONFIG_ROOT, [5u8; 32])],
@@ -689,7 +711,7 @@ fn commit_frames_by_feed_key_only_once() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
     let payer = funded(&mut env.svm);
-    let s = subject();
+    let s = subject(&mut env.svm);
     let frames = |feed: Pubkey, count: u32| {
         ix(
             PROOF_ID,
@@ -712,7 +734,7 @@ fn commit_frames_by_feed_key_only_once() {
 #[test]
 fn grade_m_fast_path_pending_path_and_finalize_timing() {
     let mut env = setup();
-    let s = subject();
+    let s = subject(&mut env.svm);
     let vk = env.verdict_key.insecure_clone();
     let m = ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s, outcome::YES, true, 9_500)], &vk, &[]));
     println!("post_ai_verdict CU: {}", m.compute_units_consumed);
@@ -721,17 +743,17 @@ fn grade_m_fast_path_pending_path_and_finalize_timing() {
     assert!(v.models_agree);
 
     // Disagreement or low confidence waits for a panel.
-    let s2 = subject();
+    let s2 = subject(&mut env.svm);
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s2, outcome::NO, false, 9_900)], &vk, &[]));
     let v2: Verdict = fetch(&env.svm, &vp(&s2));
     assert_eq!((v2.outcome, v2.status, v2.ai_outcome), (outcome::NONE, status::PENDING, outcome::NO));
-    let s3 = subject();
+    let s3 = subject(&mut env.svm);
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s3, outcome::NO, true, 8_999)], &vk, &[]));
     assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s3)).status, status::PENDING);
 
     // Only the verdict key may post.
     let rando = funded(&mut env.svm);
-    let mut bad = ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &subject(), outcome::YES, true, 9_500);
+    let mut bad = ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &subject(&mut env.svm), outcome::YES, true, 9_500);
     bad.accounts[0].pubkey = rando.pubkey();
     expect_code(send(&mut env.svm, &[bad], &rando, &[]), pe(ProofError::NotVerdictKey));
 
@@ -815,7 +837,7 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
 fn review_panel_draw_vote_tally_and_seat_settlement() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
-    let s = subject();
+    let s = subject(&mut env.svm);
     let vk = env.verdict_key.insecure_clone();
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
     let payer = funded(&mut env.svm);
@@ -974,8 +996,9 @@ fn record_pot_only_by_calls_caller_once() {
     let admin = env.core.admin.pubkey();
     expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::proof_caller(), &s, 0, 1)], &admin), pe(ProofError::UnauthorizedCaller));
     expect_code(send(&mut env.svm, &[record_pot_ix(&admin, &s, 0, 1)], &env.core.admin, &[]), pe(ProofError::UnauthorizedCaller));
-    expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 1, 1)], &admin), pe(ProofError::BadMode));
-    ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 77)], &admin));
+    expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 2, 1)], &admin), pe(ProofError::BadMode));
+    // Any valid mode is recorded (wave 1e: a verdict under the wrong mode must stay disputable).
+    ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 1, 77)], &admin));
     assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s)).pot, 77);
     expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 78)], &admin), pe(ProofError::AlreadySet));
 }
@@ -1082,6 +1105,9 @@ fn dispute_upheld_keeps_verdict_and_bond_funds_pool() {
 #[test]
 fn dispute_timing_bond_bounds_and_excluded_disputers() {
     let mut env = setup();
+    for _ in 0..3 {
+        make_resolver(&mut env); // a panel must be drawable for a dispute to open (wave 1f)
+    }
     let creator = p::creator(&env.auth.pubkey());
     let admin = env.core.admin.pubkey();
     let disputer = funded(&mut env.svm);
@@ -1116,7 +1142,7 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     );
 
     // A PENDING Grade M verdict cannot be disputed (it has no outcome yet; its review snapshot is in place).
-    let s5 = subject();
+    let s5 = subject(&mut env.svm);
     let vk = env.verdict_key.insecure_clone();
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s5, outcome::YES, false, 5_000)], &vk, &[]));
     expect_fail(send(&mut env.svm, &[open_dispute_ix(&dk, &s5, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]));
@@ -1130,7 +1156,7 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
 
     // Real mode: bond is in wrapped SOL with the point-equivalent unit (min 5 x 0.01 SOL).
     bond(&mut env.svm, &env.auth, 1, SOL);
-    let sr = subject();
+    let sr = subject(&mut env.svm);
     let root = [7u8; 32];
     let m = msg(grade::FEED, 1, &sr, outcome::YES, &root, 0);
     let payer = funded(&mut env.svm);
@@ -1160,7 +1186,7 @@ fn another_creator_cannot_squat_a_subject_verdict() {
     let (auth_b, feed_b) = register_creator(&mut env.svm);
     let b_creator = p::creator(&auth_b.pubkey());
     let payer = funded(&mut env.svm);
-    let s = subject();
+    let s = subject(&mut env.svm);
     let root = [7u8; 32];
 
     // B tries to write its signed verdict into A's verdict address: the PDA seeds refuse it.
@@ -1178,7 +1204,7 @@ fn another_creator_cannot_squat_a_subject_verdict() {
     ));
     assert!(!exists(&env.svm, &p::verdict(&a_creator, &s)));
     // B can also commit + reveal a question for the same subject (again only under B).
-    let s2 = subject();
+    let s2 = subject(&mut env.svm);
     let (q, salt) = ([3u8; 32], [9u8; 32]);
     let hash = messages::question_commitment(&s2, &q, outcome::YES, &salt);
     ok(send(&mut env.svm, &[commit_ix(&payer.pubkey(), &feed_b.pubkey(), &b_creator, &s2, commit_kind::QUESTION, hash)], &payer, &[&feed_b]));
@@ -1196,7 +1222,8 @@ fn another_creator_cannot_squat_a_subject_verdict() {
                 system_program: SYSTEM_ID,
             },
             i::Reveal { subject: s2, mode: 0, question_hash: q, answer: outcome::YES, salt },
-        )],
+        )
+        .with_subject(&s2)],
         &payer,
         &[&feed_b],
     ));
@@ -1224,7 +1251,7 @@ fn another_creator_cannot_squat_a_subject_verdict() {
 fn panel_draw_uses_committed_future_slot_and_recommits_when_aged_out() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
-    let s = subject();
+    let s = subject(&mut env.svm);
     let vk = env.verdict_key.insecure_clone();
     for _ in 0..5 {
         make_resolver(&mut env);
@@ -1299,6 +1326,7 @@ fn lapse_dispute_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &
             disputer_token: *disputer_token,
             core_program: CORE_ID,
             token_program: TOKEN_ID,
+            registry: p::registry(),
         },
         i::LapseDispute {},
     )
@@ -1308,7 +1336,7 @@ fn lapse_review_ix(subj: &Pubkey, sp: &Pubkey) -> Instruction {
     let v = vp(subj);
     ix(
         PROOF_ID,
-        a::LapseReview { verdict: v, panel: p::panel(&v, panel_kind::REVIEW), snapshot: p::snapshot(&v), snapshot_payer: *sp },
+        a::LapseReview { verdict: v, panel: p::panel(&v, panel_kind::REVIEW), snapshot: p::snapshot(&v), snapshot_payer: *sp, registry: p::registry() },
         i::LapseReview {},
     )
 }
@@ -1337,13 +1365,21 @@ fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
 fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
-    let s = subject();
+    let s = subject(&mut env.svm);
     let vk = env.verdict_key.insecure_clone();
+    // The creator's own wallet is staked first: barred (weight 0) and so never locked by the snapshot.
+    let admin = env.core.admin.pubkey();
+    let auth = env.auth.insecure_clone();
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &auth.pubkey())], &env.core.admin, &[]));
+    ok(send(&mut env.svm, &[rep_ix(&admin, &auth.pubkey(), 2_000)], &env.core.admin, &[]));
+    let af = token_account(&mut env.svm, &p::pts_mint(), &auth.pubkey(), params::RESOLVER_STAKE);
+    ok(send(&mut env.svm, &[stake_ix(&auth.pubkey(), &af)], &auth, &[]));
     let rs: Vec<Keypair> = (0..6).map(|_| make_resolver(&mut env)).collect();
     ok(send(&mut env.svm, &[ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
     let vkey = vp(&s);
     let snap: onair_proof::DrawSnapshot = fetch(&env.svm, &p::snapshot(&vkey));
-    assert_eq!(snap.entries.len(), 6);
+    assert_eq!(snap.entries.len(), 7);
+    assert_eq!((snap.entries[0].wallet, snap.entries[0].weight), (auth.pubkey(), 0));
     assert_eq!(snap.payer, vk.pubkey());
 
     // The slot hash is now public: anyone can compute the draw from the snapshot.
@@ -1353,13 +1389,15 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     let weights: Vec<u64> = snap.entries.iter().map(|e| e.weight).collect();
     let expected: Vec<Pubkey> = onair_proof::draw_weighted(&seed, &weights, 5).into_iter().map(|j| snap.entries[j].wallet).collect();
 
-    // Grind attempts in between: an unpicked resolver leaves (reordering the registry), a newcomer stakes,
-    // and the creator points its feed key at a drawn resolver to have it barred.
+    // Grind attempts in between: the barred creator wallet leaves (swap_remove reorders the registry), a
+    // newcomer stakes, and the creator points its feed key at a drawn resolver to have it barred. Snapshot
+    // members are locked: an unpicked one cannot leave before the draw (wave 1e).
+    let ato = token_account(&mut env.svm, &p::pts_mint(), &auth.pubkey(), 0);
+    ok(send(&mut env.svm, &[unstake_ix(&auth.pubkey(), &ato)], &auth, &[]));
     let out = rs.iter().find(|k| !expected.contains(&k.pubkey())).unwrap();
     let to = token_account(&mut env.svm, &p::pts_mint(), &out.pubkey(), 0);
-    ok(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]));
+    expect_code(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]), pe(ProofError::SeatOpen));
     make_resolver(&mut env);
-    let auth = env.auth.insecure_clone();
     let fk = ix(
         CORE_ID,
         onair_core::accounts::SetFeedKey { authority: auth.pubkey(), creator, new_key_excluded: p::excluded(&expected[0]) },
@@ -1378,6 +1416,11 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     // The snapshot closes into its payer; only the payer it names can receive it.
     assert!(!exists(&env.svm, &p::snapshot(&vkey)));
     assert!(env.svm.get_account(&vk.pubkey()).unwrap().lamports > lamports_before);
+    // The draw released the snapshot's locks: the unpicked resolver may leave now, a seated one may not.
+    ok(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]));
+    let seated = rs.iter().find(|k| expected.contains(&k.pubkey())).unwrap();
+    let sto = token_account(&mut env.svm, &p::pts_mint(), &seated.pubkey(), 0);
+    expect_code(send(&mut env.svm, &[unstake_ix(&seated.pubkey(), &sto)], seated, &[]), pe(ProofError::SeatOpen));
 }
 
 /// N3: snapshot hygiene. A PENDING verdict needs its snapshot account, a fast-path one refuses it, and the
@@ -1390,15 +1433,15 @@ fn draw_snapshot_account_rules() {
     for _ in 0..3 {
         make_resolver(&mut env);
     }
-    let s = subject();
+    let s = subject(&mut env.svm);
     let mut no_snap = ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000);
     // Anchor encodes a missing optional account as the program id.
     let n = no_snap.accounts.iter().position(|m| m.pubkey == p::snapshot(&vp(&s))).unwrap();
     no_snap.accounts[n] = solana_instruction::AccountMeta::new_readonly(PROOF_ID, false);
     expect_code(send(&mut env.svm, &[no_snap], &vk, &[]), pe(ProofError::BadSnapshot));
-    let s2 = subject();
+    let s2 = subject(&mut env.svm);
     let mut extra = ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s2, outcome::YES, true, 9_500);
-    let n = extra.accounts.len() - 1;
+    let n = extra.accounts.iter().position(|m| m.pubkey == PROOF_ID).unwrap();
     extra.accounts[n] = solana_instruction::AccountMeta::new(p::snapshot(&vp(&s2)), false);
     expect_code(send(&mut env.svm, &[extra], &vk, &[]), pe(ProofError::BadSnapshot));
 
@@ -1419,9 +1462,17 @@ fn pending_review_lapses_to_void() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
     let vk = env.verdict_key.insecure_clone();
-    make_resolver(&mut env);
-    let s = subject();
+    let r = make_resolver(&mut env);
+    let r2 = make_resolver(&mut env);
+    let s = subject(&mut env.svm);
     ok(send(&mut env.svm, &[ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
+    // Wave 1f item 3: a snapshot nobody can draw a panel from (fewer than MIN_PANEL) takes no locks, so its
+    // resolvers are not pinned for LAPSE_SECS.
+    let reg: onair_proof::ResolverRegistry = fetch(&env.svm, &p::registry());
+    assert!(reg.entries.iter().all(|e| e.open_seats == 0));
+    let rto = token_account(&mut env.svm, &p::pts_mint(), &r.pubkey(), 0);
+    ok(send(&mut env.svm, &[unstake_ix(&r.pubkey(), &rto)], &r, &[]));
+    let _ = r2;
     ready_panel_slot(&mut env.svm, &vp(&s));
     let payer = funded(&mut env.svm);
     expect_code(
@@ -1442,44 +1493,94 @@ fn pending_review_lapses_to_void() {
     expect_fail(send(&mut env.svm, &[lapse_review_ix(&s, &vk.pubkey())], &payer, &[]));
 }
 
-/// N4: a dispute nobody can hear (fewer than 3 eligible resolvers) lapses after LAPSE_SECS. The verdict the
-/// winning side holds stands (FINAL, outcome unchanged), the disputer's bond comes back in full and the
-/// creator's dispute hold is released. Refused before the deadline and once a panel was drawn.
+/// Wave 1f item 1: no verdict for a subject that does not exist yet (a predictable Call or MarketLink address
+/// could otherwise carry a verdict that is FINAL before it opens) or that is a bare system account.
 #[test]
-fn unheard_dispute_lapses_and_the_original_verdict_stands() {
+fn verdict_refused_for_a_missing_or_system_owned_subject() {
+    let mut env = setup();
+    let creator = p::creator(&env.auth.pubkey());
+    let payer = funded(&mut env.svm);
+    let root = [7u8; 32];
+    let try_settle = |env: &mut Env, s: &Pubkey| {
+        let m = msg(grade::FEED, 0, s, outcome::YES, &root, 0);
+        let ixs = [ed25519_ix(&env.feed, &m), settle_ix(&payer.pubkey(), &creator, s, grade::FEED, 0, outcome::YES, root, 0, false)];
+        send(&mut env.svm, &ixs, &payer, &[])
+    };
+    let missing = Keypair::new().pubkey();
+    expect_code(try_settle(&mut env, &missing), pe(ProofError::WrongSubject));
+    // Lamports sent to the address make it a system account: still refused.
+    env.svm.airdrop(&missing, 1_000_000).unwrap();
+    expect_code(try_settle(&mut env, &missing), pe(ProofError::WrongSubject));
+    assert!(!exists(&env.svm, &vp(&missing)));
+    let real = subject(&mut env.svm);
+    ok(try_settle(&mut env, &real));
+}
+
+/// Wave 1f item 2: a dispute nobody could hear (fewer than MIN_PANEL drawable resolvers) is refused, no bond is
+/// taken, and the verdict follows its normal path. With enough resolvers, a dispute nobody drew a panel for
+/// lapses after LAPSE_SECS to FINAL VOID (wave 1e rule), the bond comes back and the creator's dispute hold is
+/// released; while it waits its snapshot pins the drawable resolvers (wave 1e item 2). Refused before the
+/// deadline and once a panel was drawn.
+#[test]
+fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     let mut env = setup();
     let creator = p::creator(&env.auth.pubkey());
     let admin = env.core.admin.pubkey();
-    for _ in 0..2 {
-        make_resolver(&mut env);
-    }
-    let s = settle_f(&mut env, outcome::YES);
-    ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 200 * PTS_UNIT)], &admin));
+    let mut rs: Vec<Keypair> = (0..2).map(|_| make_resolver(&mut env)).collect();
     let disputer = funded(&mut env.svm);
     let dk = disputer.pubkey();
     let dtoken = token_account(&mut env.svm, &p::pts_mint(), &dk, 100 * PTS_UNIT);
+    let payer = funded(&mut env.svm);
+
+    // Two drawable resolvers: refused, nothing taken, the verdict finalizes as usual.
+    let s0 = settle_f(&mut env, outcome::YES);
+    ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s0, 0, 200 * PTS_UNIT)], &admin));
+    expect_code(
+        send(&mut env.svm, &[open_dispute_ix(&dk, &s0, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]),
+        pe(ProofError::NotEnoughResolvers),
+    );
+    assert_eq!(token_balance(&env.svm, &dtoken), 100 * PTS_UNIT);
+    assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s0)).status, status::PROVISIONAL);
+    assert!(!exists(&env.svm, &p::snapshot(&vp(&s0))));
+    // The creator's own wallet staked as a resolver is barred, so it does not make the panel drawable.
+    let auth = env.auth.insecure_clone();
+    let from = token_account(&mut env.svm, &p::pts_mint(), &auth.pubkey(), params::RESOLVER_STAKE);
+    let admin_kp = env.core.admin.insecure_clone();
+    ok(send(&mut env.svm, &[claim_ix(&auth.pubkey())], &auth, &[]));
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &auth.pubkey())], &admin_kp, &[]));
+    ok(send(&mut env.svm, &[rep_ix(&admin, &auth.pubkey(), 600)], &admin_kp, &[]));
+    ok(send(&mut env.svm, &[stake_ix(&auth.pubkey(), &from)], &auth, &[]));
+    expect_code(
+        send(&mut env.svm, &[open_dispute_ix(&dk, &s0, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]),
+        pe(ProofError::NotEnoughResolvers),
+    );
+
+    rs.push(make_resolver(&mut env));
+    let s = settle_f(&mut env, outcome::YES);
+    ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 200 * PTS_UNIT)], &admin));
     ok(send(&mut env.svm, &[open_dispute_ix(&dk, &s, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]));
     assert_eq!(token_balance(&env.svm, &dtoken), 80 * PTS_UNIT);
     let snap: onair_proof::DrawSnapshot = fetch(&env.svm, &p::snapshot(&vp(&s)));
     assert_eq!(snap.barred[2], dk);
-    ready_panel_slot(&mut env.svm, &vp(&s));
-    let payer = funded(&mut env.svm);
-    expect_code(
-        send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]),
-        pe(ProofError::NotEnoughResolvers),
-    );
+    // A resolver in the pending snapshot cannot unstake until it is drawn or lapses.
+    let r0 = rs[0].insecure_clone();
+    let r0to = token_account(&mut env.svm, &p::pts_mint(), &r0.pubkey(), 0);
+    expect_code(send(&mut env.svm, &[unstake_ix(&r0.pubkey(), &r0to)], &r0, &[]), pe(ProofError::SeatOpen));
     warp(&mut env.svm, params::LAPSE_SECS - 1);
     expect_code(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]), pe(ProofError::LapseTooEarly));
     warp(&mut env.svm, 1);
     let m = ok(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]));
     println!("lapse_dispute CU: {}", m.compute_units_consumed);
     let v: Verdict = fetch(&env.svm, &vp(&s));
-    assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES));
+    assert_eq!((v.status, v.outcome, v.original_outcome), (status::FINAL, outcome::VOID, outcome::YES));
     assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&vp(&s))).status, dispute_status::LAPSED);
     assert_eq!(token_balance(&env.svm, &dtoken), 100 * PTS_UNIT);
     assert_eq!(token_balance(&env.svm, &p::escrow(0)), 0);
     assert_eq!(fetch::<Creator>(&env.svm, &creator).disputes_open, 0);
     expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]));
+    // The lapse released the snapshot lock.
+    ok(send(&mut env.svm, &[unstake_ix(&r0.pubkey(), &r0to)], &r0, &[]));
+    assert_eq!(token_balance(&env.svm, &r0to), params::RESOLVER_STAKE);
 
     // With a panel drawn there is nothing to lapse: the panel rules.
     for _ in 0..3 {
@@ -1500,6 +1601,9 @@ fn unheard_dispute_lapses_and_the_original_verdict_stands() {
 #[test]
 fn dispute_bond_needs_a_pot_or_market_liquidity_whoever_owns_the_subject() {
     let mut env = setup();
+    for _ in 0..3 {
+        make_resolver(&mut env); // a panel must be drawable for a dispute to open (wave 1f)
+    }
     let creator = p::creator(&env.auth.pubkey());
     let disputer = funded(&mut env.svm);
     let dk = disputer.pubkey();

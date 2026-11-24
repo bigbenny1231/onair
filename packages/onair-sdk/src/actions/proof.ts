@@ -8,7 +8,7 @@ import { COMMIT_KIND, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "../consta
 import * as pda from "../pda";
 import { modeMint, wrapSolIxs } from "../mode";
 import type { Reader } from "../accounts";
-import { subjectCreator } from "../subject";
+import { subjectCreator, verdictSubjectAccounts, withRemaining } from "../subject";
 
 const prog = () => ({ programAddress: pda.programIds().proof });
 
@@ -89,13 +89,17 @@ export async function commitQuestionIx(i: { payer: TransactionSigner; signer: Tr
   return ix.getCommitQuestionsInstruction({ payer: i.payer, signer: i.signer, creator, commitment: await pda.proof.commit(creator, i.subject, kind), subject: i.subject, kind, hash: i.hash }, prog());
 }
 
-/** Grade C reveal: answer + salt; the program re-hashes against the commitment and writes a PROVISIONAL verdict. */
-export async function revealIx(i: { payer: TransactionSigner; signer: TransactionSigner; creatorAuthority: Address; subject: Address; mode: ModeCode; questionHash: Uint8Array; answer: number; salt: Uint8Array }): Promise<Instruction> {
+/**
+ * Grade C reveal: answer + salt; the program re-hashes against the commitment and writes a PROVISIONAL verdict.
+ * The subject (and a call's Stream) trail the IDL accounts (wave 1e): pass `stream` (`null` for no call) or `read`.
+ */
+export async function revealIx(i: { payer: TransactionSigner; signer: TransactionSigner; creatorAuthority: Address; subject: Address; mode: ModeCode; questionHash: Uint8Array; answer: number; salt: Uint8Array; read?: Pick<Reader, "raw">; stream?: Address | null }): Promise<Instruction> {
   const creator = await pda.core.creator(i.creatorAuthority);
-  return ix.getRevealInstruction({
+  const extra = await verdictSubjectAccounts(i.read, i.subject, i.stream);
+  return withRemaining(ix.getRevealInstruction({
     payer: i.payer, signer: i.signer, proofConfig: await pda.proof.config(), creator, commitment: await pda.proof.commit(creator, i.subject, COMMIT_KIND.QUESTION),
     verdict: await pda.proof.verdict(creator, i.subject), subject: i.subject, mode: i.mode, questionHash: i.questionHash, answer: i.answer, salt: i.salt,
-  }, prog());
+  }, prog()), extra);
 }
 
 /** Permissionless: seat the dispute panel for a disputed verdict (after its committed panel slot; reads the frozen DrawSnapshot). */

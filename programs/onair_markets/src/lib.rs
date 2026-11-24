@@ -177,6 +177,8 @@ pub enum MarketsError {
     WrongVerdict,
     #[msg("a void market's liquidity comes back after its end time")]
     VoidBeforeEnd,
+    #[msg("Real-mode markets need the onair_proof resolver registry with enough staked resolvers")]
+    TooFewResolvers,
 }
 
 /// onair_core Creator PDA of a creator wallet: the key a market's verdict is written under.
@@ -232,7 +234,9 @@ pub mod onair_markets {
     use super::*;
 
     /// Create a pm-AMM binary market with this program's per-market PDA as authority, linked to
-    /// a stream and segment. The signer must be a registered creator (house included).
+    /// a stream and segment. The signer must be a registered creator (house included). Real mode: the
+    /// onair_proof ResolverRegistry is the first trailing account and must hold `REAL_MIN_RESOLVERS` staked
+    /// resolvers (`TooFewResolvers`).
     #[allow(clippy::too_many_arguments)]
     pub fn create_market(
         ctx: Context<CreateMarket>,
@@ -247,6 +251,15 @@ pub mod onair_markets {
     ) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         require!(end_ts > now.checked_add(MIN_DURATION_SECS).ok_or(MarketsError::Overflow)?, MarketsError::EndTooSoon);
+        // Real mode opens only while a dispute on the market can be heard: the onair_proof ResolverRegistry is
+        // the first trailing account and must hold REAL_MIN_RESOLVERS resolvers. Play is not gated.
+        if mode == onair_core::constants::MODE_REAL {
+            let reg = ctx.remaining_accounts.first().ok_or_else(|| error!(MarketsError::TooFewResolvers))?;
+            require!(
+                onair_proof::staked_resolvers(reg)? >= onair_proof::params::REAL_MIN_RESOLVERS,
+                MarketsError::TooFewResolvers
+            );
+        }
         require!(kind <= kind::SEASON, MarketsError::BadKind);
         require_keys_eq!(ctx.accounts.collateral_mint.key(), mode_mint(&ctx.accounts.core_config, mode)?, MarketsError::WrongMint);
         let (expected, _) = Pubkey::find_program_address(&[seeds::PM_MARKET, &market_id.to_le_bytes()], &pm_amm::ID);
@@ -380,23 +393,21 @@ pub mod onair_markets {
 
     /// Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose
     /// subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM
-    /// unresolved and marks the link. A verdict the creator wrote under the wrong mode can never resolve the
-    /// market and occupies its only verdict PDA, so it voids the market at once (everyone is refunded).
+    /// unresolved and marks the link. A verdict under the wrong mode, or written before `end_ts` (onair_proof
+    /// refuses both when the link is passed; this is a backstop), can never resolve the market, so once it is
+    /// FINAL it voids the market.
     pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
         let link = &mut ctx.accounts.link;
         require!(link.status == status::OPEN, MarketsError::NotOpen);
         let v = &ctx.accounts.verdict;
         require_keys_eq!(v.creator, creator_pda(&link.creator), MarketsError::WrongVerdict);
-        let bad_mode = v.mode != link.mode;
-        let outcome = if bad_mode {
-            onair_proof::outcome::VOID
-        } else {
-            require!(
-                v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
-                MarketsError::VerdictNotFinal
-            );
-            v.outcome
-        };
+        require!(
+            v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+            MarketsError::VerdictNotFinal
+        );
+        // A verdict under the wrong mode, or written before the market ended (onair_proof refuses both when the
+        // link is passed; this is a backstop), voids the market once FINAL.
+        let outcome = if v.mode != link.mode || v.settled_at < link.end_ts { onair_proof::outcome::VOID } else { v.outcome };
         let side = match outcome {
             onair_proof::outcome::YES => Some(pm_amm::types::Side::Yes),
             onair_proof::outcome::NO => Some(pm_amm::types::Side::No),

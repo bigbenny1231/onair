@@ -799,7 +799,8 @@ pub mod onair_perps {
 
     /// When the market's Verdict (subject = market link, written under the market creator) is
     /// FINAL (past its dispute window, like onair_markets resolve): latch 1.0 for Yes, 0 for No, or
-    /// void (collateral back), then settle one position. Permissionless.
+    /// void (collateral back), then settle one position. Permissionless. A verdict written before the
+    /// link's `end_ts` never latches (`VerdictNotReady`); settle_cut handles the perp at its cut.
     pub fn settle_outcome(ctx: Context<SettleOutcome>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let perp_key = ctx.accounts.exit.perp_market.key();
@@ -811,17 +812,16 @@ pub mod onair_perps {
             require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
             let link = &ctx.accounts.market_link;
             require_keys_eq!(v.creator, onair_markets::creator_pda(&link.creator), PerpsError::WrongVerdict);
-            // Wrong mode: the creator's verdict can never settle this market (it occupies the only verdict PDA),
-            // so void (collateral back). Overturned verdicts carry the panel's outcome, like FINAL ones.
-            let outcome = if v.mode != m.mode {
-                onair_proof::outcome::VOID
-            } else {
-                require!(
-                    v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
-                    PerpsError::VerdictNotReady
-                );
-                v.outcome
-            };
+            // Only a verdict past its dispute window (FINAL) or overturned latches. A wrong mode (onair_proof
+            // refuses one when the link is passed; this is a backstop) then voids (collateral back).
+            require!(
+                v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+                PerpsError::VerdictNotReady
+            );
+            // A verdict written before the market's end never latches (onair_proof refuses one when the link is
+            // passed; this is a backstop): the perp then settles at its cut on the average mark instead.
+            require!(v.settled_at >= link.end_ts, PerpsError::VerdictNotReady);
+            let outcome = if v.mode != m.mode { onair_proof::outcome::VOID } else { v.outcome };
             let (k, mark) = match outcome {
                 onair_proof::outcome::YES => (settle_kind::OUTCOME, pm::ONE),
                 onair_proof::outcome::NO => (settle_kind::OUTCOME, 0),

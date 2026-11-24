@@ -1157,7 +1157,8 @@
       "docs": [
         "When the market's Verdict (subject = market link, written under the market creator) is",
         "FINAL (past its dispute window, like onair_markets resolve): latch 1.0 for Yes, 0 for No, or",
-        "void (collateral back), then settle one position. Permissionless."
+        "void (collateral back), then settle one position. Permissionless. A verdict written before the",
+        "link's `end_ts` never latches (`VerdictNotReady`); settle_cut handles the perp at its cut."
       ],
       "discriminator": [
         204,

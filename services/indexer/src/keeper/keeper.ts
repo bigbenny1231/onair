@@ -15,7 +15,8 @@
  *             DrawSnapshot, if that slot's hash has aged out of SlotHashes); once LAPSE_SECS (6 h) have
  *             passed since the panel became necessary (review: Verdict.settled_at; dispute:
  *             Dispute.opened_at) and no panel could be drawn (too few resolvers), lapse_review (the
- *             verdict becomes FINAL VOID) or lapse_dispute (the verdict stands, the bond goes back).
+ *             verdict becomes FINAL VOID) or lapse_dispute (the verdict also becomes FINAL VOID, the
+ *             bond goes back); both release the snapshot's seat locks in the registry.
  *   panels    tally_panel (review) / rule_dispute (dispute) once every seat voted or the panel
  *             closed; settle_seat for every seat of a tallied panel.
  *   perps     knockout positions whose mark crossed the knock-out; settle_outcome once the perp's

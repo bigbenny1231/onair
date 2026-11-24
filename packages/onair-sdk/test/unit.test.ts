@@ -1,8 +1,8 @@
 /** SDK unit tests that need no validator: PDAs, event round trips, unit conversion, math, the settle message, frames. */
 import { readFileSync } from "node:fs";
-import { address, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
+import { AccountRole, address, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, type FrameProof, type Reader } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -70,17 +70,37 @@ const signer = (a: typeof A) => ({ address: a, signTransactions: async () => [] 
 
 describe("wave 1d builders", () => {
   it("post_ai_verdict passes the DrawSnapshot only when the verdict goes PENDING", async () => {
-    const base = { verdictKey: signer(A), creator: B, subject: A, mode: 0 as const, outcome: 1, evidenceRoot: new Uint8Array(32), minConfidenceBps: 9000 };
+    const base = { verdictKey: signer(A), creator: B, subject: A, mode: 0 as const, outcome: 1, evidenceRoot: new Uint8Array(32), minConfidenceBps: 9000, stream: B };
     const verdict = await pda.proof.verdict(B, A);
     const fast = await settle.postAiVerdictIx(null, { ...base, modelsAgree: true, confidenceBps: 9500 });
     expect(fast.pending).toBe(false);
-    expect(keysOf(fast.ix).at(-1)).toBe(PROGRAM_IDS.proof); // optional snapshot absent
-    expect(keysOf(fast.ix).at(-2)).toBe(await pda.proof.registry());
+    expect(keysOf(fast.ix).slice(-2)).toEqual([A, B]); // wave 1e: subject and its stream trail the IDL accounts
+    expect(keysOf(fast.ix).at(-3)).toBe(PROGRAM_IDS.proof); // optional snapshot absent
+    expect(keysOf(fast.ix).at(-4)).toBe(await pda.proof.registry());
+    expect(fast.ix.accounts!.at(-4)!.role).toBe(AccountRole.WRITABLE); // registry writable since wave 1e
     const slow = await settle.postAiVerdictIx(null, { ...base, modelsAgree: true, confidenceBps: 8999 });
     expect(slow.pending).toBe(true);
-    expect(keysOf(slow.ix).at(-1)).toBe(await pda.proof.snapshot(verdict));
-    const disagree = await settle.postAiVerdictIx(fakeReader({ [await pda.proof.config()]: { minConfidenceBps: 9000 } }), { ...base, minConfidenceBps: undefined, modelsAgree: false, confidenceBps: 10_000 });
+    expect(keysOf(slow.ix).at(-3)).toBe(await pda.proof.snapshot(verdict));
+    await expect(settle.postAiVerdictIx(null, { ...base, stream: undefined, modelsAgree: true, confidenceBps: 9500 })).rejects.toThrow(/stream/);
+    const disagree = await settle.postAiVerdictIx(fakeReader({ [await pda.proof.config()]: { minConfidenceBps: 9000 } }), { ...base, minConfidenceBps: undefined, stream: undefined, modelsAgree: false, confidenceBps: 10_000 });
     expect(disagree.pending).toBe(true);
+    expect(keysOf(disagree.ix).at(-1)).toBe(A); // not a call on chain: the subject alone
+  });
+
+  it("verdict writers find a call's stream from its account (wave 1e trailing accounts)", async () => {
+    const stream = await pda.calls.stream(B, 2n);
+    const call = await pda.calls.call(stream, 0n);
+    const data = new Uint8Array(48); data.set(callsClient.CALL_DISCRIMINATOR, 0); data.set(ae.encode(stream), 8);
+    const read = fakeReader({ [call]: { owner: PROGRAM_IDS.calls, data } });
+    expect(await verdictSubjectAccounts(read, call)).toEqual([call, stream]);
+    expect(await verdictSubjectAccounts(read, A)).toEqual([A]);
+    expect(await verdictSubjectAccounts(null, A, null)).toEqual([A]);
+    const feed = await generateKeyPairSigner();
+    const [, sf] = await settle.settleFeedIxs({ payer: signer(A), feed, creatorAuthority: B, subject: call, mode: 0, outcome: 1, evidenceRoot: new Uint8Array(32), read });
+    expect(keysOf(sf!).slice(-2)).toEqual([call, stream]);
+    expect(sf!.accounts!.at(-1)!.role).toBe(AccountRole.READONLY);
+    const rv = await actions.proof.revealIx({ payer: signer(A), signer: signer(A), creatorAuthority: B, subject: call, mode: 0, questionHash: new Uint8Array(32), answer: 1, salt: new Uint8Array(32), stream });
+    expect(keysOf(rv).slice(-2)).toEqual([call, stream]);
   });
 
   it("open_dispute carries the registry and the dispute's snapshot", async () => {
@@ -101,8 +121,9 @@ describe("wave 1d builders", () => {
     expect(draw.slice(-2)).toEqual([snapshot, payer]);
     expect(draw).toContain(dispute);
     expect(draw).toContain(await pda.proof.panel(verdict, 1));
-    expect(keysOf(await actions.proof.lapseReviewIx(read, verdict))).toEqual([verdict, await pda.proof.panel(verdict, 0), snapshot, payer]);
+    expect(keysOf(await actions.proof.lapseReviewIx(read, verdict))).toEqual([verdict, await pda.proof.panel(verdict, 0), snapshot, payer, await pda.proof.registry()]);
     const ld = keysOf(await actions.proof.lapseDisputeIx(read, { verdict }));
+    expect(ld.at(-1)).toBe(await pda.proof.registry());
     expect(ld.slice(0, 6)).toEqual([await pda.proof.config(), verdict, dispute, await pda.proof.panel(verdict, 1), snapshot, payer]);
     expect(ld[11]).toBe(await pda.ata(A, await pda.core.ptsMint()));
     expect(keysOf(await settle.recommitPanelSlotIx(verdict)).slice(-2)).toEqual([await pda.proof.registry(), snapshot]);

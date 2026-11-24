@@ -130,8 +130,16 @@ fn setup(feed_key: Pubkey) -> (LiteSVM, Keypair) {
     (svm, auth)
 }
 
+/// onair_proof refuses a missing subject account (wave 1f); give each vector subject a placeholder.
+fn place_subjects(svm: &mut LiteSVM, vectors: &[Vector]) {
+    for v in vectors {
+        let acct = solana_account::Account { lamports: 1_000_000, data: vec![1u8; 8], owner: Pubkey::new_from_array([9u8; 32]), executable: false, rent_epoch: 0 };
+        svm.set_account(v.subject, acct).unwrap();
+    }
+}
+
 fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instruction {
-    ix(
+    let i = ix(
         PROOF_ID,
         a::SettleFeed {
             payer: *payer,
@@ -143,7 +151,12 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instructi
             system_program: SYSTEM_ID,
         },
         i::SettleFeed { subject: v.subject, grade_: grade::FEED, mode: v.mode, outcome_: out, evidence_root: v.root, drand_round: 0 },
-    )
+    );
+    // Trailing subject account (an existing non-system account; these vector subjects get a placeholder owned by
+    // an unrelated program, see `place_subjects`, so there is no mode or timing to check).
+    let mut i = i;
+    i.accounts.push(solana_instruction::AccountMeta::new_readonly(v.subject, false));
+    i
 }
 
 fn bridge_precompile(v: &Vector) -> Instruction {
@@ -155,6 +168,7 @@ fn bridge_signed_settles_pass_settle_feed() {
     let (feed, vectors) = load();
     assert_eq!(vectors.iter().map(|v| v.outcome).collect::<Vec<_>>(), vec![outcome::YES, outcome::NO, outcome::VOID]);
     let (mut svm, auth) = setup(feed);
+    place_subjects(&mut svm, &vectors);
     let creator = p::creator(&auth.pubkey());
     let payer = funded(&mut svm);
     for v in &vectors {
@@ -181,6 +195,7 @@ fn bridge_signed_settles_pass_settle_feed() {
 fn tampered_bridge_settle_is_refused() {
     let (feed, vectors) = load();
     let (mut svm, auth) = setup(feed);
+    place_subjects(&mut svm, &vectors);
     let creator = p::creator(&auth.pubkey());
     let payer = funded(&mut svm);
     let v = &vectors[0];

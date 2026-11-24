@@ -483,6 +483,8 @@ export class Views {
       sig: settled?.signature ?? "",
       status,
       ...(lapsed ? { lapsed: true } : {}),
+      // A VOID outcome (a lapsed review or dispute, or a VOID verdict) refunds the subject; `outcome` stays a side.
+      ...(vd && n(vd.outcome) === 3 ? { voided: true } : {}),
       mode: mode === 0 ? "play" : "real",
     };
   }
@@ -531,10 +533,11 @@ export class Views {
         question: q || (call ? `Call #${call.data.index}` : ""),
         bond: sol(d.bond, n(d.mode)),
         opener: short(String(d.disputer)),
-        // Dispute OVERTURNED (the disputer was right) shows as "upheld"; UPHELD (verdict stands) as "rejected";
-        // LAPSED (no panel drawn in time: the verdict stands, the bond went back) as "rejected" with lapsed: true.
-        status: st === 0 ? "open" : st === 2 ? "upheld" : "rejected",
-        ...(st === 3 ? { lapsed: true } : {}),
+        // Dispute OVERTURNED (the disputer was right) shows as "upheld"; UPHELD (verdict stands) as "rejected".
+        // LAPSED (no panel drawn in time; wave 1e: the verdict became VOID, everything unpaid refunds, the bond went
+        // back) carries lapsed: true and voided: true; its status is "upheld" only when the opener claimed VOID.
+        status: st === 0 ? "open" : st === 2 || (st === 3 && claimed === 3) ? "upheld" : "rejected",
+        ...(st === 3 ? { lapsed: true, voided: true } : {}),
         endsAt: panel ? ms(panel.data.closes_at) : ms(v?.data.dispute_ends_at),
         votes: { uphold: votes.filter((x) => x === claimed).length, reject: votes.filter((x) => x !== 0 && x !== claimed).length },
         panel: panel ? (panel.data.members as string[]).length : 0,

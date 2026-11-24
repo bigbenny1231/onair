@@ -179,13 +179,13 @@ Behaviour:
   a missing account never does. Clients should always pass the PDA (non-house streams ignore it).
 - N2 a verdict written under the wrong mode voids the subject instead of blocking it: calls `settle_call`
   voids with `void_reason::BAD_VERDICT` (6); markets `resolve` marks the link VOID; perps `settle_outcome`
-  latches VOID. A wrong mode cannot be refused when the verdict is written (settle_feed / reveal /
-  post_ai_verdict take no subject account and the subject may be in another program), so the subject voids.
+  latches VOID. (Wave 1e: refused at write time when the subject is passed, and the void waits for FINAL.)
 - markets `resolve` and perps `settle_outcome` accept OVERTURNED verdicts (they carry the panel's outcome);
   before, an overturned market could never resolve.
 - N3 panel draws read a `DrawSnapshot` frozen at slot commit (SIGNED_MESSAGES.md section 4).
 - N4 `lapse_review` / `lapse_dispute` after `LAPSE_SECS` (6 h) with no panel drawn: the original verdict stands
-  (bond refunded); a PENDING Grade M verdict becomes FINAL VOID. Calls then settle or void normally.
+  (bond refunded); a PENDING Grade M verdict becomes FINAL VOID. Calls then settle or void normally. (Wave 1e:
+  a lapsed dispute now ends FINAL VOID.)
 - N5 pot guard by subject kind, not owner; market bonds from Oracle liquidity (section "Pot recording").
 
 Accounts (appended):
@@ -210,6 +210,69 @@ Instructions, types, events:
 Errors (appended):
 - onair_proof: BadSnapshot 6044, LapseTooEarly 6045, PanelDrawn 6046.
 - onair_calls: WindowRequired 6043.
+
+## Changes in wave 1e
+Third round of security fixes. IDL changes are limited to onair_proof: `registry` is now writable in
+`post_ai_verdict`, `open_dispute` and `recommit_panel_slot`, and `registry` (mut, PDA [b"resolvers"]) is
+appended as the last account of `lapse_review` and `lapse_dispute`. Everything else is behaviour and doc text.
+
+- Item 1, write-time mode check: `settle_feed`, `reveal` and `post_ai_verdict` now require trailing (remaining)
+  accounts: the subject first, then, when the subject is an onair_calls `Call`, its `Stream` (the key stored at
+  `Call` byte offset 8). onair_proof reads the mode raw (owner and Anchor discriminator checked; a Call or
+  Stream may also be owned by the delegation program while on the ER): `MarketLink` byte 85, `Stream` byte 112.
+  A mismatch fails `BadMode`; a missing subject or the wrong Stream fails `WrongSubject`; a subject with no
+  mode (any other account) is not checked. Clients (SDK `settleFeedIxs` and friends) must append these.
+- Item 1, backstop: a wrong-mode verdict that still lands voids the subject only once it is FINAL (or
+  OVERTURNED). Calls wait (`VerdictNotReady`), markets `resolve` fails `VerdictNotFinal`, perps
+  `settle_outcome` fails `VerdictNotReady` while it is PROVISIONAL, so the creator cannot void early and skip
+  the dispute window. `record_pot` no longer requires `mode == verdict.mode` (only `mode <= 1`), so such a
+  verdict can be disputed and the creator's bond is at risk.
+- Item 1, trading one's own subject: calls `place_call` / `join_ride` refuse `stream.authority`
+  (`OwnStream`) and core-Excluded wallets; the house creator's wallet and feed key are core-Excluded, which
+  perps `open` checks. Markets trade on pm-AMM directly and perps `open` takes no MarketLink, so a non-house
+  market creator's own wallet is not refused there. Per-wallet refusals are cosmetic against a creator with a
+  second wallet; protection rests on the write-time check, the dispute window and the bond.
+- Item 2, pending-draw locks: when a snapshot is filled (PENDING `post_ai_verdict`, `open_dispute`,
+  `recommit_panel_slot`), every entry with weight > 0 gets `RegistryEntry.open_seats += 1`; `draw_panel`,
+  `lapse_review`, `lapse_dispute` and a recommit release them (`saturating_sub`). `unstake_resolver` needs
+  `open_seats == 0` (`SeatOpen`), so a drawn resolver always still has its stake and `settle_seat` can run.
+- Item 3, lapse to VOID: `lapse_dispute` now makes the verdict FINAL with outcome VOID (`original_outcome`
+  keeps the creator's outcome); `VerdictLapsed.outcome` is VOID. A market, perp or unsettled call refunds
+  everyone. A call that already settled on the PROVISIONAL verdict is unaffected (calls never re-read the
+  verdict and nothing is clawed back). The disputer's bond is still refunded in full.
+- Item 4, market slash: `open_dispute` on a market stores the bond's stake (Oracle liquidity) in `Verdict.pot`
+  when it is 0, so an overturn slashes `min(bond_now, max(pot, bond))` on the same figure the bond used.
+- Item 5, vault NAV (documented, not changed): a perp latch does not mark the expected loss, so quorum_vaults
+  NAV counts outstanding draws at face value until each position settles. Keepers should settle every position
+  of a latched perp (or apply `mark_nav`) before running `process_withdrawals`.
+
+## Changes in wave 1f
+Fourth round of security fixes. No account was added to any instruction and no type changed. IDL changes:
+errors appended (onair_proof `SubjectNotReady` 6047, onair_calls `TooFewResolvers` 6044, onair_markets
+`TooFewResolvers` 6019) and doc text.
+
+- Item 1, no verdict ahead of the subject: `settle_feed`, `reveal` and `post_ai_verdict` refuse a trailing
+  subject that is missing or a bare system account (`WrongSubject`), so a verdict cannot be written for a Call
+  or MarketLink address that is not open yet (both PDAs are predictable). A Call must be past `lock_at` (raw
+  offset 89) and a MarketLink past `end_ts` (raw offset 248), else `SubjectNotReady`. Subjects owned by any
+  other program are not timed. Backstops on `Verdict.settled_at` (written from the clock at each write, and at
+  a review tally): calls `settle_call` treats a verdict settled before `call.lock_at` like a wrong-mode one
+  (waits while it can change, voids `BAD_VERDICT` once FINAL); markets `resolve` voids on one settled before
+  `end_ts`; perps `settle_outcome` refuses one settled before the link's `end_ts` (`VerdictNotReady`), so the
+  perp settles at its cut instead. Grade R house settles are unchanged (they land after the drand round,
+  after lock). Writers must now wait for a market's end before any verdict, Void included.
+- Item 2, no free void: `open_dispute` is refused (`NotEnoughResolvers`, no bond taken) when its snapshot has
+  fewer than `MIN_PANEL` drawable resolvers; the verdict then follows its normal path. A dispute that opens can
+  always be drawn (its resolvers are locked), by anyone, so a lapse to VOID needs everyone to leave it undrawn
+  for `LAPSE_SECS`; keepers should draw. Real-mode `open_call` and markets `create_market` need the onair_proof
+  ResolverRegistry as the first trailing account (not in the IDL) holding `params::REAL_MIN_RESOLVERS`
+  (`MIN_PANEL + 3` = 6) resolvers with weight > 0, else `TooFewResolvers`. The gate is a program constant
+  (no config account change). Play mode passes nothing and is not gated.
+- Item 3: a snapshot with fewer than `MIN_PANEL` drawable entries takes no `open_seats` locks (and its
+  release releases none), so a review nobody can draw never pins resolvers.
+
+Client impact: Real-mode `open_call` / `create_market` must append the registry PDA [b"resolvers"] (onair_proof);
+verdict writers must wait for lock (calls) or end (markets).
 
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).

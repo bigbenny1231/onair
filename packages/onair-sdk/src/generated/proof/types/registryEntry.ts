@@ -27,6 +27,7 @@ export type RegistryEntry = {
   wallet: Address;
   /** Draw weight = whole points staked x max(rep, 1). */
   weight: bigint;
+  /** Unsettled panel seats plus pending draws whose snapshot includes this entry; unstaking needs 0. */
   openSeats: number;
 };
 
@@ -34,6 +35,7 @@ export type RegistryEntryArgs = {
   wallet: Address | HasAddress;
   /** Draw weight = whole points staked x max(rep, 1). */
   weight: number | bigint;
+  /** Unsettled panel seats plus pending draws whose snapshot includes this entry; unstaking needs 0. */
   openSeats: number;
 };
 

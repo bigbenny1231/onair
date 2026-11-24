@@ -26,9 +26,9 @@ generated code) works but follows the IDLs and can change when they do.
 | Sessions | `planSession({ owner, nowSecs, ttlSecs, spendCap })` → `{ plan, ixs }`, `endSessionIxs`, `isLive` |
 | Events | `parseEvents(logs)`, `decodeEvent(bytes)`, `findEvent(events, name)` |
 | Math | `math.payout`, `math.feeSplit` (2% from the losing pool), `math.multiplier`, `math.rideShares` / `rideValue` / `applyStep`, `math.disputeBond` (exact bigint mirrors of `onair_math`) |
-| Proof subjects | `subjectCreator(read, subject)` (the Creator PDA that seeds Verdict / FrameRoot / Commitment: `stream.creator` for a call, `pda.core.creator(link.creator)` for a market or perp), `subjectProofPdas`; `pda.proof.verdict(creator, subject)`, `pda.proof.frames(creator, subject)`, `pda.proof.commit(creator, subject, kind)` |
+| Proof subjects | `verdictSubjectAccounts(read, subject, stream?)` and `withRemaining(ix, addrs)` (the trailing accounts settle_feed, reveal and post_ai_verdict need since wave 1e; a missing one fails WrongSubject, a wrong mode BadMode), `subjectCreator(read, subject)` (the Creator PDA that seeds Verdict / FrameRoot / Commitment: `stream.creator` for a call, `pda.core.creator(link.creator)` for a market or perp), `subjectProofPdas`; `pda.proof.verdict(creator, subject)`, `pda.proof.frames(creator, subject)`, `pda.proof.commit(creator, subject, kind)` |
 | Frames | `frameLeaf`, `frameMerkleRoot`, `frameProofShape`, `verifyFrameProof` (same rule as the proof worker and `onair_proof`) |
-| Operators | `admin.*` (bootstrap, vaults and allowances, markets, perp markets, streams, open / lock / settle calls, rides; `settleCallIx` always passes the window PDA on house streams) and `settle.*` (`settleMessage`, `ed25519Ix`, `settleFeedIxs`, `finalizeIx(creator, subject)`, `postAiVerdictIx` (passes the DrawSnapshot only when the verdict goes PENDING), `drawPanelIx`, `recommitPanelSlotIx`, `lapseReviewIx`, `lapseDisputeIx`); `admin.createPerpMarketIx` takes `pmMarket` |
+| Operators | `admin.*` (bootstrap, vaults and allowances, markets, perp markets, streams, open / lock / settle calls, rides; `settleCallIx` always passes the window PDA on house streams) and `settle.*` (`settleMessage`, `ed25519Ix`, `settleFeedIxs` (takes `read` or `stream`: wave 1e appends the subject and a call's Stream as trailing accounts), `finalizeIx(creator, subject)`, `postAiVerdictIx` (passes the DrawSnapshot only when the verdict goes PENDING), `drawPanelIx`, `recommitPanelSlotIx`, `lapseReviewIx`, `lapseDisputeIx`); `admin.createPerpMarketIx` takes `pmMarket` |
 
 Amounts are base units as `bigint` (pts 6 decimals, wSOL 9). Modes are `"play" | "real"` or `0 | 1`.
 Perp opens are refused (MarkWarmingUp) until the mark covers max(TWAP window, 15 s); bundle `pokeMarkIx`
@@ -40,15 +40,15 @@ Real-mode builders take `wrapLamports` to wrap SOL in the same transaction. Sess
 `src/generated/proof` (run `npm run generate`).
 
 ## Tests
-- `npm test` (in this folder): 23 unit tests, no validator (PDAs, event round trips incl. VerdictLapsed, units,
+- `npm test` (in this folder): 27 unit tests, no validator (PDAs, event round trips incl. VerdictLapsed, units,
   math, the 123-byte settle message, the proof worker's Merkle vectors, the wave 1d proof builders' accounts).
 - `npm run test:e2e`: solana-test-validator in Docker (`solanafoundation/anchor:v1.0.2`) with every program
   from `target/deploy` at its real address. Bootstrap, creator + bond + stream, two opposite calls (one via a
   session key), Grade F settle, claims with the 2% fee from the losing pool, a call refused after lock, Ride
   join and cash out at the stepped index, Tempo and Oracle vaults, a pm-AMM market, a perp open and close, a
   market buy and sell, a perp open refused during the mark warmup; a PENDING Grade M verdict and a dispute each
-  freezing a DrawSnapshot, draws refused NotEnoughResolvers (no resolvers), lapses refused LapseTooEarly, and a
-  wrong-mode feed verdict voiding its call with BAD_VERDICT. Writes compute units per transaction to
+  freezing a DrawSnapshot, draws refused NotEnoughResolvers (no resolvers), lapses refused LapseTooEarly, and
+  wrong-mode verdicts refused when written (BadMode; WrongSubject without the Stream). Writes compute units per transaction to
   `target/sdk-e2e-cu.txt`.
 
 ## Regenerating
