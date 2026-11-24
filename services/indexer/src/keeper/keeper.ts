@@ -26,6 +26,21 @@
  *   markets   resolve an OPEN market once its creator's verdict is FINAL or OVERTURNED (a VOID verdict
  *             voids it and opens the 7-day YES / NO refund); void_stale (wave 1g) for an OPEN market
  *             with no verdict account 2 days after its end.
+ *   closeouts (P5-01) every CLOSE_EVERY_PASSES passes: close_position for every claimed position of a SETTLED or VOIDED
+ *             call once claims are over, close_call once no position is left open (and no exposure), close_ride_position
+ *             (cashed out, or busted and nothing claimable) and close_ride (ended / busted, no riders): the programs'
+ *             own eligibility checks are mirrored so a refused close costs no RPC send. At most `closeBudget` closes
+ *             per pass; one failing item is logged and skipped. Rent returns to whoever paid it (the program pins it).
+ *   vaults    (P5-01) process_withdrawals for every vault whose queue head is ready (not paused, NAV not marked this
+ *             second): up to `withdrawBatch` requests per transaction, stopping at the first one that is not ready.
+ *   sending   (P5-02) every transaction carries a priority fee (KEEPER_PRIORITY_MICROLAMPORTS), is re-sent with the same
+ *             blockhash every `rebroadcastMs` until it confirms or its blockhash expires, then retried once on a fresh
+ *             blockhash; independent items of a phase run `concurrency` at a time instead of one after the other.
+ *   hooks still waiting on program changes (add after those merge and the SDK / IDL sync): P1-05 (Call.ride_claims_open:
+ *             close_call must also wait for it to reach 0, or the 90 day escape), P1-11 (close_verdict, close_panel,
+ *             close_dispute, sweep_dispute_remainder: permissionless after the 30 day CLAIM_GRACE), P2-06
+ *             (close_void_window at void_at + VOID_REFUND_SECS). Each is one more method in close-ix.ts plus one more
+ *             branch in closeouts().
  *   marks     (own loop, runPokes) poke_mark every open perp every 5 s until its cut_ts, so the mark
  *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
@@ -33,6 +48,9 @@
 import type { TransactionSigner } from "@solana/kit";
 import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
+import { pubkeyBytes } from "../chain/idl-codec.ts";
+import { u64le } from "../chain/onair-client.ts";
+import { CloseIx } from "./close-ix.ts";
 
 const STALE_VOID_SECS = 15 * 60;
 /** Byte offset of Call.phase in the account (8 discriminator + stream 32 + index 8 + question_hash 32). */
@@ -44,6 +62,16 @@ const PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 };
 const PANEL_REVIEW = 0;
 const PANEL_DISPUTE = 1;
 const GRADE_M = 3;
+/** onair_calls CLOSE_GRACE_SECS: how long after settling an overturned (or verdictless) call's claims stay open. */
+export const CLOSE_GRACE_SECS = 7 * 24 * 3600;
+const RIDE = { ACTIVE: 0, BUSTED: 1, ENDED: 2 };
+/** Byte offsets for server-side filters (8 byte discriminator first). Position.claimed, RideRound.status, RidePosition.cashed_out. */
+export const POSITION_CLAIMED_OFFSET = 88;
+export const RIDE_STATUS_OFFSET = 81;
+const DEFAULT_CONCURRENCY = 4;
+const DEFAULT_CLOSE_BUDGET = 25;
+const DEFAULT_CLOSE_EVERY_PASSES = 15;
+const DEFAULT_WITHDRAW_BATCH = 5;
 
 export interface KeeperOptions {
   client: OnairClient;
@@ -51,6 +79,49 @@ export interface KeeperOptions {
   log?: (msg: string, extra?: Record<string, unknown>) => void;
   /** Clock override for tests (unix seconds); default: the cluster's block time. */
   now?: () => Promise<number>;
+  /** micro-lamports per compute unit on every keeper transaction (KEEPER_PRIORITY_MICROLAMPORTS); 0 / unset: none. */
+  priorityMicroLamports?: number;
+  /** Re-send the signed transaction this often until it confirms (ms; 0 = once). Default 2000. */
+  rebroadcastMs?: number;
+  /** Independent items of a phase processed at once. Default 4. */
+  concurrency?: number;
+  /** Closes (close_position / close_call / close_ride_position / close_ride) per closeouts pass. Default 25. */
+  closeBudget?: number;
+  /** A closeouts pass runs every this many passes (the first pass included). Default 15. */
+  closeEveryPasses?: number;
+  /** Withdrawal requests per process_withdrawals transaction. Default 5. */
+  withdrawBatch?: number;
+}
+
+/** Only the fields the closeouts phase reads; the shared CallAccount type predates them. */
+interface CloseCall { stream: string; phase: number; open_positions: number; exposure: bigint; settled_at: bigint; rent_payer: string; outcome: number; ride: string }
+interface ClosePositionAcc { call: string; claimed: boolean; dispute_claimed: boolean; rent_payer: string }
+interface RideAcc { stream: string; status: number; riders: number; total_shares: bigint; rung_call: string; rent_payer: string; bust_call: string }
+interface RidePositionAcc { ride: string; shares: bigint; bust_shares: bigint; cashed_out: boolean; dispute_claimed: boolean; rent_payer: string }
+interface VaultAcc { mint: string; treasury: string; share_mint: string; paused: boolean; nav_marked_at: bigint; queue_head: bigint; queue_tail: bigint }
+interface WithdrawRequestAcc { vault: string; owner: string; seq: bigint; shares: bigint; ready_at: bigint }
+
+/** The program's claims_over (onair_calls logic.rs): nothing more can be claimed on a settled call. */
+export function claimsOver(verdict: VerdictAccount | null, settledAt: bigint | number, now: number): boolean {
+  const grace = now > Number(settledAt) + CLOSE_GRACE_SECS;
+  if (!verdict) return grace;
+  if (verdict.status === VERDICT_STATUS.FINAL) return true;
+  if (verdict.status === VERDICT_STATUS.OVERTURNED) return grace;
+  return false;
+}
+
+/** Runs `fn` over `items`, at most `n` at once; results keep the order of `items`. fn must not throw. */
+export async function pooled<T, R>(items: readonly T[], n: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.max(1, Math.min(n, items.length)) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 export interface KeeperAction {
@@ -71,6 +142,9 @@ export class Keeper {
   private readonly signer: TransactionSigner;
   private readonly log: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
+  private readonly closeIx: CloseIx;
+  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "withdrawBatch">>;
+  private closePasses = 0;
   private passes = 0;
   private lastGood: { chain: number; wall: number } | null = null;
   /** Settled calls whose verdict already carries a pot: never read again in this process. */
@@ -82,11 +156,26 @@ export class Keeper {
     this.signer = o.signer;
     this.log = o.log ?? (() => undefined);
     this.clock = o.now ?? (() => o.client.now());
+    this.closeIx = new CloseIx(o.client);
+    this.opt = {
+      priorityMicroLamports: o.priorityMicroLamports ?? 0,
+      rebroadcastMs: o.rebroadcastMs ?? 2000,
+      concurrency: Math.max(1, o.concurrency ?? DEFAULT_CONCURRENCY),
+      closeBudget: o.closeBudget ?? DEFAULT_CLOSE_BUDGET,
+      closeEveryPasses: Math.max(1, o.closeEveryPasses ?? DEFAULT_CLOSE_EVERY_PASSES),
+      withdrawBatch: Math.max(1, o.withdrawBatch ?? DEFAULT_WITHDRAW_BATCH),
+    };
   }
 
   private async act(action: string, target: string, build: () => Promise<Parameters<OnairClient["send"]>[0]>, computeUnits = 400_000): Promise<KeeperAction> {
     try {
-      const r = await this.client.send(await build(), { payer: this.signer, computeUnits });
+      const r = await this.client.send(await build(), {
+        payer: this.signer,
+        computeUnits,
+        priorityFee: this.opt.priorityMicroLamports || undefined,
+        rebroadcastMs: this.opt.rebroadcastMs || undefined,
+        freshRetry: this.opt.rebroadcastMs > 0,
+      });
       this.log("keeper action", { action, target, signature: r.signature });
       return { action, target, ok: true, signature: r.signature };
     } catch (e) {
@@ -138,6 +227,10 @@ export class Keeper {
     out.push(...(await this.phase("panels", () => this.panels(now))));
     out.push(...(await this.phase("perps", () => this.perps(now))));
     out.push(...(await this.phase("markets", () => this.markets(now))));
+    if (this.closePasses++ % this.opt.closeEveryPasses === 0) {
+      out.push(...(await this.phase("closeouts", () => this.closeouts(now))));
+      out.push(...(await this.phase("vaults", () => this.withdrawals(now))));
+    }
     return out;
   }
 
@@ -170,21 +263,23 @@ export class Keeper {
 
   async calls(now: number): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
-    const streams = new Map<string, StreamAccount | null>();
-    const stream = async (s: string) => {
-      if (!streams.has(s)) streams.set(s, await this.client.account<StreamAccount>("onair_calls", s, "Stream"));
+    const streams = new Map<string, Promise<StreamAccount | null>>();
+    const stream = (s: string) => {
+      if (!streams.has(s)) streams.set(s, this.client.account<StreamAccount>("onair_calls", s, "Stream"));
       return streams.get(s)!;
     };
-    for (const listed of await this.listCalls()) {
-      const call = listed.address;
+    const listed = await this.listCalls();
+    const results = await pooled(listed, this.opt.concurrency, async (l) => {
+      const call = l.address;
       try {
-        out.push(...(await this.crankCall(call, listed.data, now, stream)));
+        return await this.crankCall(call, l.data, now, stream);
       } catch (e) {
         // One bad call (an RPC hiccup, an odd account) must not stop the rest of the pass.
         this.log("keeper call skipped", { call, error: (e as Error).message });
-        out.push({ action: "call", target: call, ok: false, error: (e as Error).message });
+        return [{ action: "call", target: call, ok: false, error: (e as Error).message }] as KeeperAction[];
       }
-    }
+    });
+    for (const r of results) out.push(...r);
     return out;
   }
 
@@ -317,21 +412,21 @@ export class Keeper {
     const out: KeeperAction[] = [];
     const positions = await this.client.accounts<PerpPositionAccount>("onair_perps", "PerpPosition");
     if (!positions.length) return out;
-    const markets = new Map<string, PerpMarketAccount | null>();
-    const verdicts = new Map<string, VerdictAccount | null>();
+    const markets = new Map<string, Promise<PerpMarketAccount | null>>();
+    const verdicts = new Map<string, Promise<VerdictAccount | null>>();
     const voidLinks = new Map<string, boolean>();
-    for (const { address: position, data: p } of positions) {
+    const results = await pooled(positions, this.opt.concurrency, async ({ address: position, data: p }) => {
       try {
-        if (!markets.has(p.market)) markets.set(p.market, await this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
-        const m = markets.get(p.market);
-        if (!m) continue;
+        if (!markets.has(p.market)) markets.set(p.market, this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
+        const m = await markets.get(p.market)!;
+        if (!m) return [] as KeeperAction[];
         const exit = { signer: this.signer, market: p.market, position, owner: p.owner };
         let kind: "knockout" | "settle_cut" | "settle_outcome" | null = null;
         if (m.settle_kind === 1) kind = "settle_cut";
         else if (m.settle_kind === 2 || m.settle_kind === 3) kind = "settle_outcome";
         else {
-          if (!verdicts.has(p.market)) verdicts.set(p.market, await this.verdictOf(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
-          const v = verdicts.get(p.market);
+          if (!verdicts.has(p.market)) verdicts.set(p.market, this.client.subjectCreator(p.market).then((c) => this.verdictOf(m.subject, c)).catch(() => null));
+          const v = await verdicts.get(p.market)!;
           // Perps latch only on a FINAL verdict (a provisional one can still be disputed). Wave 1h: a market voided
           // with no verdict account (void_stale) settles VOID with no verdict.
           if (v && v.status === VERDICT_STATUS.FINAL && v.outcome !== 0) kind = "settle_outcome";
@@ -340,12 +435,14 @@ export class Keeper {
           // Long (side 0) knocks out when the YES mark falls to its trigger, short when it rises to it.
           else if (p.side === 0 ? m.last_mark <= p.ko_yes : m.last_mark >= p.ko_yes) kind = "knockout";
         }
-        if (kind) out.push(await this.act(kind, position, async () => [await this.ixs.perpExit(kind!, exit)]));
+        if (kind) return [await this.act(kind, position, async () => [await this.ixs.perpExit(kind!, exit)])];
       } catch (e) {
         // one item that keeps throwing must not stop the rest of the phase
         this.log("keeper item skipped", { item: position, error: (e as Error).message });
       }
-    }
+      return [] as KeeperAction[];
+    });
+    for (const r of results) out.push(...r);
     return out;
   }
 
@@ -363,17 +460,175 @@ export class Keeper {
 
   async markets(now: number): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
-    for (const { address: link, data: l } of await this.client.accounts<MarketLinkAccount>("onair_markets", "MarketLink")) {
-      if (l.status !== MARKET_STATUS.OPEN) continue;
+    const links = (await this.client.accounts<MarketLinkAccount>("onair_markets", "MarketLink")).filter((x) => x.data.status === MARKET_STATUS.OPEN);
+    const results = await pooled(links, this.opt.concurrency, async ({ address: link, data: l }) => {
       try {
         const v = await this.verdictOf(link, await this.client.pdas.core.creator(l.creator));
         if (v && (v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED)) {
-          out.push(await this.act("resolve_market", link, async () => [await this.ixs.resolveMarket({ cranker: this.signer, link, market: l })]));
+          return [await this.act("resolve_market", link, async () => [await this.ixs.resolveMarket({ cranker: this.signer, link, market: l })])];
         } else if (!v && now >= Number(l.end_ts) + MARKET_STALE_SECS) {
-          out.push(await this.act("void_stale", link, async () => [await this.ixs.voidStale({ cranker: this.signer, link, market: l })], 100_000));
+          return [await this.act("void_stale", link, async () => [await this.ixs.voidStale({ cranker: this.signer, link, market: l })], 100_000)];
         }
       } catch (e) {
         this.log("keeper market skipped", { link, error: (e as Error).message });
+      }
+      return [] as KeeperAction[];
+    });
+    for (const r of results) out.push(...r);
+    return out;
+  }
+
+  /* ---------------- closeouts (P5-01) ---------------- */
+
+  /**
+   * Rent and dust cranks. Everything is decided from the same facts the programs check (claimed, claims_over,
+   * open_positions == 0, exposure == 0, riders == 0 ...), so a refused close is the exception. `closeBudget` bounds the
+   * closes sent per pass; an item that throws is logged and skipped.
+   */
+  async closeouts(now: number): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    const budget = { left: this.opt.closeBudget };
+    out.push(...(await this.closeCalls(now, budget)));
+    out.push(...(await this.closeRides(now, budget)));
+    return out;
+  }
+
+  private async closeCalls(now: number, budget: { left: number }): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    const finished: { address: string; data: CloseCall }[] = [];
+    for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) {
+      finished.push(...(await this.client.accounts<CloseCall>("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])).filter((c) => c.data.phase === phase));
+    }
+    if (!finished.length) return out;
+    const byCall = new Map(finished.map((c) => [c.address, c]));
+    const positions = new Map<string, { address: string; data: ClosePositionAcc }[]>();
+    for (const p of await this.client.accounts<ClosePositionAcc>("onair_calls", "Position", [{ offset: POSITION_CLAIMED_OFFSET, bytes: base58Encode(Uint8Array.of(1)) }])) {
+      if (!byCall.has(p.data.call) || !p.data.claimed) continue;
+      (positions.get(p.data.call) ?? positions.set(p.data.call, []).get(p.data.call)!).push(p);
+    }
+    const streams = new Map<string, Promise<StreamAccount | null>>();
+    const stream = (s: string) => (streams.has(s) ? streams.get(s)! : streams.set(s, this.client.account<StreamAccount>("onair_calls", s, "Stream")).get(s)!);
+    const reads = { left: this.opt.closeBudget * 4 };
+    const results = await pooled(finished, this.opt.concurrency, async ({ address: call, data: c }) => {
+      const acts: KeeperAction[] = [];
+      try {
+        if (budget.left <= 0) return acts;
+        // Nothing to do: positions still open and none of them claimed yet (their owners claim first), or too many reads already.
+        const claimed = positions.get(call) ?? [];
+        if (Number(c.open_positions) !== 0 && !claimed.length) return acts;
+        if (reads.left-- <= 0) return acts;
+        const s = await stream(c.stream);
+        if (!s) return acts;
+        // A creator call's verdict is seeded by the stream's creator; read once per call.
+        const verdict = await this.verdictOf(call, s.creator);
+        let open = Number(c.open_positions);
+        const over = claimsOver(verdict, c.settled_at, now);
+        for (const { address: position, data: p } of claimed) {
+          if (budget.left <= 0) break;
+          // close_position: the verdict is FINAL, or the grace passed, or the position took its dispute payout. The
+          // remaining dispute_owed == 0 shortcut is left to the grace (the program would also allow it earlier).
+          const done = p.dispute_claimed || (verdict?.status === VERDICT_STATUS.OVERTURNED && Number(c.outcome) !== Number(verdict.original_outcome));
+          if (!(done || over)) continue;
+          budget.left--;
+          const a = await this.act("close_position", position, async () => [await this.closeIx.closePosition({ stream: c.stream, call, position, rentReceiver: p.rent_payer })], 200_000);
+          acts.push(a);
+          if (a.ok) open--;
+        }
+        // close_call: no position left, no deferred exposure, claims over (the program re-checks all three).
+        if (budget.left > 0 && open <= 0 && BigInt(c.exposure ?? 0n) === 0n && over) {
+          budget.left--;
+          acts.push(await this.act("close_call", call, async () => [await this.closeIx.closeCall({ stream: c.stream, call, rentReceiver: c.rent_payer })], 200_000));
+        }
+      } catch (e) {
+        this.log("keeper close skipped", { call, error: (e as Error).message });
+      }
+      return acts;
+    });
+    for (const r of results) out.push(...r);
+    return out;
+  }
+
+  private async closeRides(now: number, budget: { left: number }): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    const rides = new Map<string, RideAcc>();
+    for (const status of [RIDE.BUSTED, RIDE.ENDED]) {
+      for (const r of await this.client.accounts<RideAcc>("onair_calls", "RideRound", [{ offset: RIDE_STATUS_OFFSET, bytes: base58Encode(Uint8Array.of(status)) }])) {
+        if (r.data.status === status) rides.set(r.address, r.data);
+      }
+    }
+    if (!rides.size) return out;
+    const riders = new Map<string, { address: string; data: RidePositionAcc }[]>();
+    for (const p of await this.client.accounts<RidePositionAcc>("onair_calls", "RidePosition")) {
+      if (rides.has(p.data.ride)) (riders.get(p.data.ride) ?? riders.set(p.data.ride, []).get(p.data.ride)!).push(p);
+    }
+    const results = await pooled([...rides], this.opt.concurrency, async ([ride, r]) => {
+      const acts: KeeperAction[] = [];
+      try {
+        let left = Number(r.riders);
+        let shares = BigInt(r.total_shares);
+        for (const { address: rider, data: p } of riders.get(ride) ?? []) {
+          if (budget.left <= 0) break;
+          const busted = r.status === RIDE.BUSTED;
+          // close_ride_position: after cash_out (shares == 0) or on a busted ride.
+          if (!(busted || BigInt(p.shares) === 0n)) continue;
+          let bust: { bustCall: string; verdict: string } | undefined;
+          const held = busted ? BigInt(p.shares) + BigInt(p.bust_shares) : 0n;
+          if (held > 0n && !p.dispute_claimed) {
+            // The busting call's verdict could still pay this rider unless the call is closed or its claims are over.
+            const call = await this.client.account<CloseCall>("onair_calls", r.bust_call, "Call").catch(() => null);
+            if (call) {
+              const s = await this.client.account<StreamAccount>("onair_calls", call.stream, "Stream");
+              if (!s) continue;
+              const v = await this.verdictOf(r.bust_call, s.creator);
+              if (!claimsOver(v, call.settled_at, now) || (call.phase !== PHASE.SETTLED && call.phase !== PHASE.VOIDED)) continue;
+              bust = { bustCall: r.bust_call, verdict: await this.client.pdas.proof.verdict(s.creator, r.bust_call) };
+            }
+          }
+          budget.left--;
+          const a = await this.act("close_ride_position", rider, async () => [await this.closeIx.closeRidePosition({ stream: r.stream, ride, rider, rentReceiver: p.rent_payer, ...bust })], 200_000);
+          acts.push(a);
+          if (a.ok) {
+            left--;
+            shares -= BigInt(p.shares);
+          }
+        }
+        if (budget.left > 0 && left <= 0 && shares === 0n && r.rung_call === DEFAULT_PUBKEY) {
+          budget.left--;
+          acts.push(await this.act("close_ride", ride, async () => [await this.closeIx.closeRide({ stream: r.stream, ride, rentReceiver: r.rent_payer })], 200_000));
+        }
+      } catch (e) {
+        this.log("keeper close skipped", { ride, error: (e as Error).message });
+      }
+      return acts;
+    });
+    for (const r of results) out.push(...r);
+    return out;
+  }
+
+  /* ---------------- vault withdrawal queues (P5-01) ---------------- */
+
+  /** process_withdrawals for every vault whose queue head can be paid out now. */
+  async withdrawals(now: number): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    for (const { address: vault, data: v } of await this.client.accounts<VaultAcc>("quorum_vaults", "Vault")) {
+      try {
+        if (v.paused || BigInt(v.queue_head) >= BigInt(v.queue_tail) || now <= Number(v.nav_marked_at)) continue;
+        const requests: { request: string; owner: string }[] = [];
+        for (let seq = BigInt(v.queue_head); seq < BigInt(v.queue_tail) && requests.length < this.opt.withdrawBatch; seq++) {
+          const request = await this.client.pda("quorum_vaults", ["withdraw", pubkeyBytes(vault), u64le(seq)]);
+          const r = await this.client.account<WithdrawRequestAcc>("quorum_vaults", request, "WithdrawRequest");
+          if (!r || now < Number(r.ready_at)) break;
+          // A paying request with no collateral token account would fail the whole transaction (the program stops there).
+          if (BigInt(r.shares) > 0n && !(await this.client.fetchRaw(await this.client.ata(r.owner, v.mint)))) {
+            this.log("withdrawal waits: owner has no collateral token account", { vault, owner: r.owner, seq: String(seq) });
+            break;
+          }
+          requests.push({ request, owner: r.owner });
+        }
+        if (!requests.length) continue;
+        out.push(await this.act("process_withdrawals", vault, async () => [await this.closeIx.processWithdrawals({ vault, v, max: requests.length, requests })], 400_000));
+      } catch (e) {
+        this.log("keeper vault skipped", { vault, error: (e as Error).message });
       }
     }
     return out;

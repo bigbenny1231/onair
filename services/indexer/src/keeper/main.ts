@@ -14,7 +14,16 @@ const keyFile = env.KEEPER_KEYPAIR;
 if (!rpcUrl || !keyFile) throw new Error("SOLANA_RPC_URL and KEEPER_KEYPAIR are required");
 const client = new OnairClient({ rpcUrl, commitment: "confirmed", programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined });
 const signer = await loadKeypairFile(keyFile);
-const keeper = new Keeper({ client, signer, log });
+const num = (v: string | undefined, d: number) => (v !== undefined && v !== "" && Number.isFinite(Number(v)) ? Number(v) : d);
+const keeper = new Keeper({
+  client, signer, log,
+  priorityMicroLamports: num(env.KEEPER_PRIORITY_MICROLAMPORTS, 0),
+  rebroadcastMs: num(env.KEEPER_REBROADCAST_MS, 2000),
+  concurrency: num(env.KEEPER_CONCURRENCY, 4),
+  closeBudget: num(env.KEEPER_CLOSE_BUDGET, 25),
+  closeEveryPasses: num(env.KEEPER_CLOSE_EVERY_PASSES, 15),
+  withdrawBatch: num(env.KEEPER_WITHDRAW_BATCH, 5),
+});
 const ac = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => ac.abort());
 log("keeper running", { signer: signer.address, everyMs: Number(env.KEEPER_INTERVAL_MS ?? 2000) });
