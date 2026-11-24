@@ -20,6 +20,7 @@ import * as core from "./actions/core";
 import * as proof from "./actions/proof";
 import * as trade from "./actions/trade";
 import * as coins from "./actions/coins";
+import * as er from "./actions/er";
 
 export * from "./constants";
 export * as pda from "./pda";
@@ -41,7 +42,7 @@ export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";
 export * from "./generated";
 
-export const actions = { calls, core, proof, trade, coins };
+export const actions = { calls, core, proof, trade, coins, er };
 
 export interface OnairConfig extends OnairClientConfig { programs?: Partial<ProgramIds> }
 

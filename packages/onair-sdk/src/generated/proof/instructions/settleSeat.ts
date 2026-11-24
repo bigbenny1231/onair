@@ -37,11 +37,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findProofCallerPda,
-  findProofConfigPda,
-  findRegistryPda,
-} from "../pdas";
+import { findProofCallerPda, findProofConfigPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const SETTLE_SEAT_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -135,7 +131,7 @@ export type SettleSeatAsyncInput<
 > = {
   proofConfig?: TAccountProofConfig;
   panel: TAccountPanel;
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
   resolver: TAccountResolver;
   profile: TAccountProfile;
   coreConfig?: TAccountCoreConfig;
@@ -262,9 +258,6 @@ export async function getSettleSeatInstructionAsync<
   // Resolve default values.
   if (!accounts.proofConfig.value) {
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
   }
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({

@@ -46,7 +46,6 @@ import {
   findProofAuthPda,
   findProofCallerPda,
   findProofConfigPda,
-  findRegistryPda,
   findSnapshotPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
@@ -244,7 +243,7 @@ export type LapseDisputeAsyncInput<
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
   /** Releases the snapshot's pending-draw locks. */
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
   disputerLock: TAccountDisputerLock;
 };
 
@@ -551,9 +550,6 @@ export async function getLapseDisputeInstructionAsync<
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
   }
 
   return Object.freeze({

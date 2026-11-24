@@ -139,7 +139,8 @@ export async function marketKeys(marketId: bigint) {
  * REAL_MIN_RESOLVERS staked resolvers (see realOpenReady). Play mode passes nothing.
  */
 export async function realOpenAccounts(mode: number): Promise<Address[]> {
-  return mode === MODE.REAL ? [await pda.proof.registry()] : [];
+  // P1-01: the Real gate reads the wSOL-staked Real registry (not the Play one)
+  return mode === MODE.REAL ? [await pda.proof.registryReal()] : [];
 }
 
 /** A registered creator opens a pm-AMM market through onair_markets (Real mode appends the resolver registry). */
@@ -243,14 +244,16 @@ export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLi
 
 // ------------------------------------------------------------------ streams (creator / runner / keeper)
 
-export async function createStreamIx(i: { authority: TransactionSigner; id: bigint; mode: ModeCode; coinMint?: Address }): Promise<{ ix: Instruction; stream: Address }> {
+/** `label` is the stream's catalog slug; its sha256 is stored on the Stream (`labelHash`, P1-16) so a catalog entry can be pinned to its stream. */
+export async function createStreamIx(i: { authority: TransactionSigner; id: bigint; mode: ModeCode; coinMint?: Address; label?: string }): Promise<{ ix: Instruction; stream: Address }> {
   const stream = await pda.calls.stream(i.authority.address, i.id);
-  const ix = callsIx.getCreateStreamInstruction({ authority: i.authority, config: await pda.calls.config(), creator: await pda.core.creator(i.authority.address), treasury: await pda.calls.treasury(i.mode), stream, id: i.id, mode: i.mode, coinMint: i.coinMint ?? null }, { programAddress: ids().calls });
+  const ix = callsIx.getCreateStreamInstruction({ authority: i.authority, config: await pda.calls.config(), creator: await pda.core.creator(i.authority.address), treasury: await pda.calls.treasury(i.mode), stream, id: i.id, mode: i.mode, coinMint: i.coinMint ?? null, label: i.label ?? "" }, { programAddress: ids().calls });
   return { ix, stream };
 }
 
+/** P1-03: house calls count exposure on the house bond too, so every stream needs the onair_core accounts. */
 async function exposure(stream: { isHouse: boolean; creator: Address }) {
-  return stream.isHouse ? {} : { coreConfig: await pda.core.config(), creator: stream.creator, callerAuth: await pda.calls.callerAuth(), coreProgram: ids().core };
+  return { coreConfig: await pda.core.config(), creator: stream.creator, callerAuth: await pda.calls.callerAuth(), coreProgram: ids().core };
 }
 
 /**
@@ -262,7 +265,7 @@ export async function openCallIx(read: Reader, i: { signer: TransactionSigner; s
   if (!s) throw new Error("stream not found");
   const call = await pda.calls.call(i.stream, s.nextCall);
   const ix = callsIx.getOpenCallInstruction({
-    signer: i.signer, config: await pda.calls.config(), stream: i.stream, call, ride: i.rideRung ? s.activeRide : undefined, ...(i.rideRung ? await exposure(s) : {}),
+    signer: i.signer, config: await pda.calls.config(), stream: i.stream, call, ride: i.rideRung ? s.activeRide : undefined, ...(i.rideRung || s.isHouse ? await exposure(s) : {}),
     questionHash: i.questionHash, holderThreshold: i.holderThreshold ?? 0n, secretHash: i.secretHash ?? new Uint8Array(32), seedEach: 0n, rideRung: !!i.rideRung,
   }, { programAddress: ids().calls });
   return { ix: withRemaining(ix, await realOpenAccounts(s.mode)), call };
@@ -288,7 +291,7 @@ export async function settleCallIx(read: Reader, call: Address): Promise<Instruc
   const window = s.isHouse ? await pda.proof.commit(s.creator, call, COMMIT_KIND.WINDOW) : undefined;
   return callsIx.getSettleCallInstruction({
     stream: c.stream, call, verdict: await pda.proof.verdict(s.creator, call), window, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
-    coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), ...(s.isHouse ? {} : { creator: s.creator, coreProgram: ids().core }),
+    coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), creator: s.creator, coreProgram: ids().core,
   }, { programAddress: ids().calls });
 }
 

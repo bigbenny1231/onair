@@ -33,20 +33,13 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findProofAuthPda,
-  findProofConfigPda,
-  findRegistryPda,
-  findResolverPda,
-  findStakeVaultPda,
-} from "../pdas";
+import { findProofAuthPda, findProofConfigPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const UNSTAKE_RESOLVER_DISCRIMINATOR: ReadonlyUint8Array =
@@ -143,10 +136,11 @@ export type UnstakeResolverAsyncInput<
 > = {
   wallet: TAccountWallet;
   proofConfig?: TAccountProofConfig;
-  resolver?: TAccountResolver;
-  registry?: TAccountRegistry;
+  resolver: TAccountResolver;
+  registry: TAccountRegistry;
+  /** A token account of the pool's mint (PTS for Play, wSOL for Real). */
   to: TAccountTo;
-  stakeVault?: TAccountStakeVault;
+  stakeVault: TAccountStakeVault;
   proofAuth?: TAccountProofAuth;
   tokenProgram?: TAccountTokenProgram;
 };
@@ -267,23 +261,6 @@ export async function getUnstakeResolverInstructionAsync<
   if (!accounts.proofConfig.value) {
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
   }
-  if (!accounts.resolver.value) {
-    accounts.resolver.value = await findResolverPda(
-      {
-        wallet: getAddressFromResolvedInstructionAccount(
-          "wallet",
-          accounts.wallet.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
-  }
-  if (!accounts.stakeVault.value) {
-    accounts.stakeVault.value = await findStakeVaultPda({ programAddress });
-  }
   if (!accounts.proofAuth.value) {
     accounts.proofAuth.value = await findProofAuthPda({ programAddress });
   }
@@ -357,6 +334,7 @@ export type UnstakeResolverInput<
   proofConfig: TAccountProofConfig;
   resolver: TAccountResolver;
   registry: TAccountRegistry;
+  /** A token account of the pool's mint (PTS for Play, wSOL for Real). */
   to: TAccountTo;
   stakeVault: TAccountStakeVault;
   proofAuth: TAccountProofAuth;
@@ -539,6 +517,7 @@ export type ParsedUnstakeResolverInstruction<
     proofConfig: TAccountMetas[1];
     resolver: TAccountMetas[2];
     registry: TAccountMetas[3];
+    /** A token account of the pool's mint (PTS for Play, wSOL for Real). */
     to: TAccountMetas[4];
     stakeVault: TAccountMetas[5];
     proofAuth: TAccountMetas[6];

@@ -32,14 +32,12 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findResolverPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const REQUEST_UNSTAKE_RESOLVER_DISCRIMINATOR: ReadonlyUint8Array =
@@ -101,94 +99,6 @@ export function getRequestUnstakeResolverInstructionDataCodec(): FixedSizeCodec<
     getRequestUnstakeResolverInstructionDataEncoder(),
     getRequestUnstakeResolverInstructionDataDecoder(),
   );
-}
-
-export type RequestUnstakeResolverAsyncInput<
-  TAccountWallet extends InstructionSignerInput = InstructionSignerInput,
-  TAccountResolver extends InstructionAccountInput = InstructionAccountInput,
-> = {
-  wallet: TAccountWallet;
-  resolver?: TAccountResolver;
-};
-
-export async function getRequestUnstakeResolverInstructionAsync<
-  TAccountWallet extends InstructionSignerInput,
-  TAccountResolver extends InstructionAccountInput,
-  TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
->(
-  input: RequestUnstakeResolverAsyncInput<TAccountWallet, TAccountResolver>,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  RequestUnstakeResolverInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountWallet,
-      InstructionAccountInputAddress<TAccountWallet>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountResolver,
-      InstructionAccountInputAddress<TAccountResolver>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? ONAIR_PROOF_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    wallet: { value: input.wallet ?? null, isSigner: true, isWritable: false },
-    resolver: {
-      value: input.resolver ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Resolve default values.
-  if (!accounts.resolver.value) {
-    accounts.resolver.value = await findResolverPda(
-      {
-        wallet: getAddressFromResolvedInstructionAccount(
-          "wallet",
-          accounts.wallet.value,
-        ),
-      },
-      { programAddress },
-    );
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("wallet", accounts.wallet),
-      getAccountMeta("resolver", accounts.resolver),
-    ],
-    data: getRequestUnstakeResolverInstructionDataEncoder().encode({}),
-    programAddress,
-  } as RequestUnstakeResolverInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountWallet,
-      InstructionAccountInputAddress<TAccountWallet>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountResolver,
-      InstructionAccountInputAddress<TAccountResolver>
-    >
-  >);
 }
 
 export type RequestUnstakeResolverInput<

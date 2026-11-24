@@ -21,8 +21,12 @@ import {
   getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
+  getI64Decoder,
+  getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -80,6 +84,12 @@ export type Stream = {
    */
   callerBump: number;
   granteeBump: number;
+  /** P1-16: sha256 of the stream's slug, set at create_stream (the web pins a catalog entry to its stream by it). */
+  labelHash: ReadonlyUint8Array;
+  /** P1-04: house streams: bit i = 1 when the i-th most recent resolved call voided for no reveal (low 20 bits). */
+  voidBits: number;
+  /** P1-04: when the last no-reveal void happened. */
+  lastVoidAt: bigint;
 };
 
 export type StreamArgs = {
@@ -108,6 +118,12 @@ export type StreamArgs = {
    */
   callerBump: number;
   granteeBump: number;
+  /** P1-16: sha256 of the stream's slug, set at create_stream (the web pins a catalog entry to its stream by it). */
+  labelHash: ReadonlyUint8Array;
+  /** P1-04: house streams: bit i = 1 when the i-th most recent resolved call voided for no reveal (low 20 bits). */
+  voidBits: number;
+  /** P1-04: when the last no-reveal void happened. */
+  lastVoidAt: number | bigint;
 };
 
 /** Gets the encoder for {@link StreamArgs} account data. */
@@ -132,6 +148,9 @@ export function getStreamEncoder(): FixedSizeEncoder<StreamArgs> {
       ["bump", getU8Encoder()],
       ["callerBump", getU8Encoder()],
       ["granteeBump", getU8Encoder()],
+      ["labelHash", fixEncoderSize(getBytesEncoder(), 32)],
+      ["voidBits", getU32Encoder()],
+      ["lastVoidAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: STREAM_DISCRIMINATOR }),
   );
@@ -158,6 +177,9 @@ export function getStreamDecoder(): FixedSizeDecoder<Stream> {
     ["bump", getU8Decoder()],
     ["callerBump", getU8Decoder()],
     ["granteeBump", getU8Decoder()],
+    ["labelHash", fixDecoderSize(getBytesDecoder(), 32)],
+    ["voidBits", getU32Decoder()],
+    ["lastVoidAt", getI64Decoder()],
   ]);
 }
 
@@ -236,5 +258,5 @@ export async function fetchAllMaybeStream(
 }
 
 export function getStreamSize(): number {
-  return 229;
+  return 273;
 }

@@ -29,7 +29,9 @@ export async function findRegistryPda(
     programAddress,
     seeds: [
       getBytesEncoder().encode(
-        new Uint8Array([114, 101, 115, 111, 108, 118, 101, 114, 115]),
+        new Uint8Array([
+          114, 101, 115, 111, 108, 118, 101, 114, 115, 95, 114, 101, 97, 108,
+        ]),
       ),
     ],
   });

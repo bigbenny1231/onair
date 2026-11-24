@@ -80,6 +80,10 @@ export type Panel = {
   /** Bit i set once member i's seat is settled. */
   settledMask: number;
   bump: number;
+  /** P1-01: the mode of the verdict (and so of the registry) the panel was drawn from. */
+  mode: number;
+  /** P1-11: who paid this account's rent (the drawer); `close_panel` returns it there. */
+  rentPayer: Address;
 };
 
 export type PanelArgs = {
@@ -98,6 +102,10 @@ export type PanelArgs = {
   /** Bit i set once member i's seat is settled. */
   settledMask: number;
   bump: number;
+  /** P1-01: the mode of the verdict (and so of the registry) the panel was drawn from. */
+  mode: number;
+  /** P1-11: who paid this account's rent (the drawer); `close_panel` returns it there. */
+  rentPayer: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link PanelArgs} account data. */
@@ -118,6 +126,8 @@ export function getPanelEncoder(): Encoder<PanelArgs> {
       ["result", getU8Encoder()],
       ["settledMask", getU16Encoder()],
       ["bump", getU8Encoder()],
+      ["mode", getU8Encoder()],
+      ["rentPayer", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: PANEL_DISCRIMINATOR }),
   );
@@ -140,6 +150,8 @@ export function getPanelDecoder(): Decoder<Panel> {
     ["result", getU8Decoder()],
     ["settledMask", getU16Decoder()],
     ["bump", getU8Decoder()],
+    ["mode", getU8Decoder()],
+    ["rentPayer", getAddressDecoder()],
   ]);
 }
 

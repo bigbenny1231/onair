@@ -69,6 +69,9 @@ import {
   getClaimDisputePayoutInstructionAsync,
   getClaimInstruction,
   getClaimRideDisputePayoutInstructionAsync,
+  getClaimSeedDisputeInstructionAsync,
+  getClaimVoidPenaltyInstructionAsync,
+  getClaimVoidPenaltyRideInstructionAsync,
   getCloseCallInstruction,
   getClosePositionInstruction,
   getCloseRideInstruction,
@@ -83,14 +86,17 @@ import {
   getJoinRideInstruction,
   getLockCallInstruction,
   getOpenCallInstructionAsync,
+  getPenalizeHouseVoidInstructionAsync,
   getPlaceCallInstruction,
   getRecordCallPotInstructionAsync,
   getReleaseCallExposureInstruction,
   getRevokeSessionInstruction,
   getSetConfigInstructionAsync,
+  getSetExtraConfigInstructionAsync,
   getSetStreamInstruction,
   getSettleCallInstruction,
   getStartRideInstructionAsync,
+  getSweepDisputeRemainderInstructionAsync,
   getSweepFeesInstructionAsync,
   getVoidForwardInstructionAsync,
   getWithdrawInstructionAsync,
@@ -99,6 +105,9 @@ import {
   parseClaimDisputePayoutInstruction,
   parseClaimInstruction,
   parseClaimRideDisputePayoutInstruction,
+  parseClaimSeedDisputeInstruction,
+  parseClaimVoidPenaltyInstruction,
+  parseClaimVoidPenaltyRideInstruction,
   parseCloseCallInstruction,
   parseClosePositionInstruction,
   parseCloseRideInstruction,
@@ -113,14 +122,17 @@ import {
   parseJoinRideInstruction,
   parseLockCallInstruction,
   parseOpenCallInstruction,
+  parsePenalizeHouseVoidInstruction,
   parsePlaceCallInstruction,
   parseRecordCallPotInstruction,
   parseReleaseCallExposureInstruction,
   parseRevokeSessionInstruction,
   parseSetConfigInstruction,
+  parseSetExtraConfigInstruction,
   parseSetStreamInstruction,
   parseSettleCallInstruction,
   parseStartRideInstruction,
+  parseSweepDisputeRemainderInstruction,
   parseSweepFeesInstruction,
   parseVoidForwardInstruction,
   parseWithdrawInstruction,
@@ -129,6 +141,9 @@ import {
   type ClaimDisputePayoutAsyncInput,
   type ClaimInput,
   type ClaimRideDisputePayoutAsyncInput,
+  type ClaimSeedDisputeAsyncInput,
+  type ClaimVoidPenaltyAsyncInput,
+  type ClaimVoidPenaltyRideAsyncInput,
   type CloseCallInput,
   type ClosePositionInput,
   type CloseRideInput,
@@ -148,6 +163,9 @@ import {
   type ParsedClaimDisputePayoutInstruction,
   type ParsedClaimInstruction,
   type ParsedClaimRideDisputePayoutInstruction,
+  type ParsedClaimSeedDisputeInstruction,
+  type ParsedClaimVoidPenaltyInstruction,
+  type ParsedClaimVoidPenaltyRideInstruction,
   type ParsedCloseCallInstruction,
   type ParsedClosePositionInstruction,
   type ParsedCloseRideInstruction,
@@ -162,25 +180,31 @@ import {
   type ParsedJoinRideInstruction,
   type ParsedLockCallInstruction,
   type ParsedOpenCallInstruction,
+  type ParsedPenalizeHouseVoidInstruction,
   type ParsedPlaceCallInstruction,
   type ParsedRecordCallPotInstruction,
   type ParsedReleaseCallExposureInstruction,
   type ParsedRevokeSessionInstruction,
   type ParsedSetConfigInstruction,
+  type ParsedSetExtraConfigInstruction,
   type ParsedSetStreamInstruction,
   type ParsedSettleCallInstruction,
   type ParsedStartRideInstruction,
+  type ParsedSweepDisputeRemainderInstruction,
   type ParsedSweepFeesInstruction,
   type ParsedVoidForwardInstruction,
   type ParsedWithdrawInstruction,
+  type PenalizeHouseVoidAsyncInput,
   type PlaceCallInput,
   type RecordCallPotAsyncInput,
   type ReleaseCallExposureInput,
   type RevokeSessionInput,
   type SetConfigAsyncInput,
+  type SetExtraConfigAsyncInput,
   type SetStreamInput,
   type SettleCallInput,
   type StartRideAsyncInput,
+  type SweepDisputeRemainderAsyncInput,
   type SweepFeesAsyncInput,
   type VoidForwardAsyncInput,
   type WithdrawAsyncInput,
@@ -331,7 +355,11 @@ export enum OnairCallsEvent {
   CallsConfigSet,
   Claimed,
   CreatorFeesClaimed,
+  ExtraConfigSet,
   FeesSwept,
+  HouseVoidPenalized,
+  HouseVoidRecorded,
+  RemainderSwept,
   RideBusted,
   RideCashedOut,
   RideDisputePaid,
@@ -341,13 +369,16 @@ export enum OnairCallsEvent {
   RideRungVoided,
   RideStarted,
   RideStepped,
+  SeedDisputePaid,
   SeedDrawn,
   SeedRepaid,
   SessionCreated,
   SessionRevoked,
+  StaleCallUndelegated,
   StreamCreated,
   StreamUpdated,
   TreasuryCreated,
+  VoidPenaltyClaimed,
   WalletDeposited,
   Withdrawn,
 }
@@ -503,12 +534,56 @@ export function identifyOnairCallsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([18, 38, 169, 155, 199, 122, 99, 102]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.ExtraConfigSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([96, 218, 115, 136, 74, 170, 202, 172]),
       ),
       0,
     )
   ) {
     return OnairCallsEvent.FeesSwept;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([148, 230, 211, 70, 40, 49, 252, 227]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.HouseVoidPenalized;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([201, 182, 196, 237, 129, 187, 125, 53]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.HouseVoidRecorded;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([175, 178, 141, 216, 10, 40, 242, 83]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.RemainderSwept;
   }
   if (
     containsBytes(
@@ -613,6 +688,17 @@ export function identifyOnairCallsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([14, 201, 223, 169, 180, 91, 13, 82]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.SeedDisputePaid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([48, 246, 86, 166, 122, 44, 12, 240]),
       ),
       0,
@@ -657,6 +743,17 @@ export function identifyOnairCallsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([101, 193, 205, 99, 174, 25, 36, 233]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.StaleCallUndelegated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([93, 150, 91, 15, 166, 8, 251, 166]),
       ),
       0,
@@ -685,6 +782,17 @@ export function identifyOnairCallsEvent(
     )
   ) {
     return OnairCallsEvent.TreasuryCreated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([113, 53, 122, 78, 38, 72, 197, 52]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.VoidPenaltyClaimed;
   }
   if (
     containsBytes(
@@ -719,6 +827,9 @@ export enum OnairCallsInstruction {
   ClaimCreatorFees,
   ClaimDisputePayout,
   ClaimRideDisputePayout,
+  ClaimSeedDispute,
+  ClaimVoidPenalty,
+  ClaimVoidPenaltyRide,
   CloseCall,
   ClosePosition,
   CloseRide,
@@ -733,14 +844,17 @@ export enum OnairCallsInstruction {
   JoinRide,
   LockCall,
   OpenCall,
+  PenalizeHouseVoid,
   PlaceCall,
   RecordCallPot,
   ReleaseCallExposure,
   RevokeSession,
   SetConfig,
+  SetExtraConfig,
   SetStream,
   SettleCall,
   StartRide,
+  SweepDisputeRemainder,
   SweepFees,
   VoidForward,
   Withdraw,
@@ -804,6 +918,39 @@ export function identifyOnairCallsInstruction(
     )
   ) {
     return OnairCallsInstruction.ClaimRideDisputePayout;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([148, 184, 39, 253, 158, 14, 193, 30]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ClaimSeedDispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([49, 216, 56, 99, 201, 38, 219, 119]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ClaimVoidPenalty;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([59, 212, 75, 94, 164, 225, 20, 60]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ClaimVoidPenaltyRide;
   }
   if (
     containsBytes(
@@ -963,6 +1110,17 @@ export function identifyOnairCallsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([149, 70, 32, 19, 215, 133, 195, 56]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.PenalizeHouseVoid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([11, 8, 17, 8, 195, 166, 211, 69]),
       ),
       0,
@@ -1018,6 +1176,17 @@ export function identifyOnairCallsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([196, 206, 243, 102, 1, 143, 32, 62]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.SetExtraConfig;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([189, 45, 254, 69, 57, 28, 178, 135]),
       ),
       0,
@@ -1046,6 +1215,17 @@ export function identifyOnairCallsInstruction(
     )
   ) {
     return OnairCallsInstruction.StartRide;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([239, 69, 161, 58, 157, 189, 143, 154]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.SweepDisputeRemainder;
   }
   if (
     containsBytes(
@@ -1105,6 +1285,15 @@ export type ParsedOnairCallsInstruction<
       instructionType: OnairCallsInstruction.ClaimRideDisputePayout;
     } & ParsedClaimRideDisputePayoutInstruction<TProgram>)
   | ({
+      instructionType: OnairCallsInstruction.ClaimSeedDispute;
+    } & ParsedClaimSeedDisputeInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.ClaimVoidPenalty;
+    } & ParsedClaimVoidPenaltyInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.ClaimVoidPenaltyRide;
+    } & ParsedClaimVoidPenaltyRideInstruction<TProgram>)
+  | ({
       instructionType: OnairCallsInstruction.CloseCall;
     } & ParsedCloseCallInstruction<TProgram>)
   | ({
@@ -1147,6 +1336,9 @@ export type ParsedOnairCallsInstruction<
       instructionType: OnairCallsInstruction.OpenCall;
     } & ParsedOpenCallInstruction<TProgram>)
   | ({
+      instructionType: OnairCallsInstruction.PenalizeHouseVoid;
+    } & ParsedPenalizeHouseVoidInstruction<TProgram>)
+  | ({
       instructionType: OnairCallsInstruction.PlaceCall;
     } & ParsedPlaceCallInstruction<TProgram>)
   | ({
@@ -1162,6 +1354,9 @@ export type ParsedOnairCallsInstruction<
       instructionType: OnairCallsInstruction.SetConfig;
     } & ParsedSetConfigInstruction<TProgram>)
   | ({
+      instructionType: OnairCallsInstruction.SetExtraConfig;
+    } & ParsedSetExtraConfigInstruction<TProgram>)
+  | ({
       instructionType: OnairCallsInstruction.SetStream;
     } & ParsedSetStreamInstruction<TProgram>)
   | ({
@@ -1170,6 +1365,9 @@ export type ParsedOnairCallsInstruction<
   | ({
       instructionType: OnairCallsInstruction.StartRide;
     } & ParsedStartRideInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.SweepDisputeRemainder;
+    } & ParsedSweepDisputeRemainderInstruction<TProgram>)
   | ({
       instructionType: OnairCallsInstruction.SweepFees;
     } & ParsedSweepFeesInstruction<TProgram>)
@@ -1218,6 +1416,27 @@ export function parseOnairCallsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCallsInstruction.ClaimRideDisputePayout,
         ...parseClaimRideDisputePayoutInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ClaimSeedDispute: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ClaimSeedDispute,
+        ...parseClaimSeedDisputeInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ClaimVoidPenalty: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ClaimVoidPenalty,
+        ...parseClaimVoidPenaltyInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ClaimVoidPenaltyRide: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ClaimVoidPenaltyRide,
+        ...parseClaimVoidPenaltyRideInstruction(instruction),
       };
     }
     case OnairCallsInstruction.CloseCall: {
@@ -1318,6 +1537,13 @@ export function parseOnairCallsInstruction<TProgram extends string>(
         ...parseOpenCallInstruction(instruction),
       };
     }
+    case OnairCallsInstruction.PenalizeHouseVoid: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.PenalizeHouseVoid,
+        ...parsePenalizeHouseVoidInstruction(instruction),
+      };
+    }
     case OnairCallsInstruction.PlaceCall: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1353,6 +1579,13 @@ export function parseOnairCallsInstruction<TProgram extends string>(
         ...parseSetConfigInstruction(instruction),
       };
     }
+    case OnairCallsInstruction.SetExtraConfig: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.SetExtraConfig,
+        ...parseSetExtraConfigInstruction(instruction),
+      };
+    }
     case OnairCallsInstruction.SetStream: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1372,6 +1605,13 @@ export function parseOnairCallsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCallsInstruction.StartRide,
         ...parseStartRideInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.SweepDisputeRemainder: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.SweepDisputeRemainder,
+        ...parseSweepDisputeRemainderInstruction(instruction),
       };
     }
     case OnairCallsInstruction.SweepFees: {
@@ -1459,6 +1699,21 @@ export type OnairCallsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getClaimRideDisputePayoutInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimSeedDispute: (
+    input: ClaimSeedDisputeAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimSeedDisputeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimVoidPenalty: (
+    input: ClaimVoidPenaltyAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimVoidPenaltyInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimVoidPenaltyRide: (
+    input: ClaimVoidPenaltyRideAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimVoidPenaltyRideInstructionAsync> &
+    SelfPlanAndSendFunctions;
   closeCall: (
     input: CloseCallInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1523,6 +1778,11 @@ export type OnairCallsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getOpenCallInstructionAsync> &
     SelfPlanAndSendFunctions;
+  penalizeHouseVoid: (
+    input: PenalizeHouseVoidAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getPenalizeHouseVoidInstructionAsync> &
+    SelfPlanAndSendFunctions;
   placeCall: (
     input: PlaceCallInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1547,6 +1807,11 @@ export type OnairCallsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSetConfigInstructionAsync> &
     SelfPlanAndSendFunctions;
+  setExtraConfig: (
+    input: SetExtraConfigAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSetExtraConfigInstructionAsync> &
+    SelfPlanAndSendFunctions;
   setStream: (
     input: SetStreamInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1559,6 +1824,11 @@ export type OnairCallsPluginInstructions = {
     input: StartRideAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getStartRideInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepDisputeRemainder: (
+    input: SweepDisputeRemainderAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepDisputeRemainderInstructionAsync> &
     SelfPlanAndSendFunctions;
   sweepFees: (
     input: SweepFeesAsyncInput,
@@ -1647,6 +1917,30 @@ export function onairCallsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getClaimRideDisputePayoutInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimSeedDispute: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimSeedDisputeInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimVoidPenalty: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimVoidPenaltyInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimVoidPenaltyRide: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimVoidPenaltyRideInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1763,6 +2057,14 @@ export function onairCallsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          penalizeHouseVoid: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getPenalizeHouseVoidInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           placeCall: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1803,6 +2105,14 @@ export function onairCallsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          setExtraConfig: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetExtraConfigInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           setStream: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1823,6 +2133,14 @@ export function onairCallsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getStartRideInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepDisputeRemainder: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepDisputeRemainderInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

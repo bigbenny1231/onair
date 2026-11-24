@@ -13,9 +13,9 @@ import type { Reader } from "../accounts";
 const DEFAULT = "11111111111111111111111111111111" as Address;
 const none = (a: Address) => a === DEFAULT;
 
-/** Accounts a creator (non-house) stream needs for onair_core add/release_exposure. */
+/** Accounts every stream needs for onair_core add/release_exposure (P1-03: a house stream counts exposure on its bond too). */
 async function exposureAccounts(stream: { isHouse: boolean; creator: Address }) {
-  if (stream.isHouse) return {};
+  void stream.isHouse;
   return { coreConfig: await pda.core.config(), creator: stream.creator, callerAuth: await pda.calls.callerAuth(), coreProgram: pda.programIds().core };
 }
 
@@ -215,4 +215,77 @@ export async function claimRideDisputePayoutIx(read: Reader, i: { ride: Address;
     stream: ride.stream, call: i.call, ride: i.ride, rider: await pda.calls.rider(i.ride, i.owner), wallet: await pda.calls.wallet(i.owner, stream.mode as ModeCode),
     verdict, dispute: await pda.proof.dispute(verdict), ...(await disputePayoutAccounts(stream)),
   }, { programAddress: pda.programIds().calls });
+}
+
+// ------------------------------------------------------------------ house penalty, Sentinel seed, remainder sweep (P1-03 / P1-04 / P1-11)
+
+async function poolAccounts(stream: { mode: number }) {
+  const mode = stream.mode as ModeCode;
+  return { coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), coreVaultAuth: await pda.core.vaultAuth(), disputePool: await pda.core.disputePool(mode), treasury: await pda.calls.treasury(mode), escrow: await pda.calls.escrow(mode) };
+}
+
+/** Permissionless: a house call that voided because the house never revealed slashes 10% of the players' stake off the house bond into the dispute pool. */
+export async function penalizeHouseVoidIx(read: Reader, call: Address): Promise<Instruction> {
+  const c = await read.call(call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  const mode = stream.mode as ModeCode;
+  return ix.getPenalizeHouseVoidInstruction({
+    stream: c.stream, call, coreConfig: await pda.core.config(), creator: stream.creator, callerAuth: await pda.calls.callerAuth(), coreVaultAuth: await pda.core.vaultAuth(),
+    bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode), tokenProgram: TOKEN_PROGRAM, coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Permissionless: pays a position's pro-rata share of the house void penalty into its owner's Wallet (on top of the refund `claim` pays). */
+export async function claimVoidPenaltyIx(read: Reader, i: { call: Address; owner: Address }): Promise<Instruction> {
+  const c = await read.call(i.call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  return ix.getClaimVoidPenaltyInstruction({
+    stream: c.stream, call: i.call, position: await pda.calls.position(i.call, i.owner), wallet: await pda.calls.wallet(i.owner, stream.mode as ModeCode), ...(await poolAccounts(stream)),
+    tokenProgram: TOKEN_PROGRAM, coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Same for the riders of a ride rung on the voided call: credited to the ride's index. */
+export async function claimVoidPenaltyRideIx(read: Reader, i: { call: Address; ride: Address }): Promise<Instruction> {
+  const c = await read.call(i.call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  return ix.getClaimVoidPenaltyRideInstruction({
+    stream: c.stream, call: i.call, ride: i.ride, ...(await poolAccounts(stream)), tokenProgram: TOKEN_PROGRAM, coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/**
+ * Permissionless: after an overturned house verdict the Sentinel seed takes what the corrected outcome would have paid it
+ * (from the same dispute budget as the players); booked as a gain to the Sentinel vault. `sentinel` gives the vault accounts.
+ */
+export async function claimSeedDisputeIx(read: Reader, i: { call: Address; sentinelVault: Address; sentinelAllowance: Address; sentinelTreasury: Address }): Promise<Instruction> {
+  const c = await read.call(i.call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  const verdict = await verdictFor(c.stream, stream.creator, i.call);
+  return ix.getClaimSeedDisputeInstruction({
+    stream: c.stream, call: i.call, verdict, dispute: await pda.proof.dispute(verdict), ...(await poolAccounts(stream)),
+    sentinelVault: i.sentinelVault, sentinelAllowance: i.sentinelAllowance, sentinelTreasury: i.sentinelTreasury, granteeAuth: await pda.calls.granteeAuth(),
+    tokenProgram: TOKEN_PROGRAM, vaultsProgram: pda.programIds().vaults, coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Permissionless, once claims are over: the dispute budget (or house penalty) nobody claimed goes to the core forfeit counter; close_call waits for it. */
+export async function sweepDisputeRemainderIx(read: Reader, call: Address): Promise<Instruction> {
+  const c = await read.call(call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  const verdict = await verdictFor(c.stream, stream.creator, call);
+  const dispute = await pda.proof.dispute(verdict);
+  return ix.getSweepDisputeRemainderInstruction({
+    stream: c.stream, call, verdict, dispute: (await read.ownerOf(dispute)) ? dispute : undefined, coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Upgrade authority only: the Real per-call pot cap (lamports) and the MagicBlock validator every ER delegation is pinned to. */
+export async function setExtraConfigIx(i: { admin: TransactionSigner; realPotCap: bigint; erValidator: Address }): Promise<Instruction> {
+  return ix.getSetExtraConfigInstruction({ admin: i.admin, config: await pda.calls.config(), realPotCap: i.realPotCap, erValidator: i.erValidator }, { programAddress: pda.programIds().calls });
 }

@@ -65,6 +65,8 @@ export const ONAIR_CORE_ERROR__WRONG_PROGRAM_ID = 0x1786; // 6022
 export const ONAIR_CORE_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW = 0x1787; // 6023
 /** SweepExceedsFree: Sweep is larger than the forfeited dispute bonds the pool holds */
 export const ONAIR_CORE_ERROR__SWEEP_EXCEEDS_FREE = 0x1788; // 6024
+/** HouseOnly: House creator only */
+export const ONAIR_CORE_ERROR__HOUSE_ONLY = 0x1789; // 6025
 
 export type OnairCoreError =
   | typeof ONAIR_CORE_ERROR__ALREADY_CLAIMED_TODAY
@@ -83,6 +85,7 @@ export type OnairCoreError =
   | typeof ONAIR_CORE_ERROR__EXPOSURE_OPEN
   | typeof ONAIR_CORE_ERROR__EXPOSURE_UNDERFLOW
   | typeof ONAIR_CORE_ERROR__HOUSE_KEY_NOT_EXCLUDED
+  | typeof ONAIR_CORE_ERROR__HOUSE_ONLY
   | typeof ONAIR_CORE_ERROR__INSUFFICIENT_BOND
   | typeof ONAIR_CORE_ERROR__MATH_OVERFLOW
   | typeof ONAIR_CORE_ERROR__PAUSED
@@ -112,6 +115,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CORE_ERROR__EXPOSURE_OPEN]: `Exposure is open in this mode`,
     [ONAIR_CORE_ERROR__EXPOSURE_UNDERFLOW]: `Release is larger than the open exposure`,
     [ONAIR_CORE_ERROR__HOUSE_KEY_NOT_EXCLUDED]: `A house creator's feed key must be on the excluded list first`,
+    [ONAIR_CORE_ERROR__HOUSE_ONLY]: `House creator only`,
     [ONAIR_CORE_ERROR__INSUFFICIENT_BOND]: `Not enough bond`,
     [ONAIR_CORE_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_CORE_ERROR__PAUSED]: `Program is paused`,

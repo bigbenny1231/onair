@@ -37,7 +37,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findRegistryPda, findSnapshotPda } from "../pdas";
+import { findSnapshotPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const LAPSE_REVIEW_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -121,7 +121,7 @@ export type LapseReviewAsyncInput<
   snapshot?: TAccountSnapshot;
   snapshotPayer: TAccountSnapshotPayer;
   /** Releases the snapshot's pending-draw locks. */
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
 };
 
 export async function getLapseReviewInstructionAsync<
@@ -218,9 +218,6 @@ export async function getLapseReviewInstructionAsync<
       },
       { programAddress },
     );
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
   }
 
   return Object.freeze({

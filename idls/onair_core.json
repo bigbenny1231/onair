@@ -981,8 +981,8 @@
     {
       "name": "record_forfeit",
       "docs": [
-        "Only onair_proof: an upheld dispute's bond moved from its escrow into the dispute pool; nothing owes it",
-        "to anyone, so the admin may sweep it (`sweep_dispute_pool`)."
+        "onair_proof (an upheld dispute's bond moved from its escrow into the dispute pool) or onair_calls (a call's",
+        "unclaimed dispute remainder, P1-11): nothing owes it to anyone, so the admin may sweep it (`sweep_dispute_pool`)."
       ],
       "discriminator": [
         66,
@@ -1699,6 +1699,99 @@
         198,
         217,
         48
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "caller_auth",
+          "docs": [
+            "onair_proof's CALLER_AUTH PDA."
+          ],
+          "signer": true
+        },
+        {
+          "name": "vault_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bond_vault",
+          "writable": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "slash_house_bond",
+      "docs": [
+        "Only onair_calls' CALLER_AUTH PDA, and only against the HOUSE creator's bond (P1-04): a house call whose",
+        "operator never revealed voids at no cost to the operator, so the void is priced by moving a slice of the house",
+        "bond into the dispute pool, where that call's players claim it. Same effect as `slash_bond`."
+      ],
+      "discriminator": [
+        65,
+        88,
+        181,
+        223,
+        103,
+        107,
+        235,
+        58
       ],
       "accounts": [
         {
@@ -2568,6 +2661,11 @@
       "code": 6024,
       "name": "SweepExceedsFree",
       "msg": "Sweep is larger than the forfeited dispute bonds the pool holds"
+    },
+    {
+      "code": 6025,
+      "name": "HouseOnly",
+      "msg": "House creator only"
     }
   ],
   "types": [
