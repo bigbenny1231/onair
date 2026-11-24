@@ -1,0 +1,26 @@
+{
+  "name": "@onair/relay",
+  "version": "0.1.0",
+  "description": "Onair relay: one WebSocket service that fans the house runner feed out to browsers, checks Onair Bridge feeds and forwards them to the room and to the settler, and carries room chat (signed wallet join, rate limits, moderation, holder badges).",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@onair/bridge": "file:../../apps/bridge",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/ws": "8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}

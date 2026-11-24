@@ -182,6 +182,8 @@ export interface ChainAdapter {
   lockCall(args: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void>;
   settle(args: SettleArgs): Promise<void>;
   voidCall(args: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
+  /** The on-chain call opened for a window, once known (the feed carries it so viewers can find the bundle). */
+  callFor?(channel: ChannelName, windowId: number): string | undefined;
 }
 
 /** No-op adapter that logs every call as one JSON line (and to a file when given). */

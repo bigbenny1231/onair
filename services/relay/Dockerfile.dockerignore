@@ -1,0 +1,8 @@
+# Only what the relay image needs from the repository root.
+*
+!apps/bridge/package.json
+!apps/bridge/package-lock.json
+!apps/bridge/src/**
+!services/relay/package.json
+!services/relay/package-lock.json
+!services/relay/src/**

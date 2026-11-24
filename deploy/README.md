@@ -12,6 +12,7 @@ creates a server or an account; the steps below assume you already have the box 
 | agents | no | 0.5 CPU, 256 MB | vault agents, Sentinel seeds, screening, verdicts, Higher or Lower host |
 | indexer | no (Caddy `/api/*`) | 0.5 CPU, 512 MB, profile `wave2` | follows the seven programs into Postgres; REST + WS API (docs/build/INDEXER_API.md) |
 | keeper | no | 0.25 CPU, 256 MB, profile `wave2` | cranks lock, settle, pot, finalize, panel draws, perps exits (docs/build/KEEPERS.md); needs `deploy/keys/keeper.json` |
+| relay | no (Caddy `/relay/*`) | 0.5 CPU, 384 MB, profile `wave2` | house feed fan-out, Onair Bridge feeds (checked with the Bridge's own FeedChecker), room chat with wallet sign-in and moderation (services/relay/README.md) |
 | house-runner, postgres | no | profile `wave2` | house runner chain writes stay off until `CHAIN_ADAPTER=solana` |
 
 ## 1. Prepare the box

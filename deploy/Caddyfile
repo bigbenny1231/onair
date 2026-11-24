@@ -18,6 +18,11 @@
 		reverse_proxy house-runner:8090
 	}
 
+	# Relay (wave 2): house feed fan-out, room chat, Onair Bridge feeds. /relay/settlers is token-gated.
+	handle_path /relay/* {
+		reverse_proxy relay:8795
+	}
+
 	# Proof worker public reads (wave 2): frame lists, frame JPEGs, inclusion proofs, Verify clips.
 	# Only GET is proxied; its internal routes stay on the internal network.
 	@proofread {

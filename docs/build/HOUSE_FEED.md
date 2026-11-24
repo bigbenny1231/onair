@@ -130,6 +130,9 @@ hash and link, the final hash, the root and the outcome. CLI: `node packages/hou
   checkpointRoot, finalStateHash, sig, bundleUrl, reveal; or `VOID` with a reason), `pbp` (play-by-play line),
   `frames` (Botball: 20 Hz `{tick, ball, cars[4], score, pause}`), `ply` and `game` (Engine Room), `hilo`
   (the public question and its commitment), `pack` (a newly committed pack).
+- With `CHAIN_ADAPTER=solana`, the `watch` phase event and the `verdict` event also carry `call`: the base58
+  address of the on-chain call for that window, so a browser can match a live window to its call and the relay
+  can serve `/house/bundle/<call>`. Absent with the logging adapter.
 - Client to server: `{ "type": "sub", "channels": ["botball"] }` filters the batches (default: all channels).
 - HTTP on the same port: `/health`, `/status`, `/feed-key`, `/bundles/<channel>/<id>.json`, `/packs/<packId>.json`
   (public pack without answers).
