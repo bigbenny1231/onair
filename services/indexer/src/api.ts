@@ -16,6 +16,8 @@ export interface ApiOptions {
   /** Allowed CORS origin ("*" by default: the API is public, read-only data). */
   corsOrigin?: string;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
+  /** Mints the wallet holds a non-zero balance of (RPC getTokenAccountsByOwner); used for chat badges. */
+  heldMints?: (wallet: string) => Promise<string[]>;
 }
 
 type Handler = (p: Record<string, string>, q: URLSearchParams, req: IncomingMessage) => Promise<unknown>;
@@ -75,6 +77,16 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   };
 
   route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
+  route("GET", "/v1/catalog", async () => views.catalog());
+  route("GET", "/v1/questions/:hash", async (p) => {
+    if (!/^[0-9a-f]{64}$/.test(p.hash ?? "")) throw new HttpError(400, "hash must be 64 lowercase hex characters");
+    return found(await views.question(p.hash!), "question");
+  });
+  route("GET", "/v1/badges/:addr", async (p, q) => {
+    const wallet = addr(p.addr, "wallet");
+    const held = o.heldMints ? await o.heldMints(wallet).catch(() => []) : [];
+    return views.badges(wallet, held, q.get("stream") ? addr(q.get("stream")!, "stream") : undefined);
+  });
   route("GET", "/v1/streams", async () => views.streams());
   route("GET", "/v1/streams/:id", async (p) => found(await views.stream(addr(p.id, "stream")), "stream"));
   route("GET", "/v1/streams/:id/call", async (p) => found(await views.currentCall(addr(p.id, "stream")), "call"));

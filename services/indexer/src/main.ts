@@ -1,6 +1,7 @@
 /** Onair indexer: ingests the seven programs into Postgres and serves the REST + WebSocket API. */
 import { createApi } from "./api.ts";
-import { OnairClient } from "./chain/onair-client.ts";
+import { address } from "@solana/kit";
+import { OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./chain/onair-client.ts";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { Ingestor } from "./ingest.ts";
@@ -13,7 +14,19 @@ const applied = await db.migrate();
 if (applied.length) log("migrations applied", { applied });
 const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds });
 const ingestor = new Ingestor({ db, client, wsUrl: cfg.wsUrl, log, backfillLimit: cfg.backfillLimit, finalityMs: cfg.finalityMs });
-const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, corsOrigin: cfg.corsOrigin, log });
+/** Non-zero token mints of a wallet across both token programs (chat holder badges). */
+async function heldMints(wallet: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const programId of [TOKEN_PROGRAM, TOKEN_2022_PROGRAM]) {
+    const { value } = await client.rpc.getTokenAccountsByOwner(address(wallet), { programId }, { encoding: "jsonParsed" }).send();
+    for (const a of value) {
+      const info = (a.account.data as unknown as { parsed?: { info?: { mint?: string; tokenAmount?: { amount?: string } } } }).parsed?.info;
+      if (info?.mint && info.tokenAmount?.amount && info.tokenAmount.amount !== "0") out.push(info.mint);
+    }
+  }
+  return out;
+}
+const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, corsOrigin: cfg.corsOrigin, log, heldMints });
 server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: cfg.rpcUrl.replace(/\/\/[^@/]*@/, "//") }));
 await ingestor.start();
 log("ingester running");

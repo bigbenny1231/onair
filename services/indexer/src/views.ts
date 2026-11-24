@@ -16,6 +16,18 @@ const GRADES = ["F", "C", "R", "M"] as const;
 const VAULT_NAMES = ["Sentinel", "Oracle", "Tempo", "Herald"] as const;
 const VAULT_TAGLINES = ["Seeds both sides of new calls", "Liquidity for segment markets", "Counterparty for turbo perps", "Holder funds and fee sweeps"];
 const ACTIONS = ["transfer", "unpause", "mark_nav", "set_allowance"];
+/** App ids of the four vault kinds (src/data/fixtures.ts vaults). */
+export const VAULT_IDS = ["sentinel", "oracle", "tempo", "herald"] as const;
+
+/** Maps the app's ids to on-chain accounts, one per mode where the thing exists in that mode. */
+export type PerMode = { play?: string; real?: string };
+export interface Catalog {
+  streams: ({ id: string } & PerMode)[];
+  markets: ({ id: string } & PerMode)[];
+  perps: ({ sym: string } & PerMode)[];
+  coins: ({ sym: string } & PerMode)[];
+  vaults: { id: string; kind: number }[];
+}
 
 /* ---------------- units and small helpers ---------------- */
 
@@ -140,6 +152,8 @@ export class Views {
       exposure,
       exposureCap: (bond * capBps) / 10_000,
       ...(d.is_house ? { house: true } : {}),
+      authority: String(d.authority),
+      feedKey: String(d.feed_key),
     };
   }
 
@@ -396,6 +410,7 @@ export class Views {
         log: log.map((e) => [new Date(e.at).toISOString().slice(11, 19), e.text]),
         mode: mode === 0 ? "play" : "real",
         paused: Boolean(d.paused),
+        kind: n(d.kind),
       });
     }
     return out;
@@ -521,6 +536,76 @@ export class Views {
       });
     }
     return out;
+  }
+
+  /* ---- catalog, question text, chat badges ---- */
+
+  /**
+   * App ids to on-chain accounts. Streams and markets are named by their `slug` meta, perps by their
+   * on-chain symbol, coins by their `sym` meta (keyed by base mint), vaults by kind. Unnamed accounts
+   * are left out: the app has nothing to show for them.
+   */
+  async catalog(): Promise<Catalog> {
+    const [streams, links, perps, coins, vaults] = await Promise.all([
+      this.db.accountsByName("Stream"), this.db.accountsByName("MarketLink"), this.db.accountsByName("PerpMarket"), this.db.accountsByName("Coin"), this.db.accountsByName("Vault"),
+    ]);
+    const [smeta, mmeta, cmeta] = await Promise.all([this.db.meta("stream"), this.db.meta("market"), this.db.meta("coin")]);
+    const group = <K extends string>(key: K, rows: { name: string | undefined; mode: number; address: string }[]) => {
+      const m = new Map<string, Record<string, string>>();
+      for (const r of rows) {
+        if (!r.name) continue;
+        const e = m.get(r.name) ?? { [key]: r.name };
+        e[MODES[r.mode] ?? "play"] = r.address;
+        m.set(r.name, e);
+      }
+      return [...m.values()] as unknown as ({ [k in K]: string } & PerMode)[];
+    };
+    const slug = (m: Json | undefined) => (typeof m?.slug === "string" && m.slug ? m.slug : undefined);
+    return {
+      streams: group("id", streams.map((r) => ({ name: slug(smeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
+      markets: group("id", links.map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
+      perps: group("sym", perps.map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
+      coins: group("sym", coins.map((r) => {
+        const m = cmeta.get(String(r.data.base_mint));
+        return { name: typeof m?.sym === "string" ? m.sym : undefined, mode: n(r.data.mode), address: String(r.data.base_mint) };
+      })),
+      vaults: [...new Set(vaults.map((r) => n(r.data.kind)))].filter((k) => VAULT_IDS[k]).sort().map((k) => ({ id: VAULT_IDS[k]!, kind: k })),
+    };
+  }
+
+  /** Question text for a question hash (hex sha256 of the UTF-8 text), when someone published it. */
+  async question(hash: string): Promise<{ text: string } | null> {
+    const t = (await this.questionText([hash])).get(hash);
+    return t ? { text: t } : null;
+  }
+
+  /**
+   * Chat badges for a wallet: `holder` when it holds the stream's Show Coin (any indexed Show Coin when
+   * no stream is given or the stream has none), `resolver` when it has staked as a resolver, `creator`
+   * when it is a registered creator. Token holdings come from `heldMints` (the wallet's non-zero token
+   * mints, read over RPC by the caller), the rest from indexed accounts.
+   */
+  async badges(wallet: string, heldMints: string[], stream?: string): Promise<Json> {
+    const held = new Set(heldMints);
+    const [coins, resolvers, creators, meta] = await Promise.all([
+      this.db.accountsByName("Coin"),
+      this.db.accountsByName("Resolver", "AND data->>'wallet' = $2", [wallet]),
+      this.db.accountsByName("Creator", "AND data->>'authority' = $2", [wallet]),
+      this.db.meta("coin"),
+    ]);
+    const mine = coins.filter((c) => held.has(String(c.data.base_mint))).map((c) => ({ mint: String(c.data.base_mint), sym: (meta.get(String(c.data.base_mint))?.sym as string) ?? short(String(c.data.base_mint)) }));
+    let streamCoin: string | undefined;
+    if (stream) {
+      const s = await this.db.account(stream);
+      if (s?.data.coin_mint && s.data.coin_mint !== DEFAULT_KEY) streamCoin = String(s.data.coin_mint);
+    }
+    return {
+      wallet,
+      holder: streamCoin ? held.has(streamCoin) : mine.length > 0,
+      coins: mine,
+      resolver: resolvers.length > 0,
+      creator: creators.length > 0,
+    };
   }
 
   /* ---- wallet holdings and leaderboard ---- */
