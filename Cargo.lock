@@ -2557,8 +2557,10 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "bytemuck",
  "onair-core",
  "onair-math",
+ "solana-sha256-hasher 3.1.0",
 ]
 
 [[package]]
@@ -2585,14 +2587,18 @@ dependencies = [
  "onair-perps",
  "onair-proof",
  "quorum-vaults",
+ "serde_json",
+ "sha2 0.10.9",
  "solana-account 4.7.0",
  "solana-clock 3.2.1",
  "solana-instruction 4.0.0",
+ "solana-instruction-error",
  "solana-keypair",
  "solana-message 4.6.0",
  "solana-pubkey 4.3.0",
  "solana-signer",
  "solana-transaction",
+ "solana-transaction-error 2.2.1",
 ]
 
 [[package]]

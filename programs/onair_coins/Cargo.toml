@@ -25,6 +25,8 @@ anchor-lang.workspace = true
 onair-math.workspace = true
 anchor-spl.workspace = true
 onair-core = { path = "../onair_core", features = ["cpi"] }
+solana-sha256-hasher = { version = "3.1", features = ["sha2"] }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

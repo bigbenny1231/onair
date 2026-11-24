@@ -1,0 +1,150 @@
+//! Events for every onair_coins state change. The indexer and keeper read these from the logs.
+use anchor_lang::prelude::*;
+
+#[event]
+pub struct ConfigSet {
+    pub admin: Pubkey,
+    pub screening_key: Pubkey,
+    pub keeper: Pubkey,
+    pub dbc_config: [Pubkey; 2],
+    pub quote_mint: [Pubkey; 2],
+    pub ladder: [u64; 5],
+}
+
+#[event]
+pub struct ScreeningAttested {
+    pub base_mint: Pubkey,
+    pub creator: Pubkey,
+    pub approved: bool,
+    pub risk_flags: u32,
+    pub meta_hash: [u8; 32],
+    pub rationale_hash: [u8; 32],
+    pub expires_at: i64,
+}
+
+#[event]
+pub struct CoinRegistered {
+    pub coin: Pubkey,
+    pub base_mint: Pubkey,
+    pub creator: Pubkey,
+    pub mode: u8,
+    pub quote_mint: Pubkey,
+    pub dbc_config: Pubkey,
+    pub pool: Pubkey,
+    pub holder_fund: Pubkey,
+    pub meta_hash: [u8; 32],
+}
+
+#[event]
+pub struct VoteCreated {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub id: u64,
+    pub proposer: Pubkey,
+    pub action: u8,
+    pub target: Pubkey,
+    pub amount: u64,
+    pub param: u64,
+    pub question_hash: [u8; 32],
+    pub ends_at: i64,
+}
+
+#[event]
+pub struct VoteCast {
+    pub vote: Pubkey,
+    pub voter: Pubkey,
+    pub option: u8,
+    pub amount: u64,
+    pub locked_total: u64,
+    pub tally: [u64; 2],
+}
+
+#[event]
+pub struct VoteUnlocked {
+    pub vote: Pubkey,
+    pub voter: Pubkey,
+    pub amount: u64,
+}
+
+/// The keeper acts on this: SpawnMarket opens a market, HolderCall opens a holder-only call.
+#[event]
+pub struct VoteExecuted {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub id: u64,
+    pub action: u8,
+    pub target: Pubkey,
+    pub amount: u64,
+    pub param: u64,
+    pub question_hash: [u8; 32],
+    pub passed: bool,
+    pub tally: [u64; 2],
+}
+
+#[event]
+pub struct FundCreated {
+    pub coin: Pubkey,
+    pub fund: Pubkey,
+    pub id: u64,
+    pub creator: Pubkey,
+    pub goal: u64,
+    pub deadline: i64,
+    pub milestones_bps: [u16; 4],
+    pub milestone_count: u8,
+    pub title_hash: [u8; 32],
+}
+
+#[event]
+pub struct Contributed {
+    pub fund: Pubkey,
+    pub backer: Pubkey,
+    pub amount: u64,
+    pub backer_total: u64,
+    pub raised: u64,
+    pub backers: u32,
+}
+
+#[event]
+pub struct MilestoneReleased {
+    pub fund: Pubkey,
+    pub vote: Pubkey,
+    pub index: u8,
+    pub amount: u64,
+    pub released: u64,
+    pub done: bool,
+}
+
+#[event]
+pub struct FundFailed {
+    pub fund: Pubkey,
+    /// 0 = goal missed by the deadline, 1 = holders voted a milestone down.
+    pub reason: u8,
+    pub refund_base: u64,
+}
+
+#[event]
+pub struct Refunded {
+    pub fund: Pubkey,
+    pub backer: Pubkey,
+    pub contributed: u64,
+    pub amount: u64,
+}
+
+#[event]
+pub struct HolderFundDeposited {
+    pub coin: Pubkey,
+    pub from: Pubkey,
+    pub amount: u64,
+    /// 0 = direct deposit (call fee share, keeper), 1 = DBC partner trading fees.
+    pub source: u8,
+    pub total_in: u64,
+}
+
+#[event]
+pub struct HolderFundSpent {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+    pub total_out: u64,
+}
