@@ -4,7 +4,7 @@
  * signature, logs and decoded Onair events. Errors carry the program logs and the Anchor error.
  */
 import {
-  appendTransactionMessageInstructions, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
+  appendTransactionMessageInstructions, compressTransactionMessageUsingAddressLookupTables, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
   getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners, type Address, type Commitment, type Instruction, type Rpc, type Signature,
   type SolanaRpcApi, type TransactionSigner, address, AccountRole,
@@ -39,7 +39,15 @@ export function anchorError(logs: readonly string[]): { code?: string; message?:
 }
 
 export interface SendResult { signature: Signature; logs: string[]; events: OnairEvent[]; slot: bigint }
-export interface SendOptions { computeUnits?: number; skipPreflight?: boolean; timeoutMs?: number }
+export interface SendOptions {
+  computeUnits?: number; skipPreflight?: boolean; timeoutMs?: number;
+  /**
+   * Address lookup tables to compress the transaction with, as { table address: the addresses it holds }. A funded market
+   * open (create_market + the Oracle deposit_liquidity in one transaction) does not fit 1232 bytes without them
+   * (see lookup.ts: ensureLookupTable, and admin.fundedMarketPlan).
+   */
+  lookupTables?: Record<string, readonly string[]>;
+}
 
 export interface OnairClientConfig { rpcUrl: string; commitment?: Commitment; pollMs?: number }
 
@@ -57,12 +65,13 @@ export class OnairClient {
   async send(instructions: Instruction[], feePayer: TransactionSigner, opts: SendOptions = {}): Promise<SendResult> {
     const ixs = opts.computeUnits ? [computeUnitLimit(opts.computeUnits), ...instructions] : instructions;
     const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
-    const message = pipe(
+    const built = pipe(
       createTransactionMessage({ version: 0 }),
       (mm) => setTransactionMessageFeePayerSigner(feePayer, mm),
       (mm) => setTransactionMessageLifetimeUsingBlockhash(blockhash, mm),
       (mm) => appendTransactionMessageInstructions(ixs, mm),
     );
+    const message = opts.lookupTables ? compressTransactionMessageUsingAddressLookupTables(built, opts.lookupTables as Record<Address, Address[]>) : built;
     const signed = await signTransactionMessageWithSigners(message);
     const signature = getSignatureFromTransaction(signed);
     const wire = getBase64EncodedWireTransaction(signed);

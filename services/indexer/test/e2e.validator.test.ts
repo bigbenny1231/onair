@@ -28,7 +28,7 @@ import { Db } from "../src/db.ts";
 import { airdrop, bootstrapLocalChain, claimDaily, depositPlay, PTS, type LocalChain } from "../src/dev/bootstrap.ts";
 import { Ingestor } from "../src/ingest.ts";
 import { Keeper } from "../src/keeper/keeper.ts";
-import { startPostgres, startValidator, until, type Pg, type Validator } from "./harness.ts";
+import { startPostgres, startValidator, TEST_ADMIN, until, type Pg, type Validator } from "./harness.ts";
 // The two services' adapters, exercised as they run in production.
 import { SolanaHouseChain } from "../../house-runner/src/solana-chain.ts";
 import { SolanaChainAdapter } from "../../agents/src/chain/solana.ts";
@@ -92,7 +92,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     [val, pg] = await Promise.all([startValidator(18_900), startPostgres(15_433)]);
     client = new OnairClient({ rpcUrl: val.rpcUrl, commitment: "confirmed", pollMs: 200 });
     ixs = new OnairIx(client);
-    chain = await bootstrapLocalChain(client);
+    chain = await bootstrapLocalChain(client, { admin: TEST_ADMIN });
     // Short dispute window so the keeper's finalize can run inside the test.
     const cfg = (await client.account<Record<string, unknown>>("onair_proof", await client.pdas.proof.config(), "ProofConfig"))!;
     await client.send([
@@ -145,7 +145,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
       rpcUrl: val.rpcUrl, keeper: chain.keeper, feed: feedSigner(seed, pubkeyBytes(chain.houseFeed.address)), houseAuthority: chain.house.address,
       streams: chain.houseStreams, pollMs: 200, log: () => undefined,
     });
-    await house.openCall({ channel: "botball", windowId: 1, questionId: 0, question: "Red scores in this window?", secretHash: "", openAtMs: Date.now(), lockAtMs: Date.now() + 12_000, openMsg: new Uint8Array(), openSig: new Uint8Array(), secret: houseSecret });
+    await house.openCall({ channel: "botball", windowId: 1, questionId: 0, question: "Red scores in this window?", secretHash: "", openAtMs: Date.now(), lockAtMs: Date.now() + 12_000, secret: houseSecret });
     // Creator call (Grade M via the AI verdict) opened by the stream authority.
     const s = await ixs.stream(chain.creatorStream);
     creatorCall = await client.pdas.calls.call(chain.creatorStream, s.next_call);

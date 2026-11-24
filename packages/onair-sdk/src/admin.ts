@@ -15,6 +15,8 @@ import * as pda from "./pda";
 import { modeMint } from "./mode";
 import type { Reader } from "./accounts";
 import { withRemaining } from "./subject";
+import { ensureLookupTable, lookupAddressesFor } from "./lookup";
+import type { OnairClient, SendResult } from "./client";
 
 const ids = () => pda.programIds();
 const DEFAULT = "11111111111111111111111111111111" as Address;
@@ -150,6 +152,17 @@ export async function createFundedMarketIxs(i: Parameters<typeof createMarketIx>
     await createMarketIx(i),
     await depositLiquidityIx({ admin: i.admin, marketId: i.marketId, mode: i.mode, amount: i.amount, creator: i.creator.address }),
   ];
+}
+
+/**
+ * Opens a funded market end to end: builds create_market + deposit_liquidity, puts their non-signer accounts in a fresh
+ * lookup table (paid by the admin; the pair is about 1.8 KB without one, over the 1232-byte limit) and sends both in one
+ * transaction paid by the creator, signed by the creator and the admin.
+ */
+export async function openFundedMarket(client: OnairClient, i: Parameters<typeof createFundedMarketIxs>[0], opts: { computeUnits?: number } = {}): Promise<SendResult> {
+  const ixs = await createFundedMarketIxs(i);
+  const lookupTables = await ensureLookupTable(client, i.admin, lookupAddressesFor(ixs));
+  return client.send(ixs, i.creator, { computeUnits: opts.computeUnits ?? 800_000, lookupTables });
 }
 
 /**

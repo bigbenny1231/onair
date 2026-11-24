@@ -8,7 +8,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
+import { readFileSync } from "node:fs";
+import { createKeyPairSignerFromBytes, generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
 import { NATIVE_MINT, OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../chain/onair-client.ts";
 import { airdrop, claimDaily, PTS } from "./local.ts";
 
@@ -32,35 +33,41 @@ export interface LocalChain {
   recipients: KeyPairSigner[];
 }
 
-export async function bootstrapLocalChain(client: OnairClient): Promise<LocalChain> {
-  const [admin, keeper, verdictKey, house, houseFeed, creatorAuth, creatorFeed, r1, r2, r3] = await Promise.all(Array.from({ length: 10 }, () => generateKeyPairSigner(true)));
+/**
+ * `opts.admin` must be the validator's upgrade authority for the seven Onair programs (the init gates refuse any other
+ * wallet): start the validator with `--upgradeable-program <id> <so> <admin address>` and pass that same key here. With
+ * no admin a fresh one is generated (only right for a chain whose programs were deployed with it as authority).
+ */
+export async function bootstrapLocalChain(client: OnairClient, opts: { admin?: KeyPairSigner } = {}): Promise<LocalChain> {
+  const [admin0, keeper, verdictKey, house, houseFeed, creatorAuth, creatorFeed, r1, r2, r3] = await Promise.all(Array.from({ length: 10 }, () => generateKeyPairSigner(true)));
+  const admin = (opts.admin ?? admin0)!;
   for (const k of [admin, keeper, verdictKey, house, creatorAuth, houseFeed]) await airdrop(client, k!.address);
   const ids = client.ids;
   const p = client.pdas;
   const ptsMint = await p.core.ptsMint();
 
-  await client.send([await client.ix("onair_core", "initialize", { calls_program: ids.onair_calls, proof_program: ids.onair_proof, exposure_cap_bps: 8000 }, { admin: admin! })]);
+  await client.send([await client.ix("onair_core", "initialize", { calls_program: ids.onair_calls, proof_program: ids.onair_proof, exposure_cap_bps: 8000 }, { admin: admin })]);
   for (const mode of [0, 1]) {
     await client.send([
-      await client.ix("onair_core", "init_mode_vaults", { mode }, { admin: admin!, mint: mode === 0 ? ptsMint : NATIVE_MINT, bond_vault: await p.core.bondVault(mode), dispute_pool: await p.core.disputePool(mode) }),
+      await client.ix("onair_core", "init_mode_vaults", { mode }, { admin: admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, bond_vault: await p.core.bondVault(mode), dispute_pool: await p.core.disputePool(mode) }),
     ]);
   }
-  await client.send([await client.ix("onair_core", "init_pass_mint", {}, { admin: admin!, token_2022_program: TOKEN_2022_PROGRAM })]);
+  await client.send([await client.ix("onair_core", "init_pass_mint", {}, { admin: admin, token_2022_program: TOKEN_2022_PROGRAM })]);
 
-  await client.send([await client.ix("onair_proof", "initialize", { verdict_key: verdictKey!.address }, { admin: admin!, pts_mint: ptsMint })]);
+  await client.send([await client.ix("onair_proof", "initialize", { verdict_key: verdictKey!.address }, { admin: admin, pts_mint: ptsMint })]);
   for (const mode of [0, 1]) {
-    await client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin: admin!, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]);
+    await client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin: admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]);
   }
 
-  await client.send([await client.ix("onair_calls", "init_config", { keeper: keeper!.address, fee_recipients: [r1!.address, r2!.address, r3!.address] }, { admin: admin! })]);
+  await client.send([await client.ix("onair_calls", "init_config", { keeper: keeper!.address, fee_recipients: [r1!.address, r2!.address, r3!.address] }, { admin: admin })]);
   for (const mode of [0, 1]) {
     await client.send([
-      await client.ix("onair_calls", "init_treasury", { mode }, { admin: admin!, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM }),
+      await client.ix("onair_calls", "init_treasury", { mode }, { admin: admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM }),
     ]);
   }
 
   // House creator (admin registers; no bond: house calls carry no creator exposure) and its streams.
-  await client.send([await client.ix("onair_core", "register_house_creator", { feed_key: houseFeed!.address }, { admin: admin!, house_authority: house! })]);
+  await client.send([await client.ix("onair_core", "register_house_creator", { feed_key: houseFeed!.address }, { admin: admin, house_authority: house! })]);
   const houseCreator = await p.core.creator(house!.address);
   const houseStreams = {} as LocalChain["houseStreams"];
   for (const [i, ch] of HOUSE_CHANNELS.entries()) {
@@ -76,12 +83,12 @@ export async function bootstrapLocalChain(client: OnairClient): Promise<LocalCha
   await client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: creatorAuth!, treasury: await p.calls.treasury(0) })]);
   const creatorStream = await p.calls.stream(creatorAuth!.address, 0);
 
-  return { admin: admin!, keeper: keeper!, verdictKey: verdictKey!, house: house!, houseFeed: houseFeed!, houseCreator, houseStreams, creatorAuth: creatorAuth!, creatorFeed: creatorFeed!, creator, creatorStream, recipients: [r1!, r2!, r3!] };
+  return { admin: admin, keeper: keeper!, verdictKey: verdictKey!, house: house!, houseFeed: houseFeed!, houseCreator, houseStreams, creatorAuth: creatorAuth!, creatorFeed: creatorFeed!, creator, creatorStream, recipients: [r1!, r2!, r3!] };
 }
 
 /* ---------------- CLI: npm run bootstrap (local validator only) ---------------- */
 
-async function keypairJson(k: KeyPairSigner): Promise<number[]> {
+export async function keypairJson(k: KeyPairSigner): Promise<number[]> {
   const pk = new Uint8Array(await crypto.subtle.exportKey("raw", k.keyPair.publicKey));
   const jwk = await crypto.subtle.exportKey("jwk", k.keyPair.privateKey).catch(() => null);
   if (!jwk?.d) throw new Error("generated keys are not extractable");
@@ -93,7 +100,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!/127\.0\.0\.1|localhost/.test(rpcUrl)) throw new Error("bootstrap only runs against a local validator");
   const out = process.env.BOOTSTRAP_OUT ?? join(dirname(fileURLToPath(import.meta.url)), "../../../../target/local-chain");
   const client = new OnairClient({ rpcUrl });
-  const chain = await bootstrapLocalChain(client);
+  const adminFile = process.env.BOOTSTRAP_ADMIN_KEYPAIR;
+  const admin = adminFile ? await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(adminFile, "utf8")) as number[]), true) : undefined;
+  const chain = await bootstrapLocalChain(client, { admin });
   mkdirSync(out, { recursive: true });
   const summary: Record<string, unknown> = { rpcUrl, programs: client.ids, houseCreator: chain.houseCreator, houseStreams: chain.houseStreams, creator: chain.creator, creatorStream: chain.creatorStream };
   // BOOTSTRAP_SEED=0 skips the view seed (vaults, a house market, its perp, a coin; see seed.ts).
@@ -101,7 +110,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const { seedViews } = await import("./seed.ts");
     summary.seeded = await seedViews(client, chain, { repoRoot: join(dirname(fileURLToPath(import.meta.url)), "../../../.."), log: (s) => console.log(`seed: ${s}`) });
   }
-  for (const [name, k] of Object.entries({ admin: chain.admin, keeper: chain.keeper, verdict: chain.verdictKey, house: chain.house, houseFeed: chain.houseFeed, creator: chain.creatorAuth, creatorFeed: chain.creatorFeed })) {
+  // The settler (services/indexer src/settler) pays the fee of each Bridge settle: a funded keypair of its own, no authority.
+  const settler = await generateKeyPairSigner(true);
+  await airdrop(client, settler.address, 20n * 1_000_000_000n);
+  for (const [name, k] of Object.entries({ settler, admin: chain.admin, keeper: chain.keeper, verdict: chain.verdictKey, house: chain.house, houseFeed: chain.houseFeed, creator: chain.creatorAuth, creatorFeed: chain.creatorFeed })) {
     const json = await keypairJson(k).catch(() => null);
     if (json) writeFileSync(join(out, `${name}.json`), JSON.stringify(json), { mode: 0o600 });
     summary[`${name}Key`] = k.address;

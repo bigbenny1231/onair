@@ -21,7 +21,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
-import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
+import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 import { stakeResolvers } from "./resolvers";
 
 const ENABLED = process.env.ONAIR_SDK_E2E === "1";
@@ -57,7 +57,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     startValidator();
     await waitHealthy();
     o = new Onair({ rpcUrl: RPC, pollMs: 250 });
-    [adminK, keeper] = await Promise.all([funded(500), funded(10)]);
+    [adminK, keeper] = await Promise.all([fundAdmin(500), funded(10)]);
     verdictKey = await funded(5); // pays the DrawSnapshot of a PENDING Grade M verdict
     const recipients = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
     for (const batch of await admin.bootstrapIxs({ admin: adminK, verdictKey: verdictKey.address, keeper: keeper.address, feeRecipients: recipients.map((r) => r.address) as [Address, Address, Address] })) await send(batch, adminK);
@@ -309,16 +309,17 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const marketId = 7001n;
     const keys = await admin.marketKeys(marketId);
     const end = BigInt(await o.now()) + 3600n;
-    await send([await admin.createMarketIx({ creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 })], creator, 600_000);
+    const mkArgs = { creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 } as const;
+    // audit fix: a market opens together with its Oracle funding (the deposit is the very next instruction); alone it is refused
+    await expect(o.send([await admin.createMarketIx(mkArgs)], creator, { computeUnits: 600_000 })).rejects.toMatchObject({ code: "FundingMissing" });
     // wave 1g: liquidity counts against the creator's core bond (80% cap), so it needs a bond of 125% first
-    const dep = await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10), creator: creator.address });
     const short = await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) });
     expect(short).toMatchObject({ ok: false, need: SOL(12.5) });
     expect(bondShortMessage(short)).toMatch(/12\.5 SOL/);
-    await expect(o.send([dep], adminK, { computeUnits: 600_000 })).rejects.toBeInstanceOf(OnairTxError);
+    await expect(admin.openFundedMarket(o.client, { ...mkArgs, admin: adminK, amount: SOL(10) })).rejects.toBeInstanceOf(OnairTxError);
     await send(await actions.core.postBondIxs(creator, "real", bondFor(SOL(10))), creator);
     expect((await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) })).ok).toBe(true);
-    await send([dep], adminK, 600_000);
+    record(await admin.openFundedMarket(o.client, { ...mkArgs, admin: adminK, amount: SOL(10) }));
     expect((await o.read.creator(await pda.core.creator(creator.address)))!.exposure[mode]).toBe(SOL(10));
     const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     // wave 1h: the cut sits at least max(300 s, a quarter of the time left) before the end; later is BadCut

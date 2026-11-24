@@ -16,7 +16,7 @@ import { AccountRole, address, generateKeyPairSigner, type Address, type Instruc
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { ASSOCIATED_TOKEN_PROGRAM, base58Decode, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_PROGRAM, u64le } from "../chain/onair-client.ts";
 import type { LocalChain } from "./bootstrap.ts";
-import { latestCut } from "../chain/onair-ix.ts";
+import { latestCut, OnairIx } from "../chain/onair-ix.ts";
 import { airdrop, claimDaily, PTS } from "./local.ts";
 
 export const SEED_PROGRAMS = {
@@ -149,15 +149,21 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const noMint = await client.pda(SEED_PROGRAMS.pmAmm, ["no_mint", bytes(pmMarket)]);
   const meta = (mint: string) => client.pda(SEED_PROGRAMS.tokenMetadata, ["metadata", bytes(SEED_PROGRAMS.tokenMetadata), bytes(mint)]);
   const pmVault = await client.pda(SEED_PROGRAMS.pmAmm, ["vault", bytes(pmMarket)]);
-  await client.send([await client.ix("onair_markets", "create_market", {
-    market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
-  }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata })], cu);
   const link = await client.pda("onair_markets", ["link", bytes(pmMarket)]);
   const oracle = vaults.oracle!;
-  await client.send([await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
-    admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,
-    stage: await client.pda("onair_markets", ["stage", bytes(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", bytes(oracle)]),
-  })], cu);
+  // Audit fix: create_market must be followed, as the NEXT top-level instruction of the same transaction, by the Oracle
+  // deposit_liquidity for the same link (FundingMissing otherwise), signed by the admin as well as the creator.
+  const fundedMarket = [
+    await client.ix("onair_markets", "create_market", {
+      market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
+    }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
+    await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
+      admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,
+      stage: await client.pda("onair_markets", ["stage", bytes(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", bytes(oracle)]),
+    }),
+  ];
+  // The pair is over 1232 bytes as it stands (about 30 distinct accounts): compress it with a lookup table.
+  await client.send(fundedMarket, { payer: admin, ...cu, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(fundedMarket)) });
   log(`market ${link} with ${SEED.liquidity / PTS} PTS of liquidity`);
 
   // ---- the BOTS-SWEEP perp on that market (wave 1h: cut at the latest the program allows), first mark sample.
@@ -192,13 +198,13 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
     });
     await client.send([{ programAddress: SEED_PROGRAMS.dbc, accounts, data: dbc.encodeInstruction("create_config", { config_parameters: dbcConfigParams(curveFile, mode) }) } as Instruction], { payer: admin, ...cu });
   }
-  await client.send([await client.ix("onair_coins", "init_config", {
+  await client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
     params: {
       screening_key: keeper.address, keeper: keeper.address, dbc_config: dbcConfigs.map((c) => c.address), quote_mint: [ptsMint, NATIVE_MINT],
       ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
       min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
     },
-  }, { admin })]);
+  }, { admin }), dbcConfigs.map((c) => c.address))]);
   const baseMint = await generateKeyPairSigner();
   const { name, symbol, uri } = SEED.coin;
   const metaHash = sha256(Buffer.concat([Buffer.from(name), Buffer.from([0]), Buffer.from(symbol), Buffer.from([0]), Buffer.from(uri)]));

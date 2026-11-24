@@ -14,6 +14,7 @@ import {
   address,
   addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
+  compressTransactionMessageUsingAddressLookupTables,
   createKeyPairSignerFromBytes,
   createSolanaRpc,
   createTransactionMessage,
@@ -43,6 +44,8 @@ export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5D
 export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
+export const BPF_LOADER_UPGRADEABLE = address("BPFLoaderUpgradeab1e11111111111111111111111");
+export const ADDRESS_LOOKUP_TABLE_PROGRAM = address("AddressLookupTab1e1111111111111111111111111");
 export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
@@ -107,6 +110,8 @@ export interface SendOptions {
   /** Extra signers not named in any account meta. */
   signers?: TransactionSigner[];
   computeUnits?: number;
+  /** Address lookup tables to compress the message with ({ table: its addresses }); see ensureLookupTable. */
+  lookupTables?: Record<string, readonly string[]>;
   /** micro-lamports per CU */
   priorityFee?: number;
   /** Fetch the confirmed transaction and decode its events (one more RPC round trip). */
@@ -389,6 +394,45 @@ export class OnairClient {
     return Math.floor(Date.now() / 1000);
   }
 
+  /**
+   * Creates an address lookup table holding `addresses` (paid and owned by `authority`) and waits until it is usable.
+   * A funded market open (create_market + the Oracle deposit_liquidity in one transaction) needs it: the pair is over
+   * 1232 bytes without. Returns the map for SendOptions.lookupTables.
+   */
+  async ensureLookupTable(authority: TransactionSigner, addresses: readonly string[]): Promise<Record<string, string[]>> {
+    const recent = await this.rpc.getSlot({ commitment: "finalized" }).send();
+    const slotBytes = u64le(recent);
+    const [table, bump] = await getProgramDerivedAddress({ programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, seeds: [base58Decode(authority.address), slotBytes] });
+    const metas = (): { address: Address; role: AccountRole; signer?: TransactionSigner }[] => [
+      { address: table, role: AccountRole.WRITABLE },
+      { address: authority.address as Address, role: AccountRole.READONLY_SIGNER, signer: authority },
+      { address: authority.address as Address, role: AccountRole.WRITABLE_SIGNER, signer: authority },
+      { address: SYSTEM_PROGRAM, role: AccountRole.READONLY },
+    ];
+    const create = { programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, accounts: metas(), data: concat(u32le(0), slotBytes, u8(bump)) } as Instruction;
+    const extends_: Instruction[] = [];
+    for (let i = 0; i < addresses.length; i += 20) {
+      const chunk = addresses.slice(i, i + 20);
+      extends_.push({ programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, accounts: metas(), data: concat(u32le(2), u64le(BigInt(chunk.length)), ...chunk.map((a) => base58Decode(a))) } as Instruction);
+    }
+    await this.send([create, ...extends_.slice(0, 1)], { payer: authority });
+    for (const e of extends_.slice(1)) await this.send([e], { payer: authority });
+    const start = (await this.rpc.getSlot({ commitment: this.commitment }).send()) + 1n;
+    for (let i = 0; i < 100 && (await this.rpc.getSlot({ commitment: this.commitment }).send()) < start; i++) await new Promise((r) => setTimeout(r, 200));
+    return { [table]: [...addresses] };
+  }
+
+  /** Every non-signer account the instructions touch except top-level invoked programs: what a lookup table should hold. */
+  static lookupAddressesFor(ixs: readonly Instruction[]): string[] {
+    const invoked = new Set(ixs.map((i) => i.programAddress as string));
+    const out = new Set<string>();
+    for (const ix of ixs) for (const a of (ix.accounts ?? []) as readonly { address: string; role: AccountRole; signer?: unknown }[]) {
+      if (a.role === AccountRole.READONLY_SIGNER || a.role === AccountRole.WRITABLE_SIGNER || a.signer) continue;
+      if (!invoked.has(a.address)) out.add(a.address);
+    }
+    return [...out];
+  }
+
   /* ---------------- instructions ---------------- */
 
   /**
@@ -412,6 +456,11 @@ export class OnairClient {
       } else resolved.set(k, address(v));
     }
     for (const a of flat) if (!resolved.has(a.name) && a.address) resolved.set(a.name, address(a.address));
+    // Init gates read the upgrade authority from the program's ProgramData (PDA [program id] under the upgradeable loader).
+    if (flat.some((a) => a.name === "program_data") && !resolved.has("program_data")) {
+      const [pd] = await getProgramDerivedAddress({ programAddress: BPF_LOADER_UPGRADEABLE, seeds: [base58Decode(this.ids[program])] });
+      resolved.set("program_data", pd);
+    }
     // PDAs can depend on other accounts: resolve in passes until nothing changes.
     for (let pass = 0; pass < flat.length; pass++) {
       let progress = false;
@@ -511,7 +560,8 @@ export class OnairClient {
       (m) => setTransactionMessageLifetimeUsingBlockhash(blockhash, m),
       (m) => appendTransactionMessageInstructions(all, m),
     );
-    const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, message) : message);
+    const compressed = o.lookupTables ? compressTransactionMessageUsingAddressLookupTables(message, o.lookupTables as Record<Address, Address[]>) : message;
+    const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, compressed) : compressed);
     const signature = getSignatureFromTransaction(tx);
     try {
       await this.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", preflightCommitment: this.commitment }).send();

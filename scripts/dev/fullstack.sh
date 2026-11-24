@@ -7,6 +7,8 @@
 # What runs (ports offset by FS_PORT_BASE, default 28000, so it can sit next to other stacks):
 #   solana-test-validator  Docker (solanafoundation/anchor:v1.0.2), every program in target/deploy plus
 #                          pm_amm, mpl_noop and Meteora DBC at their real addresses     rpc :$BASE+899
+#                          The seven Onair programs load as UPGRADEABLE with the bootstrap admin as upgrade
+#                          authority: every init gate requires that wallet (target/fullstack/chain/admin.json)
 #   bootstrap              config, mints, mode vaults, treasuries, the house creator and its three streams,
 #                          a bonded creator stream (services/indexer src/dev/bootstrap.ts); then the view
 #                          seed (src/dev/seed.ts): the four Play quorum vaults, a bonded house pm-AMM market
@@ -18,7 +20,8 @@
 #   house-runner           CHAIN_ADAPTER=solana, local test beacon (offline, not drand)   :$BASE+788
 #   agents                 AGENTS_CHAIN=solana with dev keys, AI through the dry-run gateway :$BASE+789
 #   proof-worker           PROOF_CHAIN=solana, Studio on (RTMP ingest ports bind per session) :$BASE+791
-#   relay                  house fan-out, chat with gateway moderation                    :$BASE+795
+#   relay                  house fan-out, Bridge feeds, chat (RELAY_MODERATION=logging: offline)  :$BASE+795
+#   settler                services/indexer settler: puts the relay's Bridge settles on chain (fee payer key only)
 #   web                    the app built with VITE_DATA=solana (burner wallet on localnet), vite preview :$BASE+173
 #
 # Needs: Docker with the two images above, node 22, the program .so files in target/deploy
@@ -34,7 +37,7 @@ GW_PORT=$((B + 787)); HOUSE_PORT=$((B + 788)); AGENTS_PORT=$((B + 789)); IDX_POR
 RPC="http://127.0.0.1:$RPC_PORT"; RPC_WS="ws://127.0.0.1:$((RPC_PORT + 1))"
 RUN="$ROOT/target/fullstack"; LOGS="$RUN/logs"; KEYS="$RUN/chain"
 VAL="onair-fs-validator-$B"; PG="onair-fs-pg-$B"; SMOKE="onair-fs-smoke-$B"
-rm -rf "$RUN"; mkdir -p "$LOGS" "$KEYS" "$RUN/house" "$RUN/proof" "$RUN/gateway" "$RUN/agents"
+rm -rf "$RUN"; mkdir -p "$LOGS" "$KEYS" "$RUN/house" "$RUN/proof" "$RUN/gateway" "$RUN/agents" "$RUN/relay"
 ADMIN_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
 SETTLE_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
 PIDS=()
@@ -69,11 +72,18 @@ done
 id() { grep -oP "^\s*$1: address\(\"\K[1-9A-HJ-NP-Za-km-z]+" packages/onair-sdk/src/constants.ts; }
 PROGRAMS=("$(id core) onair_core" "$(id calls) onair_calls" "$(id proof) onair_proof" "$(id markets) onair_markets" "$(id perps) onair_perps"
   "$(id coins) onair_coins" "$(id vaults) quorum_vaults" "$(id pmAmm) pm_amm" "$(id tokenMetadata) mpl_noop" "$(id dbc) dynamic_bonding_curve")
+# The init gates (core initialize, calls/coins init_config, vaults init_registry) accept only the programs' UPGRADE
+# AUTHORITY, so the seven Onair programs load as upgradeable with the bootstrap admin as authority. The admin key is
+# made here (local test key, under target/ only) and the bootstrap signs with it.
+ADMIN_ADDR=$(cd services/indexer && node src/dev/admin-key.ts "$KEYS/admin.json")
 BPF=()
 for p in "${PROGRAMS[@]}"; do
   set -- $p
   [ -f "target/deploy/$2.so" ] || { echo "target/deploy/$2.so missing: copy the prebuilt programs or run scripts/chain/build.sh" >&2; exit 1; }
-  BPF+=(--bpf-program "$1" "target/deploy/$2.so")
+  case "$2" in
+    onair_*|quorum_vaults) BPF+=(--upgradeable-program "$1" "target/deploy/$2.so" "$ADMIN_ADDR") ;;
+    *) BPF+=(--bpf-program "$1" "target/deploy/$2.so") ;;
+  esac
 done
 docker rm -f "$VAL" "$PG" >/dev/null 2>&1 || true
 # Agave's accounts-db needs io_uring, which Docker's default seccomp profile blocks.
@@ -89,7 +99,7 @@ done
 log "validator up"
 
 # ---- bootstrap: config, mints, vaults, house creator and streams, then the view seed (keys only under target/)
-(cd services/indexer && SOLANA_RPC_URL="$RPC" BOOTSTRAP_OUT="$KEYS" node src/dev/bootstrap.ts) >"$LOGS/bootstrap.log" 2>&1
+(cd services/indexer && SOLANA_RPC_URL="$RPC" BOOTSTRAP_OUT="$KEYS" BOOTSTRAP_ADMIN_KEYPAIR="$KEYS/admin.json" node src/dev/bootstrap.ts) >"$LOGS/bootstrap.log" 2>&1
 CHAIN="$KEYS/chain.json"
 j() { node -e "const c=require('$CHAIN');process.stdout.write(String($1))"; }
 HOUSE_STREAMS="botball:$(j c.houseStreams.botball),engine-room:$(j "c.houseStreams['engine-room']"),hilo:$(j c.houseStreams.hilo)"
@@ -123,8 +133,10 @@ start proof-worker services/proof-worker PORT=$PROOF_PORT HOST=127.0.0.1 PROOF_C
   PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" \
   PROOF_STUDIO=on PROOF_STUDIO_RTMP_PORT_BASE=$((B + 955)) -- node dist/main.js
 start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" HOUSE_FEED_URL="ws://127.0.0.1:$HOUSE_PORT/feed" \
-  GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=gateway RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" -- node src/main.ts
+  GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=logging RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" RELAY_SETTLE_QUEUE="$RUN/relay/settle-queue.json" -- node src/main.ts
 wait_for "http://127.0.0.1:$RELAY_PORT/health" 30
+# The settler puts each Bridge settle the relay accepted on chain (signs only as fee payer with its own funded key).
+start settler services/indexer SOLANA_RPC_URL="$RPC" SETTLER_KEYPAIR="$KEYS/settler.json" RELAY_WS_URL="ws://127.0.0.1:$RELAY_PORT/settlers" RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" SETTLER_INTERVAL_MS=1000 -- node src/settler/main.ts
 
 # ---- the app in solana mode: a production build served by vite preview (FS_WEB=dev for the dev server)
 VITE_ENV=(VITE_DATA=solana VITE_CLUSTER=localnet VITE_RPC_URL="$RPC" VITE_RPC_WS="$RPC_WS" VITE_INDEXER_URL="http://127.0.0.1:$IDX_PORT"

@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { address, generateKeyPairSigner, getAddressEncoder, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes, type Address, type Instruction, type KeyPairSigner } from "@solana/kit";
 import type { Wallet } from "@wallet-standard/base";
 import { actions, admin, CALL_PHASE, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, Onair, OUTCOME, pda, PROGRAM_IDS, proofClient, toBase, verdictSubjectAccounts, withRemaining } from "@onair/sdk";
-import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
+import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
 import { solanaConfig } from "./config";
 import { createSolanaStudio } from "./studio";
 import { sdkStudioPort } from "./studioPort";
@@ -68,7 +68,7 @@ describe.skipIf(!ENABLED)("Creator Studio on solana-test-validator", () => {
   beforeAll(async () => {
     startValidator(); await waitHealthy();
     o = new Onair({ rpcUrl: RPC, pollMs: 250 });
-    [adminK, keeper] = await Promise.all([funded(100), funded(10)]);
+    [adminK, keeper] = await Promise.all([fundAdmin(100), funded(10)]);
     const rec = await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()));
     for (const b of await admin.bootstrapIxs({ admin: adminK, verdictKey: (await generateKeyPairSigner()).address, keeper: keeper.address, feeRecipients: rec.map((r) => r.address) as [Address, Address, Address] })) await send(b, adminK);
     clock = Number(await o.now());

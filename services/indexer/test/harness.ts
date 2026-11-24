@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSolanaRpc } from "@solana/kit";
+import { createSolanaRpc, generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
 import { DEFAULT_PROGRAM_IDS } from "../src/chain/onair-client.ts";
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -23,6 +23,9 @@ export async function until(f: () => Promise<boolean> | boolean, timeoutMs: numb
   }
 }
 
+/** Bootstrap admin of every test chain: the validator loads the Onair programs as upgradeable with this key as authority. */
+export const TEST_ADMIN: KeyPairSigner = await generateKeyPairSigner(true);
+
 export interface Validator { name: string; rpcUrl: string; wsUrl: string; stop(): void }
 
 export async function startValidator(base: number): Promise<Validator> {
@@ -32,7 +35,7 @@ export async function startValidator(base: number): Promise<Validator> {
   const args = [
     "solana-test-validator", "--reset", "--quiet", "--ledger", `/tmp/${name}`,
     "--rpc-port", String(base), "--faucet-port", String(base + 2), "--gossip-port", String(base + 3), "--dynamic-port-range", `${base + 10}-${base + 120}`,
-    ...programs.flatMap(([p, id]) => ["--bpf-program", id, `target/deploy/${p}.so`]),
+    ...programs.flatMap(([p, id]) => [p.startsWith("onair_") || p === "quorum_vaults" ? "--upgradeable-program" : "--bpf-program", id, `target/deploy/${p}.so`, ...(p.startsWith("onair_") || p === "quorum_vaults" ? [TEST_ADMIN.address] : [])]),
   ];
   spawnSync("docker", ["rm", "-f", name]);
   // Agave's accounts-db needs io_uring, which Docker's default seccomp profile blocks.
