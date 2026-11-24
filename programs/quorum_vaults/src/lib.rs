@@ -773,7 +773,7 @@ pub mod quorum_vaults {
         Ok(())
     }
 
-    /// A signer returns deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.
+    /// A signer hands deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.
     /// nav_adjust absorbs the realized difference; the NAV change must stay within one agent's mark limit.
     pub fn return_funds(ctx: Context<ReturnFunds>, amount: u64, basis: u64) -> Result<()> {
         let v = &ctx.accounts.vault;

@@ -211,6 +211,12 @@ impl Env {
         self.svm.set_account(*token, a).unwrap();
     }
 
+    /// The verdict PDA of `subject` under the house creator ([b"verdict", Creator PDA, subject]).
+    pub fn verdict_of(&self, subject: &Pubkey) -> Pubkey {
+        let creator = pda(&[onair_core::seeds::CREATOR, self.creator.pubkey().as_ref()], &onair_core::ID);
+        pda(&[onair_proof::seeds::VERDICT, creator.as_ref(), subject.as_ref()], &onair_proof::ID)
+    }
+
     /// A real onair_proof verdict on `subject` (a market link) in `status`, from the house creator
     /// (see Stack::make_verdict).
     pub fn set_verdict(&mut self, subject: Pubkey, outcome: u8, status: u8) -> Pubkey {
@@ -596,6 +602,7 @@ impl Env {
                 grantee_auth: grantee(&onair_perps::ID),
                 system_program: system(),
                 token_program: spl_token(),
+                pm_market: m.pm_market,
             }
             .to_account_metas(None),
             data: onair_perps::instruction::CreateMarket {
@@ -725,9 +732,9 @@ impl Env {
             "knockout" => (accounts.to_account_metas(None), onair_perps::instruction::Knockout {}.data()),
             "settle_cut" => (accounts.to_account_metas(None), onair_perps::instruction::SettleCut {}.data()),
             "settle_outcome" => {
-                let verdict = pda(&[onair_proof::seeds::VERDICT, k.m.link.as_ref()], &onair_proof::ID);
+                let verdict = self.verdict_of(&k.m.link);
                 (
-                    onair_perps::accounts::SettleOutcome { exit: accounts, verdict }.to_account_metas(None),
+                    onair_perps::accounts::SettleOutcome { exit: accounts, verdict, market_link: k.m.link }.to_account_metas(None),
                     onair_perps::instruction::SettleOutcome {}.data(),
                 )
             }

@@ -32,7 +32,8 @@ Build each program on its own: `scripts/chain/docker.sh './scripts/chain/build.s
 - **onair_core**: `Config` [b"config"], `Creator` [b"creator", authority], `Excluded` [b"excluded", wallet],
   `Profile` [b"profile", wallet]. CPI `add_exposure(mode, amount)` / `release_exposure(mode, amount)` signed by the
   caller program's PDA [b"onair_caller"] which must equal `config.calls_program`'s derived PDA. 80% cap = 8000 bps.
-- **onair_proof**: `Verdict` [b"verdict", subject] with `grade` (F/C/R/M = 0..3), `outcome` (0 none, 1 yes, 2 no,
+- **onair_proof**: `Verdict` [b"verdict", creator, subject] (creator = the onair_core `Creator` PDA that wrote it;
+  changed in wave 1c, see below) with `grade` (F/C/R/M = 0..3), `outcome` (0 none, 1 yes, 2 no,
   3 void), `status` (pending, provisional, final, disputed, overturned), `evidence_root`, `drand_round`,
   `settled_at`, `dispute_ends_at`. Calls and markets read it to settle.
 - **quorum_vaults**: `Vault` [b"vault", [kind], [mode]] (kind 0 Sentinel, 1 Oracle, 2 Tempo, 3 Herald),
@@ -64,12 +65,38 @@ These hold across all seven programs and are asserted by `tests/litesvm/tests/e2
   rest; `route_fees` books the Oracle half).
 - Invariant: `free + reserved == treasury balance` and `vault.outstanding == sum(allowance.outstanding)`.
 
+### Verdict binding (wave 1c)
+- Every proof record is keyed by the creator that wrote it: `Verdict` [b"verdict", creator, subject],
+  `FrameRoot` [b"frames", creator, subject], `Commitment` [b"commit", creator, subject, [kind]], where `creator`
+  is the onair_core `Creator` PDA (`[b"creator", authority]` under onair_core). Another creator writing about the
+  same subject lands at its own address and can neither take nor block the real one.
+- Readers derive the PDA from their own owner and then check the fields: calls from `stream.creator`
+  (`verdict.subject == call`, `verdict.creator == stream.creator`, `verdict.mode == stream.mode`); markets
+  `resolve` and perps `settle_outcome` from `Creator PDA(market_link.creator)` (`verdict.mode` must match).
+  Proof instructions on an existing verdict use `[b"verdict", verdict.creator, verdict.subject]`.
+- House calls settle only on Grade R with `verdict.drand_round == call.drand_round != 0` and the window
+  `Commitment` (same creator, kind WINDOW) hash equal to `call.secret_hash`, revealed, committed at or before
+  `lock_at`, with the same drand round. Any other verdict is refused (`HouseNeedsReplay`, `DrandMismatch`,
+  `WindowMismatch`).
+- No void while a verdict can still change: a house call past `reveal_deadline` voids (NO_REVEAL) only when its
+  verdict is missing or no longer PENDING / DISPUTED / PROVISIONAL. `void_forward`: the runner may void only an
+  OPEN call before `lock_at` (OPERATOR); anyone may void after `max(watch_ends_at, reveal_deadline) + 900 s`
+  only if no verdict account exists (STALE); otherwise `VerdictInFlight` / `Unauthorized`. A dispute that is
+  never ruled therefore keeps the call LOCKED.
+- Perps latch an outcome only from a FINAL verdict (not PROVISIONAL), and `knockout` is refused once anything
+  is latched.
+- Markets: a VOID market's `collect_liquidity` (after `end_ts`) withdraws the whole LP position, redeems
+  YES/NO pairs and repays the Oracle draw like a resolved one.
+
 ### Pot recording
 - Proof needs the pot size to size dispute bonds (`clamp(pot * 10%, 5 units, 50 units)`). Calls `settle_call`
   CPIs proof `record_pot(mode, pot)` signed by its caller PDA when the verdict has no pot yet, is PROVISIONAL and
-  the call's pot is non-zero. `record_call_pot` is the permissionless crank for the same CPI.
-- House Grade R calls also require the window `Commitment` hash to equal `call.secret_hash`, revealed, and
-  committed at or before `lock_at`.
+  the call's pot is non-zero. `record_call_pot` is the permissionless crank for the same CPI (any non-OPEN call).
+- `open_dispute` on a subject owned by the calls program is refused while `verdict.pot == 0`
+  (`PotNotRecorded`): crank `record_call_pot` first, so the bond is sized on the real pot. Market subjects keep
+  the 5-unit floor (no pot is recorded for them).
+- `settle_feed` (+ Ed25519 precompile) and `settle_call` may share one transaction: the verdict PDA is known
+  before it exists.
 
 ### Dispute payout rule
 - When a dispute overturns a verdict after a call already settled on the original outcome, winners keep what
@@ -102,6 +129,43 @@ What is still written with `set_account`, and why:
   top-level transaction, and the real CPI paths run in the calls and e2e suites.
 - Markets `create_market_guards`: a stray mint to hit `WrongMint`.
 - `mock_grantee` in the vaults suite: a test-only grantee program for allowance edge cases.
+
+## Changes in wave 1c
+Security fixes after the independent review. SDK and indexer agents: every item below changes an IDL.
+
+Seeds (all onair_proof accounts, and every program that passes them):
+- `Verdict`: [b"verdict", subject] -> [b"verdict", creator, subject]. Init contexts (`settle_feed`, `reveal`,
+  `post_ai_verdict`) use the `creator` account; others use `verdict.creator`. In onair_calls (`settle_call`,
+  `record_call_pot`, `claim_dispute_payout`, `void_forward`) the creator is `stream.creator`; onair_markets
+  `resolve` and onair_perps `settle_outcome` use `verdict.creator` and check it equals the link creator's PDA
+  (perps: subject = `perp_market.subject`, which the IDL cannot express).
+- `FrameRoot` (`commit_frames`): [b"frames", subject] -> [b"frames", creator, subject].
+- `Commitment` (`commit_questions`, `reveal`, `reveal_window`, the `settle_feed` window, the `settle_call`
+  window): [b"commit", subject, [kind]] -> [b"commit", creator, subject, [kind]].
+
+Accounts (all appended at the end of the instruction's list):
+- onair_proof `draw_panel`: + `slot_hashes` (SysvarS1otHashes111111111111111111111111111).
+- onair_proof `open_dispute`: + `subject` (address = `verdict.subject`).
+- onair_calls `void_forward`: + `verdict` ([b"verdict", stream.creator, call] under onair_proof; may be empty).
+- onair_perps `create_market`: + `pm_market` (address = `market_link.pm_market`; seeds the first mark sample).
+- onair_perps `settle_outcome`: + `market_link` (address = `perp_market.market_link`), after `verdict`.
+
+Instructions and types:
+- onair_proof + `recommit_panel_slot()` (accounts `verdict` mut, `slot_hashes`), event `PanelSlotCommitted
+  { verdict, old_slot, panel_slot }`.
+- `Verdict` + `panel_slot: u64` (appended; the account grows by 8 bytes). `Panel.draw_slot` now holds
+  `panel_slot`. Panel seed formula: `ONAIR_PANEL_V2` with the slot hash (SIGNED_MESSAGES.md section 4).
+- `PerpMarket`: `_pad: [u8; 12]` -> `mark_weight_secs: u32, _pad: [u8; 8]` (same size). Opens need
+  `mark_weight_secs >= max(twap_window, 15)`.
+
+Errors (appended, existing codes unchanged):
+- onair_proof: DrawTooEarly 6038, SlotHashUnavailable 6039, SlotHashAvailable 6040, BadSlotHashes 6041,
+  PotNotRecorded 6042, WrongSubject 6043.
+- onair_calls: HouseNeedsReplay 6041, VerdictInFlight 6042.
+- onair_markets: WrongVerdict 6017, VoidBeforeEnd 6018.
+- onair_perps: WrongVerdict 6029, MarkWarmingUp 6030.
+
+Off-chain: proof-worker `framesPda(creator, subject)`; signed settle / commitment messages are unchanged.
 
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).

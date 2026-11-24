@@ -117,9 +117,12 @@ export const HandCodec: CommitFramesCodec = {
   },
 };
 
-/** FrameRoot PDA: [b"frames", subject] under onair_proof. */
-export async function framesPda(subject: string, programId: Address = ONAIR_PROOF_PROGRAM_ID): Promise<Address> {
-  const [pda] = await getProgramDerivedAddress({ programAddress: programId, seeds: [Buffer.from("frames"), addrEnc.encode(address(subject))] });
+/** FrameRoot PDA: [b"frames", creator, subject] under onair_proof (creator = the Creator account). */
+export async function framesPda(creator: string, subject: string, programId: Address = ONAIR_PROOF_PROGRAM_ID): Promise<Address> {
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: programId,
+    seeds: [Buffer.from("frames"), addrEnc.encode(address(creator)), addrEnc.encode(address(subject))],
+  });
   return pda;
 }
 

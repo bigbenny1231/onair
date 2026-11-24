@@ -216,13 +216,13 @@ pub struct SettleCall<'info> {
     pub stream: Box<Account<'info, Stream>>,
     #[account(mut, has_one = stream)]
     pub call: Box<Account<'info, Call>>,
-    /// CHECK: onair_proof Verdict PDA for this call; may not exist yet (house no-reveal path).
-    /// Writable: settle records the call's pot on it (onair_proof record_pot).
-    #[account(mut, seeds = [seeds::VERDICT, call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    /// CHECK: onair_proof Verdict PDA for this call under the stream's creator (seeds [verdict, stream.creator,
+    /// call]); may not exist yet (house no-reveal path). Writable: settle records the call's pot on it.
+    #[account(mut, seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
     pub verdict: UncheckedAccount<'info>,
     /// House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash).
-    #[account(seeds = [seeds::COMMIT, call.key().as_ref(), &[onair_proof::commit_kind::WINDOW]], bump = window.bump,
-        seeds::program = onair_proof::ID)]
+    #[account(seeds = [seeds::COMMIT, stream.creator.as_ref(), call.key().as_ref(), &[onair_proof::commit_kind::WINDOW]],
+        bump = window.bump, seeds::program = onair_proof::ID)]
     pub window: Option<Box<Account<'info, onair_proof::Commitment>>>,
     /// Needed when the verdict has no pot recorded yet (with core_config and caller_auth).
     pub proof_program: Option<Program<'info, OnairProof>>,
@@ -283,6 +283,10 @@ pub struct VoidForward<'info> {
     pub grantee_auth: Option<UncheckedAccount<'info>>,
     pub token_program: Option<Interface<'info, TokenInterface>>,
     pub vaults_program: Option<Program<'info, QuorumVaults>>,
+    /// CHECK: onair_proof Verdict PDA for this call under the stream's creator; a locked call voids as stale
+    /// only while no verdict exists.
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -449,8 +453,8 @@ pub struct RecordCallPot<'info> {
     pub stream: Box<Account<'info, Stream>>,
     #[account(has_one = stream)]
     pub call: Box<Account<'info, Call>>,
-    /// CHECK: onair_proof Verdict PDA for this call (proof checks it).
-    #[account(mut, seeds = [seeds::VERDICT, call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    /// CHECK: onair_proof Verdict PDA for this call under the stream's creator (proof checks it).
+    #[account(mut, seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
     pub verdict: UncheckedAccount<'info>,
     #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
     pub core_config: Box<Account<'info, onair_core::Config>>,
@@ -469,7 +473,8 @@ pub struct ClaimDisputePayout<'info> {
     pub position: Box<Account<'info, Position>>,
     #[account(mut, constraint = wallet.owner == position.owner && wallet.mode == stream.mode @ CallsError::Unauthorized)]
     pub wallet: Box<Account<'info, Wallet>>,
-    #[account(seeds = [seeds::VERDICT, call.key().as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump = verdict.bump,
+        seeds::program = onair_proof::ID, constraint = verdict.creator == stream.creator @ CallsError::BadVerdict)]
     pub verdict: Box<Account<'info, onair_proof::Verdict>>,
     #[account(seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump, seeds::program = onair_proof::ID)]
     pub dispute: Box<Account<'info, onair_proof::Dispute>>,

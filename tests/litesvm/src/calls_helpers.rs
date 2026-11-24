@@ -79,7 +79,10 @@ pub fn session_pda(owner: &Pubkey, signer: &Pubkey) -> Pubkey { pda(&[seeds::SES
 pub fn excluded_pda(w: &Pubkey) -> Pubkey { pda(&[b"excluded", w.as_ref()], &onair_core::ID) }
 pub fn creator_pda(auth: &Pubkey) -> Pubkey { pda(&[b"creator", auth.as_ref()], &onair_core::ID) }
 pub fn core_config_pda() -> Pubkey { pda(&[b"config"], &onair_core::ID) }
-pub fn verdict_pda(call: &Pubkey) -> Pubkey { pda(&[b"verdict", call.as_ref()], &onair_proof::ID) }
+/// Verdict PDA of a call under its stream's creator (the onair_core Creator PDA).
+pub fn verdict_pda(creator: &Pubkey, call: &Pubkey) -> Pubkey {
+    pda(&[b"verdict", creator.as_ref(), call.as_ref()], &onair_proof::ID)
+}
 pub fn vault_pda(mode: u8) -> Pubkey { pda(&[b"vault", &[0u8], &[mode]], &quorum_vaults::ID) }
 pub fn allowance_pda(vault: &Pubkey) -> Pubkey { pda(&[b"allowance", vault.as_ref(), onair_calls::ID.as_ref()], &quorum_vaults::ID) }
 pub fn token_addr(owner: &Pubkey, mint: &Pubkey) -> Pubkey { pda(&[b"ta", owner.as_ref(), mint.as_ref()], &spl_token::ID) }
@@ -370,6 +373,33 @@ impl Env {
 
     pub fn stream(&self, s: &Pubkey) -> st::Stream { self.get(s) }
     pub fn call(&self, c: &Pubkey) -> st::Call { self.get(c) }
+    /// The call's verdict PDA (under its stream's creator).
+    pub fn vpda(&self, call: &Pubkey) -> Pubkey {
+        let c = self.call(call);
+        verdict_pda(&self.stream(&c.stream).creator, call)
+    }
+    /// The call's house window commitment PDA (under its stream's creator).
+    pub fn wpda(&self, call: &Pubkey) -> Pubkey {
+        let c = self.call(call);
+        h::p::commit(&self.stream(&c.stream).creator, call, onair_proof::commit_kind::WINDOW)
+    }
+    /// onair_calls record_call_pot (permissionless).
+    pub fn record_pot(&mut self, call: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let ix = calls_ix(
+            onair_calls::accounts::RecordCallPot {
+                stream: c.stream,
+                call: *call,
+                verdict: self.vpda(call),
+                core_config: core_config_pda(),
+                caller_auth: caller_auth(),
+                proof_program: onair_proof::ID,
+            },
+            onair_calls::instruction::RecordCallPot {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
     pub fn ride(&self, r: &Pubkey) -> st::RideRound { self.get(r) }
 
     // ------------------------------------------------------------ Sentinel vault
@@ -538,9 +568,9 @@ impl Env {
                 let out = if outcome == o::NONE { o::YES } else { outcome };
                 h::ok(self.stack.ai_verdict(&mut self.svm, &creator, call, s.mode, out, false, 5_000));
             }
-            st::PROVISIONAL if self.exists(&verdict_pda(call)) => {
+            st::PROVISIONAL if self.exists(&self.vpda(call)) => {
                 // A Grade M verdict waiting on review: a resolver panel votes `outcome` and tallies.
-                assert_eq!(self.get::<onair_proof::Verdict>(&verdict_pda(call)).status, st::PENDING);
+                assert_eq!(self.get::<onair_proof::Verdict>(&self.vpda(call)).status, st::PENDING);
                 while self.resolvers.len() < 3 {
                     let r = self.stack.resolver(&mut self.svm);
                     self.resolvers.push(r);
@@ -553,7 +583,7 @@ impl Env {
             st::PROVISIONAL | st::FINAL | st::DISPUTED => {
                 let replay = s.is_house && drand_round != 0 && drand_round == c.drand_round;
                 if replay {
-                    let w = h::p::commit(call, onair_proof::commit_kind::WINDOW);
+                    let w = self.wpda(call);
                     if !self.get::<onair_proof::Commitment>(&w).revealed {
                         h::ok(self.stack.reveal_window(&mut self.svm, &creator, call, window_secret(call), drand_round));
                     }
@@ -561,18 +591,21 @@ impl Env {
                 let g = if replay { grade::REPLAY } else { grade::FEED };
                 h::ok(self.stack.settle_feed(&mut self.svm, &creator, call, g, s.mode, outcome, drand_round));
                 if status == st::FINAL {
-                    let v: onair_proof::Verdict = self.get(&verdict_pda(call));
+                    let v: onair_proof::Verdict = self.get(&self.vpda(call));
                     self.set_time(v.dispute_ends_at);
                     h::ok(self.stack.finalize(&mut self.svm, call));
                 } else if status == st::DISPUTED {
                     let other = if outcome == o::YES { o::NO } else { o::YES };
+                    if self.call(call).phase != onair_calls::state::phase::OPEN {
+                        ok(self.record_pot(call));
+                    }
                     let (_, _, r) = self.stack.open_dispute(&mut self.svm, call, &creator, s.mode, other, 100 * UNIT);
                     h::ok(r);
                 }
             }
             _ => panic!("set_verdict: unsupported status {status}"),
         }
-        let v: onair_proof::Verdict = self.get(&verdict_pda(call));
+        let v: onair_proof::Verdict = self.get(&self.vpda(call));
         assert_eq!(v.status, status, "verdict status");
     }
 
@@ -603,12 +636,12 @@ impl Env {
 
     pub fn ix_settle(&self, call: &Pubkey) -> Instruction {
         let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
-        let window_pda = h::p::commit(call, onair_proof::commit_kind::WINDOW);
+        let window_pda = self.wpda(call);
         calls_ix(
             onair_calls::accounts::SettleCall {
                 stream: c.stream,
                 call: *call,
-                verdict: verdict_pda(call),
+                verdict: self.vpda(call),
                 window: self.exists(&window_pda).then_some(window_pda),
                 proof_program: Some(onair_proof::ID),
                 ride,
@@ -658,6 +691,7 @@ impl Env {
                 grantee_auth: sn[5],
                 token_program: sn[6],
                 vaults_program: sn[7],
+                verdict: self.vpda(call),
             },
             onair_calls::instruction::VoidForward {},
         );

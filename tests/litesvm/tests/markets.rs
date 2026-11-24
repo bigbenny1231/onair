@@ -10,7 +10,7 @@ use onair_markets::{status, FeesRouted, LiquidityCollected, MarketCreated, Marke
 use solana_instruction::Instruction;
 use solana_signer::Signer;
 
-fn resolve_ix(k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+fn resolve_ix(env: &Env, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
     Instruction {
         program_id: onair_markets::ID,
         accounts: onair_markets::accounts::Resolve {
@@ -18,7 +18,7 @@ fn resolve_ix(k: &MarketKeys, cranker: &Pubkey) -> Instruction {
             link: k.link,
             authority: k.authority,
             pm_market: k.pm_market,
-            verdict: pda(&[onair_proof::seeds::VERDICT, k.link.as_ref()], &onair_proof::ID),
+            verdict: env.verdict_of(&k.link),
             pm_amm_program: pm_amm_id(),
         }
         .to_account_metas(None),
@@ -231,14 +231,14 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     env.fails(&[route_ix(&env, &k, &cr.pubkey(), wrong)], &cr, &[], "WrongTokenAccount");
 
     // resolve needs a final verdict and the pm-AMM end time
-    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "AccountNotInitialized");
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "AccountNotInitialized");
     env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
-    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
     env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
-    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "NotEnded");
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotEnded");
     env.warp(601);
     let ot_before_collect = env.balance(&env.oracle_treasury.clone());
-    let meta = env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    let meta = env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     println!("resolve CU {}", meta.compute_units_consumed);
     let ev = events::<MarketResolved>(&meta.logs).pop().unwrap();
     assert_eq!(ev.outcome, onair_proof::outcome::YES);
@@ -247,7 +247,7 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     assert_eq!(m.winning_side, 1);
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!(link.status, status::RESOLVED);
-    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "NotOpen");
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotOpen");
 
     // a YES holder claims on pm-AMM directly
     let yes_bal = env.balance(&y1);
@@ -276,16 +276,58 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
 #[test]
 fn void_verdict_leaves_pm_amm_unresolved() {
     let mut env = Env::new();
-    let k = env.create_market(9_020, 400, 5000);
+    // ends in 1200 s: the FINAL verdict (600 s dispute window) lands before the market ends
+    let k = env.create_market(9_020, 1_200, 5000);
     env.deposit(&k, 500 * UNIT);
     env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
     let cr = env.keeper.insecure_clone();
     // void needs no end time: holders redeem pairs on pm-AMM
-    env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
     assert!(!env.pm_market(&k).resolved);
+    // Finding 3 (reviewer test c): the Oracle principal comes back from a voided market. Not before
+    // the market's end time (pm-AMM refuses LP withdrawals while trading is open).
+    env.fails(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[], "VoidBeforeEnd");
+    env.warp(601);
+    let ot0 = env.balance(&env.oracle_treasury.clone());
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+    assert_eq!(ev.principal, 500 * UNIT);
+    assert!(ev.loss <= 1, "nothing traded: the whole principal is back, dust at most: {:?}", (ev.returned, ev.loss));
+    assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
+    assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
+    assert_eq!(env.balance(&k.ret), 0);
+    assert_eq!(env.oracle.state(&env.svm).outstanding, 0, "the market's draw is fully closed");
+    env.check_vaults();
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!(link.status, status::COLLECTED);
     env.fails(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotResolved");
+}
+
+#[test]
+fn void_market_after_trading_returns_oracle_funds() {
+    let mut env = Env::new();
+    let k = env.create_market(9_021, 400, 5000);
+    env.deposit(&k, 800 * UNIT);
+    let (t1, c1) = env.user(1_000 * UNIT);
+    let (y1, n1) = env.trader_accounts(&t1.pubkey(), &k);
+    let ix = env.swap_ix(&k, &t1.pubkey(), c1, y1, n1, true, 200 * UNIT);
+    env.ok(&[ix], &t1, &[]);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+    let cr = env.keeper.insecure_clone();
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    env.warp(401);
+    let ot0 = env.balance(&env.oracle_treasury.clone());
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+    assert_eq!(ev.principal, 800 * UNIT);
+    assert!(ev.returned > 0);
+    assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
+    assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
+    assert_eq!(env.balance(&k.ret), 0, "nothing stranded in the return account");
+    assert_eq!(env.oracle.state(&env.svm).outstanding, 0);
+    env.check_vaults();
 }
 
 #[test]
@@ -296,7 +338,7 @@ fn no_verdict_resolves_no_side() {
     env.set_verdict(k.link, onair_proof::outcome::NO, onair_proof::status::FINAL);
     env.warp(401);
     let cr = env.keeper.insecure_clone();
-    env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let m = env.pm_market(&k);
     assert!(m.resolved);
     assert_eq!(m.winning_side, 2);

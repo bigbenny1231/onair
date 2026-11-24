@@ -90,12 +90,21 @@ drand quicknet constants: genesis `1692803367`, period `3` s.
 ## 4. Resolver panel seed and draw
 
 ```
-seed  = sha256( b"ONAIR_PANEL_V1\0\0" || subject[32] || evidence_root[32] || kind[1] || slot u64 LE )
+seed  = sha256( b"ONAIR_PANEL_V2\0\0" || subject[32] || evidence_root[32] || kind[1] || slot u64 LE || slot_hash[32] )
 value(i) = first 8 bytes, as u64 LE, of sha256( seed || [i as u8] )
 ```
 
-`kind` 0 = REVIEW (Grade M pending), 1 = DISPUTE. `slot` is the slot when `draw_panel` runs, stored on the
-Panel as `draw_slot` with the seed, so anyone can recompute the draw.
+`kind` 0 = REVIEW (Grade M pending), 1 = DISPUTE. `slot` is `Verdict.panel_slot`: when the verdict goes
+PENDING (`post_ai_verdict`) or DISPUTED (`open_dispute`) the program commits `panel_slot = current slot + 8`
+(`params::PANEL_DELAY_SLOTS`). `draw_panel` runs only after that slot has passed and reads `slot_hash` for it
+from the SlotHashes sysvar (account `SysvarS1otHashes111111111111111111111111111`, passed as `slot_hashes`).
+Nobody knows that hash when the panel becomes necessary, so the draw cannot be ground by choosing when to
+call. The Panel stores `draw_slot = panel_slot` and the seed, so anyone can recompute the draw.
+
+SlotHashes keeps about the last 512 slots. If nobody draws in time the hash ages out: `draw_panel` fails with
+`SlotHashUnavailable`, and anyone may call `recommit_panel_slot`, which commits a new `panel_slot` (current
+slot + 8) and emits `PanelSlotCommitted`. It is refused while the old hash is still available
+(`SlotHashAvailable`).
 
 Draw (weighted, without replacement), `draw_weighted(seed, weights, n)`:
 
@@ -105,11 +114,11 @@ Draw (weighted, without replacement), `draw_weighted(seed, weights, n)`:
    summing weights, pick the first entry where `r < running_sum`, then zero its weight.
 
 Panel size: 5 for review, 11 for disputes, fewer if fewer resolvers exist (minimum 3).
-Golden: seed for subject `[2;32]`, root `[3;32]`, kind 1, slot 42 =
-`4499a74b86f24a5745bfef02b150da6c7f88b9830be4de518a9fad5c733d3fa5`, value(0) = `3359367627456437869`.
+Golden: seed for subject `[2;32]`, root `[3;32]`, kind 1, slot 42, slot_hash `[0x55;32]` =
+`9e6c285b0f522d7c652d8edd6016735d8b05bade1f546c104edcd1ec845674e3`, value(0) = `17920149036290002451`.
 
-The slot is visible to the caller, so the draw is grindable within a few slots. Swapping in a VRF is a
-later step; the seed formula would change version (`ONAIR_PANEL_V2`).
+A slot leader can still withhold its own block to reroll that one slot's hash; a VRF would close that and
+would change the version again (`ONAIR_PANEL_V3`).
 
 Majority: a choice wins when it has more than half of the votes cast (missed seats do not count).
 
