@@ -58,6 +58,11 @@ start() { # name dir env... -- cmd...
   log "$name started (log: target/fullstack/logs/$name.log)"
 }
 
+# ---- services that run from dist/ (built once; dist/ is gitignored)
+for svc in ai-gateway agents proof-worker; do
+  [ -f "services/$svc/dist/main.js" ] || (cd "services/$svc" && npm run build >"$LOGS/build-$svc.log" 2>&1) || { echo "build of services/$svc failed: $LOGS/build-$svc.log" >&2; exit 1; }
+done
+
 # ---- programs and validator
 id() { grep -oP "^\s*$1: address\(\"\K[1-9A-HJ-NP-Za-km-z]+" packages/onair-sdk/src/constants.ts; }
 PROGRAMS=("$(id core) onair_core" "$(id calls) onair_calls" "$(id proof) onair_proof" "$(id markets) onair_markets" "$(id perps) onair_perps"
@@ -105,7 +110,7 @@ start keeper services/indexer SOLANA_RPC_URL="$RPC" KEEPER_KEYPAIR="$KEYS/keeper
 # ---- AI gateway (dry run), house runner, agents, proof worker, relay
 start ai-gateway services/ai-gateway PORT=$GW_PORT HOST=127.0.0.1 GATEWAY_DRY_RUN=true GATEWAY_ALLOW_NO_AUTH=true GATEWAY_DATA_DIR="$RUN/gateway" -- node dist/main.js
 wait_for "http://127.0.0.1:$GW_PORT/healthz" 30 || true
-start house-runner services/house-runner PORT=$HOUSE_PORT HOST=127.0.0.1 DATA_DIR="$RUN/house" BEACON_MODE=local CHAIN_ADAPTER=solana SOLANA_RPC_URL="$RPC" \
+start house-runner services/house-runner PORT=$HOUSE_PORT HOST=127.0.0.1 DATA_DIR="$RUN/house" BEACON_MODE=local HOUSE_CLOCK=chain CHAIN_ADAPTER=solana SOLANA_RPC_URL="$RPC" \
   HOUSE_KEEPER_KEYPAIR="$KEYS/keeper.json" HOUSE_AUTHORITY="$(j c.houseKey)" HOUSE_STREAMS="$HOUSE_STREAMS" HOUSE_FEED_KEY_FILE="$KEYS/houseFeed.seed" \
   AI_GATEWAY_URL="http://127.0.0.1:$GW_PORT" PUBLIC_BASE_URL="http://127.0.0.1:$HOUSE_PORT" -- node src/main.ts
 wait_for "http://127.0.0.1:$HOUSE_PORT/health" 60

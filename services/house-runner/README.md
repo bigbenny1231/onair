@@ -23,6 +23,7 @@ Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s witho
 | `PORT`, `HOST` | `8787`, `0.0.0.0` | HTTP + WebSocket (`/feed`) |
 | `PUBLIC_BASE_URL` | `http://localhost:PORT` | written into settle calls as the bundle URL |
 | `BEACON_MODE` | `drand` | `local` uses the LOCAL TEST BEACON (not drand) for offline runs |
+| `HOUSE_CLOCK` | `system` | `chain` times windows from the local validator's Clock sysvar instead of wall time. Only with `BEACON_MODE=local`, `CHAIN_ADAPTER=solana` and `SOLANA_RPC_URL`: a loaded solana-test-validator lags wall time by a second or two, which would make the runner and `lock_call` fix different beacon rounds and void every window. Used by `scripts/dev/fullstack.sh` |
 | `DRAND_URLS` | api.drand.sh, drand.cloudflare.com, api2/api3.drand.sh | relays, tried in order; every round is BLS-verified |
 | `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess; without it coaches are scripted and chess is engine only |
 | `AI_DEADLINE_MS` | `2000` | per-call deadline before the fallback |

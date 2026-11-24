@@ -22,6 +22,8 @@ export interface RunnerConfig {
   heartbeatFile: string;
   /** "logging" (default, JSON lines in DATA_DIR) or "solana" (onair_calls + onair_proof over SOLANA_RPC_URL). */
   chainAdapter: "logging" | "solana";
+  /** "system" (default) or "chain": follow the local validator's clock (dev only; see ChainClock). */
+  clock: "system" | "chain";
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -30,6 +32,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const channels = (env.HOUSE_CHANNELS ?? "botball,engine-room,hilo").split(",").map((s) => s.trim()).filter(Boolean);
   for (const c of channels) if (c !== "botball" && c !== "engine-room" && c !== "hilo") throw new Error(`unknown channel ${c}`);
   const beaconMode = env.BEACON_MODE === "local" ? "local" : "drand";
+  if (env.HOUSE_CLOCK === "chain" && (beaconMode !== "local" || env.CHAIN_ADAPTER !== "solana" || !env.SOLANA_RPC_URL))
+    throw new Error("HOUSE_CLOCK=chain is for local validator runs only: it needs BEACON_MODE=local, CHAIN_ADAPTER=solana and SOLANA_RPC_URL");
   return {
     dataDir,
     port,
@@ -47,5 +51,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,
     heartbeatFile: env.HEARTBEAT_FILE ?? `${dataDir}/heartbeat`,
     chainAdapter: env.CHAIN_ADAPTER === "solana" ? "solana" : "logging",
+    clock: env.HOUSE_CLOCK === "chain" ? "chain" : "system",
   };
 }

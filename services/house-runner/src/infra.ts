@@ -24,6 +24,54 @@ export interface Clock {
 
 export const systemClock: Clock = { now: () => Date.now() };
 
+/**
+ * Follows a local solana-test-validator's clock (HOUSE_CLOCK=chain; local test beacon only). open_call takes
+ * lock_at from the validator's clock, and a loaded test validator lags wall time by a second or two, so a
+ * runner on wall time fixes a different drand round than the chain and every window voids (the runner's
+ * clock-skew check). This clock samples the Clock sysvar's unix_timestamp (whole seconds): each sample bounds
+ * the offset from below (chain time is the sampled second plus some fraction), so the offset is the largest
+ * bound seen recently plus half a slot. Changes are slewed and now() never goes backwards.
+ */
+export class ChainClock implements Clock {
+  private bounds: number[] = [];
+  private offset = 0;
+  private target = 0;
+  private last = 0;
+  private readonly read: () => Promise<number>;
+  private readonly wall: () => number;
+  constructor(readUnixSecs: () => Promise<number>, wall: () => number = Date.now) {
+    this.read = readUnixSecs;
+    this.wall = wall;
+  }
+  now(): number {
+    this.last = Math.max(this.last, Math.round(this.wall() + this.offset));
+    return this.last;
+  }
+  /** Current offset from wall time, ms (negative when the chain lags). */
+  get offsetMs(): number {
+    return this.offset;
+  }
+  async sample(): Promise<void> {
+    const t0 = this.wall();
+    const secs = await this.read();
+    const mid = (t0 + this.wall()) / 2;
+    this.bounds.push(secs * 1000 - mid);
+    if (this.bounds.length > 40) this.bounds.shift();
+    this.target = Math.max(...this.bounds) + 200;
+    // slew at most 100 ms per sample once calibrated, so window timing never jumps
+    const step = this.target - this.offset;
+    this.offset += this.bounds.length <= 12 ? step : Math.max(-100, Math.min(100, step));
+  }
+  /** Sample for `ms` before the runner starts, so the first window already uses the chain's time. */
+  async calibrate(ms = 3000, everyMs = 200): Promise<void> {
+    const end = this.wall() + ms;
+    while (this.wall() < end) {
+      await this.sample();
+      await new Promise((r) => setTimeout(r, everyMs));
+    }
+  }
+}
+
 export class ManualClock implements Clock {
   t: number;
   constructor(t: number) {

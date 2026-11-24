@@ -124,3 +124,16 @@ cd ~/onair && git pull && cd deploy && docker compose up -d --build
 Volumes keep the models (`ollama_models`), the usage ledger (`gateway_data`), Caddy's certificates
 and the indexer database across updates. Back up `gateway_data`, `postgres_data` and `deploy/keys`
 (the keys offline only).
+
+## Local full stack (no box needed)
+
+`scripts/dev/fullstack.sh` runs the whole viewer path on one machine: solana-test-validator in Docker with
+every program from `target/deploy` (plus pm-AMM, the Metaplex stand-in and Meteora DBC at their real
+addresses), the local bootstrap (config, mints, vaults, the house creator and its three streams), Postgres,
+indexer, keeper, the AI gateway in dry run, house runner (`CHAIN_ADAPTER=solana`, local test beacon), agents,
+proof worker, relay and the app built with `VITE_DATA=solana`. Keys are generated per run under
+`target/fullstack/chain`; logs land in `target/fullstack/logs`. `scripts/dev/fullstack.sh smoke` also runs
+`scripts/dev/fullstack-smoke.mjs` in the Playwright image: Home, a live Botball call, a Play call with the
+burner wallet, settlement on chain, and the result in the wallet view. On a loaded machine the test
+validator's clock can lag a second or two, and a house window whose on-chain drand round differs from the
+runner's voids (everyone refunded); the smoke test calls again on the next window.
