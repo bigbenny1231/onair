@@ -52,6 +52,10 @@
                 ]
               },
               {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
                 "kind": "arg",
                 "path": "subject"
               }
@@ -152,8 +156,11 @@
       "name": "draw_panel",
       "docs": [
         "Draw a panel by stake x rep from the registry, deterministically from",
-        "seed = messages::panel_seed(subject, evidence_root, kind, current slot). The stream's creator authority",
-        "and feed key, and the disputer, are never seated."
+        "seed = messages::panel_seed(subject, evidence_root, kind, panel_slot, SlotHashes[panel_slot]). `panel_slot` was",
+        "committed in the future when the panel became necessary (post_ai_verdict PENDING, open_dispute), so nobody",
+        "can pick the slot that seats them. Refused before that slot; if its hash has aged out of SlotHashes,",
+        "`recommit_panel_slot` sets a new one. The stream's creator authority and feed key, and the disputer, are",
+        "never seated."
       ],
       "discriminator": [
         220,
@@ -210,6 +217,11 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
               },
               {
                 "kind": "account",
@@ -275,6 +287,10 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "slot_hashes",
+          "address": "SysvarS1otHashes111111111111111111111111111"
         }
       ],
       "args": [
@@ -316,6 +332,11 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
               },
               {
                 "kind": "account",
@@ -725,6 +746,11 @@
               },
               {
                 "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
                 "path": "verdict.subject",
                 "account": "Verdict"
               }
@@ -918,6 +944,9 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "subject"
         }
       ],
       "args": [
@@ -994,6 +1023,10 @@
                 ]
               },
               {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
                 "kind": "arg",
                 "path": "subject"
               }
@@ -1036,6 +1069,60 @@
           "type": "u16"
         }
       ]
+    },
+    {
+      "name": "recommit_panel_slot",
+      "docs": [
+        "Permissionless: when the committed panel slot's hash has aged out of SlotHashes before anyone drew the",
+        "panel, commit a new future slot. Only for a verdict still waiting on a panel (PENDING Grade M or DISPUTED)."
+      ],
+      "discriminator": [
+        89,
+        83,
+        99,
+        190,
+        193,
+        181,
+        209,
+        196
+      ],
+      "accounts": [
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "slot_hashes",
+          "address": "SysvarS1otHashes111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "record_pot",
@@ -1134,6 +1221,11 @@
               },
               {
                 "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
                 "path": "verdict.subject",
                 "account": "Verdict"
               }
@@ -1224,6 +1316,10 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
               },
               {
                 "kind": "arg",
@@ -1381,6 +1477,11 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
               },
               {
                 "kind": "account",
@@ -1674,6 +1775,10 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
               },
               {
                 "kind": "arg",
@@ -2734,6 +2839,19 @@
       ]
     },
     {
+      "name": "PanelSlotCommitted",
+      "discriminator": [
+        207,
+        133,
+        196,
+        227,
+        173,
+        5,
+        184,
+        79
+      ]
+    },
+    {
       "name": "PanelTallied",
       "discriminator": [
         169,
@@ -3080,6 +3198,36 @@
       "code": 6037,
       "name": "MathOverflow",
       "msg": "Math overflow"
+    },
+    {
+      "code": 6038,
+      "name": "DrawTooEarly",
+      "msg": "Panel draw slot not reached (or none committed)"
+    },
+    {
+      "code": 6039,
+      "name": "SlotHashUnavailable",
+      "msg": "Committed panel slot hash is not in SlotHashes; recommit_panel_slot"
+    },
+    {
+      "code": 6040,
+      "name": "SlotHashAvailable",
+      "msg": "Committed panel slot hash is still available; draw the panel"
+    },
+    {
+      "code": 6041,
+      "name": "BadSlotHashes",
+      "msg": "Not the SlotHashes sysvar"
+    },
+    {
+      "code": 6042,
+      "name": "PotNotRecorded",
+      "msg": "Record the call's pot before disputing (onair_calls record_call_pot)"
+    },
+    {
+      "code": 6043,
+      "name": "WrongSubject",
+      "msg": "Subject account does not match the verdict"
     }
   ],
   "types": [
@@ -3721,6 +3869,26 @@
       }
     },
     {
+      "name": "PanelSlotCommitted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_slot",
+            "type": "u64"
+          },
+          {
+            "name": "panel_slot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "PanelTallied",
       "type": {
         "kind": "struct",
@@ -4106,8 +4274,10 @@
     {
       "name": "Verdict",
       "docs": [
-        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
-        "PDA seeds: [VERDICT, subject.as_ref()]."
+        "FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a",
+        "market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA",
+        "that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive",
+        "the PDA from the subject's real owner, so a verdict written by any other creator lands at another address."
       ],
       "type": {
         "kind": "struct",
@@ -4205,6 +4375,14 @@
               "Key whose signature (or post) settled this verdict."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "panel_slot",
+            "docs": [
+              "Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).",
+              "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
+            ],
+            "type": "u64"
           }
         ]
       }
