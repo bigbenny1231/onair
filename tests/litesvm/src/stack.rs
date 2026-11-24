@@ -82,6 +82,8 @@ pub struct Stack {
     /// The proof config's cluster tag (P1-14), the 32 bytes every settle message ends with. Zero until a test sets one
     /// through `update_extra_params`.
     pub cluster_tag: [u8; 32],
+    /// Whether `open_dispute` issues a Real-mode disputer an eligibility pass (P1-10); a test turns it off to see the refusal.
+    pub grant_pass: bool,
 }
 
 /// A fresh svm with core and proof loaded (h::new_svm) plus the named extra programs.
@@ -144,7 +146,7 @@ pub fn init_core_proof(svm: &mut LiteSVM) -> Stack {
     let cfg: onair_core::Config = fetch(svm, &p::config());
     assert_eq!(cfg.calls_caller, p::calls_caller(), "core caches the real onair_calls CALLER_AUTH");
     assert_eq!(cfg.proof_caller, p::proof_caller(), "core caches the real onair_proof CALLER_AUTH");
-    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false, cluster_tag: [0u8; 32] }
+    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false, cluster_tag: [0u8; 32], grant_pass: true }
 }
 
 /// P1-01: creates the Real-mode resolver pool (registry + wSOL stake vault) once; the native mint must exist.
@@ -441,7 +443,9 @@ impl Stack {
         let disputer_profile = if mode == 1 {
             let admin = self.core.admin.pubkey();
             ok(send(svm, &[claim_ix(&d.pubkey())], &d, &[]));
-            ok(send(svm, &[issue_pass_ix(&admin, &d.pubkey())], &self.core.admin, &[]));
+            if self.grant_pass {
+                ok(send(svm, &[issue_pass_ix(&admin, &d.pubkey())], &self.core.admin, &[]));
+            }
             Some(p::profile(&d.pubkey()))
         } else {
             None

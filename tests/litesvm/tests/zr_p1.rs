@@ -12,7 +12,6 @@ use calls_helpers::stack::h;
 use calls_helpers::*;
 use onair_calls::errors::CallsError as E;
 use onair_calls::state::phase;
-use onair_math::calls as m;
 use onair_proof::{outcome, panel_kind, status, ProofError};
 use p1h::*;
 use solana_keypair::Keypair;
@@ -22,8 +21,16 @@ fn pe(e: ProofError) -> u32 {
     u32::from(e)
 }
 
-fn resolvers_to_vote(env: &mut Env, call: &Pubkey, kind: u8, rs: &[Keypair], overturn_votes: usize, claimed: u8, original: u8) {
-    let _ = (env, call, kind, rs, overturn_votes, claimed, original);
+/// Opens a dispute on `call` claiming `claimed`, draws a panel of five fresh resolvers, has them all vote `claimed` and
+/// rules: the verdict is OVERTURNED. Returns the disputer's token account and the resolvers.
+fn overturn(env: &mut Env, call: &Pubkey, auth: &Pubkey, claimed: u8) -> (Pubkey, Vec<Keypair>) {
+    let rs: Vec<Keypair> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, call, auth, 0, claimed, 100 * UNIT);
+    h::ok(r);
+    h::ok(env.stack.draw_panel(&mut env.svm, call, auth, panel_kind::DISPUTE));
+    env.stack.vote_all(&mut env.svm, call, panel_kind::DISPUTE, &rs, |_| claimed);
+    h::ok(env.stack.rule_dispute(&mut env.svm, call, auth, 0, &dtoken));
+    (dtoken, rs)
 }
 
 /// A Play creator call with `yes`/`no` points on each side, locked and past its watch window.
@@ -480,5 +487,500 @@ fn p1_16_create_stream_stores_the_slug_hash() {
     assert_err(env.send(&[ix], &c, &[]), E::LabelTooLong);
 }
 
-#[allow(dead_code)]
-fn _unused(_: &dyn Fn(&mut Env, &Pubkey, u8, &[Keypair], usize, u8, u8), _: m::FeeSplit) {}
+
+// ====================================================================== P1-02 (continued)
+
+/// A VOID verdict is still accepted after the latest-verdict bound: the call can always be ended by a verdict.
+#[test]
+fn p1_02_void_verdict_is_accepted_after_the_bound() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at + onair_math::calls::REVEAL_GRACE_SECS + onair_math::calls::STALE_VOID_SECS + 500);
+    h::ok(env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::VOID, 0));
+}
+
+// ====================================================================== P1-03 house bond, exposure, seed compensation
+
+/// A house stream opens no call without a posted bond: its calls are backed by it like a creator's.
+#[test]
+fn p1_03_house_call_needs_a_bond() {
+    let mut env = Env::new();
+    let house = env.stack.creator(&mut env.svm, true, 0);
+    let stream = env.create_stream(&house, 1, None);
+    let args = env.args(&stream);
+    let (r, _) = env.try_open(&house, &stream, args);
+    assert_err(r, E::HouseBondRequired);
+}
+
+/// Every stake on a house call counts as exposure on the house bond, and a void releases it again.
+#[test]
+fn p1_03_house_exposure_counts_every_stake() {
+    let mut env = Env::new();
+    let house = env.creator(true);
+    let stream = env.create_stream(&house, 1, None);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&house, &stream, args);
+    ok(env.place(&y, &call, YES, 30 * UNIT));
+    ok(env.place(&n, &call, NO, 20 * UNIT));
+    assert_eq!(env.creator_acct(&stream).exposure[0], 50 * UNIT, "the house bond backs the whole pool");
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.reveal_deadline + 1);
+    ok(env.settle(&call));
+    assert_eq!(env.call(&call).phase, phase::VOIDED);
+    assert_eq!(env.creator_acct(&stream).exposure[0], 0);
+}
+
+/// An overturned house verdict also repays the Sentinel seed what the corrected outcome would have paid it, from the same
+/// dispute budget as the players (claim_seed_dispute books it as a vault gain).
+#[test]
+fn p1_03_overturn_compensates_the_sentinel_seed() {
+    let mut env = Env::new();
+    let house = env.creator(true);
+    let stream = env.create_stream(&house, 1, None);
+    env.setup_sentinel();
+    let keeper = env.keeper.insecure_clone();
+    let (y, n) = (env.user(2000), env.user(2000));
+    let seed = 200 * UNIT;
+    let mut args = env.args(&stream);
+    args.seed_each = seed;
+    let (r, call) = env.try_open(&keeper, &stream, args);
+    ok(r);
+    ok(env.place(&y, &call, YES, 800 * UNIT));
+    ok(env.place(&n, &call, NO, 300 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, cc.drand_round);
+    ok(env.settle(&call));
+    // nothing to claim before the dispute
+    assert!(env.claim_seed_dispute(&call).is_err(), "no dispute, no seed claim");
+    let (_dt, _rs) = overturn(&mut env, &call, &kp(&house), outcome::NO);
+    let cc = env.call(&call);
+    let owed = onair_calls::logic::seed_owed(&cc, outcome::NO).unwrap();
+    assert!(owed > 0, "the seed was on the losing side of the corrected outcome");
+    let treasury = env.sentinel_treasury();
+    let before = env.token_amount(&treasury);
+    let meta = ok(env.claim_seed_dispute(&call));
+    let ev = &events::<onair_calls::events::SeedDisputePaid>(&meta.logs)[0];
+    assert_eq!((ev.entitled, ev.outcome, ev.original_outcome), (owed, outcome::NO, outcome::YES));
+    assert!(ev.amount > 0 && ev.amount <= owed);
+    assert_eq!(env.token_amount(&treasury), before + ev.amount, "booked to the Sentinel vault treasury");
+    assert!(env.call(&call).seed_dispute_claimed);
+    assert_err(env.claim_seed_dispute(&call), E::AlreadyClaimed);
+}
+
+// ====================================================================== P1-04 house void penalty, void rate, staff barred
+
+/// A house call that voided because the house never revealed slashes 10% of the players' stake off the house bond, and the
+/// players take it pro rata on top of their refund.
+#[test]
+fn p1_04_withheld_reveal_pays_the_players_a_penalty() {
+    let mut env = Env::new();
+    let house = env.creator(true);
+    let stream = env.create_stream(&house, 1, None);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&house, &stream, args);
+    ok(env.place(&y, &call, YES, 30 * UNIT));
+    ok(env.place(&n, &call, NO, 10 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    // too early: the call is not even settled
+    assert!(env.penalize_house_void(&call).is_err(), "not voided yet");
+    env.set_time(cc.reveal_deadline + 1);
+    ok(env.settle(&call));
+    let bond0 = env.creator_acct(&stream).bond[0];
+    ok(env.penalize_house_void(&call));
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 4 * UNIT, "10% of the 40-point stake");
+    assert_err(env.penalize_house_void(&call), E::NoPenalty);
+    ok(env.claim(&call, &kp(&y)));
+    ok(env.claim(&call, &kp(&n)));
+    ok(env.claim_void_penalty(&call, &kp(&y)));
+    ok(env.claim_void_penalty(&call, &kp(&n)));
+    assert_eq!(env.balance(&kp(&y)), 1000 * UNIT + 3 * UNIT, "refund plus 30/40 of the penalty");
+    assert_eq!(env.balance(&kp(&n)), 1000 * UNIT + UNIT, "refund plus 10/40 of the penalty");
+    assert_err(env.claim_void_penalty(&call, &kp(&y)), E::AlreadyClaimed);
+    env.check_conservation();
+}
+
+/// A creator call that voids does not trigger the house penalty.
+#[test]
+fn p1_04_no_penalty_for_a_creator_void() {
+    let mut env = Env::new();
+    let (_c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    env.set_time(env.call(&call).watch_ends_at + onair_math::calls::STALE_VOID_SECS + 10);
+    let stranger = env.user(0);
+    ok(env.void_forward(&stranger, &call));
+    assert!(env.penalize_house_void(&call).is_err());
+}
+
+/// Three no-reveal voids in the last twenty calls close the house stream to new calls until the cooloff has passed.
+#[test]
+fn p1_04_house_void_rate_cap() {
+    let mut env = Env::new();
+    let house = env.creator(true);
+    let stream = env.create_stream(&house, 1, None);
+    for _ in 0..3 {
+        let args = env.args(&stream);
+        let call = env.open(&house, &stream, args);
+        env.warp(12);
+        ok(env.lock(&call));
+        let cc = env.call(&call);
+        env.set_time(cc.reveal_deadline + 1);
+        ok(env.settle(&call));
+    }
+    let args = env.args(&stream);
+    let (r, _) = env.try_open(&house, &stream, args.clone());
+    assert_err(r, E::HouseVoidRate);
+    env.warp(onair_calls::state::HOUSE_VOID_COOLOFF_SECS);
+    let (r, _) = env.try_open(&house, &stream, args);
+    ok(r);
+}
+
+/// The creator, the operator and the keeper never bet on the streams they run.
+#[test]
+fn p1_04_staff_cannot_bet() {
+    let mut env = Env::new();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let op = Keypair::new();
+    ok(env.set_operator(&c, &stream, kp(&op)));
+    let args = env.args(&stream);
+    let call = env.open(&c, &stream, args);
+    let keeper = env.keeper.insecure_clone();
+    env.user_for(&c, 1000);
+    env.user_for(&op, 1000);
+    env.user_for(&keeper, 1000);
+    assert_err(env.place(&c, &call, YES, UNIT), E::OwnStream);
+    for who in [&op, &keeper] {
+        assert_err(env.place(who, &call, YES, UNIT), E::Excluded);
+    }
+    let fan = env.user(100);
+    ok(env.place(&fan, &call, YES, UNIT));
+}
+
+// ====================================================================== P1-05 riders hold close_call
+
+fn busted_ride_overturn(env: &mut Env) -> (Keypair, Pubkey, Pubkey, Pubkey, Keypair) {
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let ride = env.start_ride(&c, &stream, YES);
+    let rider = env.user(1000);
+    let nobody = env.user(1000);
+    ok(env.join(&rider, &ride, 100 * UNIT));
+    let mut args = env.args(&stream);
+    args.ride_rung = true;
+    let call = env.open(&c, &stream, args);
+    ok(env.place(&nobody, &call, NO, 100 * UNIT));
+    let cc = env.call(&call);
+    env.set_time(cc.lock_at);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::NO, status::PROVISIONAL, cc.drand_round);
+    let _ = env.settle(&call);
+    let _ = overturn(env, &call, &kp(&c), outcome::YES);
+    if env.call(&call).phase == phase::LOCKED {
+        ok(env.settle(&call));
+    }
+    (c, stream, call, ride, rider)
+}
+
+/// While a rider of the busted ride still has an overturn claim, the call neither sweeps its remainder nor closes; once
+/// the rider claimed and closed, it does. (Before the fix close_call ignored them and the claim was stranded.)
+#[test]
+fn p1_05_close_call_waits_for_the_riders_claims() {
+    let mut env = Env::new();
+    let (_c, _s, call, ride, rider) = busted_ride_overturn(&mut env);
+    assert_eq!(env.call(&call).ride_claims_open, 1);
+    env.warp(onair_calls::state::CLOSE_GRACE_SECS + 1);
+    assert_err(env.sweep_dispute_remainder(&call), E::RideClaimsOpen);
+    assert_err(env.close_call(&call), E::CloseNotReady);
+    ok(env.claim_ride_dispute(&call, &ride, &kp(&rider)));
+    ok(env.close_ride_position(&ride, &kp(&rider)));
+    assert_eq!(env.call(&call).ride_claims_open, 0);
+    ok(env.sweep_dispute_remainder(&call));
+}
+
+/// A rider who never shows up cannot hold the call for ever: after the escape period it sweeps and closes anyway.
+#[test]
+fn p1_05_riders_escape_after_ninety_days() {
+    let mut env = Env::new();
+    let (_c, _s, call, _ride, _rider) = busted_ride_overturn(&mut env);
+    env.warp(onair_calls::state::CLOSE_GRACE_SECS + 1);
+    assert_err(env.sweep_dispute_remainder(&call), E::RideClaimsOpen);
+    env.warp(onair_calls::state::RIDE_CLAIM_ESCAPE_SECS);
+    ok(env.sweep_dispute_remainder(&call));
+    assert!(env.call(&call).remainder_swept);
+}
+
+// ====================================================================== P1-09 floor shards
+
+/// The verdict writers no longer take the ProofConfig for writing, so two verdicts in one slot do not collide on it; the
+/// dispute floor lives in 16 shards and an exit needs all of them.
+#[test]
+fn p1_09_verdict_writers_do_not_write_lock_the_config() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    let payer = h::funded(&mut env.svm);
+    let ixs = env.stack.settle_feed_ixs(&payer.pubkey(), &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
+    let settle = ixs.iter().find(|i| i.program_id == h::PROOF_ID).unwrap();
+    let cfg = settle.accounts.iter().find(|m| m.pubkey == h::p::proof_config()).expect("proof_config is passed");
+    assert!(!cfg.is_writable, "ProofConfig is read-only in the verdict writers");
+    let shard = settle.accounts.iter().find(|m| m.pubkey == h::p::floor_of(&call)).expect("the subject's shard is passed");
+    assert!(shard.is_writable);
+    assert_eq!(env.proof_cfg().disputable_until, 0, "the old global floor is not used");
+}
+
+#[test]
+fn p1_09_unstake_needs_all_sixteen_shards() {
+    let mut env = Env::new();
+    let r = env.stack.resolver(&mut env.svm);
+    let w = r.pubkey();
+    ok(env.send(&[request_unstake(&w, 0)], &r, &[]));
+    env.warp(onair_proof::params::EXIT_DELAY_SECS + 1);
+    let to = h::token_account(&mut env.svm, &h::p::pts_mint(), &w, 0);
+    let mut short = unstake_ix(&w, &to, 0);
+    short.accounts.pop();
+    h::expect_code(h::send(&mut env.svm, &[short], &r, &[]), pe(ProofError::BadFloorShards));
+    let mut dup = unstake_ix(&w, &to, 0);
+    let first = dup.accounts[dup.accounts.len() - 16].clone();
+    let n = dup.accounts.len();
+    dup.accounts[n - 1] = first;
+    h::expect_code(h::send(&mut env.svm, &[dup], &r, &[]), pe(ProofError::BadFloorShards));
+    h::ok(h::send(&mut env.svm, &[unstake_ix(&w, &to, 0)], &r, &[]));
+}
+
+// ====================================================================== P1-10 eligible Real disputers, notice window
+
+/// A Real-mode dispute needs the disputer to hold an eligible Profile (a pass), so a throwaway wallet cannot grief the
+/// Real pool for the price of the bond alone.
+#[test]
+fn p1_10_real_dispute_needs_an_eligible_profile() {
+    let mut env = Env::new();
+    env.real_init();
+    let _real = env.real_resolvers(10);
+    let c = env.creator(false);
+    h::bond(&mut env.svm, &c, 1, 20 * SOL);
+    let stream = env.real_stream(&c, 1);
+    let (y, n) = (env.real_user(2 * SOL), env.real_user(2 * SOL));
+    let (r, call) = env.open_real(&c, &stream);
+    ok(r);
+    ok(env.place_real(&y, &call, YES, SOL));
+    ok(env.place_real(&n, &call, NO, SOL));
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    env.stack.grant_pass = false;
+    let (_d, _t, r) = env.stack.open_dispute(&mut env.svm, &call, &kp(&c), 1, outcome::NO, 5 * SOL);
+    h::expect_code(r, pe(ProofError::NotEligible));
+    env.stack.grant_pass = true;
+    let (_d, _t, r) = env.stack.open_dispute(&mut env.svm, &call, &kp(&c), 1, outcome::NO, 5 * SOL);
+    h::ok(r);
+}
+
+/// The panel closes the notice window plus the vote window after the draw, so a resolver who was not watching is not
+/// penalised for a miss sooner than the notice allows.
+#[test]
+fn p1_10_panel_has_a_notice_window() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    let _rs: Vec<Keypair> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let (_d, _t, r) = env.stack.open_dispute(&mut env.svm, &call, &kp(&c), 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    let t = env.now();
+    h::ok(env.stack.draw_panel(&mut env.svm, &call, &kp(&c), panel_kind::DISPUTE));
+    let panel: onair_proof::Panel = env.get(&h::p::panel(&env.vpda(&call), panel_kind::DISPUTE));
+    assert_eq!(panel.closes_at, t + onair_proof::params::VOTE_WINDOW + onair_proof::params::NOTICE_SECS);
+    assert!(onair_proof::params::NOTICE_SECS >= 120);
+}
+
+// ====================================================================== P1-11 close accounts, sweep remainder
+
+/// Settled verdict, panel and dispute accounts close and return their rent to whoever paid it; the dispute budget nobody
+/// claims is swept to the core forfeit counter.
+#[test]
+fn p1_11_verdict_panel_dispute_close_and_remainder_sweeps() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    ok(env.settle(&call));
+    let auth = kp(&c);
+    let (_dt, rs) = overturn(&mut env, &call, &auth, outcome::NO);
+    let v = env.vpda(&call);
+    let panel_key = h::p::panel(&v, panel_kind::DISPUTE);
+    let dispute_key = h::p::dispute(&v);
+    let payer = h::funded(&mut env.svm);
+    for r in &rs {
+        h::ok(h::send(&mut env.svm, &[settle_seat_ix(&v, panel_kind::DISPUTE, &kp(r), 0)], &payer, &[]));
+    }
+    let close_panel = |env: &Env| {
+        h::ix(
+            h::PROOF_ID,
+            onair_proof::accounts::ClosePanel { panel: panel_key, rent_receiver: env.get::<onair_proof::Panel>(&panel_key).rent_payer, verdict: v },
+            onair_proof::instruction::ClosePanel {},
+        )
+    };
+    let i = close_panel(&env);
+    h::expect_code(h::send(&mut env.svm, &[i], &payer, &[]), pe(ProofError::NotClosable));
+    env.warp(onair_proof::params::CLAIM_GRACE_SECS + onair_proof::params::NOTICE_SECS + 120);
+    let rent_to = env.get::<onair_proof::Panel>(&panel_key).rent_payer;
+    let before = env.svm.get_balance(&rent_to).unwrap();
+    let rent = env.svm.get_account(&panel_key).unwrap().lamports;
+    let i = close_panel(&env);
+    h::ok(h::send(&mut env.svm, &[i], &payer, &[]));
+    assert_eq!(env.svm.get_balance(&rent_to).unwrap(), before + rent, "the rent goes back to the drawer");
+    assert!(!env.exists(&panel_key));
+
+    // the dispute stays for the wronged side's claims; the verdict waits for it
+    let close_verdict = |env: &Env| {
+        let vv: onair_proof::Verdict = env.get(&v);
+        h::ix(
+            h::PROOF_ID,
+            onair_proof::accounts::CloseVerdict { verdict: v, rent_receiver: vv.rent_payer, subject: call, dispute: dispute_key },
+            onair_proof::instruction::CloseVerdict {},
+        )
+    };
+    let close_dispute = |env: &Env| {
+        let d: onair_proof::Dispute = env.get(&dispute_key);
+        h::ix(
+            h::PROOF_ID,
+            onair_proof::accounts::CloseDispute { dispute: dispute_key, disputer: d.disputer },
+            onair_proof::instruction::CloseDispute {},
+        )
+    };
+    let i = close_verdict(&env);
+    h::expect_code(h::send(&mut env.svm, &[i], &payer, &[]), pe(ProofError::NotClosable));
+    let i = close_dispute(&env);
+    h::expect_code(h::send(&mut env.svm, &[i], &payer, &[]), pe(ProofError::NotClosable));
+    // nobody claimed the dispute budget: the call's remainder goes to the core forfeit counter, once
+    env.warp(onair_calls::state::CLOSE_GRACE_SECS + 1);
+    let forfeit0 = env.core_cfg().dispute_forfeited[0];
+    ok(env.sweep_dispute_remainder(&call));
+    let d: onair_proof::Dispute = env.get(&dispute_key);
+    assert_eq!(env.core_cfg().dispute_forfeited[0], forfeit0 + (d.slashed - d.reward), "the unclaimed budget is forfeited to the pool remainder");
+    assert_err(env.sweep_dispute_remainder(&call), E::AlreadyClaimed);
+    // the dispute closes 120 days after the ruling, the verdict after that
+    env.warp(onair_proof::params::DISPUTE_CLOSE_GRACE_SECS);
+    let disputer = d.disputer;
+    let b = env.svm.get_balance(&disputer).unwrap();
+    let drent = env.svm.get_account(&dispute_key).unwrap().lamports;
+    let i = close_dispute(&env);
+    h::ok(h::send(&mut env.svm, &[i], &payer, &[]));
+    assert_eq!(env.svm.get_balance(&disputer).unwrap(), b + drent, "dispute rent back to the disputer");
+    let vv: onair_proof::Verdict = env.get(&v);
+    let b = env.svm.get_balance(&vv.rent_payer).unwrap();
+    let vrent = env.svm.get_account(&v).unwrap().lamports;
+    let i = close_verdict(&env);
+    h::ok(h::send(&mut env.svm, &[i], &payer, &[]));
+    assert_eq!(env.svm.get_balance(&vv.rent_payer).unwrap(), b + vrent, "verdict rent back to the settler");
+    assert!(!env.exists(&v));
+}
+
+// ====================================================================== P1-12 frame root replacement
+
+fn commit_frames_ix(env: &Env, auth: &Pubkey, payer: &Pubkey, subject: &Pubkey, root: [u8; 32]) -> solana_instruction::Instruction {
+    let creator = h::p::creator(auth);
+    h::ix(
+        h::PROOF_ID,
+        onair_proof::accounts::CommitFrames {
+            payer: *payer,
+            feed: env.stack.feed(auth).pubkey(),
+            creator,
+            frames: h::p::frames(&creator, subject),
+            verdict: h::p::verdict(&creator, subject),
+            system_program: h::SYSTEM_ID,
+        },
+        onair_proof::instruction::CommitFrames { subject: *subject, root, frame_count: 3, first_ts: 1, last_ts: 3 },
+    )
+}
+
+/// A frame root can be replaced (the clip may still be uploading) until the window ends plus a grace, or until a verdict
+/// exists; after that it is frozen.
+#[test]
+fn p1_12_frame_root_is_replaceable_until_the_window_closes() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    let auth = kp(&c);
+    let feed = env.stack.feed(&auth);
+    let payer = h::funded(&mut env.svm);
+    let send = |env: &mut Env, root: [u8; 32]| {
+        let i = commit_frames_ix(env, &auth, &payer.pubkey(), &call, root);
+        let mut i = i;
+        i.accounts.push(solana_instruction::AccountMeta::new_readonly(call, false)); // the subject, to read its window
+        i.accounts.push(solana_instruction::AccountMeta::new_readonly(env.call(&call).stream, false)); // and its stream
+        h::send(&mut env.svm, &[i], &payer, &[&feed])
+    };
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at - 5);
+    h::ok(send(&mut env, [1u8; 32]));
+    h::ok(send(&mut env, [2u8; 32]));
+    let fr: onair_proof::FrameRoot = env.get(&h::p::frames(&h::p::creator(&auth), &call));
+    assert_eq!((fr.root, fr.revision), ([2u8; 32], 2), "the second commit replaced the first");
+    // still replaceable just after the window, inside the grace
+    env.set_time(cc.watch_ends_at + onair_proof::params::FRAME_REPLACE_GRACE_SECS - 1);
+    h::ok(send(&mut env, [3u8; 32]));
+    // past it: frozen
+    env.set_time(cc.watch_ends_at + onair_proof::params::FRAME_REPLACE_GRACE_SECS + 5);
+    h::expect_code(send(&mut env, [4u8; 32]), pe(ProofError::FramesFrozen));
+}
+
+#[test]
+fn p1_12_frame_root_freezes_once_a_verdict_exists() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    let auth = kp(&c);
+    let feed = env.stack.feed(&auth);
+    let payer = h::funded(&mut env.svm);
+    let i = commit_frames_ix(&env, &auth, &payer.pubkey(), &call, [1u8; 32]);
+    h::ok(h::send(&mut env.svm, &[i], &payer, &[&feed]));
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    let i = commit_frames_ix(&env, &auth, &payer.pubkey(), &call, [9u8; 32]);
+    h::expect_code(h::send(&mut env.svm, &[i], &payer, &[&feed]), pe(ProofError::FramesFrozen));
+}
+
+// ====================================================================== P1-14 cluster tag
+
+/// The settle message ends with the cluster tag the config holds, so a signature made for one cluster fails on another.
+#[test]
+fn p1_14_settle_message_binds_the_cluster() {
+    let mut env = Env::new();
+    let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
+    let admin = env.stack.core.admin.insecure_clone();
+    let tag = [0xAB; 32];
+    let i = update_extra_params_ix(&env, env.proof_cfg().real_resolver_stake, env.proof_cfg().notice_secs, env.proof_cfg().ai_fast_max_pot, tag);
+    ok(env.send(&[i], &admin, &[]));
+    assert_eq!(env.proof_cfg().cluster_tag, tag);
+    // the worker still signs for the zero tag: refused
+    let r = env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
+    assert!(r.is_err(), "a message signed for another cluster does not verify");
+    env.stack.cluster_tag = tag;
+    h::ok(env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::YES, 0));
+    assert_eq!(onair_proof::messages::SETTLE_MSG_LEN, 155);
+}
+
+// ====================================================================== P1-15 AI fast path
+
+/// The AI fast path (PROVISIONAL at once) only runs while the pot is within ai_fast_max_pot; a bigger pot goes to a panel.
+#[test]
+fn p1_15_big_pot_does_not_take_the_ai_fast_path() {
+    let mut env = Env::new();
+    let (c, _s, small, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
+    h::ok(env.stack.ai_verdict(&mut env.svm, &kp(&c), &small, 0, outcome::YES, true, 9_500));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&small));
+    assert_eq!(v.status, status::PROVISIONAL, "a 200-point pot is inside the fast cap");
+    let (c2, _s2, big, _y2, _n2) = locked_call(&mut env, 900 * UNIT, 900 * UNIT);
+    h::ok(env.stack.ai_verdict(&mut env.svm, &kp(&c2), &big, 0, outcome::YES, true, 9_500));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&big));
+    assert_eq!(v.status, status::PENDING, "an 1,800-point pot is above the cap: it waits for a review panel");
+    assert_eq!(env.proof_cfg().ai_fast_max_pot[0], onair_proof::params::DEFAULT_AI_FAST_MAX_POT[0]);
+}
