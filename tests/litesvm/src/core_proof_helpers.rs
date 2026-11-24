@@ -1,5 +1,5 @@
 //! Shared helpers for tests/core.rs and tests/proof.rs (included with #[path]).
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
@@ -322,7 +322,7 @@ pub fn mode_mint(mode: u8) -> Pubkey {
     if mode == 0 { p::pts_mint() } else { NATIVE_MINT }
 }
 
-/// Registers a creator with a fresh feed key. Returns (authority, feed key).
+/// Registers a creator with a fresh feed key. Gives (authority, feed key).
 pub fn register_creator(svm: &mut LiteSVM) -> (Keypair, Keypair) {
     use onair_core::{accounts as a, instruction as i};
     let auth = funded(svm);

@@ -1,0 +1,142 @@
+# Signed messages and hashed byte strings
+
+Every byte string that onair_proof signs, hashes or draws from is built in one Rust place,
+`programs/onair_proof/src/lib.rs` → `mod messages`. Off-chain code (feed service, verdict service,
+frontend verifier) must build identical bytes. The golden values below come from
+`tests/litesvm/tests/proof.rs::settle_message_layout_is_stable` (run it with `-- --nocapture`).
+
+All integers are little-endian. `||` is concatenation. `sha256` is plain SHA-256.
+
+## 1. Settle message (Grade F and Grade R)
+
+Signed with Ed25519 by the creator's `feed_key` (the key stored on the onair_core `Creator` account).
+
+| offset | len | field |
+|---|---|---|
+| 0 | 16 | domain `b"ONAIR_SETTLE_V1\0"` |
+| 16 | 32 | onair_proof program id |
+| 48 | 1 | grade (0 F, 2 R; 1 C and 3 M are refused by settle_feed) |
+| 49 | 1 | mode (0 Play points, 1 Real) |
+| 50 | 32 | subject (call / rung / market pubkey) |
+| 82 | 1 | outcome (1 YES, 2 NO, 3 VOID; 0 NONE refused) |
+| 83 | 32 | evidence_root (Merkle root of frame hashes or equivalent) |
+| 115 | 8 | drand_round, u64 LE (0 for Grade F) |
+
+Total 123 bytes. Rust: `messages::settle_message(program_id, grade, mode, subject, outcome, evidence_root, drand_round)`.
+
+The program id and mode are inside the message so a signature cannot be replayed on another deployment or
+against the other mode's bond.
+
+### How the signature reaches the program
+
+The transaction carries a native Ed25519 precompile instruction (program
+`Ed25519SigVerify111111111111111111111111111`) anywhere in the same transaction. `settle_feed` reads every
+instruction through the instructions sysvar and needs one Ed25519 instruction whose entry matches
+`(feed_key, message)` exactly. The runtime fails the whole transaction if any precompile signature is bad,
+so a match proves the signature.
+
+Ed25519 instruction data (one signature):
+
+```
+u8  num_signatures (1)
+u8  padding (0)
+u16 signature_offset            -> 16 + 32 = 48
+u16 signature_instruction_index -> 0xFFFF
+u16 public_key_offset           -> 16
+u16 public_key_instruction_index-> 0xFFFF
+u16 message_data_offset         -> 112
+u16 message_data_size           -> 123
+u16 message_instruction_index   -> 0xFFFF
+[32] public key | [64] signature | [123] message
+```
+
+All three instruction indexes must be `0xFFFF` (data inside the precompile instruction itself). Entries
+pointing at other instructions are ignored by onair_proof, so they cannot be used to smuggle a message.
+`@solana/web3.js` `Ed25519Program.createInstructionWithPublicKey` produces exactly this layout.
+
+## 2. Grade C question commitment
+
+```
+sha256( b"ONAIR_COMMIT_Q1\0" || subject[32] || question_hash[32] || answer[1] || salt[32] )
+```
+
+Posted by `commit_questions(subject, kind = 0, hash)` before the window opens; opened by
+`reveal(subject, mode, question_hash, answer, salt)`, which creates a PROVISIONAL Grade C verdict whose
+`evidence_root` is the commitment.
+
+Golden: subject = `[2;32]`, question_hash = `[4;32]`, answer = 2, salt = `[5;32]` →
+`885c65fedab9687543b2ecd972f22f7245367e3bc6d71883a34253177db85729`.
+
+## 3. Grade R window commitment (house only)
+
+```
+sha256( b"ONAIR_WINDOW_V1\0" || subject[32] || secret[32] )
+```
+
+Posted with `commit_questions(subject, kind = 2, hash)` by the house creator. `reveal_window` opens it
+with the secret, the drand round and the drand signature bytes (48-byte G1 for quicknet, or 96-byte G2).
+On chain checks: hash match, `drand_round_time(round) <= now`, and `drand_round_time(round) >= committed_at`
+(the round cannot predate the seal). The BLS signature itself is stored, not verified on chain; any
+verifier checks it against the public drand quicknet key.
+
+Golden: subject = `[2;32]`, secret = `[6;32]` →
+`b5bae2754e1d02a6f3162915e5f4e2e643b9c14dd309f7ac391199ae1c0c9b15`.
+
+`kind = 1` (CONFIG_ROOT) stores a house config Merkle root with no reveal step.
+
+drand quicknet constants: genesis `1692803367`, period `3` s.
+`drand_round_time(r) = genesis + (r - 1) * 3`.
+
+## 4. Resolver panel seed and draw
+
+```
+seed  = sha256( b"ONAIR_PANEL_V1\0\0" || subject[32] || evidence_root[32] || kind[1] || slot u64 LE )
+value(i) = first 8 bytes, as u64 LE, of sha256( seed || [i as u8] )
+```
+
+`kind` 0 = REVIEW (Grade M pending), 1 = DISPUTE. `slot` is the slot when `draw_panel` runs, stored on the
+Panel as `draw_slot` with the seed, so anyone can recompute the draw.
+
+Draw (weighted, without replacement), `draw_weighted(seed, weights, n)`:
+
+1. `weights[j] = stake / 1_000_000 * max(rep, 1)` for each registry entry; entries for the creator's
+   authority, its feed key and (for disputes) the disputer are set to 0.
+2. For `i = 0..n`: stop if the total is 0; `r = value(i) mod total`; walk the entries in registry order
+   summing weights, pick the first entry where `r < running_sum`, then zero its weight.
+
+Panel size: 5 for review, 11 for disputes, fewer if fewer resolvers exist (minimum 3).
+Golden: seed for subject `[2;32]`, root `[3;32]`, kind 1, slot 42 =
+`4499a74b86f24a5745bfef02b150da6c7f88b9830be4de518a9fad5c733d3fa5`, value(0) = `3359367627456437869`.
+
+The slot is visible to the caller, so the draw is grindable within a few slots. Swapping in a VRF is a
+later step; the seed formula would change version (`ONAIR_PANEL_V2`).
+
+Majority: a choice wins when it has more than half of the votes cast (missed seats do not count).
+
+## 5. Grade M (AI verdict)
+
+No signed message. `post_ai_verdict` must be signed by `ProofConfig.verdict_key`. Fast path (PROVISIONAL)
+only when `models_agree` and `confidence_bps >= 9000`; otherwise the verdict is PENDING with
+`ai_outcome` recorded and a review panel decides.
+
+## 6. Reputation tiers (onair_core)
+
+| tier | rep |
+|---|---|
+| 0 none | < 100 |
+| 1 Bronze | 100 |
+| 2 Silver | 500 |
+| 3 Gold | 2000 |
+
+Resolvers need Silver, an eligibility pass, 10,000 Play points staked, and no exclusion.
+Per settled seat: correct +10 rep; wrong -20 rep and 5% of stake; missed -5 rep and 1% of stake.
+Penalties go to `ProofConfig.penalty_pool` (held in the stake vault).
+
+## 7. Dispute bond
+
+`bond = clamp(pot * 10%, 5 * unit, 50 * unit)`, where `unit` is per mode in `ProofConfig.dispute_unit`:
+Play `1_000_000` (1 point), Real `10_000_000` lamports (0.01 SOL, the point-equivalent default; admin can
+change it with `update_params`). Window: `DISPUTE_WINDOW = 600 s` from `settled_at`. Overturn slashes
+`min(bond_now, max(pot, dispute_bond))` from the creator's bond into the core dispute pool, refunds the
+disputer's bond, and pays the disputer a reward of `min(dispute_bond, slash)`. Payouts already made under
+the original outcome are never clawed back.
