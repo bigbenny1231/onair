@@ -1,0 +1,638 @@
+/**
+ * Onair chain client on @solana/kit: builds any instruction of the seven Onair programs by name
+ * from the IDL (PDAs resolved from the IDL's seeds, optional accounts filled with the program id),
+ * sends and confirms transactions, decodes accounts and the events a transaction emitted.
+ *
+ * CANONICAL COPY: services/indexer/src/chain/onair-client.ts. scripts/sync-chain-codec.mjs copies
+ * it into services/house-runner and services/agents; a test fails if a copy drifts.
+ *
+ * Keys never leave their signer objects and are never logged.
+ */
+import { readFileSync } from "node:fs";
+import {
+  AccountRole,
+  address,
+  addSignersToTransactionMessage,
+  appendTransactionMessageInstructions,
+  createKeyPairSignerFromBytes,
+  createSolanaRpc,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getProgramDerivedAddress,
+  getSignatureFromTransaction,
+  isSolanaError,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+  type SignatureBytes,
+  type TransactionPartialSigner,
+  type TransactionSigner,
+} from "@solana/kit";
+import { DEFAULT_PUBKEY, IdlCodec, base58Decode, base58Encode, eventsFromLogs, pubkeyBytes, type IdlInstructionAccount, type IdlSeed, type IdlType, type LogEvent } from "./idl-codec.ts";
+import { IDLS, type OnairProgram } from "./idls.ts";
+
+export type { OnairProgram } from "./idls.ts";
+export type Commitment = "processed" | "confirmed" | "finalized";
+
+export const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
+export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
+export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
+export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
+export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+
+/** Ids from declare_id! (Anchor.toml); override per deployment with ProgramIds. */
+export const DEFAULT_PROGRAM_IDS: Record<OnairProgram, string> = Object.fromEntries(
+  (Object.keys(IDLS) as OnairProgram[]).map((p) => [p, IDLS[p].address]),
+) as Record<OnairProgram, string>;
+
+export type ProgramIds = Partial<Record<OnairProgram, string>>;
+
+/** One account for `ix`: an address, a signer (address + signs), or null for an absent optional account. */
+export type AccountInput = string | TransactionSigner | null;
+
+/** The Call and Stream fields the adapters and keeper read (decoded onair_calls accounts). */
+export interface CallAccount {
+  stream: string; index: bigint; question_hash: Uint8Array; phase: number; opened_at: bigint; lock_at: bigint;
+  watch_starts_at: bigint; watch_ends_at: bigint; reveal_deadline: bigint; secret_hash: Uint8Array; drand_round: bigint;
+  holder_threshold: bigint; yes_pool: bigint; no_pool: bigint; seed_each: bigint; ride: string; survive_side: number;
+  rider_pool: bigint; exposure: bigint; outcome: number; winning_pool: bigint; losing_pool: bigint; fee_total: bigint;
+  paid_out: bigint; settled_at: bigint; bump: number; dispute_paid: bigint;
+}
+export interface StreamAccount {
+  authority: string; creator: string; operator: string; id: bigint; mode: number; is_house: boolean; coin_mint: string;
+  next_call: bigint; next_ride: bigint; active_ride: string; creator_fees: bigint; protocol_fees: bigint;
+  holder_fees: bigint; resolver_fees: bigint; bump: number;
+}
+export interface VerdictAccount {
+  subject: string; grade: number; outcome: number; status: number; evidence_root: Uint8Array; drand_round: bigint;
+  settled_at: bigint; dispute_ends_at: bigint; bump: number; creator: string; mode: number; pot: bigint;
+  models_agree: boolean; confidence_bps: number; ai_outcome: number; original_outcome: number; settled_by: string; panel_slot: bigint;
+}
+
+export class ChainError extends Error {
+  readonly program?: string;
+  readonly code?: number;
+  readonly errorName?: string;
+  readonly logs: string[];
+  /** The program refused: retrying the same transaction cannot help. */
+  readonly permanent: boolean;
+  constructor(message: string, o: { program?: string; code?: number; errorName?: string; logs?: string[]; permanent?: boolean } = {}) {
+    super(message);
+    this.name = "ChainError";
+    this.program = o.program;
+    this.code = o.code;
+    this.errorName = o.errorName;
+    this.logs = o.logs ?? [];
+    this.permanent = o.permanent ?? o.code !== undefined;
+  }
+}
+
+export interface SendOptions {
+  /** Pays the fee. Defaults to the first signer found among the instructions' accounts. */
+  payer?: TransactionSigner;
+  /** Extra signers not named in any account meta. */
+  signers?: TransactionSigner[];
+  computeUnits?: number;
+  /** micro-lamports per CU */
+  priorityFee?: number;
+  /** Fetch the confirmed transaction and decode its events (one more RPC round trip). */
+  events?: boolean;
+}
+
+export interface SendResult {
+  signature: string;
+  slot: number;
+  events: LogEvent[];
+  logs: string[];
+}
+
+export interface OnairClientOptions {
+  rpcUrl: string;
+  commitment?: Commitment;
+  programIds?: ProgramIds;
+  pollMs?: number;
+}
+
+function isSigner(v: unknown): v is TransactionSigner {
+  return !!v && typeof v === "object" && "address" in v && ("signTransactions" in v || "modifyAndSignTransactions" in v || "signAndSendTransactions" in v);
+}
+
+const u8 = (n: number) => Uint8Array.of(n);
+const u16le = (n: number) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff);
+const u32le = (n: number) => Uint8Array.of(n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff);
+export function u64le(n: bigint | number): Uint8Array {
+  let v = BigInt(n);
+  const out = new Uint8Array(8);
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+const utf8 = (s: string) => new TextEncoder().encode(s);
+const concat = (...parts: Uint8Array[]) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+};
+
+export class OnairClient {
+  readonly rpc: ReturnType<typeof createSolanaRpc>;
+  readonly commitment: Commitment;
+  readonly ids: Record<OnairProgram, Address>;
+  readonly codecs = new Map<string, IdlCodec>();
+  private readonly byName = new Map<OnairProgram, IdlCodec>();
+  private readonly pollMs: number;
+
+  constructor(o: OnairClientOptions) {
+    this.rpc = createSolanaRpc(o.rpcUrl);
+    this.commitment = o.commitment ?? "confirmed";
+    this.pollMs = o.pollMs ?? 400;
+    const ids = {} as Record<OnairProgram, Address>;
+    for (const p of Object.keys(IDLS) as OnairProgram[]) {
+      const id = o.programIds?.[p] ?? DEFAULT_PROGRAM_IDS[p];
+      ids[p] = address(id);
+      const codec = new IdlCodec({ ...IDLS[p], address: id });
+      this.codecs.set(id, codec);
+      this.byName.set(p, codec);
+    }
+    this.ids = ids;
+  }
+
+  codec(p: OnairProgram): IdlCodec {
+    return this.byName.get(p)!;
+  }
+
+  programOf(id: string): OnairProgram | undefined {
+    for (const [p, c] of this.byName) if (c.address === id) return p;
+    return undefined;
+  }
+
+  /* ---------------- addresses ---------------- */
+
+  async pda(program: OnairProgram | Address, seeds: (Uint8Array | string)[]): Promise<Address> {
+    const programAddress = (program in this.ids ? this.ids[program as OnairProgram] : program) as Address;
+    const [pda] = await getProgramDerivedAddress({ programAddress, seeds: seeds.map((s) => (typeof s === "string" ? utf8(s) : s)) });
+    return pda;
+  }
+
+  /** Associated token account of (owner, mint) under a token program. */
+  async ata(owner: string, mint: string, tokenProgram: string = TOKEN_PROGRAM): Promise<Address> {
+    return this.pda(ASSOCIATED_TOKEN_PROGRAM, [pubkeyBytes(owner), pubkeyBytes(tokenProgram), pubkeyBytes(mint)]);
+  }
+
+  /* ---------------- well-known PDAs (seeds from the programs' `seeds` modules) ---------------- */
+
+  readonly pdas = {
+    core: {
+      config: () => this.pda("onair_core", ["config"]),
+      mintAuth: () => this.pda("onair_core", ["mint_auth"]),
+      vaultAuth: () => this.pda("onair_core", ["vault_auth"]),
+      ptsMint: () => this.pda("onair_core", ["pts_mint"]),
+      passMint: () => this.pda("onair_core", ["pass_mint"]),
+      bondVault: (mode: number) => this.pda("onair_core", ["bond_vault", u8(mode)]),
+      disputePool: (mode: number) => this.pda("onair_core", ["dispute_pool", u8(mode)]),
+      creator: (authority: string) => this.pda("onair_core", ["creator", pubkeyBytes(authority)]),
+      excluded: (wallet: string) => this.pda("onair_core", ["excluded", pubkeyBytes(wallet)]),
+      profile: (wallet: string) => this.pda("onair_core", ["profile", pubkeyBytes(wallet)]),
+    },
+    proof: {
+      config: () => this.pda("onair_proof", ["proof_config"]),
+      auth: () => this.pda("onair_proof", ["proof_auth"]),
+      callerAuth: () => this.pda("onair_proof", ["onair_caller"]),
+      registry: () => this.pda("onair_proof", ["resolvers"]),
+      stakeVault: () => this.pda("onair_proof", ["stake_vault"]),
+      escrow: (mode: number) => this.pda("onair_proof", ["escrow", u8(mode)]),
+      /** `creator` is the subject owner's Creator PDA (see subjectCreator). */
+      verdict: (creator: string, subject: string) => this.pda("onair_proof", ["verdict", pubkeyBytes(creator), pubkeyBytes(subject)]),
+      frames: (creator: string, subject: string) => this.pda("onair_proof", ["frames", pubkeyBytes(creator), pubkeyBytes(subject)]),
+      commit: (creator: string, subject: string, kind: number) => this.pda("onair_proof", ["commit", pubkeyBytes(creator), pubkeyBytes(subject), u8(kind)]),
+      resolver: (wallet: string) => this.pda("onair_proof", ["resolver", pubkeyBytes(wallet)]),
+      panel: (verdict: string, kind: number) => this.pda("onair_proof", ["panel", pubkeyBytes(verdict), u8(kind)]),
+      dispute: (verdict: string) => this.pda("onair_proof", ["dispute", pubkeyBytes(verdict)]),
+    },
+    calls: {
+      config: () => this.pda("onair_calls", ["calls_config"]),
+      treasury: (mode: number) => this.pda("onair_calls", ["treasury", u8(mode)]),
+      escrow: (mode: number) => this.pda("onair_calls", ["escrow", u8(mode)]),
+      callerAuth: () => this.pda("onair_calls", ["onair_caller"]),
+      granteeAuth: () => this.pda("onair_calls", ["onair_grantee"]),
+      wallet: (owner: string, mode: number) => this.pda("onair_calls", ["wallet", pubkeyBytes(owner), u8(mode)]),
+      stream: (authority: string, id: bigint | number) => this.pda("onair_calls", ["stream", pubkeyBytes(authority), u64le(id)]),
+      call: (stream: string, index: bigint | number) => this.pda("onair_calls", ["call", pubkeyBytes(stream), u64le(index)]),
+      position: (call: string, owner: string) => this.pda("onair_calls", ["position", pubkeyBytes(call), pubkeyBytes(owner)]),
+      ride: (stream: string, id: bigint | number) => this.pda("onair_calls", ["ride", pubkeyBytes(stream), u64le(id)]),
+      rider: (ride: string, owner: string) => this.pda("onair_calls", ["rider", pubkeyBytes(ride), pubkeyBytes(owner)]),
+      session: (owner: string, signer: string) => this.pda("onair_calls", ["session", pubkeyBytes(owner), pubkeyBytes(signer)]),
+    },
+    vaults: {
+      registry: () => this.pda("quorum_vaults", ["registry"]),
+      vault: (kind: number, mode: number) => this.pda("quorum_vaults", ["vault", u8(kind), u8(mode)]),
+      allowance: (vault: string, grantee: string) => this.pda("quorum_vaults", ["allowance", pubkeyBytes(vault), pubkeyBytes(grantee)]),
+      granteeAuth: (program: OnairProgram) => this.pda(program, ["onair_grantee"]),
+    },
+  };
+
+  /**
+   * The Creator PDA that seeds a subject's Verdict, FrameRoot and Commitments: for a call, its
+   * stream's creator; for a market link (or a perp market, via its market link), the Creator PDA of
+   * the link's creator wallet. A perp market resolves to the creator of its own subject's verdict.
+   */
+  async subjectCreator(subject: string): Promise<string> {
+    const raw = await this.fetchRaw(subject);
+    if (!raw) throw new Error(`subject ${subject} does not exist`);
+    const linkCreator = async (link: string) => {
+      const l = await this.account<{ creator: string }>("onair_markets", link, "MarketLink");
+      if (!l) throw new Error(`market link ${link} does not exist`);
+      return this.pdas.core.creator(l.creator);
+    };
+    if (raw.owner === this.ids.onair_calls) {
+      const c = this.codec("onair_calls").decodeAccount(raw.data, "Call");
+      if (!c) throw new Error(`${subject} is not a call`);
+      const stream = await this.account<StreamAccount>("onair_calls", String(c.data.stream), "Stream");
+      if (!stream) throw new Error(`stream ${String(c.data.stream)} does not exist`);
+      return stream.creator;
+    }
+    if (raw.owner === this.ids.onair_markets) return linkCreator(subject);
+    if (raw.owner === this.ids.onair_perps) {
+      const m = this.codec("onair_perps").decodeAccount(raw.data, "PerpMarket");
+      if (!m) throw new Error(`${subject} is not a perp market`);
+      return linkCreator(String(m.data.market_link));
+    }
+    throw new Error(`cannot tell who owns subject ${subject}`);
+  }
+
+  /** Verdict PDA of a subject (call or market link). */
+  async verdictAddress(subject: string, creator?: string): Promise<string> {
+    return this.pdas.proof.verdict(creator ?? (await this.subjectCreator(subject)), subject);
+  }
+
+  /**
+   * The optional accounts settle_call / void_forward need for a call: the window commitment (house),
+   * the ride (rungs), core exposure accounts and pot recording, and Sentinel repay accounts when the
+   * call was seeded. Read from chain, so it is right for any call.
+   */
+  async callFollowupAccounts(callAddr: string): Promise<Record<string, AccountInput>> {
+    const call = await this.account<CallAccount>("onair_calls", callAddr, "Call");
+    if (!call) throw new Error(`call ${callAddr} does not exist`);
+    const stream = await this.account<StreamAccount>("onair_calls", call.stream, "Stream");
+    if (!stream) throw new Error(`stream ${call.stream} does not exist`);
+    const mode = stream.mode;
+    const out: Record<string, AccountInput> = {
+      stream: call.stream,
+      call: callAddr,
+      window: stream.is_house ? await this.pdas.proof.commit(stream.creator, callAddr, COMMIT_KIND.WINDOW) : null,
+      ride: call.ride !== DEFAULT_PUBKEY ? call.ride : null,
+      core_config: await this.pdas.core.config(),
+      creator: stream.creator,
+      caller_auth: await this.pdas.calls.callerAuth(),
+      treasury: await this.pdas.calls.treasury(mode),
+    };
+    if (stream.is_house && !(await this.fetchRaw(out.window as string))) out.window = null;
+    if (BigInt(call.seed_each) > 0n) {
+      const vault = await this.pdas.vaults.vault(0, mode);
+      const v = await this.account<{ treasury: string }>("quorum_vaults", vault, "Vault");
+      Object.assign(out, {
+        sentinel_vault: vault,
+        sentinel_allowance: await this.pdas.vaults.allowance(vault, this.ids.onair_calls),
+        sentinel_treasury: v!.treasury,
+        escrow: await this.pdas.calls.escrow(mode),
+        grantee_auth: await this.pdas.calls.granteeAuth(),
+        token_program: TOKEN_PROGRAM,
+      });
+    } else {
+      Object.assign(out, { sentinel_vault: null, sentinel_allowance: null, sentinel_treasury: null, escrow: null, grantee_auth: null, token_program: null });
+    }
+    return out;
+  }
+
+  /* ---------------- reads ---------------- */
+
+  async fetchRaw(addr: string, commitment: Commitment = this.commitment): Promise<{ data: Uint8Array; owner: string; lamports: bigint } | null> {
+    const { value } = await this.rpc.getAccountInfo(address(addr), { encoding: "base64", commitment }).send();
+    if (!value) return null;
+    return { data: Uint8Array.from(Buffer.from(value.data[0], "base64")), owner: value.owner, lamports: BigInt(value.lamports) };
+  }
+
+  /** Decoded account, or null when it does not exist. `name` checks the type. */
+  async account<T = Record<string, unknown>>(program: OnairProgram, addr: string, name?: string): Promise<T | null> {
+    const raw = await this.fetchRaw(addr);
+    if (!raw) return null;
+    if (raw.owner !== this.ids[program]) throw new Error(`${addr} is owned by ${raw.owner}, not ${program}`);
+    const dec = this.codec(program).decodeAccount(raw.data, name);
+    if (!dec) throw new Error(`${addr} is not a ${name ?? program} account`);
+    return dec.data as T;
+  }
+
+  /** Every account of one type, decoded (getProgramAccounts filtered on the discriminator). */
+  async accounts<T = Record<string, unknown>>(program: OnairProgram, name: string, filters: { offset: number; bytes: string }[] = []): Promise<{ address: string; data: T }[]> {
+    const codec = this.codec(program);
+    const disc = base58Encode(codec.accountDiscriminator(name));
+    const res = await this.rpc
+      .getProgramAccounts(this.ids[program], {
+        encoding: "base64",
+        commitment: this.commitment,
+        filters: [{ memcmp: { offset: 0n, bytes: disc, encoding: "base58" } }, ...filters.map((f) => ({ memcmp: { offset: BigInt(f.offset), bytes: f.bytes, encoding: "base58" as const } }))] as never,
+      })
+      .send();
+    const out: { address: string; data: T }[] = [];
+    for (const r of res as unknown as { pubkey: string; account: { data: [string, string] } }[]) {
+      const dec = codec.decodeAccount(Uint8Array.from(Buffer.from(r.account.data[0], "base64")), name);
+      if (dec) out.push({ address: r.pubkey, data: dec.data as T });
+    }
+    return out;
+  }
+
+  async now(): Promise<number> {
+    const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
+    const t = await this.rpc.getBlockTime(slot).send();
+    return Number(t ?? BigInt(Math.floor(Date.now() / 1000)));
+  }
+
+  /* ---------------- instructions ---------------- */
+
+  /**
+   * One instruction of an Onair program by name. Accounts not given are filled from the IDL:
+   * fixed addresses, PDAs from their seeds (arg seeds from `args`, account-field seeds read from
+   * chain), and optional accounts as the program id (Anchor's "none"). Pass null to leave an
+   * optional account out explicitly.
+   */
+  async ix(program: OnairProgram, name: string, args: Record<string, unknown>, given: Record<string, AccountInput> = {}): Promise<Instruction> {
+    const codec = this.codec(program);
+    const def = codec.instruction(name);
+    const flat = flatten(def.accounts);
+    const resolved = new Map<string, Address>();
+    const signers = new Map<string, TransactionSigner>();
+    for (const [k, v] of Object.entries(given)) {
+      if (!flat.some((a) => a.name === k)) throw new Error(`${program}.${name}: no account "${k}"`);
+      if (v === null) resolved.set(k, this.ids[program]);
+      else if (isSigner(v)) {
+        resolved.set(k, v.address);
+        signers.set(k, v);
+      } else resolved.set(k, address(v));
+    }
+    for (const a of flat) if (!resolved.has(a.name) && a.address) resolved.set(a.name, address(a.address));
+    // PDAs can depend on other accounts: resolve in passes until nothing changes.
+    for (let pass = 0; pass < flat.length; pass++) {
+      let progress = false;
+      for (const a of flat) {
+        if (resolved.has(a.name) || !a.pda) continue;
+        const pda = await this.resolvePda(codec, def.args, a, args, resolved).catch((e: Error) => {
+          if (e.message.startsWith("unresolved:")) return null;
+          throw e;
+        });
+        if (pda) {
+          resolved.set(a.name, pda);
+          progress = true;
+        }
+      }
+      if (!progress) break;
+    }
+    const accounts = flat.map((a) => {
+      let addr = resolved.get(a.name);
+      if (!addr) {
+        if (!a.optional) throw new Error(`${program}.${name}: account "${a.name}" is required`);
+        addr = this.ids[program];
+      }
+      const absent = a.optional && addr === this.ids[program];
+      const role = absent ? AccountRole.READONLY : a.signer ? (a.writable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER) : a.writable ? AccountRole.WRITABLE : AccountRole.READONLY;
+      const signer = signers.get(a.name);
+      return signer && !absent ? { address: addr, role, signer } : { address: addr, role };
+    });
+    return { programAddress: this.ids[program], accounts, data: codec.encodeInstruction(name, args) } as Instruction;
+  }
+
+  private async resolvePda(codec: IdlCodec, argDefs: { name: string; type: IdlType }[], a: IdlInstructionAccount, args: Record<string, unknown>, resolved: Map<string, Address>): Promise<Address> {
+    const seeds: Uint8Array[] = [];
+    for (const s of a.pda!.seeds) seeds.push(await this.seedBytes(codec, argDefs, s, args, resolved));
+    let programAddress = codec.address as Address;
+    const p = a.pda!.program;
+    if (p) programAddress = address(base58Encode(await this.seedBytes(codec, argDefs, p, args, resolved)));
+    const [pda] = await getProgramDerivedAddress({ programAddress, seeds });
+    return pda;
+  }
+
+  private async seedBytes(codec: IdlCodec, argDefs: { name: string; type: IdlType }[], s: IdlSeed, args: Record<string, unknown>, resolved: Map<string, Address>): Promise<Uint8Array> {
+    if (s.kind === "const") return Uint8Array.from(s.value!);
+    const [head, ...rest] = s.path!.split(".");
+    if (s.kind === "arg") {
+      const def = argDefs.find((d) => d.name === head);
+      if (!def) throw new Error(`seed arg ${s.path} not in instruction args`);
+      let type = def.type;
+      let value = args[head!];
+      for (const f of rest) {
+        if (typeof type !== "object" || !("defined" in type)) throw new Error(`seed path ${s.path} is not a struct field`);
+        const td = codec.typeDef(type.defined.name);
+        if (td.type.kind !== "struct") throw new Error(`seed path ${s.path}`);
+        const fd = (td.type.fields as { name: string; type: IdlType }[]).find((x) => x.name === f)!;
+        type = fd.type;
+        value = (value as Record<string, unknown>)[f];
+      }
+      return codec.encodeValue(type, value);
+    }
+    const base = resolved.get(head!);
+    if (!base) throw new Error(`unresolved: ${s.path}`);
+    if (!rest.length) return base58Decode(base);
+    const raw = await this.fetchRaw(base);
+    if (!raw) throw new Error(`seed account ${head} (${base}) does not exist`);
+    const accName = s.account!;
+    let owner: IdlCodec | undefined = this.codecs.get(raw.owner);
+    if (!owner || !owner.idl.accounts?.some((x) => x.name === accName)) owner = codec;
+    const dec = owner.decodeAccount(raw.data, accName);
+    if (!dec) throw new Error(`seed account ${head} is not a ${accName}`);
+    let value: unknown = dec.data;
+    let type: IdlType = { defined: { name: accName } };
+    for (const f of rest) {
+      const td = owner.typeDef((type as { defined: { name: string } }).defined.name);
+      const fd = ((td.type as { fields: { name: string; type: IdlType }[] }).fields).find((x) => x.name === f)!;
+      type = fd.type;
+      value = (value as Record<string, unknown>)[f];
+    }
+    return owner.encodeValue(type, value);
+  }
+
+  /* ---------------- transactions ---------------- */
+
+  async send(ixs: Instruction[], o: SendOptions = {}): Promise<SendResult> {
+    const all: Instruction[] = [];
+    if (o.computeUnits) all.push({ programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: concat(u8(2), u32le(o.computeUnits)) } as Instruction);
+    if (o.priorityFee) all.push({ programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data: concat(u8(3), u64le(o.priorityFee)) } as Instruction);
+    all.push(...ixs);
+    let payer = o.payer;
+    if (!payer) {
+      for (const ix of ixs) for (const m of (ix.accounts ?? []) as readonly { signer?: TransactionSigner }[]) if (!payer && m.signer) payer = m.signer;
+    }
+    if (!payer) throw new Error("no fee payer");
+    const extra = o.signers ?? [];
+    const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
+    const message = pipe(
+      createTransactionMessage({ version: 0 }),
+      (m) => setTransactionMessageFeePayerSigner(payer, m),
+      (m) => setTransactionMessageLifetimeUsingBlockhash(blockhash, m),
+      (m) => appendTransactionMessageInstructions(all, m),
+    );
+    const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, message) : message);
+    const signature = getSignatureFromTransaction(tx);
+    try {
+      await this.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", preflightCommitment: this.commitment }).send();
+    } catch (err) {
+      throw this.toChainError(err);
+    }
+    const slot = await this.confirm(signature, blockhash.lastValidBlockHeight);
+    let events: LogEvent[] = [];
+    let logs: string[] = [];
+    if (o.events) ({ events, logs } = await this.transactionEvents(signature));
+    return { signature, slot, events, logs };
+  }
+
+  /** Waits for `confirmed` (or the client's commitment); throws ChainError if the transaction failed. */
+  async confirm(signature: string, lastValidBlockHeight: bigint): Promise<number> {
+    for (;;) {
+      const { value } = await this.rpc.getSignatureStatuses([signature as never]).send();
+      const st = value[0];
+      if (st?.err) {
+        const { logs } = await this.transactionEvents(signature).catch(() => ({ logs: [] as string[] }));
+        throw this.fromLogs(`transaction ${signature} failed: ${stringify(st.err)}`, logs, st.err);
+      }
+      if (st && (st.confirmationStatus === "finalized" || (st.confirmationStatus === "confirmed" && this.commitment !== "finalized"))) return Number(st.slot);
+      const height = await this.rpc.getBlockHeight({ commitment: this.commitment }).send();
+      if (height > lastValidBlockHeight) throw new ChainError(`blockhash expired before ${signature} confirmed`, { permanent: false });
+      await new Promise((r) => setTimeout(r, this.pollMs));
+    }
+  }
+
+  async transactionEvents(signature: string): Promise<{ events: LogEvent[]; logs: string[]; slot: number; blockTime: number | null }> {
+    for (let i = 0; i < 20; i++) {
+      const tx = (await this.rpc.getTransaction(signature as never, { commitment: this.commitment === "processed" ? "confirmed" : this.commitment, maxSupportedTransactionVersion: 0, encoding: "json" }).send()) as unknown as {
+        slot: bigint;
+        blockTime: bigint | null;
+        meta: { logMessages?: string[] | null } | null;
+      } | null;
+      if (tx) {
+        const logs = tx.meta?.logMessages ?? [];
+        return { events: eventsFromLogs(logs, this.codecs), logs, slot: Number(tx.slot), blockTime: tx.blockTime === null ? null : Number(tx.blockTime) };
+      }
+      await new Promise((r) => setTimeout(r, this.pollMs));
+    }
+    throw new Error(`transaction ${signature} not found`);
+  }
+
+  /* ---------------- errors ---------------- */
+
+  private fromLogs(message: string, logs: string[], raw?: unknown): ChainError {
+    let program: string | undefined;
+    let code: number | undefined;
+    for (const l of logs) {
+      const m = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) failed: custom program error: 0x([0-9a-f]+)/.exec(l);
+      if (m) {
+        program = m[1];
+        code = parseInt(m[2]!, 16);
+      }
+    }
+    if (code === undefined && raw) {
+      const m = /"Custom":"?(\d+)/.exec(stringify(raw));
+      if (m) code = Number(m[1]);
+    }
+    let errorName: string | undefined;
+    const anchorLine = logs.find((l) => l.includes("AnchorError"));
+    if (program && code !== undefined) errorName = this.codecs.get(program)?.errorFor(code)?.name;
+    if (!errorName && anchorLine) errorName = /Error Code: (\w+)/.exec(anchorLine)?.[1];
+    const text = errorName ? `${message} (${errorName})` : message;
+    return new ChainError(text, { program, code, errorName, logs, permanent: code !== undefined || !!raw });
+  }
+
+  private toChainError(err: unknown): ChainError {
+    const parts: string[] = [];
+    let logs: string[] = [];
+    let raw: unknown;
+    let e: unknown = err;
+    for (let d = 0; e && d < 6; d++) {
+      if (e instanceof Error) parts.push(e.message);
+      const ctx = (e as { context?: { logs?: unknown; __serverMessage?: string } }).context;
+      if (ctx && Array.isArray(ctx.logs)) logs = ctx.logs as string[];
+      if (isSolanaError(e) && (e.context as { code?: unknown })?.code !== undefined) raw = { Custom: (e.context as { code: unknown }).code };
+      e = (e as { cause?: unknown }).cause;
+    }
+    const preflight = logs.length > 0 || parts.some((p) => /simulation failed|custom program error/i.test(p));
+    const ce = this.fromLogs(parts.join(" | ") || String(err), logs, raw);
+    if (!preflight && ce.code === undefined) return new ChainError(ce.message, { logs, permanent: false });
+    return ce;
+  }
+}
+
+function flatten(accts: IdlInstructionAccount[]): IdlInstructionAccount[] {
+  return accts.flatMap((a) => (a.accounts ? flatten(a.accounts) : [a]));
+}
+
+function stringify(v: unknown): string {
+  return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
+}
+
+/* ---------------- signers and keys ---------------- */
+
+/** A Solana CLI keypair file (JSON array of 64 bytes). */
+export async function loadKeypairFile(path: string): Promise<KeyPairSigner> {
+  const arr = JSON.parse(readFileSync(path, "utf8")) as number[];
+  if (!Array.isArray(arr) || arr.length !== 64) throw new Error(`${path}: keypair must be a JSON array of 64 bytes`);
+  return createKeyPairSignerFromBytes(Uint8Array.from(arr));
+}
+
+/**
+ * Wraps any Ed25519 signing function (a house feed signer, an agent key) as a kit transaction
+ * signer. A Solana transaction signature is a plain Ed25519 signature over the message bytes.
+ */
+export function signerFromEd25519(addr: string, sign: (msg: Uint8Array) => Uint8Array | Promise<Uint8Array>): TransactionPartialSigner {
+  const a = address(addr);
+  return {
+    address: a,
+    async signTransactions(txs) {
+      const out = [];
+      for (const tx of txs) out.push({ [a]: (await sign(new Uint8Array(tx.messageBytes))) as SignatureBytes });
+      return out as never;
+    },
+  };
+}
+
+/**
+ * Native Ed25519 precompile instruction with one signature, all data inside the instruction
+ * (instruction indexes 0xFFFF), the layout onair_proof's settle_feed accepts (SIGNED_MESSAGES.md).
+ */
+export function ed25519Instruction(publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array): Instruction {
+  if (publicKey.length !== 32 || signature.length !== 64) throw new Error("ed25519: bad key or signature length");
+  const PK = 16;
+  const SIG = PK + 32;
+  const MSG = SIG + 64;
+  const header = concat(u8(1), u8(0), u16le(SIG), u16le(0xffff), u16le(PK), u16le(0xffff), u16le(MSG), u16le(message.length), u16le(0xffff));
+  return { programAddress: ED25519_PROGRAM, accounts: [], data: concat(header, publicKey, signature, message) } as Instruction;
+}
+
+/* ---------------- Onair byte strings (docs/build/SIGNED_MESSAGES.md) ---------------- */
+
+export const SETTLE_DOMAIN = utf8("ONAIR_SETTLE_V1\0");
+export const WINDOW_DOMAIN = utf8("ONAIR_WINDOW_V1\0");
+export const COMMIT_Q_DOMAIN = utf8("ONAIR_COMMIT_Q1\0");
+
+/** settle_feed's signed message, 123 bytes. */
+export function settleMessage(proofProgram: string, grade: number, mode: number, subject: string, outcome: number, evidenceRoot: Uint8Array, drandRound: bigint | number): Uint8Array {
+  if (evidenceRoot.length !== 32) throw new Error("evidence root must be 32 bytes");
+  return concat(SETTLE_DOMAIN, pubkeyBytes(proofProgram), u8(grade), u8(mode), pubkeyBytes(subject), u8(outcome), evidenceRoot, u64le(drandRound));
+}
+
+export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;
+export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
+export const COMMIT_KIND = { QUESTION: 0, CONFIG_ROOT: 1, WINDOW: 2 } as const;
+export const VERDICT_STATUS = { PENDING: 0, PROVISIONAL: 1, FINAL: 2, DISPUTED: 3, OVERTURNED: 4 } as const;
+export const CALL_PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 } as const;
+
+export { DEFAULT_PUBKEY, base58Decode, base58Encode, concat, utf8 };

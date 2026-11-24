@@ -1,75 +1,173 @@
-# Indexer REST API (read side for the app)
+# Indexer API
 
-The app's Solana data layer (`src/data/solana`, `VITE_DATA=solana`) reads from this API at `VITE_INDEXER_URL`.
-Writes never go through the indexer: the browser builds instructions with `@onair/sdk` and sends them over RPC.
-Live updates come from RPC websocket `accountSubscribe` on the accounts below, not from the indexer.
+`services/indexer` follows the seven Onair programs (onair_core, onair_calls, onair_proof,
+onair_markets, onair_perps, onair_coins, quorum_vaults) over RPC, decodes every event and account
+from the Anchor IDLs in `idls/`, stores them in Postgres, and serves a read API in the front end's
+contract shapes (`src/data/services/contracts.ts`, `src/data/types.ts`). Through Caddy it is at
+`https://$ONAIR_DOMAIN/api/*` (the `/api` prefix is stripped); inside compose at `http://indexer:8080`.
 
-With no `VITE_INDEXER_URL` the app falls back to `getProgramAccounts` and single-account reads through the
-SDK `lister` / `reader` (same shapes, slower, no history or 30-day PnL), and loads the catalog from
-`VITE_CATALOG_URL` (default `./catalog.json`).
+All responses are JSON. Amounts are SOL-equivalent numbers: Play points are base units / 1e8
+(1e6 per point, 100 points per SOL-equivalent), Real is lamports / 1e9. Times are unix
+milliseconds unless a field says otherwise. Addresses are base58. Errors are
+`{ "error": "<message>" }` with status 400 (bad parameter), 401, 404, 413 or 500.
 
-## Conventions
-- JSON, `GET` only, no auth. CORS open for the app origin.
-- Addresses are base58 strings. Token amounts are **base units as decimal strings** (Play pts have 6 decimals,
-  Real wSOL 9) with a `mode` of `"play"` or `"real"` next to them. Times are unix **seconds**.
-- Enum values are the on-chain codes from `@onair/sdk` constants (`CALL_PHASE`, `OUTCOME`, `VERDICT_STATUS`,
-  `GRADE`, `DISPUTE_STATUS`, `SIDE`, `PERP_SIDE`). `outcome` 0 = none, 1 = YES, 2 = NO, 3 = void.
-- Lists take `?limit=` (default 50, max 200) and `?before=` (cursor from the last item's `cursor`).
-- Errors: HTTP status plus `{ "error": "message" }`. Unknown account: 404.
+## Ingestion and finality
 
-## Catalog
-`GET /v1/catalog` maps the app's ids to on-chain accounts, one per mode where the thing exists in that mode.
-```json
-{ "cluster": "devnet",
-  "streams": [{ "id": "botball", "play": "<Stream>", "real": "<Stream>" }],
-  "markets": [{ "id": "m1", "play": "<MarketLink>", "real": "<MarketLink>" }],
-  "perps":   [{ "sym": "BOTS-SWEEP", "play": "<PerpMarket>", "real": "<PerpMarket>" }],
-  "coins":   [{ "sym": "NOVA", "play": "<base mint>", "real": "<base mint>" }],
-  "vaults":  [{ "id": "tempo", "kind": 2 }] }
+- Accounts: `getProgramAccounts` per program on start, then `programSubscribe` per program. A row
+  keeps the newest slot only; a closed account (or one that no longer decodes) is deleted.
+- Transactions: `getSignaturesForAddress` backfill from the stored cursor on start and after every
+  websocket reconnect, then `logsSubscribe` per program. Each signature is fetched once, its Anchor
+  events stored in order (`seq`), and a settle_feed's Ed25519 precompile signature stored with its
+  subject (`feedSig`, `feedKey` on proofs).
+- Commitment: everything is ingested at `confirmed`. A finality pass (every `INDEXER_FINALITY_MS`)
+  marks transactions `finalized`, or, once the cluster has finalized past a transaction's slot
+  without it, deletes it with its events and re-reads every account it touched. Events carry
+  `status: "confirmed" | "finalized"`; clients that need settled history filter on `finalized`.
+- Labels that are not on chain (titles, question text, handles, coin supply) come from
+  `POST /v1/admin/meta`. Without them the views fall back to short addresses and defaults.
+
+## REST
+
+| Route | Response | Contract |
+|---|---|---|
+| `GET /healthz` | `{ ok, stored }` (transactions stored since start) | |
+| `GET /v1/streams` | `Stream[]` | `StreamService.list` |
+| `GET /v1/streams/:id` | `Stream` | `StreamService.get` |
+| `GET /v1/streams/:id/call` | `LiveCall`, the stream's newest call | `CallService` current call |
+| `GET /v1/streams/:id/calls?limit=50` | `LiveCall[]`, newest first (max 500) | call history |
+| `GET /v1/streams/:id/ride` | `RideRound`, the stream's newest ride | `RideService` |
+| `GET /v1/streams/:id/markets` | `SegmentMarket[]` | `StreamService.segmentMarkets` |
+| `GET /v1/creators`, `/v1/creators/:id` | `Creator[]`, `Creator` | |
+| `GET /v1/calls/:id` | `LiveCall` | |
+| `GET /v1/rides?stream=` | `RideRound[]` | |
+| `GET /v1/markets?stream=` | `SegmentMarket[]` | `MarketService.list` |
+| `GET /v1/perps` | `Perp[]` | `PerpService.list` |
+| `GET /v1/coins` | `Coin[]` | `CoinService.list` |
+| `GET /v1/vaults` | `Vault[]` | `VaultService.list` |
+| `GET /v1/vaults/log?vault=&limit=100` | `VaultLogEntry[]` (max 1000) | vault agent log |
+| `GET /v1/proofs/:callId` | `Proof` | `ProofService.get` |
+| `GET /v1/resolvers` | `Resolver[]` | `ResolverService.list` |
+| `GET /v1/disputes` | `Dispute[]` | `ResolverService.disputes` |
+| `GET /v1/wallets/:addr` | `WalletState` without `eligible` | `WalletService` |
+| `GET /v1/leaderboard?mode=play&days=30&limit=50` | `LeaderRow[]` | leaderboard |
+| `GET /v1/events?program=&name=&signature=&sinceSlot=&limit=200` | `EventRow[]`, newest first (max 5000) | raw feed |
+| `POST /v1/admin/meta` | `{ ok, count }` | operator labels |
+
+### Shapes
+
+`LiveCall`: `{ id, streamId, question, opensAt, closesAt, lockAt, watchAt, watchEndsAt, yesPool,
+noPool, status, outcome?, voided?, history, drandRound? }`. `status` follows the clock and the call
+phase: `open` (before lock_at), `closed` (locked, before the watch window), `watch`, `resolving`
+(watch over, no settlement yet), `resolved` (settled or voided). `outcome` is `"YES" | "NO"` once
+settled; `voided: true` for a voided call. `history` holds the stream's last ten outcomes, oldest
+first.
+
+`Stream`: `{ id, title, creatorId, category, kind: "house" | "creator", renderer, video, poster,
+vertical?, viewers, coin?, tagline, markets, segment, grade, bust?, mode: "play" | "real" }`.
+`markets` counts open market links.
+
+`Creator`: `{ id, name, handle, hue, verified, coin?, bond, exposure, exposureCap, house? }`.
+`exposureCap` is bond times the core config's exposure cap.
+
+`RideRound`: `{ id, streamId, question, rung, index, riders, survivePool, bustPool, phase:
+"boarding" | "locked" | "watch" | "verdict" | "bust", history: [{ rung, step, survived, callId }],
+nextStep, callId, status: "active" | "busted" | "ended" }`. `index` is the ride index (1.0 at start).
+
+`SegmentMarket`: `{ id, streamId, question, yes, volume, closesIn, kind: "Segment" | "Stream" |
+"Season", resolved }`. `yes` comes from meta while the market is open (the pm-AMM reserves are not
+indexed), 1 or 0 once resolved.
+
+`Perp`: `{ sym, id, title, streamId, mark, change24h, oi, borrowPerHour, moment, series: [{ time,
+value }], settled }`. `mark` and `series[].value` are cents (ppm / 10 000); `series[].time` is unix
+seconds from `MarkPoked` events.
+
+`Coin`: `{ sym, mint, name, creatorId, hue, pitch, supply, maxSupply, holders, change24h, perks,
+votes: [{ id, q, options, split, endsIn, spawnsMarket }], fund?: { title, raised, goal, backers },
+topHolders }`. Supply, holders and top holders come from meta (the curve pool is not indexed).
+
+`Vault`: `{ id, name, tagline, navChange30d, tvl, agents, quorum: [threshold, signers], risk,
+drawdown, alloc: [[label, amount]], series, log: [[hh:mm:ss, text]], mode, paused }`.
+`VaultLogEntry`: `{ id, vault, agent, text, signed: [approvals, signers], tx, at }`.
+
+`Proof`: `{ callId, question, outcome, confidence, grade: "F" | "R" | "M", steps: [{ key, label,
+detail, state: "done" | "active" | "todo" }], frames, resolvers: [{ name, vote, stake }], feedSig?,
+feedKey?, root: { kind: "checkpoint" | "frame", hash }, drandRound?, disputeEndsAt, slot, sig,
+status: "pending" | "provisional" | "final" | "disputed" | "overturned", mode }`. The verdict is
+found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
+
+`Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
+
+`Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", endsAt,
+votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verdict shows as
+`upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`.
+
+`WalletState`: `{ address, balance: { play, real }, positions: Position[], pnl30: { play, real } }`.
+Positions cover calls (`kind: "call"`, status `open | pending | won | lost | closed`), rides and
+perps (open positions and `PositionClosed` events), newest first.
+
+`LeaderRow`: `{ rank, wallet, name, pnl, wins, calls, staked, winRate }`, from settled calls in the
+window, Play and Real ranked separately.
+
+`EventRow`: `{ signature, seq, slot, block_time, status, program, name, data }`. `data` is the
+decoded event with u64/i64 as decimal strings and byte arrays as hex. Indexed events include every
+event in the IDLs, for example `CallOpened`, `CallPlaced`, `CallSettled`, `CallVoided`,
+`VerdictSettled`, `AiVerdictPosted`, `DisputeOpened`, `PanelDrawn`, `PanelSlotCommitted`,
+`MarkPoked`, `PositionClosed` and the quorum_vaults proposal events.
+
+### Admin meta
+
+`POST /v1/admin/meta` with `Authorization: Bearer $INDEXER_ADMIN_TOKEN` (disabled when unset).
+Body: one item `{ "kind", "id", "data" }` or `{ "items": [...] }`, at most 64 KB. `kind` is one of
+`stream`, `creator`, `question`, `market`, `perp`, `coin`, `resolver`; `data` is merged into what is
+stored. `question` items are keyed by the question hash (hex) and hold `{ text }`; coins by base
+mint; resolvers by wallet; the rest by account address.
+
+## WebSocket push
+
+`GET /v1/ws` upgrades. Send `{"subscribe": ["call:<stream>", ...]}` (or `unsubscribe`); the server
+answers `{"subscribed": [...]}` and then pushes `{"topic", "data"}` with the REST shapes. At most 64
+topics per socket, messages up to 16 KB.
+
+| Topic | Pushed | Data |
+|---|---|---|
+| `call:<stream>` | on any Call account change, and every second (status follows the clock) | `LiveCall` |
+| `ride:<stream>` | on a RideRound change | `RideRound` |
+| `events` | every stored event | `EventRow` |
+| `vaultlog` | on any quorum_vaults event | last 20 `VaultLogEntry` |
+| `disputes` | on a Dispute or Panel change | `Dispute[]` |
+| `wallet:<addr>` | on any account change whose `owner` is the wallet | `WalletState` |
+
+Bursts are coalesced: one recompute per topic per 150 ms.
+
+## Running
+
 ```
-Display data (titles, posters, perks) stays in the app for now. The static `catalog.json` has the same shape.
+cd services/indexer
+DATABASE_URL=postgres://... SOLANA_RPC_URL=http://127.0.0.1:8899 npm start   # migrates, ingests, serves
+npm run migrate                                                              # migrations only
+```
 
-## Calls and rides
-| Route | Response |
-|---|---|
-| `GET /v1/streams/:stream/calls` | newest first: `{ address, index, phase, outcome, question, questionHash, openedAt, lockAt, watchStartsAt, watchEndsAt, drandRound, yesPool, noPool, ride, mode, settledAt }` |
-| `GET /v1/streams/:stream/rides/current` | `{ address, id, status, surviveSide, question, index, rungs, riders, balance, rungCall, history: [{ rung, call, survived, step }] }` or 404 |
-| `GET /v1/questions/:questionHash` | `{ text }` (hex sha256; the question text travels off chain) |
+| Variable | Default | |
+|---|---|---|
+| `DATABASE_URL` | required | Postgres |
+| `SOLANA_RPC_URL` | required | HTTP RPC |
+| `SOLANA_WS_URL` | RPC URL with port + 1 | websocket subscriptions |
+| `PORT`, `HOST` | 8790, 0.0.0.0 | compose sets 8080 |
+| `INDEXER_ADMIN_TOKEN` | unset | enables `POST /v1/admin/meta` |
+| `INDEXER_CORS_ORIGIN` | `*` | |
+| `ONAIR_PROGRAM_IDS` | ids in the IDLs | JSON map of program name to id |
+| `INDEXER_BACKFILL_LIMIT` | 20000 | signatures per program per backfill, newest first |
+| `INDEXER_FINALITY_MS` | 4000 | finality pass period |
 
-`question` is the text whose sha256 is `questionHash`, when the runner or host published it; else `null`.
-`step` is the ride index multiplier for that rung as a decimal string (e.g. `"1.874"`).
+Tables (`migrations/001_init.sql`): `txs`, `events` (cascade on tx delete), `accounts`, `cursors`,
+`feed_sigs`, `offchain_meta`, `schema_migrations`.
 
-## Wallets
-| Route | Response |
-|---|---|
-| `GET /v1/wallets/:owner` | `{ balances: { play, real }, eligible, pnl30: { play, real } }` (internal `onair_calls` Wallet balances; `eligible` = holds the eligibility pass) |
-| `GET /v1/wallets/:owner/positions?mode=` | newest first, one list across products (below) |
+## Shared chain code
 
-Position item: `{ id, kind, mode, status, at, tx, ... }` with `kind`:
-- `call`: `call, stream, side, amount, payout, claimed` (`status` open, won, lost, closed for void refund)
-- `ride`: `ride, stream, stake, shares, entryIndex, cashedOut, payout, rungs`
-- `perp`: `position, market, sym, side, leverage, collateral, notional, entry, koYes, maxGain, closedPnl` (`entry`/`koYes` in YES ppm)
-- `market`: `link, side, shares, cost, proceeds`
-- `coin`: `mint, sym, amount, cost`
-- `vault`: `vault, kind, shares, deposited`
-
-`id` is the account address (call/ride/perp) or `link:side` / `mint` / `vault`. `tx` is the opening signature.
-
-## Markets, perps, coins, vaults
-| Route | Response |
-|---|---|
-| `GET /v1/markets` | `{ link, pmMarket, stream, mode, kind, status, outcome, yesPriceBps, volume, endTs }` |
-| `GET /v1/perps` | `{ address, sym, mode, mark, change24h, oiLong, oiShort, borrowBpsHour, moment, settled }` (`mark` YES ppm) |
-| `GET /v1/perps/:address/marks?from=` | `[{ time, value }]` (`value` YES ppm, one per mark update) |
-| `GET /v1/coins` | `{ mint, sym, mode, supply, holders, change24h, graduated, topHolders: [{ owner, amount }] }` |
-| `GET /v1/vaults` | `{ address, kind, mode, tvl, navChange30d, drawdown, agents, quorum: [m, n], series: [nav] }` |
-| `GET /v1/vaults/log` | `{ id, vault, agent, text, signed: [m, n], tx, at }` newest first |
-
-## Proof, resolvers, disputes
-| Route | Response |
-|---|---|
-| `GET /v1/proofs/:subject` | `{ subject, grade, status, outcome, confidenceBps, modelsAgree, evidenceRoot, frameRoot, frameCount, drandRound, settledAt, disputeEndsAt, slot, tx, feedSig, panel: [{ wallet, vote, stake }] }` |
-| `GET /v1/resolvers` | `{ wallet, stake, votesCorrect, votesWrong, votesMissed, joinedAt, onPanel }` |
-| `GET /v1/disputes` | `{ address, subject, call, question, disputer, bond, mode, status, openedAt, endsAt, votes: { uphold, reject }, panel }` |
-
-`subject` is the call address. Hex fields (`evidenceRoot`, `frameRoot`) are lower-case, 64 chars.
+`services/indexer/src/chain/` holds the canonical IDL codec (`idl-codec.ts`), the generated IDL
+module (`idls.ts`), the RPC client with PDA helpers (`onair-client.ts`) and the instruction
+builders (`onair-ix.ts`, the one place that wires instruction accounts). `node
+scripts/sync-chain-codec.mjs` regenerates `idls.ts` from `idls/*.json` and copies all four files to
+`services/house-runner/src/chain` and `services/agents/src/chain`; `--check` fails on drift and runs
+in the indexer unit tests. After an IDL change: rebuild the programs, run the sync script, adjust
+`onair-ix.ts` if an instruction's accounts changed.

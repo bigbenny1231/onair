@@ -1,4 +1,6 @@
+import type { ChainAdapter } from "./chain/adapter.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
+import { SolanaChainAdapter } from "./chain/solana.js";
 import { HttpGatewayClient } from "./gateway-client.js";
 import { JsonLogger } from "./log.js";
 import { loadPolicies } from "./policies.js";
@@ -18,12 +20,24 @@ if (!token && env.AGENTS_ALLOW_NO_AUTH !== "true") {
 
 const keys = loadKeys(env.AGENT_KEYS_DIR, env.AGENT_DEV_KEYS === "true");
 const chainMode = env.AGENTS_CHAIN ?? "logging";
-if (chainMode !== "logging") {
-  // Wave 2 adds the Solana adapter; until then only the logging adapter exists.
-  logger.log("error", `AGENTS_CHAIN=${chainMode} is not available yet; use logging`);
+let chain: ChainAdapter;
+if (chainMode === "logging") chain = new LoggingChainAdapter(logger);
+else if (chainMode === "solana") {
+  if (!env.SOLANA_RPC_URL) {
+    logger.log("error", "AGENTS_CHAIN=solana needs SOLANA_RPC_URL");
+    process.exit(1);
+  }
+  chain = new SolanaChainAdapter({
+    rpcUrl: env.SOLANA_RPC_URL,
+    keys: Object.values(keys),
+    programIds: env.ONAIR_PROGRAM_IDS ? JSON.parse(env.ONAIR_PROGRAM_IDS) : undefined,
+    commitment: env.SOLANA_COMMITMENT === "finalized" ? "finalized" : "confirmed",
+    screeningTtlS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : undefined,
+  });
+} else {
+  logger.log("error", `AGENTS_CHAIN must be logging or solana, not ${chainMode}`);
   process.exit(1);
 }
-const chain = new LoggingChainAdapter(logger);
 const runner = new Runner({
   gateway: new HttpGatewayClient(env.GATEWAY_URL ?? "http://ai-gateway:8787", gatewayToken),
   chain,

@@ -58,7 +58,7 @@ describe("screening swarm", () => {
     expect(r.status).toBe("passed");
     expect(gw.jobs()).toEqual(["coin_screening"]);
     const rec = chain.of("attestScreening")[0]!;
-    expect(rec.args).toEqual({ mint: coin().mint, passed: true, resultHash: r.resultHash });
+    expect(rec.args).toEqual({ mint: coin().mint, passed: true, resultHash: r.resultHash, creator: coin().creator });
     expect(verifyIntent(rec.intent, "attestScreening", rec.args)).toBe(true);
     expect(r.resultHash).toBe(rationaleHash({ v: 1, kind: "coin_screening", mint: r.mint, symbol: "RALLY", checks: r.checks, model: r.model, status: "passed" }).hex);
   });

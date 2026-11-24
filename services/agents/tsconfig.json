@@ -15,7 +15,8 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "outDir": "dist",
-    "rootDir": ".."
+    "rootDir": "..",
+    "rewriteRelativeImportExtensions": true
   },
   "include": [
     "src",

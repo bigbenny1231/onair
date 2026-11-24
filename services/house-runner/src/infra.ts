@@ -151,6 +151,12 @@ export interface OpenCallArgs {
   lockAtMs: number;
   openMsg: Uint8Array;
   openSig: Uint8Array;
+  /**
+   * The window secret (appended in wave 2). The Solana adapter needs it at open to seal the on-chain
+   * window commitment sha256("ONAIR_WINDOW_V1\0" || call || secret). It stays in this process and is
+   * never logged or written anywhere before the verdict reveals it.
+   */
+  secret?: Uint8Array;
 }
 
 export interface SettleArgs {
@@ -208,7 +214,8 @@ export class LoggingChainAdapter implements ChainAdapter {
     return this.record("commitPack", a);
   }
   openCall(a: OpenCallArgs) {
-    return this.record("openCall", a);
+    const { secret: _sealed, ...rest } = a;
+    return this.record("openCall", rest);
   }
   lockCall(a: Parameters<ChainAdapter["lockCall"]>[0]) {
     return this.record("lockCall", a);

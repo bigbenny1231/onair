@@ -145,7 +145,7 @@ export class ScreeningSwarm {
     const hash = rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, symbol: c.symbol, checks, model, status }).hex;
     const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash };
     if (status !== "held") {
-      const args = { mint: c.mint, passed: status === "passed", resultHash: hash };
+      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator };
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
       } catch (err) {
