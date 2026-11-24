@@ -17,6 +17,7 @@
   },
   "license": "UNLICENSED",
   "dependencies": {
+    "@solana/kit": "8.6.0",
     "bs58": "^6.0.0"
   },
   "devDependencies": {

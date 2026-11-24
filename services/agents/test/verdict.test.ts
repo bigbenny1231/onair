@@ -57,7 +57,7 @@ describe("verdict service", () => {
     expect(res).toMatchObject({ route: "ai_verdict", outcome: "yes", reason: null });
     expect(res.evidenceRoot).toBe(Buffer.from(merkleRoot(frames.map((f) => Buffer.from(frameHash(f), "hex")))).toString("hex"));
     const rec = chain.of("postAiVerdict")[0]!;
-    expect(rec.args).toEqual({ subject: "call:c1", grade: "M", outcome: "yes", evidenceRoot: res.evidenceRoot, rationaleHash: res.rationaleHash });
+    expect(rec.args).toEqual({ subject: "call:c1", grade: "M", outcome: "yes", evidenceRoot: res.evidenceRoot, rationaleHash: res.rationaleHash, confidenceBps: 9000 });
     expect(verifyIntent(rec.intent, "postAiVerdict", rec.args)).toBe(true);
     expect(chain.of("requestPanel")).toHaveLength(0);
   });

@@ -163,7 +163,8 @@ export class VerdictService {
       rationaleHash: hash,
     };
     if (ag.agreed) {
-      const args = { subject: req.subject, grade: "M" as const, outcome: ag.outcome!, evidenceRoot, rationaleHash: hash };
+      const confidenceBps = Math.round(Math.min(a.output!.confidence, b.output!.confidence) * 10_000);
+      const args = { subject: req.subject, grade: "M" as const, outcome: ag.outcome!, evidenceRoot, rationaleHash: hash, confidenceBps };
       result.tx = (await this.chain.postAiVerdict(args, signIntent(this.key, "postAiVerdict", args))).signature;
     } else {
       const args = { subject: req.subject, grade: "M" as const, reason: ag.reason!, evidenceRoot, rationaleHash: hash };

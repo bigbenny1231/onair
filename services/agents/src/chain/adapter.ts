@@ -75,6 +75,10 @@ export interface AttestArgs {
   mint: string;
   passed: boolean;
   resultHash: string;
+  /** Appended (wave 2): the coin's creator wallet, written into the on-chain attestation. */
+  creator?: string;
+  /** Appended (wave 2): sha256(name || 0 || symbol || 0 || uri) as 64 hex (onair_coins meta_hash). */
+  metaHash?: string;
 }
 export interface VerdictArgs {
   subject: string;
@@ -82,6 +86,8 @@ export interface VerdictArgs {
   outcome: "yes" | "no";
   evidenceRoot: string;
   rationaleHash: string;
+  /** Appended (wave 2): the lower of the two models' confidence, in bps (on-chain fast path needs >= 9000). */
+  confidenceBps?: number;
 }
 export interface PanelArgs {
   subject: string;
