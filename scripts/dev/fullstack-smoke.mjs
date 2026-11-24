@@ -81,6 +81,7 @@ try {
     const yesBtn = page.getByRole("button", { name: /^Yes \d+¢\s*Y$/ }).first(); // the call panel (its Y hotkey hint), not a market row
     const ready = await until(async () => (await yesBtn.isVisible()) && (await yesBtn.isEnabled()) || undefined, 10_000, 250);
     if (!ready) { await shot(`3-no-button-${attempt}`); step(`attempt ${attempt}: Yes button enabled in the room`, false); continue; }
+    const before = await balance();
     await yesBtn.click();
     await page.getByRole("button", { name: /^50$/ }).first().click().catch(() => undefined);
     await sleep(300);
@@ -93,13 +94,21 @@ try {
       await page.keyboard.press("Escape").catch(() => undefined);
       continue;
     }
-    const before = await balance();
     afterBet = await until(async () => { const b = await balance(); return b !== undefined && before !== undefined && b <= before - 50 ? b : undefined; }, 20_000, 500);
     step(`attempt ${attempt}: Play call placed through the call sheet (YES, 50 pts)`, true, { call: open.id, balance: `${before} -> ${afterBet ?? "?"} pts` });
 
     // 4. Settlement on chain
     const settled = await until(async () => { const c = await ix(`/v1/calls/${open.id}`); return c && c.status === "resolved" ? c : undefined; }, 120_000, 1000);
     if (!must(`attempt ${attempt}: call settled on chain`, settled, settled ? { outcome: settled.outcome ?? (settled.voided ? "void" : "?") } : undefined)) break;
+    // the room's result card for this call (won or not), then close it
+    const moment = page.getByRole("dialog", { name: /^(You won|Result)$/ });
+    const shown = await moment.waitFor({ timeout: 20_000 }).then(() => true, () => false);
+    if (shown) {
+      await shot(`4-result-${attempt}`);
+      step(`attempt ${attempt}: the room shows the result card`, true, (await moment.innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 160));
+      await moment.getByRole("button", { name: "Close" }).click().catch(() => page.keyboard.press("Escape"));
+      await moment.waitFor({ state: "detached", timeout: 5_000 }).catch(() => undefined);
+    }
     if (settled.voided) continue;
     lastSettled = settled;
     if (settled.outcome === "YES") settledWin = settled; else lost += 1;

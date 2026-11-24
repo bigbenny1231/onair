@@ -134,6 +134,8 @@ indexer, keeper, the AI gateway in dry run, house runner (`CHAIN_ADAPTER=solana`
 proof worker, relay and the app built with `VITE_DATA=solana`. Keys are generated per run under
 `target/fullstack/chain`; logs land in `target/fullstack/logs`. `scripts/dev/fullstack.sh smoke` also runs
 `scripts/dev/fullstack-smoke.mjs` in the Playwright image: Home, a live Botball call, a Play call with the
-burner wallet, settlement on chain, and the result in the wallet view. On a loaded machine the test
-validator's clock can lag a second or two, and a house window whose on-chain drand round differs from the
-runner's voids (everyone refunded); the smoke test calls again on the next window.
+burner wallet, settlement on chain, and the claimed payout in the wallet view. A loaded test validator's
+clock lags wall time by a second or two, which would make the runner and `lock_call` fix different drand
+rounds and void the window (everyone refunded), so the script runs the house runner with `HOUSE_CLOCK=chain`
+(dev only: it follows the validator's clock and opens windows mid beacon period). If a window still voids or
+the call loses, the smoke test calls again on a later window.
