@@ -213,10 +213,49 @@ fn calls1_close_lifecycle_returns_rent() {
     let dust = c0.yes_pool + c0.no_pool - c0.paid_out - c0.fee_total;
     let rent = env.svm.get_account(&call).unwrap().lamports;
     let b0 = env.svm.get_balance(&c0.rent_payer.to_bytes().into()).unwrap();
+    ok(env.release_exposure(&call)); // deferred creator exposure (RT-A-2) goes first
     ok(env.close_call(&call));
     assert_eq!(env.svm.get_balance(&c0.rent_payer.to_bytes().into()).unwrap(), b0 + rent);
     assert!(env.svm.get_account(&call).map(|a| a.lamports == 0).unwrap_or(true));
     assert_eq!(env.stream(&stream).protocol_fees, cs0.protocol_fees + dust);
+}
+
+/// RT-A-2 follow-up: a SETTLED call that still holds deferred creator exposure cannot be closed (that would destroy
+/// the only record and strand the exposure in onair_core); once release_call_exposure runs, it closes.
+#[test]
+fn rt_a2_close_call_refused_while_exposure_held() {
+    let mut env = Env::new();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let (a, b) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&c, &stream, args);
+    ok(env.place(&a, &call, YES, 100 * UNIT));
+    ok(env.place(&b, &call, NO, 100 * UNIT));
+    let cc = env.call(&call);
+    env.set_time(cc.lock_at);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, cc.drand_round);
+    ok(env.settle(&call));
+    assert!(env.call(&call).exposure > 0, "PROVISIONAL YES keeps the creator exposure on the call");
+    ok(env.claim(&call, &kp(&a)));
+    ok(env.claim(&call, &kp(&b)));
+    let vk = env.vpda(&call);
+    let v: onair_proof::Verdict = env.get(&vk);
+    env.set_time(v.dispute_ends_at);
+    calls_helpers::stack::h::ok(env.stack.finalize(&mut env.svm, &call));
+    for u in [&a, &b] {
+        ok(env.close_position(&call, &kp(u)));
+    }
+    assert_eq!(env.call(&call).open_positions, 0);
+    // FINAL, claims over, positions closed: only the held exposure stops the close
+    assert_err(env.close_call(&call), E::CloseNotReady);
+    assert!(env.svm.get_account(&call).is_some_and(|x| x.lamports > 0), "call still exists");
+    ok(env.release_exposure(&call));
+    assert_eq!(env.call(&call).exposure, 0);
+    ok(env.close_call(&call));
 }
 
 /// PROGRAMS-CROSS-1: init_config only for the program's upgrade authority.
@@ -289,6 +328,7 @@ fn r2_busted_rider_closes_after_the_bust_call_is_closed() {
     env.set_time(v.dispute_ends_at);
     calls_helpers::stack::h::ok(env.stack.finalize(&mut env.svm, &call));
     ok(env.close_position(&call, &kp(&nobody)));
+    ok(env.release_exposure(&call));
     ok(env.close_call(&call));
     assert!(env.svm.get_account(&call).map(|a| a.lamports == 0).unwrap_or(true));
     // the rider (never cashed out) and the ride still close

@@ -26,7 +26,10 @@ fn rtb5_creator_sock_puppet_drains_holder_fund_in_last_second() {
     let fund_before = t.env.balance(&k.holder_fund);
     let dest = t.quote_account(&k, &creator.pubkey(), 0);
     let supply = supply_of(&t, &k.base);
-    let vote = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, fund_before, 0, 600, None).unwrap();
+    // the most a spend vote may ask for is the weekly cap (25% of the fund's lifetime inflow); more is refused up front
+    let cap = t.env.fetch::<onair_coins::Coin>(&k.coin).holder_fund_in / 4;
+    xerr_spend_over_cap(&mut t, &k, &creator, dest, fund_before);
+    let vote = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, cap, 0, 600, None).unwrap();
     let floor = t.env.fetch::<Vote>(&vote).quorum_floor;
     println!("supply {supply}, floor {floor} (1%), holder fund {fund_before}");
     // honest holder with 5% of supply votes NO at once
@@ -84,15 +87,17 @@ fn rtb5b_creator_payee_needs_a_big_yes_and_the_period_cap_holds() {
     t.execute(&vote).unwrap();
     assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::PASSED);
     assert!(t.spend(&k, &vote, dest).is_err(), "creator payee needs 25% of the supply");
-    // 30% yes passes the bar, but only 25% of the inflow (250) may leave per period: 300 is refused, 100 is fine
-    let big = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 300 * PTS, 0, 600, None).unwrap();
+    // a spend above the weekly cap (25% of the inflow = 250) is refused when the vote is created (it could never pay)
+    xerr_spend_over_cap(&mut t, &k, &creator, dest, 300 * PTS);
+    // 30% yes passes the bar; 200 fits the cap, but the period total (200 + 100 > 250) does not
+    let big = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 600, None).unwrap();
     let y2 = t.env.funded();
     let (acct2, _) = t.buy(&k, &y2, PTS / 100);
     t.set_base_balance(&acct2, supply / 100 * 30);
     t.cast(&k, &big, &y2, 0, supply / 100 * 30).unwrap();
     t.env.warp(600);
     t.execute(&big).unwrap();
-    assert!(t.spend(&k, &big, dest).is_err(), "period cap");
+    t.spend(&k, &big, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
     let small = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 600, None).unwrap();
     let y3 = t.env.funded();
     let (acct3, _) = t.buy(&k, &y3, PTS / 100);
@@ -100,6 +105,42 @@ fn rtb5b_creator_payee_needs_a_big_yes_and_the_period_cap_holds() {
     t.cast(&k, &small, &y3, 0, supply / 100 * 30).unwrap();
     t.env.warp(600);
     t.execute(&small).unwrap();
-    t.spend(&k, &small, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    assert_eq!(t.env.balance(&dest), 100 * PTS);
+    assert!(t.spend(&k, &small, dest).is_err(), "period cap: 200 already left this week");
+    assert_eq!(t.env.balance(&dest), 200 * PTS);
+}
+
+fn xerr_spend_over_cap(t: &mut T, k: &CoinK, creator: &solana_keypair::Keypair, dest: solana_pubkey::Pubkey, amount: u64) {
+    let r = t.create_vote(k, creator, action::HOLDER_FUND_SPEND, dest, amount, 0, 600, None);
+    assert!(r.is_err(), "R2: a spend vote above the weekly cap is refused at creation");
+}
+
+/// R2 (coins anti-snipe, symmetric): on a max-duration money vote the last ANTI_SNIPE_SECS are closed to BOTH sides
+/// (a last-second NO used to be accepted while every YES was refused); earlier votes still extend the end.
+#[test]
+fn r2_anti_snipe_window_is_closed_to_both_sides() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let creator = t.creator.insecure_clone();
+    let donor = t.env.funded();
+    let src = t.quote_account(&k, &donor.pubkey(), 1_000 * PTS);
+    t.deposit_fees(&k, &donor, src, 1_000 * PTS).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    let dest = t.quote_account(&k, &solana_pubkey::Pubkey::new_unique(), 0);
+    let supply = supply_of(&t, &k.base);
+    let vote = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 7 * 86_400, None).unwrap();
+    let v0 = t.env.fetch::<Vote>(&vote);
+    assert_eq!(v0.ends_at, v0.starts_at + 7 * 86_400, "max-duration vote");
+    let (h1, h2, h3) = (t.env.funded(), t.env.funded(), t.env.funded());
+    for h in [&h1, &h2, &h3] {
+        let (acct, _) = t.buy(&k, h, PTS / 100);
+        t.set_base_balance(&acct, supply / 50);
+    }
+    // 100 s before the end: neither a NO nor a YES is accepted (the vote could not be extended to answer it)
+    t.env.set_time(v0.ends_at - 100);
+    assert!(t.cast(&k, &vote, &h1, 1, supply / 50).is_err(), "last-window NO refused");
+    assert!(t.cast(&k, &vote, &h2, 0, supply / 50).is_err(), "last-window YES refused");
+    // more than ANTI_SNIPE_SECS before the end: either side may vote and the vote is not extended past the end
+    t.env.set_time(v0.ends_at - onair_coins::ANTI_SNIPE_SECS - 10);
+    t.cast(&k, &vote, &h1, 1, supply / 50).unwrap();
+    t.cast(&k, &vote, &h2, 0, supply / 50).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&vote).ends_at, v0.ends_at);
 }

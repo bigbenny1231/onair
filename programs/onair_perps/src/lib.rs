@@ -206,7 +206,7 @@ fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32
         for i in 0..n {
             let next = if i + 1 < n { arr[i + 1].mark } else { mark };
             let g = gap(arr[i].mark, next);
-            if g < best_gap {
+            if g <= best_gap {
                 best_gap = g;
                 best = i;
             }
@@ -1384,6 +1384,23 @@ mod staircase_tests {
                 }
             }
         }
+    }
+
+    /// R2: with equal gaps the NEWEST entry is dropped, so a steady one-directional recovery never forgets the oldest
+    /// (most valuable) extreme: a position opened before the dip still sees it after thousands of pokes.
+    #[test]
+    fn uniform_ramp_keeps_the_oldest_extreme() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        push_extreme(&mut arr, &mut len, 1_000, 480_000, true);
+        for i in 1..3_000u32 {
+            push_extreme(&mut arr, &mut len, 1_000 + 5 * i as i64, 480_000 + 1_700 * i, true);
+        }
+        assert_eq!(extreme_since(&arr, len, 1_000), Some(480_000), "the dip survives a uniform ramp");
+        // and no false knock-out: a position opened later never sees a mark below the true minimum after its open
+        let open_t = 1_000 + 5 * 1_500;
+        let e = extreme_since(&arr, len, open_t).unwrap();
+        assert!(e >= 480_000 + 1_700 * 1_500, "evidence after open is never more extreme than the real history: {e}");
     }
 
     /// RT-B-2: a position opened BEFORE the dip still sees it while the dip is in the staircase.

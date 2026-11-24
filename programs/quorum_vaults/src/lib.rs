@@ -891,7 +891,12 @@ pub mod quorum_vaults {
         v.deployed = sub(v.deployed, basis)?;
         v.free = add(v.free, amount)?;
         let adj = (v.nav_adjust as i128).checked_sub(realized).ok_or(VaultError::MathOverflow)?;
-        v.nav_adjust = if v.deployed == 0 { 0 } else { i64::try_from(adj).map_err(|_| VaultError::MathOverflow)? };
+        let new_adjust = if v.deployed == 0 { 0 } else { i64::try_from(adj).map_err(|_| VaultError::MathOverflow)? };
+        // Keep the solo-drift anchor the same distance from nav_adjust: this move is a realized return, not a mark, so
+        // it must neither spend nor refill the one-step budget (a legitimate re-mark would otherwise be refused).
+        let shifted = (v.solo_anchor_adjust as i128) + (new_adjust as i128) - (v.nav_adjust as i128);
+        v.solo_anchor_adjust = if v.deployed == 0 { 0 } else { i64::try_from(shifted).map_err(|_| VaultError::MathOverflow)? };
+        v.nav_adjust = new_adjust;
         let nav_after = v.nav()?;
         let step = (nav_after as i128 - nav_before as i128).unsigned_abs();
         require!(

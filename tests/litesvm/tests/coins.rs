@@ -453,6 +453,11 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
 
     // a vote from another coin cannot spend this fund
     let (k2, _) = t.launch(0, "Nova Kettle", "NOVA");
+    {
+        let donor = t.env.funded();
+        let src = t.quote_account(&k2, &donor.pubkey(), 1_000 * PTS);
+        t.deposit_fees(&k2, &donor, src, 1_000 * PTS).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    }
     let foreign = decide(&mut t, &k2, action::HOLDER_FUND_SPEND, dest, PTS, 0, 30_000_000 * TOK, 0);
     expect_err(t.spend(&k, &foreign, dest), e(CoinsError::WrongVote), "foreign vote");
 }

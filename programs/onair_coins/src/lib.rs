@@ -695,7 +695,12 @@ pub mod onair_coins {
         }
         match vote_action {
             action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND => {
-                require!(amount > 0 && target != Pubkey::default(), CoinsError::BadAction)
+                require!(amount > 0 && target != Pubkey::default(), CoinsError::BadAction);
+                if vote_action == action::HOLDER_FUND_SPEND {
+                    // A spend above the weekly cap could pass and then never be payable (fund_spend: SpendCap).
+                    let cap = mul_div(coin.holder_fund_in, FUND_SPEND_PERIOD_BPS, BPS)?;
+                    require!(amount <= cap, CoinsError::SpendCap);
+                }
             }
             action::RELEASE_MILESTONE => {
                 require!(param < MAX_MILESTONES as u64 && target != Pubkey::default(), CoinsError::BadAction)
@@ -753,16 +758,17 @@ pub mod onair_coins {
         let v = &ctx.accounts.vote;
         require!(v.status == vote_status::OPEN && now < v.ends_at, CoinsError::VoteClosed);
         // RT-B-4 anti-snipe: a money vote cast in the last ANTI_SNIPE_SECS extends the vote, so the other side can
-        // still answer; a yes vote that would need to extend it past max_vote_secs is refused.
+        // still answer; a vote (either side) that would need to extend it past max_vote_secs is refused.
         let (money, new_end) = {
             let money = v.quorum_floor > 0;
             let want = now.checked_add(ANTI_SNIPE_SECS).ok_or(CoinsError::MathOverflow)?;
-            if money && want > v.ends_at {
+            if money {
+                // RT-B-4 follow-up (symmetric): a vote that could not be answered (it would need an end past the
+                // hard limit) is refused for BOTH options, so the last ANTI_SNIPE_SECS before the hard limit are
+                // closed to yes and no alike; no side can snipe the vote and leave the other no way to answer.
                 let hard = v.starts_at.checked_add(ctx.accounts.config.max_vote_secs).ok_or(CoinsError::MathOverflow)?;
-                if option == 0 {
-                    require!(want <= hard, CoinsError::VoteTooLate);
-                }
-                (true, Some(want.min(hard).max(v.ends_at)))
+                require!(want <= hard, CoinsError::VoteTooLate);
+                (true, if want > v.ends_at { Some(want) } else { None })
             } else {
                 (money, None)
             }

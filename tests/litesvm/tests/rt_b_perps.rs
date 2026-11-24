@@ -196,3 +196,30 @@ fn rtb6_creator_chosen_seed_price_is_an_oracle_giveaway() {
     assert!(atk_oracle * 100 >= ctl_oracle * 95, "oracle returns {atk_oracle} of 1000 PTS");
     assert!(atk_att <= 60_000_000, "attacker EV +{atk_att} on a 1000 PTS seed");
 }
+
+/// R2: third-party liquidity added after the Oracle's seed (before listing) neither raises nor shrinks the cap.
+#[test]
+fn r2_third_party_lp_does_not_move_the_perp_cap() {
+    let cap = |stuff: u64| -> u64 {
+        let mut env = Env::new();
+        let secs = 3_600;
+        let k = env.create_market_funded(77, secs, 5000, 1_000 * UNIT);
+        let (att, coll) = env.user(stuff + 100_000 * UNIT);
+        if stuff > 0 {
+            let ix = pm_deposit_ix(&env, &k, &att.pubkey(), coll, stuff);
+            env.ok(&[ix], &att, &[]);
+        }
+        let now = env.now();
+        let cut = onair_perps::latest_cut(now, now + secs);
+        let (cix, pk) = env.create_perp_ix(&k, 0, cut, false, 1);
+        let a = env.admin.insecure_clone();
+        env.ok(&[cix], &a, &[]);
+        env.perp(&pk).oi_cap
+    };
+    let base = cap(0);
+    let stuffed = cap(500_000 * UNIT);
+    println!("cap alone {base}, with a 500x third-party LP {stuffed}");
+    assert!(stuffed > 0, "a stuffed pool must not zero the cap");
+    assert!(stuffed <= base, "a stuffed pool must not raise the cap");
+    assert!(stuffed * 100 >= base * 90, "a stuffed pool must not shrink the cap by more than 10%: {stuffed} vs {base}");
+}

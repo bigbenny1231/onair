@@ -182,6 +182,11 @@ fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
     let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
     let creator = t.creator.insecure_clone();
     let dest = t.quote_account(&k, &creator.pubkey(), 0);
+    {
+        let donor = t.env.funded();
+        let src = t.quote_account(&k, &donor.pubkey(), 1_000 * PTS);
+        t.deposit_fees(&k, &donor, src, 1_000 * PTS).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    }
     let supply = {
         let a = t.env.account(&k.base).unwrap();
         u64::from_le_bytes(a.data[36..44].try_into().unwrap())
@@ -212,6 +217,11 @@ fn holder_base_spends_only_on_a_passed_vote() {
     let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
     t.claim_fees(&k).map_err(|e| e.meta.logs.join("\n")).unwrap(); // creates holder_base
     let hb = pda(&[onair_coins::seeds::HOLDER_BASE, k.coin.as_ref()], &COINS);
+    {
+        let donor = t.env.funded();
+        let src = t.quote_account(&k, &donor.pubkey(), 1_000 * PTS);
+        t.deposit_fees(&k, &donor, src, 1_000 * PTS).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    }
     t.set_base_balance(&hb, 1_000 * TOK);
     let owner = t.env.funded();
     let dest = t.base_ata(&k, &owner.pubkey());

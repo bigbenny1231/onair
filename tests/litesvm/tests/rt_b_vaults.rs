@@ -454,6 +454,39 @@ fn rtb1b_solo_marks_cannot_drift_beyond_one_step_per_day() {
     step_mark(&mut v, &s1, true).unwrap();
 }
 
+/// R2 (judge new finding): return_funds rewrites nav_adjust (a realized return, not a mark); the solo anchor moves by
+/// the same delta, so a legitimate one-step re-mark right afterwards is accepted (it was refused for up to 24 h).
+#[test]
+fn r2_return_funds_shifts_the_solo_anchor() {
+    let mut v = setup(kind::HERALD);
+    let b = v.user(1_000_000 * PTS);
+    v.deposit(&b, 13_000 * PTS).unwrap();
+    let sink = v.user(0);
+    let id = v.propose(action::TRANSFER, 8_000 * PTS, sink.tokens, 0, 0);
+    v.quorum(id);
+    let s0 = v.signers[0].insecure_clone();
+    v.execute_transfer(&s0, id, sink.tokens).unwrap();
+    let s1 = v.signers[1].insecure_clone();
+    // a first solo mark opens the 24 h window (anchor = 0), then 1,000 PTS of cost is written off via return_funds
+    step_mark(&mut v, &s1, true).unwrap();
+    let before = v.vault();
+    let nav0 = before.nav().unwrap();
+    let mint = v.mint;
+    let src = v.env.token_account(&mint, &s1.pubkey(), 0);
+    v.return_funds(&s1, src, 0, 1_000 * PTS).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    let after = v.vault();
+    assert_eq!(after.nav().unwrap(), nav0, "return_funds with no cash keeps NAV");
+    // the anchor moved with nav_adjust: the distance from the anchor is unchanged (one step)
+    assert_eq!(after.nav_adjust - after.solo_anchor_adjust, before.nav_adjust - before.solo_anchor_adjust);
+    v.env.warp(301);
+    // a legitimate downward re-mark of one step (within the same 24 h window) is accepted
+    let vault = v.vault();
+    let base = vault.nav().unwrap() as i128 - vault.nav_adjust as i128;
+    let step = (base as u128 * vault.max_mark_step_bps as u128 / 10_000) as i64;
+    let back = vault.nav_adjust - step; // one step below the current mark, still within one step of the shifted anchor
+    v.mark(&s1, back).map_err(|e| e.meta.logs.join("\n")).unwrap();
+}
+
 /// RT-B-1 (min of request and process): NAV raised by a quorum-less path after the request is not paid to a
 /// request made before it; the request pays min(worth at request, worth at processing).
 #[test]

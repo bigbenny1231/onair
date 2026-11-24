@@ -726,6 +726,9 @@ pub mod onair_calls {
         let a = &mut *ctx.accounts;
         require!(a.call.phase == phase::SETTLED || a.call.phase == phase::VOIDED, CallsError::CloseNotReady);
         require!(a.call.open_positions == 0, CallsError::CloseNotReady);
+        // RT-A-2 follow-up: a deferred creator exposure lives only on this account; closing it first would strand
+        // the exposure in onair_core (release_call_exposure needs the Call) and lock the creator's bond.
+        require!(a.call.exposure == 0, CallsError::CloseNotReady);
         let verdict = read_verdict(&a.verdict.to_account_info())?;
         require!(claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
         let used = math(a.call.paid_out.checked_add(a.call.fee_total))?;
