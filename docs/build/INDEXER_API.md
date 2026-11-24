@@ -31,6 +31,9 @@ milliseconds unless a field says otherwise. Addresses are base58. Errors are
 | Route | Response | Contract |
 |---|---|---|
 | `GET /healthz` | `{ ok, stored }` (transactions stored since start) | |
+| `GET /v1/catalog` | `Catalog` (app ids to accounts, below) | app catalog |
+| `GET /v1/questions/:hash` | `{ text }` for a question hash (64 lower-case hex), 404 when unpublished | question text |
+| `GET /v1/badges/:addr?stream=` | `Badges` (below) | chat badges |
 | `GET /v1/streams` | `Stream[]` | `StreamService.list` |
 | `GET /v1/streams/:id` | `Stream` | `StreamService.get` |
 | `GET /v1/streams/:id/call` | `LiveCall`, the stream's newest call | `CallService` current call |
@@ -66,8 +69,9 @@ first.
 vertical?, viewers, coin?, tagline, markets, segment, grade, bust?, mode: "play" | "real" }`.
 `markets` counts open market links.
 
-`Creator`: `{ id, name, handle, hue, verified, coin?, bond, exposure, exposureCap, house? }`.
-`exposureCap` is bond times the core config's exposure cap.
+`Creator`: `{ id, name, handle, hue, verified, coin?, bond, exposure, exposureCap, house?, authority,
+feedKey }`. `exposureCap` is bond times the core config's exposure cap. `authority` is the creator's
+wallet and `feedKey` the Ed25519 key that signs its feed (base58); the app pins house replays to it.
 
 `RideRound`: `{ id, streamId, question, rung, index, riders, survivePool, bustPool, phase:
 "boarding" | "locked" | "watch" | "verdict" | "bust", history: [{ rung, step, survived, callId }],
@@ -85,8 +89,10 @@ seconds from `MarkPoked` events.
 votes: [{ id, q, options, split, endsIn, spawnsMarket }], fund?: { title, raised, goal, backers },
 topHolders }`. Supply, holders and top holders come from meta (the curve pool is not indexed).
 
-`Vault`: `{ id, name, tagline, navChange30d, tvl, agents, quorum: [threshold, signers], risk,
-drawdown, alloc: [[label, amount]], series, log: [[hh:mm:ss, text]], mode, paused }`.
+`Vault`: `{ id, kind, name, tagline, navChange30d, tvl, agents, quorum: [threshold, signers], risk,
+drawdown, alloc: [[label, amount]], series, log: [[hh:mm:ss, text]], mode, paused }`. `kind` is the
+on-chain vault kind (0 sentinel, 1 oracle, 2 tempo, 3 herald); `navChange30d` and `drawdown` are
+fractions.
 `VaultLogEntry`: `{ id, vault, agent, text, signed: [approvals, signers], tx, at }`.
 
 `Proof`: `{ callId, question, outcome, confidence, grade: "F" | "R" | "M", steps: [{ key, label,
@@ -108,6 +114,17 @@ perps (open positions and `PositionClosed` events), newest first.
 `LeaderRow`: `{ rank, wallet, name, pnl, wins, calls, staked, winRate }`, from settled calls in the
 window, Play and Real ranked separately.
 
+`Catalog`: `{ streams: [{ id, play?, real? }], markets: [{ id, play?, real? }], perps: [{ sym, play?,
+real? }], coins: [{ sym, play?, real? }], vaults: [{ id, kind }] }`. Each entry maps an app id to the
+account (base mint for coins) in each mode where it exists. Streams and markets are named by the
+`slug` in their meta, perps by their on-chain symbol, coins by the `sym` meta, vaults by kind.
+Accounts with no name are left out.
+
+`Badges`: `{ wallet, holder, coins: [{ mint, sym }], resolver, creator }`. `holder` is true when the
+wallet holds the stream's Show Coin (any indexed Show Coin when no `stream` is given or the stream has
+none); token holdings are read over RPC, the rest from indexed accounts. The relay uses it for chat
+badges.
+
 `EventRow`: `{ signature, seq, slot, block_time, status, program, name, data }`. `data` is the
 decoded event with u64/i64 as decimal strings and byte arrays as hex. Indexed events include every
 event in the IDLs, for example `CallOpened`, `CallPlaced`, `CallSettled`, `CallVoided`,
@@ -121,6 +138,25 @@ Body: one item `{ "kind", "id", "data" }` or `{ "items": [...] }`, at most 64 KB
 `stream`, `creator`, `question`, `market`, `perp`, `coin`, `resolver`; `data` is merged into what is
 stored. `question` items are keyed by the question hash (hex) and hold `{ text }`; coins by base
 mint; resolvers by wallet; the rest by account address.
+
+## App client
+
+The app's Solana data layer (`src/data/solana`, `VITE_DATA=solana`) reads this API at
+`VITE_INDEXER_URL` through `src/data/solana/indexer.ts`, and builds and sends every write itself with
+`@onair/sdk` over RPC. Without `VITE_INDEXER_URL` it reads single accounts through the SDK and loads
+the catalog from `VITE_CATALOG_URL` (default `./catalog.json`, same shape as `Catalog`).
+
+| Client method | Route | Used for |
+|---|---|---|
+| `catalog` | `/v1/catalog` | app ids to accounts |
+| `calls`, `question` | `/v1/streams/:id/calls`, `/v1/questions/:hash` | call history, question text |
+| `currentRide` | `/v1/streams/:id/ride` | Ride |
+| `wallet`, `leaderboard` | `/v1/wallets/:addr`, `/v1/leaderboard` | Portfolio positions, 30-day pnl and rank |
+| `markets`, `perps`, `coins`, `vaults`, `vaultLog` | same names under `/v1` | product views |
+| `proof`, `resolvers`, `disputes` | `/v1/proofs/:callId`, `/v1/resolvers`, `/v1/disputes` | proof and resolver views |
+| `creator`, `badges` | `/v1/creators/:id`, `/v1/badges/:addr` | house feed key, chat badges |
+
+Live house frames and chat come from the relay (`services/relay`, `VITE_RELAY_URL`), not from here.
 
 ## WebSocket push
 
