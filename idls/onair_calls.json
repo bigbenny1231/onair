@@ -2570,6 +2570,19 @@
       ]
     },
     {
+      "name": "CallDisputePaid",
+      "discriminator": [
+        89,
+        232,
+        145,
+        124,
+        221,
+        87,
+        62,
+        245
+      ]
+    },
+    {
       "name": "CallExposureChanged",
       "discriminator": [
         240,
@@ -2619,6 +2632,19 @@
         9,
         6,
         175
+      ]
+    },
+    {
+      "name": "CallPotRecorded",
+      "discriminator": [
+        169,
+        17,
+        58,
+        5,
+        73,
+        47,
+        130,
+        59
       ]
     },
     {
@@ -2687,19 +2713,6 @@
       ]
     },
     {
-      "name": "DisputePaid",
-      "discriminator": [
-        6,
-        227,
-        253,
-        118,
-        122,
-        233,
-        71,
-        254
-      ]
-    },
-    {
       "name": "FeesSwept",
       "discriminator": [
         96,
@@ -2710,19 +2723,6 @@
         170,
         202,
         172
-      ]
-    },
-    {
-      "name": "PotRecorded",
-      "discriminator": [
-        190,
-        223,
-        64,
-        96,
-        165,
-        56,
-        39,
-        97
       ]
     },
     {
@@ -3417,6 +3417,38 @@
       }
     },
     {
+      "name": "CallDisputePaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "entitled",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
       "name": "CallExposureChanged",
       "type": {
         "kind": "struct",
@@ -3589,6 +3621,22 @@
           },
           {
             "name": "balance",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallPotRecorded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "pot",
             "type": "u64"
           }
         ]
@@ -4085,38 +4133,6 @@
       }
     },
     {
-      "name": "DisputePaid",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "call",
-            "type": "pubkey"
-          },
-          {
-            "name": "owner",
-            "type": "pubkey"
-          },
-          {
-            "name": "entitled",
-            "type": "u64"
-          },
-          {
-            "name": "amount",
-            "type": "u64"
-          },
-          {
-            "name": "outcome",
-            "type": "u8"
-          },
-          {
-            "name": "original_outcome",
-            "type": "u8"
-          }
-        ]
-      }
-    },
-    {
       "name": "FeesSwept",
       "type": {
         "kind": "struct",
@@ -4235,22 +4251,6 @@
           },
           {
             "name": "dispute_payout",
-            "type": "u64"
-          }
-        ]
-      }
-    },
-    {
-      "name": "PotRecorded",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "call",
-            "type": "pubkey"
-          },
-          {
-            "name": "pot",
             "type": "u64"
           }
         ]
