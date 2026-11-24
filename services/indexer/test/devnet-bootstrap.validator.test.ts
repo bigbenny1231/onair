@@ -12,10 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPairSigner } from "@solana/kit";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { OnairClient } from "../src/chain/onair-client.ts";
+import { ChainError, OnairClient } from "../src/chain/onair-client.ts";
 import { airdrop } from "../src/dev/local.ts";
 import { keypairJson } from "../src/dev/bootstrap.ts";
-import { bootstrapDevnet } from "../src/devnet/bootstrap-devnet.ts";
+import { bootstrapDevnet, type DevnetBootstrapResult } from "../src/devnet/bootstrap-devnet.ts";
 import { startValidator, TEST_ADMIN, type Validator } from "./harness.ts";
 
 const E2E = process.env.INDEXER_E2E === "1";
@@ -83,6 +83,11 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
     expect((await client.rpc.getBalance(a.keeper).send()).value).toBeGreaterThan(1_000_000_000n);
     const cfg = await client.account<{ keeper: string }>("onair_calls", a.accounts.config.calls);
     expect(cfg?.keeper).toBe(a.keeper);
+    // P5-12d: the coins screening key is its own key, not the keeper's, and it is the one on chain
+    const coins = await client.account<{ screening_key: string; keeper: string }>("onair_coins", a.accounts.config.coins, "CoinsConfig");
+    expect(a.screening).not.toBe(a.keeper);
+    expect(coins?.screening_key).toBe(a.screening);
+    expect(coins?.keeper).toBe(a.keeper);
   });
 
   it("the demo creator is added by a later run with the flag", { timeout: 120_000 }, async () => {
@@ -90,7 +95,46 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
     const out = join(dir, "bootstrap3.json");
     run(out, keys, ["--demo-creator"]);
     const c = JSON.parse(readFileSync(out, "utf8"));
-    expect(c.accounts.created).toEqual(["core.register_creator(demo)", "calls.create_stream(demo creator)"]);
+    expect(c.accounts.created).toEqual(["core.register_creator(demo)", "core.claim_daily(demo)", "core.post_bond(demo)", "calls.create_stream(demo creator)"]);
     expect((await client.fetchRaw(c.demoCreator.stream))?.data.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("P5-12 idempotence: a run that fails after any number of sends is finished by the next runs, with no duplicate step", { timeout: 900_000 }, async () => {
+    // Every run is cut off after ONE new transaction, so a failure lands after each send of the whole bootstrap in turn (including
+    // between claim_daily, post_bond and create_stream of the demo creator). The next run must pick up from what exists.
+    const fresh = await startValidator(19_150, { partners: true });
+    try {
+      const c2 = new OnairClient({ rpcUrl: fresh.rpcUrl });
+      await airdrop(c2, TEST_ADMIN.address, 100n * 1_000_000_000n);
+      const keys = join(dir, "keys-fault");
+      // A client whose Nth send (counted per attempt) fails permanently, as a program refusal would.
+      class Flaky extends OnairClient {
+        budget = Infinity; sent = 0;
+        override async send(...a: Parameters<OnairClient["send"]>) {
+          if (this.sent >= this.budget) throw new ChainError("injected failure", { code: 6000, errorName: "Injected" });
+          this.sent++;
+          return super.send(...a);
+        }
+      }
+      const flaky = new Flaky({ rpcUrl: fresh.rpcUrl });
+      let result: DevnetBootstrapResult | undefined;
+      const created: string[] = [];
+      let runs = 0;
+      for (let i = 0; i < 150 && !result; i++) {
+        flaky.budget = 1; flaky.sent = 0; runs++;
+        try {
+          result = await bootstrapDevnet(flaky, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: fresh.rpcUrl, allowLocalTest: true, demoCreator: true, feeRecipients: undefined });
+          created.push(...result.accounts.created);
+        } catch (e) {
+          expect((e as Error).message, `run ${runs}`).toMatch(/injected failure/);
+        }
+      }
+      expect(result, "the bootstrap finished within 150 runs").toBeDefined();
+      // every step ran to completion on some run, and the final state is the clean one: another run creates nothing
+      const again = await bootstrapDevnet(new OnairClient({ rpcUrl: fresh.rpcUrl }), { admin: TEST_ADMIN, keysDir: keys, rpcUrl: fresh.rpcUrl, allowLocalTest: true, demoCreator: true });
+      expect(again.accounts.created).toEqual([]);
+      expect(again.demoCreator).toBeDefined();
+      expect(runs).toBeGreaterThan(20);
+    } finally { fresh.stop(); }
   });
 });

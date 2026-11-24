@@ -17,6 +17,10 @@ env:
   # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted keys are mounted into this image.
   IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+  # --max-len headroom in percent of each binary (P5-12h): room to upgrade to a bigger build without closing and redeploying. 125 costs
+  # about 38 SOL of locked rent for the 7 programs (scripts/chain/devnet-budget.mjs prints the exact need); lower it (100 = none) when
+  # the faucet is the limit, at the price of a redeploy when a program grows.
+  HEADROOM_PCT: ${{ vars.DEVNET_PROGRAM_HEADROOM_PCT || '125' }}
 jobs:
   deploy:
     runs-on: ubuntu-24.04
@@ -58,6 +62,8 @@ jobs:
       - name: Check balance and partner programs
         run: |
           set -euo pipefail
+          case "$HEADROOM_PCT" in ''|*[!0-9]*) echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be a whole number"; exit 1;; esac
+          [ "$HEADROOM_PCT" -ge 100 ] && [ "$HEADROOM_PCT" -le 300 ] || { echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be between 100 and 300"; exit 1; }
           sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" "$@"; }
           dep=$(jq -r .deployer devnet/pubkeys.json)
           for i in 1 2 3; do sol airdrop 2 "$dep" >/dev/null 2>&1 && echo "airdrop ok" || true; done
@@ -65,9 +71,7 @@ jobs:
           for p in GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s; do
             if sol account "$p" >/dev/null 2>&1; then echo "partner program $p present on devnet"; else echo "::warning::partner program $p not found on devnet"; fi
           done
-          need=0
-          for p in $PROGRAMS; do s=$(stat -c %s "target/deploy/$p.so"); need=$((need + s * 5 / 4)); done
-          echo "program bytes with headroom: $need"
+          node scripts/chain/devnet-budget.mjs target/deploy --headroom "$HEADROOM_PCT"
       - name: Deploy or upgrade
         run: |
           set -euo pipefail
@@ -83,7 +87,7 @@ jobs:
             else
               echo "== deploying $p ($id)"
               sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
-                --max-len $((size * 5 / 4)) --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+                --max-len $((size * HEADROOM_PCT / 100)) --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
             fi
             [ $first -eq 1 ] || echo "," >> devnet/deployed.json
             printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)" >> devnet/deployed.json

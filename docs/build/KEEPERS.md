@@ -10,6 +10,12 @@ profile `wave2`). It needs RPC and a fee-paying keypair, not the database.
 | `KEEPER_KEYPAIR` | required | Solana keypair file (64-byte JSON array). Never logged; only its address is. |
 | `ONAIR_PROGRAM_IDS` | ids in the IDLs | JSON map of program name to id |
 | `KEEPER_INTERVAL_MS` | 2000 | pass period; passes never overlap |
+| `KEEPER_PRIORITY_MICROLAMPORTS` | 0 (compose: 1000) | priority fee (micro-lamports per compute unit) on every transaction |
+| `KEEPER_REBROADCAST_MS` | 2000 | an unconfirmed transaction is re-sent (same signed bytes) this often until it confirms or its blockhash expires; then ONE retry on a fresh blockhash (0 = send once) |
+| `KEEPER_CONCURRENCY` | 4 | independent items of a phase (calls, perps, markets, closes) in flight at once |
+| `KEEPER_CLOSE_EVERY_PASSES` | 15 | the closeouts and vault-queue phases run on the first pass and then every N passes |
+| `KEEPER_CLOSE_BUDGET` | 25 | most `close_*` sent in one closeouts pass |
+| `KEEPER_WITHDRAW_BATCH` | 5 | withdrawal requests per `process_withdrawals` transaction |
 
 ## One pass
 
@@ -99,6 +105,32 @@ idempotent re-runs and concurrent finalization, then a PENDING review and an ope
 resolvers: both draws are refused `NotEnoughResolvers`, no lapse is sent before LAPSE_SECS, and with the
 keeper's clock moved past it both lapses are sent and refused `LapseTooEarly` by the program's own clock
 (see `test/e2e.validator.test.ts`).
+
+## Rent and queue cranks (P5-01)
+
+Run by `closeouts` and `withdrawals` every `KEEPER_CLOSE_EVERY_PASSES` passes, with the programs' own eligibility rules mirrored so a close
+that would be refused is not sent. Rent goes back to whoever paid it (the program pins `rent_receiver` to the account's `rent_payer`).
+
+| Area | Condition | Instruction |
+|---|---|---|
+| closeouts | SETTLED or VOIDED call, a claimed Position, and claims over (verdict FINAL; OVERTURNED or no verdict and `CLOSE_GRACE_SECS` = 7 d after `settled_at`; or the position took its dispute payout) | `close_position` |
+| closeouts | SETTLED or VOIDED call, no open position left, `exposure` 0, claims over | `close_call` (dust to the stream's protocol fees) |
+| closeouts | RideRound BUSTED or ENDED, a rider that cashed out (or on a busted ride whose busting call is closed or its claims are over) | `close_ride_position` |
+| closeouts | RideRound BUSTED or ENDED, no rider, no shares, no rung call | `close_ride` |
+| vaults | queue head ready, vault not paused, NAV not marked this second, the owner's collateral token account exists | `process_withdrawals` (up to `KEEPER_WITHDRAW_BATCH` requests per transaction) |
+
+Positions are only closed once their owner has claimed; an unclaimed position keeps its call open (the owner's claim comes first).
+
+Hooks that wait for program changes (build them with the new instruction builders once the program fixes merge and the IDLs and SDK are
+regenerated; each is one method in `src/keeper/close-ix.ts` plus one branch in `closeouts()`):
+`close_call` must also wait for `Call.ride_claims_open == 0` or its 90 day escape (ledger P1-05); `close_verdict`, `close_panel`,
+`close_dispute` and `sweep_dispute_remainder` once FINAL/OVERTURNED and the 30 day `CLAIM_GRACE` has passed (P1-11);
+`close_void_window` at `void_at + VOID_REFUND_SECS` (P2-06).
+
+## Sending (P5-02)
+
+Every keeper transaction carries the priority fee, is re-broadcast with the same blockhash until it confirms or expires, and gets one fresh-blockhash
+retry (after checking the first did not land). Items of a phase run `KEEPER_CONCURRENCY` at a time.
 
 ## Not covered
 

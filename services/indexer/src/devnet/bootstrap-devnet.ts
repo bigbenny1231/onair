@@ -24,7 +24,9 @@
  *   BOOTSTRAP_OUT_JSON         path of the public output JSON (default <repo>/devnet/bootstrap.json)
  *   DEVNET_FEE_RECIPIENTS      three comma-separated addresses (default: generated)
  *   DEVNET_FUND_SOL            JSON {role: SOL} overriding the funding targets, e.g. {"keeper":2}
- *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 and 1500)
+ *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 Oracle -> markets and 1500 Tempo -> perps;
+ *                              the workflow reads the repo variable of the same name); the caps are one-off at init, raise them later
+ *                              with a quorum proposal, not by re-running
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -44,7 +46,7 @@ const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_mar
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 /** SOL each operational key is topped up to (a re-run tops up what was spent, never above). */
-export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
+export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
 export const DEFAULT_ALLOWANCE_PTS = { oracle: 2_000n, tempo: 1_500n };
 
 export interface DevnetBootstrapOptions {
@@ -66,6 +68,8 @@ export interface DevnetBootstrapResult {
   programs: Record<string, string>;
   admin: string;
   keeper: string; verdictKey: string; house: string; houseFeed: string; settler: string; feeRecipients: string[];
+  /** The coins screening key (P5-12d): its own key, not the keeper's. On a chain whose coins config already named another, that one. */
+  screening: string;
   houseCreator: string;
   houseStreams: Record<string, string>;
   vaults: Record<string, string>;
@@ -133,7 +137,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   // ---- keys: all generated (or loaded) and persisted before any transaction
   const ks = new KeyStore(o.keysDir);
   const has = async (addr: string) => { const r = await client.fetchRaw(addr); return !!r && r.data.length > 0; };
-  const roles = ["keeper", "verdict", "house", "houseFeed", "settler"] as const;
+  const roles = ["keeper", "verdict", "house", "houseFeed", "settler"] as const; // screening is separate: older key sets lack it
   if ((await has(await p.core.config())) && !roles.some((r) => ks.has(r))) {
     throw new Error(`core is already initialized but ${o.keysDir} holds no operational keys: restore devnet/ops-keys.enc into it first (a fresh key set would not match the on-chain config)`);
   }
@@ -146,15 +150,18 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   const vaultSigners: Record<string, KeyPairSigner[]> = {};
   for (const v of VAULTS) vaultSigners[v.id] = await Promise.all(Array.from({ length: v.quorum[1] }, (_, i) => ks.get(`vault_${v.id}_${i}`)));
   const dbcCfg = { play: await ks.get("dbcConfigPlay"), real: await ks.get("dbcConfigReal") };
+  // P5-12d: the screening attestations are signed by their own key (the keeper's must not double as the screening authority).
+  const screeningKey = await ks.get("screening");
   const demo = o.demoCreator ? { auth: await ks.get("demoCreator"), feed: await ks.get("demoCreatorFeed") } : null;
   log(`keys ready in ${o.keysDir}`);
 
   const created: string[] = [];
   const skipped: string[] = [];
   /** Runs `fn` unless `marker` already exists; retries a dropped or expired send (the marker is re-checked each time). */
-  const step = async (label: string, marker: string, fn: () => Promise<unknown>) => {
+  const step = async (label: string, marker: string | (() => Promise<boolean>), fn: () => Promise<unknown>) => {
+    const done = typeof marker === "string" ? () => has(marker) : marker;
     for (let attempt = 1; ; attempt++) {
-      if (await has(marker)) { skipped.push(label); log(`exists, skipped: ${label}`); return; }
+      if (await done()) { skipped.push(label); log(`exists, skipped: ${label}`); return; }
       try { await fn(); created.push(label); log(`done: ${label}`); return; }
       catch (e) {
         const permanent = (e as { permanent?: boolean }).permanent !== false && (e as { code?: number }).code !== undefined;
@@ -169,7 +176,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   const fund = { ...DEFAULT_FUND_SOL, ...o.fundSol };
   const targets: [string, string, number][] = [
     ["keeper", keeper.address, fund.keeper!], ["settler", settler.address, fund.settler!], ["house", house.address, fund.house!],
-    ["verdict", verdictKey.address, fund.verdict!], ["houseFeed", houseFeed.address, fund.houseFeed!],
+    ["verdict", verdictKey.address, fund.verdict!], ["houseFeed", houseFeed.address, fund.houseFeed!], ["screening", screeningKey.address, fund.screening!],
     ["vault oracle proposer", vaultSigners.oracle![0]!.address, fund.vaultProposer!], ["vault tempo proposer", vaultSigners.tempo![0]!.address, fund.vaultProposer!],
   ];
   if (demo) targets.push(["demo creator", demo.auth.address, fund.demoCreator!]);
@@ -264,7 +271,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   await step("coins.init_config", await client.pda("onair_coins", ["coins_config"]), async () =>
     client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
       params: {
-        screening_key: keeper.address, keeper: keeper.address, dbc_config: [dbcCfg.play.address, dbcCfg.real.address], quote_mint: [ptsMint, NATIVE_MINT],
+        screening_key: screeningKey.address, keeper: keeper.address, dbc_config: [dbcCfg.play.address, dbcCfg.real.address], quote_mint: [ptsMint, NATIVE_MINT],
         ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
         min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
       },
@@ -277,16 +284,26 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     const creatorStream = await p.calls.stream(demo.auth.address, 0);
     await step("core.register_creator(demo)", creator, async () =>
       client.send([await client.ix("onair_core", "register_creator", { feed_key: demo.feed.address }, { authority: demo.auth })]));
-    await step("calls.create_stream(demo creator)", creatorStream, async () => {
-      const from = await claimDaily(client, demo.auth);
-      await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: demo.auth, from, bond_vault: await p.core.bondVault(0) })]);
-      await client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]);
-    });
+    // Three steps with their own markers, so a run that failed between two of them resumes where it stopped (claim_daily can be done
+    // once a day: repeating it after a later failure would fail the whole re-run, P5-12g).
+    const demoPts = await client.ata(demo.auth.address, ptsMint);
+    await step("core.claim_daily(demo)", demoPts, () => claimDaily(client, demo.auth));
+    await step("core.post_bond(demo)", async () => {
+      const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", creator, "Creator");
+      return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
+    }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: demo.auth, from: demoPts, bond_vault: await p.core.bondVault(0) })]));
+    await step("calls.create_stream(demo creator)", creatorStream, async () =>
+      client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]));
     demoCreator = { creator, stream: creatorStream };
   }
 
+  // A chain whose coins config exists already names the screening key it was initialized with: report that one, not a fresh file.
+  const coinsCfg = await client.account<{ screening_key?: string }>("onair_coins", await client.pda("onair_coins", ["coins_config"]), "CoinsConfig").catch(() => null);
+  const screening = coinsCfg?.screening_key && coinsCfg.screening_key !== screeningKey.address ? coinsCfg.screening_key : screeningKey.address;
+  if (screening !== screeningKey.address) log(`coins config names the older screening key ${screening}; ${o.keysDir}/screening.json is not the one on chain`);
   return {
     cluster,
+    screening,
     programs: Object.fromEntries(ONAIR_PROGRAMS.map((n) => [n, ids[n]])),
     admin: admin.address, keeper: keeper.address, verdictKey: verdictKey.address, house: house.address, houseFeed: houseFeed.address, settler: settler.address, feeRecipients,
     houseCreator, houseStreams, vaults,

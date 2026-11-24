@@ -73,6 +73,10 @@ relay's seq; a relay restart starts sessions over but keeps the settle queue.
 | `RELAY_SETTLE_QUEUE` | empty (memory only) | durable settle queue file, e.g. `/data/settle-queue.json` |
 | `RELAY_SETTLE_URL` | empty | optional HTTP settler; it confirms with `{"settled":true}` |
 | `RELAY_MODERATION` | `gateway` | `logging` shows and logs every line (dev) |
+| `RELAY_PUBLIC_ORIGIN` | `ws://localhost:<port>` (dev) | the relay's public WebSocket origin, e.g. `wss://onair.example.com`; chat sign-ins name it (see Chat) |
+| `RELAY_ALLOW_FIXTURE_KEY` | `false` | `true` lets the Bridge test vectors' public feed key connect (development only) |
+| `RELAY_ARCHIVE_MAX_WINDOWS` / `_MAX_BYTES` / `_RETENTION_MS` | 120 / 64 MiB / 2 h | the house dispute archive's bounds |
+| `INDEXER_INTERNAL_TOKEN` | empty | bearer token sent on every indexer request (and used for the admin write when set) |
 | `RELAY_CORS_ORIGIN` | empty | allowed browser origins, comma separated; empty = own host and loopback; `*` = any |
 
 The settler (payer key `SETTLER_KEYPAIR`, `SOLANA_RPC_URL`, `RELAY_WS_URL`) is `services/indexer/src/settler`; see
