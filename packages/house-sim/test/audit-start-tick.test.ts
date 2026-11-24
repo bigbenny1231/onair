@@ -16,7 +16,7 @@ const WINDOW = 7;
 
 /** What a web verifier reads from chain: Call.lock_at, drand_round, question_hash, secret_hash (window commitment), and the committed config root. */
 function chainOpts(b: ReplayBundle, root: Uint8Array): VerifyOptions {
-  const secret = seed(`secret ${WINDOW}`);
+  const secret = hexToBytes(b.secret);
   return {
     chains: [beacon.chain],
     expectedFeedKey: bytesToHex(signer.publicKey),

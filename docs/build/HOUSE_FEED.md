@@ -162,6 +162,18 @@ self-consistency. The browser's Botball and Higher or Lower verify should pass t
 checks the signature chain only (it does not load the stockfish wasm), so it cannot pin anything beyond the checkpoint root and
 should be labelled "signature chain only" until it runs `verify()` with an engine. CLI: `node packages/house-sim/scripts/verify-bundle.ts <file>`.
 
+## Window secret binding (RT-C-1) and void faults (RT-C-13)
+
+**Bound secret.** The window secret is no longer a free random value. At open (before `open_call`, so before the drand round exists) the runner snapshots the live sim and derives
+
+`secret = sha256("ONAIR/HOUSE/BIND/v1" || u8 channelId || u64 windowId || configRoot(32) || u64 bindTick || bindStateHash(32) || nonce(32))`
+
+where `bindStateHash` is the sim state hash at `bindTick` (the same hash the live checkpoints carry). The on-chain window commitment `sha256("ONAIR_WINDOW_V1\0" || call || secret)` therefore pins the pre-beacon world; the live sim between `bindTick` and the start tick is deterministic (no inputs outside a window), so the initial world is a function of data committed before the beacon. The bundle carries `bind: { nonce, tick, state }`; `verify()` re-derives the secret from it, re-steps the sim from `bind.state` to `startTick` and requires the result to equal the live anchor's state hash. With `opts.call` supplied a bundle without `bind` fails ("window secret is bound to the pre-beacon live world"). Engine Room windows whose live play uses LLM input players (headline games, Play mode only) cannot be re-stepped: the bind derivation is still checked but `pinned` stays false.
+
+**Void faults.** A window voided after lock (beacon missing, start tick passed, runner restart, headline guard) is a fault, not a normal event. The runner emits `{type:"fault", kind:"post_lock_void", windowId, reason}`, logs `FAULT`, lists it under `/status` (`faults`, `postLockVoids` per channel) and writes `GET /voids/<channel>/<windowId>.json` (`kind`, `reason`, signed `open`, `drandRound`, `drandSignature`, `secret`, `bind`, `configRoot`). Anyone can run the window the house declined to play (entropy = sha256(beaconSig || secret); world = `bind.state` run to the start tick) and compare declined windows with outcomes. A failed settle emits `fault: settle_failed`. A restart during an open window writes the same record (secret only once lock time has passed).
+
+**What still needs a program change for mainnet (RT-C-13).** The off-chain record only makes withholding detectable. To make it costly: (1) forfeit part of a house bond on a post-lock `void_call` / missed reveal deadline, paid to the opposing side; (2) a permissionless `reveal_window` so anyone holding `secret` can finish a window (the operator's secret is derivable from `bind`, which the runner could escrow to a second key); (3) forbid operator-controlled wallets on house markets; (4) cap the void rate per house key on chain.
+
 ## WebSocket feed (`ws://<host>:<port>/feed`)
 
 - Server to client, once: `{ "type": "hello", feedKey, ephemeralKey, configRoot, drandChain, beacon, channels, status }`.

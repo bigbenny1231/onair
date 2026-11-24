@@ -66,6 +66,7 @@ export class WindowRecorder {
   startTick?: number;
   liveAnchor?: LiveCheckpoint;
   livePrefix: LiveCheckpoint[] = [];
+  bind?: ReplayBundle["bind"];
   initialStateHash?: Uint8Array;
   checkpoints: (SignedCheckpoint & { digest: Uint8Array })[] = [];
 
@@ -83,6 +84,11 @@ export class WindowRecorder {
     this.question = p.question;
     this.secret = p.secret;
     return { msg, sig };
+  }
+
+  /** RT-C-1: record the pre-beacon world the window secret was derived from. */
+  setBind(b: NonNullable<ReplayBundle["bind"]>): void {
+    this.bind = structuredClone(b);
   }
 
   addInput(inp: WindowInput): SignedInput {
@@ -144,6 +150,7 @@ export class WindowRecorder {
       liveAnchor: this.liveAnchor,
       livePrefix: this.livePrefix,
       initial: this.initial,
+      ...(this.bind ? { bind: this.bind } : {}),
       inputs: this.inputs,
       checkpoints: this.checkpoints.map(({ tick, stateHash, prevDigest, sig }) => ({ tick, stateHash, prevDigest, sig })),
       verdict: {

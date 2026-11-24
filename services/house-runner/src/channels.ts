@@ -79,6 +79,20 @@ export class BotballChannel extends HouseChannel<BotballSave> {
     return this.sim.stateHash();
   }
 
+  protected bindState(): BundleInitial {
+    return { channel: "botball", snapshot: this.sim.snapshot() };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "botball") throw new Error("bind channel");
+    const sim = BotballSim.restore(state.snapshot);
+    try {
+      return sim.stateHash();
+    } finally {
+      sim.free();
+    }
+  }
+
   private afterTick(cur: CurrentWindow | null): void {
     for (const e of this.sim.drainEvents()) {
       const line = botballLine(e);
@@ -227,6 +241,15 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return this.sim.stateHash();
   }
 
+  protected bindState(): BundleInitial {
+    return { channel: "engine-room", state: this.sim.snapshot() };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "engine-room") throw new Error("bind channel");
+    return ChessSim.restore(state.state).stateHash();
+  }
+
   private afterTick(cur: CurrentWindow | null): void {
     for (const e of this.sim.drainEvents()) {
       if (e.kind === "ply") this.deps.emit({ type: "ply", channel: "engine-room", ply: e.ply, fen: this.sim.fen() });
@@ -240,10 +263,16 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     }
   }
 
+  /** A window is opening, open, awaiting its beacon or playing (cur alone misses the open_call in flight). */
+  private windowActive(): boolean {
+    return this.phase === "opening" || this.phase === "open" || this.phase === "beacon" || this.phase === "watch" || !!this.cur;
+  }
+
   /** Pairing changes touch sim state, so they only happen between windows. */
   private applyPendingPlayers(): void {
     // On a Real-mode stream never queue an LLM pairing while a window is open or playing (it could start inside the window).
-    if (this.cur && !this.headlineCallsAllowed()) return;
+    // RT-C-5: the guard must cover the in-flight open_call too (cur is still null while phase is "opening").
+    if (this.windowActive() && !this.headlineCallsAllowed()) return;
     const now = new Date(this.deps.clock.now());
     const day = now.toISOString().slice(0, 10);
     if (this.gateway && this.headlineUtc && this.headlineDay !== day) {
@@ -291,6 +320,11 @@ export class EngineChannel extends HouseChannel<EngineSave> {
 
   protected operatorTrusted(): boolean {
     return this.headlineInvolved();
+  }
+
+  /** RT-C-5: never play a window on a headline game on a Real-mode (or unknown-mode) stream, however it got queued. */
+  protected windowForbidden(): string | null {
+    return this.headlineInvolved() && !this.headlineCallsAllowed() ? "an LLM headline game is on or queued on a Real-mode stream" : null;
   }
 
   protected makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial } {
@@ -386,6 +420,15 @@ export class HiloChannel extends HouseChannel<HiloSave> {
 
   protected liveStateHash(): Uint8Array {
     return hiloStateHash(this.state);
+  }
+
+  protected bindState(): BundleInitial {
+    return { channel: "hilo", state: structuredClone(this.state) };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "hilo") throw new Error("bind channel");
+    return hiloStateHash(state.state);
   }
 
   protected drawQuestion(): BundleQuestion {

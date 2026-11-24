@@ -80,6 +80,11 @@ export interface ReplayBundle {
    */
   livePrefix: LiveCheckpoint[];
   initial: BundleInitial;
+  /**
+   * RT-C-1: the pre-beacon live world the window secret is derived from (see bindSecret): secret = bindSecret(nonce, tick, hash(state)).
+   * verify() re-derives the secret from it and re-steps the live sim from `state` to startTick, which must land on the anchor.
+   */
+  bind?: { nonce: string; tick: number; state: BundleInitial };
   inputs: SignedInput[];
   checkpoints: SignedCheckpoint[];
   /** Higher or Lower only: the revealed answer and salt. */
