@@ -27,6 +27,7 @@ export * from "./lockCall";
 export * from "./openCall";
 export * from "./placeCall";
 export * from "./recordCallPot";
+export * from "./releaseCallExposure";
 export * from "./revokeSession";
 export * from "./setConfig";
 export * from "./setStream";

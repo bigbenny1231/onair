@@ -76,6 +76,9 @@ export type Coin = {
   createdAt: bigint;
   bump: number;
   holderFundBump: number;
+  /** Holder-fund spend period (RT-B-4): when it started and what was paid out in it. */
+  spendPeriodStart: bigint;
+  spendPeriodOut: bigint;
 };
 
 export type CoinArgs = {
@@ -98,6 +101,9 @@ export type CoinArgs = {
   createdAt: number | bigint;
   bump: number;
   holderFundBump: number;
+  /** Holder-fund spend period (RT-B-4): when it started and what was paid out in it. */
+  spendPeriodStart: number | bigint;
+  spendPeriodOut: number | bigint;
 };
 
 /** Gets the encoder for {@link CoinArgs} account data. */
@@ -122,6 +128,8 @@ export function getCoinEncoder(): FixedSizeEncoder<CoinArgs> {
       ["createdAt", getI64Encoder()],
       ["bump", getU8Encoder()],
       ["holderFundBump", getU8Encoder()],
+      ["spendPeriodStart", getI64Encoder()],
+      ["spendPeriodOut", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: COIN_DISCRIMINATOR }),
   );
@@ -148,6 +156,8 @@ export function getCoinDecoder(): FixedSizeDecoder<Coin> {
     ["createdAt", getI64Decoder()],
     ["bump", getU8Decoder()],
     ["holderFundBump", getU8Decoder()],
+    ["spendPeriodStart", getI64Decoder()],
+    ["spendPeriodOut", getU64Decoder()],
   ]);
 }
 
@@ -226,5 +236,5 @@ export async function fetchAllMaybeCoin(
 }
 
 export function getCoinSize(): number {
-  return 347;
+  return 363;
 }

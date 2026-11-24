@@ -64,6 +64,8 @@ export type Resolver = {
   votesWrong: number;
   votesMissed: number;
   bump: number;
+  /** When the resolver announced its exit (0 = not leaving). */
+  exitRequestedAt: bigint;
 };
 
 export type ResolverArgs = {
@@ -74,6 +76,8 @@ export type ResolverArgs = {
   votesWrong: number;
   votesMissed: number;
   bump: number;
+  /** When the resolver announced its exit (0 = not leaving). */
+  exitRequestedAt: number | bigint;
 };
 
 /** Gets the encoder for {@link ResolverArgs} account data. */
@@ -88,6 +92,7 @@ export function getResolverEncoder(): FixedSizeEncoder<ResolverArgs> {
       ["votesWrong", getU32Encoder()],
       ["votesMissed", getU32Encoder()],
       ["bump", getU8Encoder()],
+      ["exitRequestedAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: RESOLVER_DISCRIMINATOR }),
   );
@@ -104,6 +109,7 @@ export function getResolverDecoder(): FixedSizeDecoder<Resolver> {
     ["votesWrong", getU32Decoder()],
     ["votesMissed", getU32Decoder()],
     ["bump", getU8Decoder()],
+    ["exitRequestedAt", getI64Decoder()],
   ]);
 }
 
@@ -182,5 +188,5 @@ export async function fetchAllMaybeResolver(
 }
 
 export function getResolverSize(): number {
-  return 69;
+  return 77;
 }

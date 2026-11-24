@@ -119,6 +119,14 @@ export const ONAIR_PROOF_ERROR__RESOLVERS_NEEDED = 0x17a1; // 6049
 export const ONAIR_PROOF_ERROR__DISPUTER_BUSY = 0x17a2; // 6050
 /** CooldownBelowDisputeWindow: onair_core bond_cooldown must be at least the dispute window */
 export const ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW = 0x17a3; // 6051
+/** ExitNotRequested: Announce the exit first (request_unstake_resolver) */
+export const ONAIR_PROOF_ERROR__EXIT_NOT_REQUESTED = 0x17a4; // 6052
+/** ExitTooEarly: The exit was announced less than EXIT_DELAY_SECS ago */
+export const ONAIR_PROOF_ERROR__EXIT_TOO_EARLY = 0x17a5; // 6053
+/** ExitAlreadyRequested: This resolver already announced its exit */
+export const ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED = 0x17a6; // 6054
+/** NothingOwed: Nothing is owed */
+export const ONAIR_PROOF_ERROR__NOTHING_OWED = 0x17a7; // 6055
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -143,6 +151,9 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN
   | typeof ONAIR_PROOF_ERROR__DRAW_TOO_EARLY
+  | typeof ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED
+  | typeof ONAIR_PROOF_ERROR__EXIT_NOT_REQUESTED
+  | typeof ONAIR_PROOF_ERROR__EXIT_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__HOUSE_ONLY
   | typeof ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__MATH_OVERFLOW
@@ -151,6 +162,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__NOT_ELIGIBLE
   | typeof ONAIR_PROOF_ERROR__NOT_ENOUGH_RESOLVERS
   | typeof ONAIR_PROOF_ERROR__NOT_FEED_KEY
+  | typeof ONAIR_PROOF_ERROR__NOTHING_OWED
   | typeof ONAIR_PROOF_ERROR__NOT_ON_PANEL
   | typeof ONAIR_PROOF_ERROR__NOT_RESOLVER
   | typeof ONAIR_PROOF_ERROR__NOT_VERDICT_KEY
@@ -199,6 +211,9 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED]: `Dispute window has closed`,
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN]: `Dispute window is still open`,
     [ONAIR_PROOF_ERROR__DRAW_TOO_EARLY]: `Panel draw slot not reached (or none committed)`,
+    [ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED]: `This resolver already announced its exit`,
+    [ONAIR_PROOF_ERROR__EXIT_NOT_REQUESTED]: `Announce the exit first (request_unstake_resolver)`,
+    [ONAIR_PROOF_ERROR__EXIT_TOO_EARLY]: `The exit was announced less than EXIT_DELAY_SECS ago`,
     [ONAIR_PROOF_ERROR__HOUSE_ONLY]: `House creators only`,
     [ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY]: `Lapse deadline not reached`,
     [ONAIR_PROOF_ERROR__MATH_OVERFLOW]: `Math overflow`,
@@ -207,6 +222,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__NOT_ELIGIBLE]: `Wallet has no active eligibility pass`,
     [ONAIR_PROOF_ERROR__NOT_ENOUGH_RESOLVERS]: `Not enough eligible resolvers to draw a panel`,
     [ONAIR_PROOF_ERROR__NOT_FEED_KEY]: `Signer is not the creator's feed key`,
+    [ONAIR_PROOF_ERROR__NOTHING_OWED]: `Nothing is owed`,
     [ONAIR_PROOF_ERROR__NOT_ON_PANEL]: `Signer is not on this panel`,
     [ONAIR_PROOF_ERROR__NOT_RESOLVER]: `Not a resolver`,
     [ONAIR_PROOF_ERROR__NOT_VERDICT_KEY]: `Signer is not the verdict service key`,

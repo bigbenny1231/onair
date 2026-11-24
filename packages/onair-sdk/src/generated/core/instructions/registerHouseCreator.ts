@@ -49,6 +49,7 @@ import {
   findAuthorityExcludedPda,
   findConfigPda,
   findFeedExcludedPda,
+  findFeedKeyClaimPda,
   findRegisterHouseCreatorCreatorPda,
 } from "../pdas";
 import { ONAIR_CORE_PROGRAM_ADDRESS } from "../programs";
@@ -70,6 +71,7 @@ export type RegisterHouseCreatorInstruction<
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountAuthorityExcluded extends string | AccountMeta<string> = string,
   TAccountFeedExcluded extends string | AccountMeta<string> = string,
+  TAccountFeedKeyClaim extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -97,6 +99,9 @@ export type RegisterHouseCreatorInstruction<
       TAccountFeedExcluded extends string
         ? WritableAccount<TAccountFeedExcluded>
         : TAccountFeedExcluded,
+      TAccountFeedKeyClaim extends string
+        ? WritableAccount<TAccountFeedKeyClaim>
+        : TAccountFeedKeyClaim,
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
@@ -153,6 +158,8 @@ export type RegisterHouseCreatorAsyncInput<
     InstructionAccountInput,
   TAccountFeedExcluded extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
@@ -162,6 +169,7 @@ export type RegisterHouseCreatorAsyncInput<
   creator?: TAccountCreator;
   authorityExcluded?: TAccountAuthorityExcluded;
   feedExcluded?: TAccountFeedExcluded;
+  feedKeyClaim?: TAccountFeedKeyClaim;
   systemProgram?: TAccountSystemProgram;
   feedKey: RegisterHouseCreatorInstructionDataArgs["feedKey"];
 };
@@ -173,6 +181,7 @@ export async function getRegisterHouseCreatorInstructionAsync<
   TAccountCreator extends InstructionAccountInput,
   TAccountAuthorityExcluded extends InstructionAccountInput,
   TAccountFeedExcluded extends InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
@@ -183,6 +192,7 @@ export async function getRegisterHouseCreatorInstructionAsync<
     TAccountCreator,
     TAccountAuthorityExcluded,
     TAccountFeedExcluded,
+    TAccountFeedKeyClaim,
     TAccountSystemProgram
   >,
   config?: {
@@ -214,6 +224,10 @@ export async function getRegisterHouseCreatorInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountFeedExcluded,
       InstructionAccountInputAddress<TAccountFeedExcluded>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
     >,
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
@@ -253,6 +267,11 @@ export async function getRegisterHouseCreatorInstructionAsync<
     },
     feedExcluded: {
       value: input.feedExcluded ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    feedKeyClaim: {
+      value: input.feedKeyClaim ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -302,6 +321,12 @@ export async function getRegisterHouseCreatorInstructionAsync<
       { programAddress },
     );
   }
+  if (!accounts.feedKeyClaim.value) {
+    accounts.feedKeyClaim.value = await findFeedKeyClaimPda(
+      { feedKey: getNonNullResolvedInstructionInput("feedKey", args.feedKey) },
+      { programAddress },
+    );
+  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
@@ -315,6 +340,7 @@ export async function getRegisterHouseCreatorInstructionAsync<
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("authorityExcluded", accounts.authorityExcluded),
       getAccountMeta("feedExcluded", accounts.feedExcluded),
+      getAccountMeta("feedKeyClaim", accounts.feedKeyClaim),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getRegisterHouseCreatorInstructionDataEncoder().encode(
@@ -348,6 +374,10 @@ export async function getRegisterHouseCreatorInstructionAsync<
       InstructionAccountInputAddress<TAccountFeedExcluded>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -364,6 +394,8 @@ export type RegisterHouseCreatorInput<
     InstructionAccountInput,
   TAccountFeedExcluded extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
@@ -373,6 +405,7 @@ export type RegisterHouseCreatorInput<
   creator: TAccountCreator;
   authorityExcluded: TAccountAuthorityExcluded;
   feedExcluded: TAccountFeedExcluded;
+  feedKeyClaim: TAccountFeedKeyClaim;
   systemProgram?: TAccountSystemProgram;
   feedKey: RegisterHouseCreatorInstructionDataArgs["feedKey"];
 };
@@ -384,6 +417,7 @@ export function getRegisterHouseCreatorInstruction<
   TAccountCreator extends InstructionAccountInput,
   TAccountAuthorityExcluded extends InstructionAccountInput,
   TAccountFeedExcluded extends InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
@@ -394,6 +428,7 @@ export function getRegisterHouseCreatorInstruction<
     TAccountCreator,
     TAccountAuthorityExcluded,
     TAccountFeedExcluded,
+    TAccountFeedKeyClaim,
     TAccountSystemProgram
   >,
   config?: {
@@ -424,6 +459,10 @@ export function getRegisterHouseCreatorInstruction<
   ResolvedInstructionAccountMeta<
     TAccountFeedExcluded,
     InstructionAccountInputAddress<TAccountFeedExcluded>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFeedKeyClaim,
+    InstructionAccountInputAddress<TAccountFeedKeyClaim>
   >,
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
@@ -465,6 +504,11 @@ export function getRegisterHouseCreatorInstruction<
       isSigner: false,
       isWritable: true,
     },
+    feedKeyClaim: {
+      value: input.feedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
     systemProgram: {
       value: input.systemProgram ?? null,
       isSigner: false,
@@ -493,6 +537,7 @@ export function getRegisterHouseCreatorInstruction<
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("authorityExcluded", accounts.authorityExcluded),
       getAccountMeta("feedExcluded", accounts.feedExcluded),
+      getAccountMeta("feedKeyClaim", accounts.feedKeyClaim),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getRegisterHouseCreatorInstructionDataEncoder().encode(
@@ -526,6 +571,10 @@ export function getRegisterHouseCreatorInstruction<
       InstructionAccountInputAddress<TAccountFeedExcluded>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -544,7 +593,8 @@ export type ParsedRegisterHouseCreatorInstruction<
     creator: TAccountMetas[3];
     authorityExcluded: TAccountMetas[4];
     feedExcluded: TAccountMetas[5];
-    systemProgram: TAccountMetas[6];
+    feedKeyClaim: TAccountMetas[6];
+    systemProgram: TAccountMetas[7];
   };
   data: RegisterHouseCreatorInstructionData;
 };
@@ -557,12 +607,12 @@ export function parseRegisterHouseCreatorInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRegisterHouseCreatorInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 7) {
+  if (instruction.accounts.length < 8) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 7,
+        expectedAccountMetas: 8,
       },
     );
   }
@@ -581,6 +631,7 @@ export function parseRegisterHouseCreatorInstruction<
       creator: getNextAccount(),
       authorityExcluded: getNextAccount(),
       feedExcluded: getNextAccount(),
+      feedKeyClaim: getNextAccount(),
       systemProgram: getNextAccount(),
     },
     data: getRegisterHouseCreatorInstructionDataDecoder().decode(

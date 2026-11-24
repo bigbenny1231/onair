@@ -81,6 +81,8 @@ export const QUORUM_VAULTS_ERROR__NAV_JUST_MARKED = 0x178e; // 6030
 export const QUORUM_VAULTS_ERROR__MARK_TOO_SOON = 0x178f; // 6031
 /** NotUpgradeAuthority: Not the program's upgrade authority */
 export const QUORUM_VAULTS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1790; // 6032
+/** RequestTooSmall: Withdrawal request is below the minimum size (0.01% of shares, or your whole balance) */
+export const QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL = 0x1791; // 6033
 
 export type QuorumVaultsError =
   | typeof QUORUM_VAULTS_ERROR__ALREADY_APPROVED
@@ -112,6 +114,7 @@ export type QuorumVaultsError =
   | typeof QUORUM_VAULTS_ERROR__OVER_MAX_DRAW
   | typeof QUORUM_VAULTS_ERROR__OVER_MAX_OUTSTANDING
   | typeof QUORUM_VAULTS_ERROR__PAUSED
+  | typeof QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL
   | typeof QUORUM_VAULTS_ERROR__STALE_SIGNER_SET
   | typeof QUORUM_VAULTS_ERROR__UNAUTHORIZED
   | typeof QUORUM_VAULTS_ERROR__ZERO_AMOUNT
@@ -149,6 +152,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [QUORUM_VAULTS_ERROR__OVER_MAX_DRAW]: `Draw is over the allowance's max per draw`,
     [QUORUM_VAULTS_ERROR__OVER_MAX_OUTSTANDING]: `Draw would pass the allowance's max outstanding`,
     [QUORUM_VAULTS_ERROR__PAUSED]: `Vault is paused`,
+    [QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL]: `Withdrawal request is below the minimum size (0.01% of shares, or your whole balance)`,
     [QUORUM_VAULTS_ERROR__STALE_SIGNER_SET]: `Signer set changed since this proposal was made`,
     [QUORUM_VAULTS_ERROR__UNAUTHORIZED]: `Not allowed`,
     [QUORUM_VAULTS_ERROR__ZERO_AMOUNT]: `Amount must be positive`,

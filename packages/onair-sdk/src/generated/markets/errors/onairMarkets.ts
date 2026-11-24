@@ -49,24 +49,26 @@ export const ONAIR_MARKETS_ERROR__ZERO_AMOUNT = 0x177e; // 6014
 export const ONAIR_MARKETS_ERROR__NOTHING_TO_ROUTE = 0x177f; // 6015
 /** Overflow: math overflow */
 export const ONAIR_MARKETS_ERROR__OVERFLOW = 0x1780; // 6016
+/** SeedPriceOutOfBand: A creator's market must open at a seed price of 45% to 55% (house markets may set any price) */
+export const ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND = 0x1781; // 6017
 /** WrongVerdict: verdict was not written by the market creator, or is for another mode */
-export const ONAIR_MARKETS_ERROR__WRONG_VERDICT = 0x1781; // 6017
+export const ONAIR_MARKETS_ERROR__WRONG_VERDICT = 0x1782; // 6018
 /** VoidBeforeEnd: a void market's liquidity comes back after its end time */
-export const ONAIR_MARKETS_ERROR__VOID_BEFORE_END = 0x1782; // 6018
+export const ONAIR_MARKETS_ERROR__VOID_BEFORE_END = 0x1783; // 6019
 /** TooFewResolvers: Real-mode markets need the onair_proof resolver registry with enough staked resolvers */
-export const ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS = 0x1783; // 6019
+export const ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS = 0x1784; // 6020
 /** RefundNotReady: not enough paired collateral yet to refund this much; try a smaller amount or later */
-export const ONAIR_MARKETS_ERROR__REFUND_NOT_READY = 0x1784; // 6020
+export const ONAIR_MARKETS_ERROR__REFUND_NOT_READY = 0x1785; // 6021
 /** RefundWindowOpen: the void refund window is still open */
-export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN = 0x1785; // 6021
+export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN = 0x1786; // 6022
 /** NotStale: the market is not stale yet */
-export const ONAIR_MARKETS_ERROR__NOT_STALE = 0x1786; // 6022
+export const ONAIR_MARKETS_ERROR__NOT_STALE = 0x1787; // 6023
 /** VerdictInFlight: a verdict exists for this market; it resolves through resolve */
-export const ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT = 0x1787; // 6023
+export const ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT = 0x1788; // 6024
 /** FundingMissing: create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market */
-export const ONAIR_MARKETS_ERROR__FUNDING_MISSING = 0x1788; // 6024
+export const ONAIR_MARKETS_ERROR__FUNDING_MISSING = 0x1789; // 6025
 /** RefundWindowClosed: the void refund window has closed; the liquidity is collected from now */
-export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED = 0x1789; // 6025
+export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED = 0x178a; // 6026
 
 export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__BAD_KIND
@@ -85,6 +87,7 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__REFUND_NOT_READY
   | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED
   | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN
+  | typeof ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND
   | typeof ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS
   | typeof ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL
@@ -115,6 +118,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__REFUND_NOT_READY]: `not enough paired collateral yet to refund this much; try a smaller amount or later`,
     [ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED]: `the void refund window has closed; the liquidity is collected from now`,
     [ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN]: `the void refund window is still open`,
+    [ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND]: `A creator's market must open at a seed price of 45% to 55% (house markets may set any price)`,
     [ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS]: `Real-mode markets need the onair_proof resolver registry with enough staked resolvers`,
     [ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT]: `a verdict exists for this market; it resolves through resolve`,
     [ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL]: `verdict is not final`,

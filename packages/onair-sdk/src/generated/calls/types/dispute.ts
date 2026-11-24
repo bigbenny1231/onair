@@ -43,6 +43,12 @@ export type Dispute = {
    * (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
    */
   marketSubject: boolean;
+  /**
+   * Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not
+   * take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never
+   * depends on an account the disputer controls.
+   */
+  refundOwed: bigint;
 };
 
 export type DisputeArgs = {
@@ -61,6 +67,12 @@ export type DisputeArgs = {
    * (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
    */
   marketSubject: boolean;
+  /**
+   * Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not
+   * take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never
+   * depends on an account the disputer controls.
+   */
+  refundOwed: number | bigint;
 };
 
 export function getDisputeEncoder(): FixedSizeEncoder<DisputeArgs> {
@@ -76,6 +88,7 @@ export function getDisputeEncoder(): FixedSizeEncoder<DisputeArgs> {
     ["reward", getU64Encoder()],
     ["bump", getU8Encoder()],
     ["marketSubject", getBooleanEncoder()],
+    ["refundOwed", getU64Encoder()],
   ]);
 }
 
@@ -92,6 +105,7 @@ export function getDisputeDecoder(): FixedSizeDecoder<Dispute> {
     ["reward", getU64Decoder()],
     ["bump", getU8Decoder()],
     ["marketSubject", getBooleanDecoder()],
+    ["refundOwed", getU64Decoder()],
   ]);
 }
 

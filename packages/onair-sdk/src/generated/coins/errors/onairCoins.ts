@@ -83,8 +83,14 @@ export const ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT = 0x178f; // 6031
 export const ONAIR_COINS_ERROR__BAD_DEADLINE = 0x1790; // 6032
 /** VoteTooEarly: Milestone vote opened before the fund closed or before the last release */
 export const ONAIR_COINS_ERROR__VOTE_TOO_EARLY = 0x1791; // 6033
+/** VoteTooLate: A money vote cannot be pushed past its maximum length by a last-minute yes vote */
+export const ONAIR_COINS_ERROR__VOTE_TOO_LATE = 0x1792; // 6034
+/** SpendCap: The holder fund's spend limit for this period is used up */
+export const ONAIR_COINS_ERROR__SPEND_CAP = 0x1793; // 6035
+/** PayeeBar: A spend to the creator or the proposer needs a larger yes vote */
+export const ONAIR_COINS_ERROR__PAYEE_BAR = 0x1794; // 6036
 /** NotUpgradeAuthority: Not the program's upgrade authority */
-export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1792; // 6034
+export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1795; // 6037
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BAD_ACTION
@@ -109,10 +115,12 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__MILESTONE_ORDER
   | typeof ONAIR_COINS_ERROR__NOT_REFUNDABLE
   | typeof ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY
+  | typeof ONAIR_COINS_ERROR__PAYEE_BAR
   | typeof ONAIR_COINS_ERROR__SCREENING_EXPIRED
   | typeof ONAIR_COINS_ERROR__SCREENING_MISMATCH
   | typeof ONAIR_COINS_ERROR__SCREENING_REJECTED
   | typeof ONAIR_COINS_ERROR__SCREENING_USED
+  | typeof ONAIR_COINS_ERROR__SPEND_CAP
   | typeof ONAIR_COINS_ERROR__STILL_LOCKED
   | typeof ONAIR_COINS_ERROR__UNAUTHORIZED
   | typeof ONAIR_COINS_ERROR__VOTE_CLOSED
@@ -120,6 +128,7 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED
   | typeof ONAIR_COINS_ERROR__VOTE_OPEN
   | typeof ONAIR_COINS_ERROR__VOTE_TOO_EARLY
+  | typeof ONAIR_COINS_ERROR__VOTE_TOO_LATE
   | typeof ONAIR_COINS_ERROR__WRONG_VOTE
   | typeof ONAIR_COINS_ERROR__ZERO_AMOUNT;
 
@@ -148,10 +157,12 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__MILESTONE_ORDER]: `Milestone out of order`,
     [ONAIR_COINS_ERROR__NOT_REFUNDABLE]: `Fund is not refundable`,
     [ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
+    [ONAIR_COINS_ERROR__PAYEE_BAR]: `A spend to the creator or the proposer needs a larger yes vote`,
     [ONAIR_COINS_ERROR__SCREENING_EXPIRED]: `Screening attestation expired`,
     [ONAIR_COINS_ERROR__SCREENING_MISMATCH]: `Coin details or creator differ from what was screened`,
     [ONAIR_COINS_ERROR__SCREENING_REJECTED]: `Screening rejected this coin`,
     [ONAIR_COINS_ERROR__SCREENING_USED]: `Screening attestation already used`,
+    [ONAIR_COINS_ERROR__SPEND_CAP]: `The holder fund's spend limit for this period is used up`,
     [ONAIR_COINS_ERROR__STILL_LOCKED]: `Tokens are locked until the vote ends`,
     [ONAIR_COINS_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
     [ONAIR_COINS_ERROR__VOTE_CLOSED]: `Vote is closed`,
@@ -159,6 +170,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED]: `Vote has not been executed`,
     [ONAIR_COINS_ERROR__VOTE_OPEN]: `Vote is still open`,
     [ONAIR_COINS_ERROR__VOTE_TOO_EARLY]: `Milestone vote opened before the fund closed or before the last release`,
+    [ONAIR_COINS_ERROR__VOTE_TOO_LATE]: `A money vote cannot be pushed past its maximum length by a last-minute yes vote`,
     [ONAIR_COINS_ERROR__WRONG_VOTE]: `Vote is for another action, coin or target, or did not pass`,
     [ONAIR_COINS_ERROR__ZERO_AMOUNT]: `Amount must be above zero`,
   };

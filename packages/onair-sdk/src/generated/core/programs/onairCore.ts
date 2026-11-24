@@ -38,6 +38,7 @@ import {
   getConfigCodec,
   getCreatorCodec,
   getExcludedCodec,
+  getFeedKeyClaimCodec,
   getProfileCodec,
   type Config,
   type ConfigArgs,
@@ -45,6 +46,8 @@ import {
   type CreatorArgs,
   type Excluded,
   type ExcludedArgs,
+  type FeedKeyClaim,
+  type FeedKeyClaimArgs,
   type Profile,
   type ProfileArgs,
 } from "../accounts";
@@ -144,7 +147,9 @@ import {
   findCreatorPda,
   findExcludedPda,
   findFeedExcludedPda,
+  findFeedKeyClaimPda,
   findMintAuthPda,
+  findNewFeedKeyClaimPda,
   findNewKeyExcludedPda,
   findPassMintPda,
   findProfilePda,
@@ -160,6 +165,7 @@ export enum OnairCoreAccount {
   Config,
   Creator,
   Excluded,
+  FeedKeyClaim,
   Profile,
 }
 
@@ -199,6 +205,17 @@ export function identifyOnairCoreAccount(
     )
   ) {
     return OnairCoreAccount.Excluded;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([199, 117, 67, 5, 69, 220, 154, 179]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreAccount.FeedKeyClaim;
   }
   if (
     containsBytes(
@@ -1002,6 +1019,8 @@ export type OnairCorePluginAccounts = {
     SelfFetchFunctions<CreatorArgs, Creator>;
   excluded: ReturnType<typeof getExcludedCodec> &
     SelfFetchFunctions<ExcludedArgs, Excluded>;
+  feedKeyClaim: ReturnType<typeof getFeedKeyClaimCodec> &
+    SelfFetchFunctions<FeedKeyClaimArgs, FeedKeyClaim>;
   profile: ReturnType<typeof getProfileCodec> &
     SelfFetchFunctions<ProfileArgs, Profile>;
 };
@@ -1128,10 +1147,12 @@ export type OnairCorePluginPdas = {
   passMint: typeof findPassMintPda;
   ptsMint: typeof findPtsMintPda;
   creator: typeof findCreatorPda;
+  feedKeyClaim: typeof findFeedKeyClaimPda;
   registerHouseCreatorCreator: typeof findRegisterHouseCreatorCreatorPda;
   authorityExcluded: typeof findAuthorityExcludedPda;
   feedExcluded: typeof findFeedExcludedPda;
   newKeyExcluded: typeof findNewKeyExcludedPda;
+  newFeedKeyClaim: typeof findNewFeedKeyClaimPda;
 };
 
 export type OnairCorePluginRequirements = ClientWithRpc<
@@ -1152,6 +1173,7 @@ export function onairCoreProgram(
           config: addSelfFetchFunctions(client, getConfigCodec()),
           creator: addSelfFetchFunctions(client, getCreatorCodec()),
           excluded: addSelfFetchFunctions(client, getExcludedCodec()),
+          feedKeyClaim: addSelfFetchFunctions(client, getFeedKeyClaimCodec()),
           profile: addSelfFetchFunctions(client, getProfileCodec()),
         },
         instructions: {
@@ -1373,6 +1395,11 @@ export function onairCoreProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
+          feedKeyClaim: (seeds, pdaConfig) =>
+            findFeedKeyClaimPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
           registerHouseCreatorCreator: (seeds, pdaConfig) =>
             findRegisterHouseCreatorCreatorPda(seeds, {
               programAddress:
@@ -1390,6 +1417,11 @@ export function onairCoreProgram(
             }),
           newKeyExcluded: (seeds, pdaConfig) =>
             findNewKeyExcludedPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          newFeedKeyClaim: (seeds, pdaConfig) =>
+            findNewFeedKeyClaimPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

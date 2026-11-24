@@ -85,6 +85,7 @@ import {
   getOpenCallInstructionAsync,
   getPlaceCallInstruction,
   getRecordCallPotInstructionAsync,
+  getReleaseCallExposureInstruction,
   getRevokeSessionInstruction,
   getSetConfigInstructionAsync,
   getSetStreamInstruction,
@@ -114,6 +115,7 @@ import {
   parseOpenCallInstruction,
   parsePlaceCallInstruction,
   parseRecordCallPotInstruction,
+  parseReleaseCallExposureInstruction,
   parseRevokeSessionInstruction,
   parseSetConfigInstruction,
   parseSetStreamInstruction,
@@ -162,6 +164,7 @@ import {
   type ParsedOpenCallInstruction,
   type ParsedPlaceCallInstruction,
   type ParsedRecordCallPotInstruction,
+  type ParsedReleaseCallExposureInstruction,
   type ParsedRevokeSessionInstruction,
   type ParsedSetConfigInstruction,
   type ParsedSetStreamInstruction,
@@ -172,6 +175,7 @@ import {
   type ParsedWithdrawInstruction,
   type PlaceCallInput,
   type RecordCallPotAsyncInput,
+  type ReleaseCallExposureInput,
   type RevokeSessionInput,
   type SetConfigAsyncInput,
   type SetStreamInput,
@@ -731,6 +735,7 @@ export enum OnairCallsInstruction {
   OpenCall,
   PlaceCall,
   RecordCallPot,
+  ReleaseCallExposure,
   RevokeSession,
   SetConfig,
   SetStream,
@@ -980,6 +985,17 @@ export function identifyOnairCallsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([69, 133, 132, 244, 46, 227, 254, 181]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ReleaseCallExposure;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([86, 92, 198, 120, 144, 2, 7, 194]),
       ),
       0,
@@ -1136,6 +1152,9 @@ export type ParsedOnairCallsInstruction<
   | ({
       instructionType: OnairCallsInstruction.RecordCallPot;
     } & ParsedRecordCallPotInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.ReleaseCallExposure;
+    } & ParsedReleaseCallExposureInstruction<TProgram>)
   | ({
       instructionType: OnairCallsInstruction.RevokeSession;
     } & ParsedRevokeSessionInstruction<TProgram>)
@@ -1311,6 +1330,13 @@ export function parseOnairCallsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCallsInstruction.RecordCallPot,
         ...parseRecordCallPotInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ReleaseCallExposure: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ReleaseCallExposure,
+        ...parseReleaseCallExposureInstruction(instruction),
       };
     }
     case OnairCallsInstruction.RevokeSession: {
@@ -1505,6 +1531,11 @@ export type OnairCallsPluginInstructions = {
     input: RecordCallPotAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRecordCallPotInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  releaseCallExposure: (
+    input: ReleaseCallExposureInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getReleaseCallExposureInstruction> &
     SelfPlanAndSendFunctions;
   revokeSession: (
     input: RevokeSessionInput,
@@ -1744,6 +1775,14 @@ export function onairCallsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getRecordCallPotInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          releaseCallExposure: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getReleaseCallExposureInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
