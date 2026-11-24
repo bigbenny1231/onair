@@ -191,7 +191,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     state: () => st,
     subscribe(cb) { subs.add(cb); quietRefresh(); watch(); return () => { subs.delete(cb); if (!subs.size && timer) { clearInterval(timer); timer = undefined; } }; },
 
-    async goLive() {
+    async goLive(opts) {
       const owner = await ensureOwner();
       const md = mode.get();
       const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
@@ -205,7 +205,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       }
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
-      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md }, now(), d.audience));
+      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
       streamKey = r.streamKey;
       set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes((await port.creator(owner))?.feedKey ?? "") } });
       await refresh().catch(() => undefined);

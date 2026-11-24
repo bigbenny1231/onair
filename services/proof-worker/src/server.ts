@@ -165,7 +165,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         const info = worker.startStream({
           streamId: String(b.streamId ?? ""),
           creator: typeof b.creator === "string" ? b.creator : undefined,
-          source: src.kind === "url" ? { kind: "url", url: src.url as string } : { kind: "livekit", room: src.room as string, identity: src.identity as string },
+          source: src.kind === "url" ? { kind: "url", url: src.url as string } : { kind: "livekit", room: src.room as string, identity: src.identity as string, ...(src.allowScreenShare === true ? { allowScreenShare: true } : {}) },
         });
         return json(res, 200, info);
       }

@@ -550,3 +550,13 @@ describe("pack secrets (P6-05)", () => {
     expect(await mk(memStorage(), other, a.port).shows.recoverPack!()).toBeUndefined();
   });
 });
+
+describe("screen share opt-in (P6-21)", () => {
+  it("sends allowScreenShare only when the creator ticked it", async () => {
+    const a = setup(); await a.studio.goLive();
+    const b = setup(); await b.studio.goLive({ allowScreenShare: true });
+    const payload = (h: ReturnType<typeof setup>) => JSON.parse(h.http.calls.find((c) => c.url.endsWith("/studio/streams"))!.body.message).payload;
+    expect(payload(a).allowScreenShare).toBeUndefined();
+    expect(payload(b).allowScreenShare).toBe(true);
+  });
+});

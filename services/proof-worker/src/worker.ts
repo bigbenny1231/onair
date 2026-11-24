@@ -19,7 +19,7 @@ export const CLIP_SECONDS = 12;
 
 export type SourceSpec =
   | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream"; listen?: boolean }
-  | { kind: "livekit"; room: string; identity: string };
+  | { kind: "livekit"; room: string; identity: string; /** the creator ticked "allow screen share" in Studio (P6-21); camera only otherwise */ allowScreenShare?: boolean };
 
 export interface StreamSpec {
   streamId: string;
@@ -67,6 +67,11 @@ export interface WorkerOptions {
   maxOpenCallsPerStream?: number;
   /** Frames not in any call are deleted after this many ms (default 10 min). */
   frameRetentionMs?: number;
+  /**
+   * Frames of a call are kept this long after its watch window ends (default 30 h: the dispute window plus 24 h), then deleted (P6-21).
+   * Frames are public, so they are not kept for ever; a dispute that needs them is long over by then.
+   */
+  callFrameRetentionMs?: number;
 }
 
 interface StreamState {
@@ -364,8 +369,12 @@ export class ProofWorker {
   /** Deletes stored frames that no call references and that are older than the retention window. */
   async pruneFrames(): Promise<number> {
     const keep = new Set<string>();
-    for (const rec of this.o.calls.all()) for (const f of rec.frames) keep.add(f.hash);
-    for (const st of this.streams.values()) for (const f of st.recent) keep.add(f.hash);
+    const callKeep = this.o.callFrameRetentionMs ?? 30 * 3_600_000;
+    for (const rec of this.o.calls.all()) {
+      if (callKeep > 0 && rec.status === "posted" && this.now() > rec.watchEndsAt + callKeep) continue; // past the retention: the frames may go
+      for (const f of rec.frames) keep.add(f.hash);
+    }
+    for (const st of this.streams.values()) for (const f of st.recent) if (f.ts >= this.now() - RECENT_MS) keep.add(f.hash); // a stopped stream does not pin its last frames for ever
     return this.o.store.pruneFrames ? this.o.store.pruneFrames((h) => keep.has(h), this.now() - (this.o.frameRetentionMs ?? 600_000)) : 0;
   }
 

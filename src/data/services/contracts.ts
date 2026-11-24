@@ -181,7 +181,8 @@ export interface StudioState {
 export interface StudioService {
   state(): StudioState;
   subscribe(cb: () => void): Unsub;
-  goLive(): Promise<{ ingestUrl: string; streamKey: string }>;
+  /** Solana mode: `allowScreenShare` lets the worker use a screen share when there is no camera (off by default; frames are public). */
+  goLive(opts?: { allowScreenShare?: boolean }): Promise<{ ingestUrl: string; streamKey: string }>;
   endLive(): Promise<void>;
   /** `key` (appended): the Bridge's public key, pasted by the streamer; it becomes the feed key on chain. */
   connectGame(input: { game: string; key?: string }): Promise<{ key: string }>;

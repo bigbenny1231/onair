@@ -10,6 +10,7 @@ import { createProofServer } from "./server.js";
 import { FfmpegFrameSource } from "./sources/ffmpeg.js";
 import { IngressClient, IngressInput } from "livekit-server-sdk";
 import { LiveKitFrameSource, lkClients } from "./sources/livekit.js";
+import { PayerBudget } from "./budget.js";
 import { livekitIngress, rtmpIngress, StudioSessions, type StudioIngress } from "./studio.js";
 import type { FrameSource } from "./sources/types.js";
 import { CallStore, LocalDiskBlobStore } from "./store.js";
@@ -59,6 +60,7 @@ export function sourceFactory(cfg: Config) {
     return new LiveKitFrameSource({
       room: spec.source.room,
       identity: spec.source.identity,
+      allowScreenShare: spec.source.allowScreenShare === true,
       rooms: lk.rooms,
       egress: lk.egress,
       listenUrl: fill(cfg.livekit.listenUrl),
@@ -103,6 +105,7 @@ async function main() {
     makeSource: sourceFactory(cfg),
     logger,
     closeGraceMs: cfg.closeGraceMs,
+    callFrameRetentionMs: cfg.callFrameRetentionMs,
     requireVerified: cfg.chain === "solana",
     clipSeconds: cfg.clipSeconds,
     ffmpegPath: cfg.ffmpegPath,
@@ -130,6 +133,7 @@ async function main() {
     studio = new StudioSessions({
       worker, ingress, feedKeys, coreProgram: address(cfg.studio.coreProgramId),
       audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits,
+      budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       chain: cfg.chain === "solana" ? solanaChainReader({ rpcUrl: cfg.rpcUrl!, coreProgramId: cfg.studio.coreProgramId, callsProgramId: cfg.studio.callsProgramId, commitment: cfg.commitment }) : undefined,
     });
   }

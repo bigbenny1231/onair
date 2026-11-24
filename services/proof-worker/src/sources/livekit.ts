@@ -26,6 +26,8 @@ export interface LiveKitSourceOptions {
   pushUrl: string;
   /** Builds the listening ffmpeg source (FfmpegFrameSource with listen: true in production). */
   makeListener(listenUrl: string): FrameSource;
+  /** Use the creator's screen share when there is no camera. Off by default: a screen can show things the creator never meant to broadcast (P6-21). */
+  allowScreenShare?: boolean;
   /** How long to wait for the creator's video track to be published, ms. */
   trackWaitMs?: number;
   pollMs?: number;
@@ -77,9 +79,9 @@ export class LiveKitFrameSource implements FrameSource {
       const people = await this.o.rooms.listParticipants(this.o.room);
       const me = people.find((p) => p.identity === this.o.identity);
       const video = (me?.tracks ?? []).filter((t) => t.type === TrackType.VIDEO && !t.muted);
-      const pick = video.find((t) => t.source === TrackSource.CAMERA) ?? video.find((t) => t.source === TrackSource.SCREEN_SHARE) ?? video[0];
+      const pick = video.find((t) => t.source === TrackSource.CAMERA) ?? (this.o.allowScreenShare ? video.find((t) => t.source === TrackSource.SCREEN_SHARE) ?? video[0] : undefined);
       if (pick) return pick.sid;
-      if (this.closed || Date.now() >= deadline) throw new Error(`no video track from ${this.o.identity} in room ${this.o.room}`);
+      if (this.closed || Date.now() >= deadline) throw new Error(`no camera track from ${this.o.identity} in room ${this.o.room}${this.o.allowScreenShare ? "" : " (screen share is off unless the creator allows it)"}`);
       await new Promise((r) => setTimeout(r, this.o.pollMs ?? 1000));
     }
   }
