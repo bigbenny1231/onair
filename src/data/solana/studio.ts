@@ -9,7 +9,7 @@
  * services/agents/src/studio.ts; the Bridge status this reads is GET {relay}/bridges/:feedKey ->
  * { connected, game?, lastEventAt? }.
  */
-import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Mode, ShowPack, Side } from "../types";
@@ -22,6 +22,8 @@ export interface StudioDeps {
   proofUrl: string;
   /** The proof worker's PROOF_STUDIO_AUDIENCE: signed into every request to it as "aud" so a captured request cannot be replayed at another worker. */
   audience?: string;
+  /** Audience signed into the agents service's screen_coin request (AGENTS_STUDIO_AUDIENCE); omitted when unset. */
+  agentsAudience?: string;
   /** Indexer base: where the host console publishes a call's question text (signed, POST /v1/questions). */
   indexerUrl?: string;
   /** Agents base (its /studio/screen-coin route); unset = coin launch is refused with a clear message. */
@@ -30,6 +32,8 @@ export interface StudioDeps {
   relayUrl?: string;
   /** Prefix for the coin metadata uri (the uri is screened and bound on chain; empty by default). */
   coinUriBase?: string;
+  /** Feed keys this build trusts the proof worker to sign frame roots with (VITE_PROOF_FEED_KEYS). With none, the worker must be reached over this origin, https or loopback. */
+  feedKeyPins?: string[];
   fetch?: typeof fetch;
   now?: () => number;
   pollMs?: number;
@@ -56,6 +60,12 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LAPSE_SECS = 6 * 3600;
 /** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
 const DISPUTE_LAPSED = 3;
+
+/** A same-origin path, https, or a loopback address: where a MITM cannot put its own answers in. */
+export function trustedChannel(url: string): boolean {
+  if (url.startsWith("/") && !url.startsWith("//")) return true;
+  try { const u = new URL(url); return u.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname); } catch { return false; }
+}
 
 /** A Studio request body: the exact signed message and its Ed25519 signature (hex). */
 export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now(), aud?: string) {
@@ -180,6 +190,9 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const c = await port.creator(owner);
       if (!c) {
         if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+        // The key goes on chain as THIS creator's feed signer: it must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
+        const pins = d.feedKeyPins?.filter(Boolean) ?? [];
+        if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
         await port.registerCreator(keys[0]);
       }
       let stream = (await port.stream(owner, md))?.address;
@@ -237,7 +250,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const mint = await port.newMint();
       const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
       const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[] }>(
-        `${d.agentsUrl}/studio/screen-coin`, await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now()),
+        `${d.agentsUrl}/studio/screen-coin`, await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience),
       );
       set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
       if (r.status === "failed") throw new Error(`Screening said no: ${r.checks.filter((x) => !x.pass).map((x) => x.detail ?? x.id).join("; ") || (r.reasons ?? []).join("; ") || "see the checks"}`);
@@ -354,6 +367,23 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       watchCall(i, r.call);
       await refreshCall(i); showEmit();
       return { callId: r.call, hash: r.commitment };
+    },
+    async openBridgeCall({ template, params }) {
+      // The text is built by the SDK's canonical function, the very one the Bridge rebuilds from template + params to pin the call (RT-C-2).
+      const question = canonicalQuestionText(template, params ?? {});
+      if (!question) throw new Error("That is not a question your Bridge can judge");
+      const owner = await ensureOwner();
+      if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      if (st.bridgeStatus?.state === "no-key") throw new Error("Connect your game first: your Bridge's key must be your feed key, or nobody can settle this call");
+      const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
+      if (!stream) throw new Error("Go live first: calls open on your stream");
+      const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(question), answer: outcomeOf("NO"), salt: rand(32) }); // the sealed answer is never revealed: the Bridge's signed settle decides
+      void publishQuestion(stream, { q: question, template, params }).catch(() => undefined);
+      if (streamKey) {
+        const c = await port.call(r.call);
+        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
+      }
+      return { callId: r.call, question };
     },
     async reveal(i) {
       loadPack();
