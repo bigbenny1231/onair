@@ -12,8 +12,7 @@
     "start": "node src/main.ts",
     "watchdog": "node src/watchdog.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json",
-    "test:e2e": "HOUSE_CHAIN_E2E=1 vitest run test/solana-chain.e2e.test.ts"
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@onair/house-sim": "file:../../packages/house-sim",

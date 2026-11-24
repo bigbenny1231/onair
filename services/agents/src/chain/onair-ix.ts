@@ -291,7 +291,13 @@ export class OnairIx {
   }
 
   async perpExit(kind: "knockout" | "settle_cut" | "settle_outcome", o: { signer: TransactionSigner; market: string; position: string; owner: string }): Promise<Instruction> {
-    return this.client.ix("onair_perps", kind, {}, await this.perpExitAccounts(o));
+    const acc: Record<string, string | TransactionSigner> = await this.perpExitAccounts(o);
+    if (kind === "settle_outcome") {
+      // The verdict is the perp's subject's (the IDL cannot express a zero-copy field seed).
+      const m = await this.client.account<{ subject: string }>("onair_perps", o.market, "PerpMarket");
+      acc.verdict = await this.client.pdas.proof.verdict(m!.subject);
+    }
+    return this.client.ix("onair_perps", kind, {}, acc);
   }
 }
 

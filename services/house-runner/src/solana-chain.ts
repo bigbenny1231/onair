@@ -8,7 +8,7 @@
  *                      The on-chain sealed secret is the window commitment
  *                      sha256("ONAIR_WINDOW_V1\0" || call || secret) (SIGNED_MESSAGES.md 3).
  *   lockCall           onair_calls lock_call (permissionless; records the drand round)
- *   settle             onair_proof reveal_window + Ed25519 precompile + settle_feed (Grade R,
+ *   settle             onair_proof reveal_window, then Ed25519 precompile + settle_feed (Grade R,
  *                      evidence root = checkpoint root) + onair_calls settle_call in one tx, so a
  *                      call never sits with a verdict and no settlement. If that does not fit or
  *                      settle_call is not due yet, the verdict goes alone and settle_call follows
@@ -284,18 +284,19 @@ export class SolanaHouseChain implements ChainAdapter {
       const window = await this.client.pdas.proof.commit(call, COMMIT_KIND.WINDOW);
       const outcome = a.outcome === "YES" ? OUTCOME.YES : OUTCOME.NO;
       if (!(await this.client.fetchRaw(verdictAddr))) {
-        const ixs = [];
         const w = await this.client.account<{ revealed: boolean }>("onair_proof", window, "Commitment");
         if (!w) throw new Error(`window commitment for ${call} is missing`);
         if (!w.revealed) {
-          ixs.push(await this.ixs.revealWindow({ feed: this.feedSigner, creator, subject: call, secret: v.secret, drandRound: v.drandRound, drandSig: v.drandSignature }));
+          // Its own transaction: with it, verdict + settlement would not fit in one.
+          const reveal = await this.ixs.revealWindow({ feed: this.feedSigner, creator, subject: call, secret: v.secret, drandRound: v.drandRound, drandSig: v.drandSignature });
+          await this.whenDue(() => this.client.send([reveal], { payer: keeper }));
         }
-        ixs.push(
+        const ixs = [
           ...(await this.ixs.settleFeed({
             payer: keeper, feed: this.o.feed, creator, subject: call, grade: GRADE.R, mode: s.mode, outcome,
             evidenceRoot: v.checkpointRoot, drandRound: v.drandRound, window,
           })),
-        );
+        ];
         const what = `${a.channel} #${a.windowId} ${a.outcome} (grade R, root ${bytesToHex(v.checkpointRoot).slice(0, 12)}…)`;
         // Verdict and settlement in one transaction when it fits and settle_call is due.
         try {

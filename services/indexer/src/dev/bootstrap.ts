@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { address, generateKeyPairSigner, lamports, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
+import { address, generateKeyPairSigner, lamports, type KeyPairSigner, type RequestAirdropApi, type Rpc, type TransactionSigner } from "@solana/kit";
 import { NATIVE_MINT, OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../chain/onair-client.ts";
 
 export const HOUSE_CHANNELS = ["botball", "engine-room", "hilo"] as const;
@@ -31,7 +31,7 @@ export interface LocalChain {
 }
 
 export async function airdrop(client: OnairClient, to: string, amount: bigint = 100n * SOL): Promise<void> {
-  const sig = await client.rpc.requestAirdrop(address(to), lamports(amount)).send();
+  const sig = await (client.rpc as unknown as Rpc<RequestAirdropApi>).requestAirdrop(address(to), lamports(amount)).send();
   for (let i = 0; i < 100; i++) {
     const { value } = await client.rpc.getSignatureStatuses([sig]).send();
     const st = value[0];

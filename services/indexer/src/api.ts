@@ -1,0 +1,227 @@
+/**
+ * REST + WebSocket push API over the indexed data, in the front end's contract shapes
+ * (docs/build/INDEXER_API.md). Read-only except POST /v1/admin/meta (bearer token).
+ */
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { AccountRow, Db, EventRow } from "./db.ts";
+import type { Ingestor } from "./ingest.ts";
+import { Views, type Mode } from "./views.ts";
+
+export interface ApiOptions {
+  db: Db;
+  ingestor?: Ingestor;
+  adminToken?: string | null;
+  /** Allowed CORS origin ("*" by default: the API is public, read-only data). */
+  corsOrigin?: string;
+  log?: (msg: string, extra?: Record<string, unknown>) => void;
+}
+
+type Handler = (p: Record<string, string>, q: URLSearchParams, req: IncomingMessage) => Promise<unknown>;
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const ADDR = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+function addr(v: string | undefined, what: string): string {
+  if (!v || !ADDR.test(v)) throw new HttpError(400, `${what} must be a base58 address`);
+  return v;
+}
+function intParam(q: URLSearchParams, k: string, d: number, max: number): number {
+  const v = q.get(k);
+  if (v === null) return d;
+  const x = Number(v);
+  if (!Number.isInteger(x) || x < 1) throw new HttpError(400, `${k} must be a positive integer`);
+  return Math.min(x, max);
+}
+function mode(q: URLSearchParams): Mode {
+  const m = q.get("mode") ?? "play";
+  if (m !== "play" && m !== "real") throw new HttpError(400, "mode must be play or real");
+  return m;
+}
+const found = <T>(v: T | null | undefined, what: string): T => {
+  if (v == null) throw new HttpError(404, `${what} not found`);
+  return v;
+};
+
+async function body(req: IncomingMessage, max = 64 * 1024): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > max) throw new HttpError(413, "body too large");
+    chunks.push(c as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "body must be JSON");
+  }
+}
+
+export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer; views: Views } {
+  const views = new Views(o.db);
+  const routes: [string, RegExp, string[], Handler][] = [];
+  const route = (method: string, path: string, h: Handler) => {
+    const keys: string[] = [];
+    const re = new RegExp(`^${path.replace(/:(\w+)/g, (_m, k: string) => (keys.push(k), "([^/]+)"))}$`);
+    routes.push([method, re, keys, h]);
+  };
+
+  route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
+  route("GET", "/v1/streams", async () => views.streams());
+  route("GET", "/v1/streams/:id", async (p) => found(await views.stream(addr(p.id, "stream")), "stream"));
+  route("GET", "/v1/streams/:id/call", async (p) => found(await views.currentCall(addr(p.id, "stream")), "call"));
+  route("GET", "/v1/streams/:id/calls", async (p, q) => views.callHistory(addr(p.id, "stream"), intParam(q, "limit", 50, 500)));
+  route("GET", "/v1/streams/:id/ride", async (p) => found((await views.rides(addr(p.id, "stream")))[0], "ride"));
+  route("GET", "/v1/streams/:id/markets", async (p) => views.markets(addr(p.id, "stream")));
+  route("GET", "/v1/creators", async () => views.creators());
+  route("GET", "/v1/creators/:id", async (p) => found(await views.creator(addr(p.id, "creator")), "creator"));
+  route("GET", "/v1/calls/:id", async (p) => found(await views.call(addr(p.id, "call")), "call"));
+  route("GET", "/v1/rides", async (_p, q) => views.rides(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
+  route("GET", "/v1/markets", async (_p, q) => views.markets(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
+  route("GET", "/v1/perps", async () => views.perps());
+  route("GET", "/v1/coins", async () => views.coins());
+  route("GET", "/v1/vaults", async () => views.vaults());
+  route("GET", "/v1/vaults/log", async (_p, q) => views.vaultLog(q.get("vault") ? addr(q.get("vault")!, "vault") : undefined, intParam(q, "limit", 100, 1000)));
+  route("GET", "/v1/proofs/:callId", async (p) => found(await views.proof(addr(p.callId, "call")), "proof"));
+  route("GET", "/v1/resolvers", async () => views.resolvers());
+  route("GET", "/v1/disputes", async () => views.disputes());
+  route("GET", "/v1/wallets/:addr", async (p) => views.holdings(addr(p.addr, "wallet")));
+  route("GET", "/v1/leaderboard", async (_p, q) => views.leaderboard(mode(q), intParam(q, "days", 30, 365), intParam(q, "limit", 50, 500)));
+  route("GET", "/v1/events", async (_p, q) => {
+    const where: string[] = ["true"];
+    const params: unknown[] = [];
+    for (const k of ["program", "name", "signature"] as const) {
+      const v = q.get(k);
+      if (v) {
+        params.push(v);
+        where.push(`${k} = $${params.length}`);
+      }
+    }
+    const since = q.get("sinceSlot");
+    if (since) {
+      params.push(Number(since));
+      where.push(`slot >= $${params.length}`);
+    }
+    return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
+  });
+  route("POST", "/v1/admin/meta", async (_p, _q, req) => {
+    const token = o.adminToken;
+    const auth = req.headers.authorization ?? "";
+    const given = Buffer.from(auth.replace(/^Bearer /, ""));
+    if (!token || given.length !== Buffer.byteLength(token) || !timingSafeEqual(given, Buffer.from(token))) throw new HttpError(401, "unauthorized");
+    const b = (await body(req)) as { items?: { kind: string; id: string; data: Record<string, unknown> }[] } & { kind?: string; id?: string; data?: Record<string, unknown> };
+    const items = b.items ?? [b as { kind: string; id: string; data: Record<string, unknown> }];
+    for (const it of items) {
+      if (!["stream", "creator", "question", "market", "perp", "coin", "resolver"].includes(it.kind)) throw new HttpError(400, `unknown meta kind ${it.kind}`);
+      if (typeof it.id !== "string" || !it.id || it.id.length > 128 || !it.data || typeof it.data !== "object") throw new HttpError(400, "meta needs id and data");
+      await o.db.putMeta(it.kind, it.id, it.data);
+    }
+    return { ok: true, count: items.length };
+  });
+
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    res.setHeader("access-control-allow-origin", o.corsOrigin ?? "*");
+    res.setHeader("access-control-allow-headers", "content-type, authorization");
+    if (req.method === "OPTIONS") return void res.writeHead(204).end();
+    const url = new URL(req.url ?? "/", "http://x");
+    try {
+      for (const [m, re, keys, h] of routes) {
+        if (m !== req.method) continue;
+        const mm = re.exec(url.pathname);
+        if (!mm) continue;
+        const p: Record<string, string> = {};
+        keys.forEach((k, i) => (p[k] = decodeURIComponent(mm[i + 1]!)));
+        const out = await h(p, url.searchParams, req);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
+        return;
+      }
+      throw new HttpError(404, "not found");
+    } catch (e) {
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) o.log?.("request failed", { path: url.pathname, error: String(e) });
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: status === 500 ? "internal error" : (e as Error).message }));
+    }
+  });
+
+  /* ---------------- WebSocket push: /v1/ws ---------------- */
+  // Client sends {"subscribe": ["call:<stream>", "ride:<stream>", "events", "vaultlog", "disputes", "wallet:<addr>"]}
+  // (or "unsubscribe"); the server pushes {"topic", "data"} with the same shapes as REST.
+  const wss = new WebSocketServer({ server, path: "/v1/ws", maxPayload: 16 * 1024 });
+  const subs = new Map<WebSocket, Set<string>>();
+  wss.on("connection", (ws) => {
+    subs.set(ws, new Set());
+    ws.on("message", (raw) => {
+      let m: { subscribe?: string[] | string; unsubscribe?: string[] | string };
+      try {
+        m = JSON.parse(String(raw));
+      } catch {
+        return ws.send(JSON.stringify({ error: "messages must be JSON" }));
+      }
+      const set = subs.get(ws)!;
+      for (const t of [m.subscribe ?? []].flat()) if (typeof t === "string" && t.length < 80 && set.size < 64) set.add(t);
+      for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
+      ws.send(JSON.stringify({ subscribed: [...set] }));
+    });
+    ws.on("close", () => subs.delete(ws));
+  });
+
+  const push = (topic: string, data: unknown) => {
+    const msg = JSON.stringify({ topic, data });
+    for (const [ws, set] of subs) if (set.has(topic) && ws.readyState === ws.OPEN) ws.send(msg);
+  };
+  const wants = (topic: string) => [...subs.values()].some((s) => s.has(topic));
+
+  // Coalesce bursts: one recompute per topic per 150 ms.
+  const pending = new Map<string, () => Promise<unknown>>();
+  let timer: NodeJS.Timeout | null = null;
+  const schedule = (topic: string, f: () => Promise<unknown>) => {
+    if (!wants(topic)) return;
+    pending.set(topic, f);
+    timer ??= setTimeout(async () => {
+      timer = null;
+      const jobs = [...pending.entries()];
+      pending.clear();
+      for (const [t, g] of jobs) {
+        try {
+          const data = await g();
+          if (data != null) push(t, data);
+        } catch (e) {
+          o.log?.("push failed", { topic: t, error: String(e) });
+        }
+      }
+    }, 150);
+  };
+
+  // Call status moves with the clock (open -> closed -> watch -> resolving), so subscribed calls
+  // are recomputed every second as well as on account changes.
+  const ticker = setInterval(() => {
+    const topics = new Set([...subs.values()].flatMap((s) => [...s]));
+    for (const t of topics) if (t.startsWith("call:")) schedule(t, () => views.currentCall(t.slice(5)));
+  }, 1000);
+  ticker.unref();
+  server.on("close", () => clearInterval(ticker));
+
+  if (o.ingestor) {
+    o.ingestor.on("account", (a: AccountRow) => {
+      if (a.name === "Call") schedule(`call:${a.data.stream}`, () => views.currentCall(String(a.data.stream)));
+      if (a.name === "RideRound") schedule(`ride:${a.data.stream}`, async () => (await views.rides(String(a.data.stream)))[0]);
+      if (a.name === "Dispute" || a.name === "Panel") schedule("disputes", () => views.disputes());
+      const owner = a.data.owner;
+      if (typeof owner === "string") schedule(`wallet:${owner}`, () => views.holdings(owner));
+    });
+    o.ingestor.on("event", (e: EventRow) => {
+      push("events", e);
+      if (e.program === "quorum_vaults") schedule("vaultlog", () => views.vaultLog(undefined, 20));
+    });
+  }
+
+  return { server, wss, views };
+}

@@ -1,0 +1,44 @@
+/** Indexer and keeper settings from the environment. */
+import type { ProgramIds } from "./chain/onair-client.ts";
+
+export interface IndexerConfig {
+  databaseUrl: string;
+  rpcUrl: string;
+  wsUrl: string;
+  port: number;
+  host: string;
+  adminToken: string | null;
+  corsOrigin: string;
+  programIds?: ProgramIds;
+  backfillLimit: number;
+  finalityMs: number;
+}
+
+/** ws(s) URL next to an http(s) RPC URL; solana-test-validator serves websockets on port + 1. */
+export function defaultWsUrl(rpcUrl: string): string {
+  const u = new URL(rpcUrl);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  if (u.port) u.port = String(Number(u.port) + 1);
+  return u.toString();
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig {
+  const need = (k: string) => {
+    const v = env[k];
+    if (!v) throw new Error(`${k} is required`);
+    return v;
+  };
+  const rpcUrl = need("SOLANA_RPC_URL");
+  return {
+    databaseUrl: need("DATABASE_URL"),
+    rpcUrl,
+    wsUrl: env.SOLANA_WS_URL || defaultWsUrl(rpcUrl),
+    port: Number(env.PORT ?? 8790),
+    host: env.HOST ?? "0.0.0.0",
+    adminToken: env.INDEXER_ADMIN_TOKEN?.trim() || null,
+    corsOrigin: env.INDEXER_CORS_ORIGIN ?? "*",
+    programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
+    backfillLimit: Number(env.INDEXER_BACKFILL_LIMIT ?? 20000),
+    finalityMs: Number(env.INDEXER_FINALITY_MS ?? 4000),
+  };
+}
