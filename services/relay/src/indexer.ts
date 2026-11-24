@@ -86,8 +86,13 @@ export class IndexerClient {
     return this.get<Badges>(`/v1/badges/${wallet}${stream ? `?stream=${stream}` : ""}`, 60_000);
   }
 
-  async call(address: string): Promise<CallRow | undefined> {
-    return this.get<CallRow>(`/v1/calls/${address}`, 3_600_000);
+  async call(address: string, ttl = 3_600_000): Promise<CallRow | undefined> {
+    return this.get<CallRow>(`/v1/calls/${address}`, ttl);
+  }
+
+  /** One stream with its creator (a stream's creator never changes, so a hit may be kept long). */
+  async stream(id: string, ttl = 600_000): Promise<StreamRow | undefined> {
+    return this.get<StreamRow>(`/v1/streams/${id}`, ttl);
   }
 
   /** Publishes question text keyed by its sha256 (the caller hashed it, so the label cannot be wrong). */

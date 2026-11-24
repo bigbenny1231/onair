@@ -31,6 +31,7 @@ function fakeIndexer(feedKey?: string, extra: Partial<Record<string, unknown>> =
     streamFor: async () => STREAM,
     badges: async (wallet: string) => ({ wallet, holder: true, coins: [{ mint: "M", sym: "BOLT" }], resolver: false, creator: false }),
     call: async (id: string) => ({ id, streamId: STREAM }),
+    stream: async (id: string) => ({ id, creatorId: "Creator111111111111111111111111111111111111", mode: "play" }),
     putQuestion: async (h: string, t: string) => (questions.push([h, t]), true),
     ...extra,
   } as unknown as IndexerClient & { questions: [string, string][] };
@@ -264,7 +265,7 @@ describe("Bridge feeds", () => {
     hub.addSettler({ send: (m) => void got.push(JSON.parse(m)) });
     expect(got).toHaveLength(1);
     expect(got[0]).toMatchObject({ type: "settle", frame: { subject: frame.subject, outcome: 1 } });
-    hub.report({ type: "settled", subject: frame.subject, signature: "5ig" });
+    hub.report({ type: "settled", subject: frame.subject, feedKey: f.feedKey, signature: "5ig" });
     expect(s.out.filter((m) => m.type === "settle_ack")).toEqual([{ type: "settle_ack", subject: frame.subject }]);
     expect(hub.status()).toMatchObject({ queuedSettles: 0 });
     on(JSON.stringify(frame)); // a resend of a settle that is already on chain is acked straight away, not delivered again

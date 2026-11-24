@@ -156,9 +156,22 @@ export function createRelayServer(d: ServerDeps): Server {
       }
       case "/bridge": {
         const pending: string[] = [];
+        let pendingBytes = 0;
         let handler: ((raw: string) => void) | undefined;
         let refused = false;
-        ws.on("message", (raw) => (handler ? handler(String(raw)) : refused ? undefined : pending.push(String(raw))));
+        // Frames that arrive while open() still waits for the indexer are held, but only a few and only so many bytes.
+        ws.on("message", (raw) => {
+          if (handler) return handler(String(raw));
+          if (refused) return;
+          const text = String(raw);
+          pendingBytes += text.length;
+          if (pending.length >= 64 || pendingBytes > 512 * 1024) {
+            refused = true;
+            pending.length = 0;
+            return ws.close(1009, "too many frames before the session was checked");
+          }
+          pending.push(text);
+        });
         const sock = { send: (m: string) => ws.readyState === ws.OPEN && ws.send(m), close: (code: number, reason: string) => ws.close(code, reason) };
         ws.on("close", () => d.bridge.closed(sock));
         handler = await d.bridge.open(sock, url.searchParams);

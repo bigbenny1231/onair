@@ -27,7 +27,7 @@ const house = new HouseHub({
   log,
   onQuestion: (hash, text) => void indexer.putQuestion(hash, text).then((ok) => ok && log("question text published", { hash: hash.slice(0, 12) })),
 });
-const bridge = new BridgeHub({ indexer, rooms: chat, proofProgramId: cfg.proofProgramId, settleUrl: cfg.settleUrl, settleToken: cfg.settleToken, store: new SettleStore(cfg.settleQueuePath), log });
+const bridge = new BridgeHub({ indexer, rooms: chat, proofProgramId: cfg.proofProgramId, settleUrl: cfg.settleUrl, settleToken: cfg.settleToken, store: new SettleStore(cfg.settleQueuePath, { maxPending: cfg.maxPendingSettles, maxPendingPerKey: cfg.maxPendingSettlesPerKey }), maxSessionBytes: cfg.maxSessionBytes, maxTotalBytes: cfg.maxTotalBytes, log });
 const calls = new CallFeed({ indexer, rooms: chat, log });
 const server = createRelayServer({ house, chat, bridge, calls, settleToken: cfg.settleToken, corsOrigin: cfg.corsOrigin, maxSocketsPerIp: cfg.maxSocketsPerIp, log });
 
