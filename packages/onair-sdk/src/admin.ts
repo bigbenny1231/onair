@@ -150,7 +150,7 @@ export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId
 }
 
 /**
- * Permissionless: returns a resolved (or, once its refund window has run, a void) market's liquidity to the Oracle
+ * Permissionless: sends a resolved (or, once its refund window has run, a void) market's liquidity back to the Oracle
  * vault and releases the creator's exposure (wave 1g accounts: core config, the creator's Creator PDA, caller auth).
  */
 export async function collectLiquidityIx(i: { cranker: TransactionSigner; marketId: bigint; mode: ModeCode; creator: Address }): Promise<Instruction> {

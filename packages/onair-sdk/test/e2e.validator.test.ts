@@ -7,7 +7,7 @@
  *   Proof (wave 1d): a Grade M verdict that goes PENDING freezes the registry into a DrawSnapshot (verdict key
  *   pays); with no resolvers draw_panel answers NotEnoughResolvers and the lapse LapseTooEarly (the accounts check
  *   out; LAPSE_SECS is 6 h of real clock); a verdict under the wrong mode is refused when written (BadMode), one
- *   without the subject's Stream WrongSubject. Wave 1f: no verdict before the call locks (SubjectNotReady) or for a
+ *   without the subject's Stream WrongSubject. Wave 1f: no verdict before the call is ready (SubjectNotReady; wave 1g: a creator call at the end of its watch window) or for a
  *   call that is not open yet (WrongSubject); a dispute nobody can hear is refused (NotEnoughResolvers, no bond).
  *   Staked resolvers (wave 1f): Real opens refused below REAL_MIN_RESOLVERS (TooFewResolvers), then six resolvers
  *   stake; a Real call opens, and a dispute on the settled call opens, freezes a snapshot and its panel draws.
@@ -169,9 +169,10 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send([other.ix], creator);
     const aiArgs = { verdictKey, creator: creatorPda, subject: m, mode: 0 as const, outcome: OUTCOME.YES, evidenceRoot: await sha32(`ai:${m}`), modelsAgree: false, confidenceBps: 7000 };
 
-    // Wave 1f: no verdict before the call locks (SubjectNotReady), none for a call address that is not open yet (WrongSubject).
+    // Wave 1f: no verdict before the call is ready (SubjectNotReady), none for a call address that is not open yet (WrongSubject).
+    // Wave 1g: a creator's (non-house) call is ready only when its watch window ends, not at lock.
     const mc = (await o.read.call(m))!;
-    expect(await subjectReadyAt(o.read, m)).toBe(Number(mc.lockAt));
+    expect(await subjectReadyAt(o.read, m)).toBe(Number(mc.watchEndsAt));
     await expect(assertSubjectReady(o.read, m, await o.now())).rejects.toMatchObject({ code: "SubjectNotReady" });
     await expect(o.send([(await admin.postAiVerdictIx(o.read, aiArgs)).ix], verdictKey)).rejects.toMatchObject({ code: "SubjectNotReady" });
     const ghost = await pda.calls.call(stream, (await o.read.stream(stream))!.nextCall);
@@ -179,7 +180,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const ghostFeed = await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: ghost, mode: 0, outcome: OUTCOME.VOID, evidenceRoot: new Uint8Array(32), read: o.read });
     await expect(o.send(ghostFeed, keeper)).rejects.toMatchObject({ code: "WrongSubject" });
     expect(await o.read.verdict(await pda.proof.verdict(creatorPda, m))).toBeNull();
-    await waitClock((await o.read.call(other.call))!.lockAt);
+    await waitClock((await o.read.call(other.call))!.watchEndsAt);
     await assertSubjectReady(o.read, m, await o.now());
 
     const posted = await admin.postAiVerdictIx(o.read, aiArgs);
@@ -315,7 +316,11 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket)], keeper);
     // opens are refused until the mark covers max(twap window, 15 s)
     await expect(send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...(await actions.trade.openPerpIxs(o.read, { owner: keeper, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.1), leverage: 2, wrapLamports: SOL(0.2) })).ixs], keeper, 600_000)).rejects.toMatchObject({ code: "MarkWarmingUp" });
-    await waitClock(t0 + 17n);
+    // wave 1g: one sample covers at most a third of the window, so the keeper keeps poking through the warmup
+    while (BigInt(await o.now()) < t0 + 17n) {
+      await new Promise((r) => setTimeout(r, 3_000));
+      await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket)], keeper);
+    }
 
     const trader = await funded(20);
     const open = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.5), leverage: 3, wrapLamports: SOL(0.6) });
