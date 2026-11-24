@@ -1,0 +1,4335 @@
+{
+  "address": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+  "metadata": {
+    "name": "onair_proof",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Onair onair_proof program"
+  },
+  "instructions": [
+    {
+      "name": "commit_frames",
+      "docs": [
+        "The creator's feed key posts the Merkle root of a call's frame hashes."
+      ],
+      "discriminator": [
+        7,
+        253,
+        94,
+        178,
+        207,
+        135,
+        62,
+        52
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "feed",
+          "signer": true
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "frames",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  114,
+                  97,
+                  109,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "subject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "frame_count",
+          "type": "u32"
+        },
+        {
+          "name": "first_ts",
+          "type": "i64"
+        },
+        {
+          "name": "last_ts",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "commit_questions",
+      "docs": [
+        "Post a commitment: a Grade C question hash, a house config root, or a house window secret hash."
+      ],
+      "discriminator": [
+        48,
+        38,
+        138,
+        192,
+        78,
+        223,
+        172,
+        8
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "commitment",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "draw_panel",
+      "docs": [
+        "Draw a panel by stake x rep from the registry, deterministically from",
+        "seed = messages::panel_seed(subject, evidence_root, kind, current slot). The stream's creator authority",
+        "and feed key, and the disputer, are never seated."
+      ],
+      "discriminator": [
+        220,
+        133,
+        115,
+        121,
+        118,
+        184,
+        138,
+        66
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dispute",
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "kind",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "finalize",
+      "docs": [
+        "After the dispute window, a PROVISIONAL verdict becomes FINAL. Anyone may call."
+      ],
+      "discriminator": [
+        171,
+        61,
+        218,
+        56,
+        127,
+        115,
+        12,
+        217
+      ],
+      "accounts": [
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_escrow",
+      "docs": [
+        "Admin: create the dispute bond escrow for a mode."
+      ],
+      "discriminator": [
+        70,
+        46,
+        40,
+        23,
+        6,
+        11,
+        81,
+        139
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "initialize",
+      "docs": [
+        "One-time setup: proof config, the resolver registry and the PTS stake vault."
+      ],
+      "discriminator": [
+        175,
+        175,
+        109,
+        31,
+        13,
+        152,
+        155,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pts_mint"
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "verdict_key",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "open_dispute",
+      "docs": [
+        "Dispute a PROVISIONAL verdict inside its window. Bond = 10% of pot, clamped to [5, 50] units."
+      ],
+      "discriminator": [
+        137,
+        25,
+        99,
+        119,
+        23,
+        223,
+        161,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "disputer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "disputer"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "proof_caller",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "claimed_outcome",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "post_ai_verdict",
+      "docs": [
+        "Grade M: the verdict service posts an outcome and evidence root. With two-model agreement and",
+        "confidence at or above the bar it is PROVISIONAL at once; otherwise PENDING for a review panel."
+      ],
+      "discriminator": [
+        76,
+        29,
+        199,
+        173,
+        211,
+        10,
+        115,
+        183
+      ],
+      "accounts": [
+        {
+          "name": "verdict_key",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "subject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "outcome_",
+          "type": "u8"
+        },
+        {
+          "name": "evidence_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "models_agree",
+          "type": "bool"
+        },
+        {
+          "name": "confidence_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "record_pot",
+      "docs": [
+        "onair_calls (its CALLER_AUTH PDA) records the subject's total pool once, for dispute sizing."
+      ],
+      "discriminator": [
+        221,
+        193,
+        202,
+        131,
+        96,
+        200,
+        254,
+        237
+      ],
+      "accounts": [
+        {
+          "name": "caller_auth",
+          "docs": [
+            "onair_calls' CALLER_AUTH PDA."
+          ],
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "pot",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "reveal",
+      "docs": [
+        "Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL."
+      ],
+      "discriminator": [
+        9,
+        35,
+        59,
+        190,
+        167,
+        249,
+        76,
+        115
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "commitment",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "subject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "question_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "answer",
+          "type": "u8"
+        },
+        {
+          "name": "salt",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "reveal_window",
+      "docs": [
+        "House Grade R: reveal the window secret sealed at open, plus the drand round and its BLS signature",
+        "(stored; the BLS check runs off chain and in the browser)."
+      ],
+      "discriminator": [
+        89,
+        14,
+        28,
+        48,
+        70,
+        19,
+        120,
+        72
+      ],
+      "accounts": [
+        {
+          "name": "feed",
+          "signer": true
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "commitment",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "secret",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "drand_round",
+          "type": "u64"
+        },
+        {
+          "name": "drand_sig",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
+      "name": "rule_dispute",
+      "docs": [
+        "Rule on a dispute once its panel closes. Majority against the verdict overturns it: status OVERTURNED,",
+        "creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool.",
+        "Otherwise the verdict stands FINAL and the disputer's bond goes to the dispute pool."
+      ],
+      "discriminator": [
+        33,
+        18,
+        130,
+        145,
+        146,
+        67,
+        148,
+        152
+      ],
+      "accounts": [
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel",
+          "writable": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "proof_caller",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "bond_vault",
+          "writable": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "disputer_token",
+          "writable": true
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "settle_feed",
+      "docs": [
+        "Grade F / Grade R: the creator's feed key signed `settle_message`, checked by an Ed25519 precompile",
+        "instruction in this transaction. Grade R needs a house creator and a revealed window for the same round."
+      ],
+      "discriminator": [
+        28,
+        62,
+        87,
+        45,
+        19,
+        104,
+        98,
+        19
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator"
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "subject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "window",
+          "docs": [
+            "Grade R only: the revealed window commitment for this subject."
+          ],
+          "optional": true
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "subject",
+          "type": "pubkey"
+        },
+        {
+          "name": "grade_",
+          "type": "u8"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "outcome_",
+          "type": "u8"
+        },
+        {
+          "name": "evidence_root",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "drand_round",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "settle_seat",
+      "docs": [
+        "After a panel is tallied, settle one seat: correct vote +rep; wrong vote -5% stake and -rep;",
+        "missed vote -1% stake and -rep. With no majority only missed votes are penalized."
+      ],
+      "discriminator": [
+        246,
+        125,
+        128,
+        220,
+        21,
+        123,
+        194,
+        135
+      ],
+      "accounts": [
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel",
+          "writable": true
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "resolver",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "resolver.wallet",
+                "account": "Resolver"
+              }
+            ]
+          }
+        },
+        {
+          "name": "profile",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "resolver.wallet",
+                "account": "Resolver"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "proof_caller",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "stake_resolver",
+      "docs": [
+        "Join the resolver registry: Silver rep, an eligibility pass, not excluded, and a 10,000-point stake."
+      ],
+      "discriminator": [
+        81,
+        248,
+        206,
+        93,
+        116,
+        223,
+        41,
+        81
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "profile",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "resolver",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "tally_panel",
+      "docs": [
+        "Close a Grade M review panel: majority of cast votes sets the outcome (no majority = VOID) and the",
+        "verdict becomes PROVISIONAL with a fresh dispute window."
+      ],
+      "discriminator": [
+        37,
+        0,
+        235,
+        210,
+        182,
+        178,
+        214,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "panel",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "unstake_resolver",
+      "docs": [
+        "Leave the registry and take the stake back. Not while seated on an unsettled panel."
+      ],
+      "discriminator": [
+        135,
+        32,
+        217,
+        22,
+        48,
+        29,
+        217,
+        193
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "resolver"
+          ]
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "resolver",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "update_params",
+      "docs": [
+        "Admin: rotate the verdict key or tune units and windows."
+      ],
+      "discriminator": [
+        108,
+        178,
+        190,
+        95,
+        94,
+        203,
+        116,
+        20
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "verdict_key",
+          "type": "pubkey"
+        },
+        {
+          "name": "dispute_unit",
+          "type": {
+            "array": [
+              "u64",
+              2
+            ]
+          }
+        },
+        {
+          "name": "vote_window",
+          "type": "i64"
+        },
+        {
+          "name": "dispute_window",
+          "type": "i64"
+        },
+        {
+          "name": "min_confidence_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "vote",
+      "docs": [
+        "A seated resolver votes YES / NO / VOID before the panel closes."
+      ],
+      "discriminator": [
+        227,
+        110,
+        155,
+        23,
+        136,
+        126,
+        172,
+        25
+      ],
+      "accounts": [
+        {
+          "name": "voter",
+          "signer": true
+        },
+        {
+          "name": "panel",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "choice",
+          "type": "u8"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Commitment",
+      "discriminator": [
+        61,
+        112,
+        129,
+        128,
+        24,
+        147,
+        77,
+        87
+      ]
+    },
+    {
+      "name": "Dispute",
+      "discriminator": [
+        36,
+        49,
+        241,
+        67,
+        40,
+        36,
+        241,
+        74
+      ]
+    },
+    {
+      "name": "FrameRoot",
+      "discriminator": [
+        127,
+        78,
+        135,
+        57,
+        112,
+        66,
+        42,
+        146
+      ]
+    },
+    {
+      "name": "Panel",
+      "discriminator": [
+        223,
+        223,
+        14,
+        220,
+        233,
+        57,
+        156,
+        38
+      ]
+    },
+    {
+      "name": "ProofConfig",
+      "discriminator": [
+        208,
+        254,
+        207,
+        23,
+        147,
+        195,
+        92,
+        43
+      ]
+    },
+    {
+      "name": "Resolver",
+      "discriminator": [
+        108,
+        125,
+        211,
+        206,
+        52,
+        124,
+        132,
+        79
+      ]
+    },
+    {
+      "name": "ResolverRegistry",
+      "discriminator": [
+        231,
+        42,
+        169,
+        32,
+        93,
+        212,
+        252,
+        251
+      ]
+    },
+    {
+      "name": "Verdict",
+      "discriminator": [
+        169,
+        1,
+        171,
+        69,
+        24,
+        106,
+        66,
+        193
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "AiVerdictPosted",
+      "discriminator": [
+        196,
+        212,
+        159,
+        116,
+        168,
+        99,
+        235,
+        246
+      ]
+    },
+    {
+      "name": "CommitmentPosted",
+      "discriminator": [
+        165,
+        132,
+        108,
+        83,
+        190,
+        92,
+        28,
+        221
+      ]
+    },
+    {
+      "name": "DisputeOpened",
+      "discriminator": [
+        239,
+        222,
+        102,
+        235,
+        193,
+        85,
+        1,
+        214
+      ]
+    },
+    {
+      "name": "DisputeRuled",
+      "discriminator": [
+        20,
+        51,
+        107,
+        231,
+        74,
+        70,
+        199,
+        228
+      ]
+    },
+    {
+      "name": "EscrowCreated",
+      "discriminator": [
+        70,
+        127,
+        105,
+        102,
+        92,
+        97,
+        7,
+        173
+      ]
+    },
+    {
+      "name": "FramesCommitted",
+      "discriminator": [
+        190,
+        83,
+        170,
+        147,
+        179,
+        88,
+        229,
+        137
+      ]
+    },
+    {
+      "name": "PanelDrawn",
+      "discriminator": [
+        165,
+        19,
+        185,
+        162,
+        177,
+        32,
+        193,
+        198
+      ]
+    },
+    {
+      "name": "PanelTallied",
+      "discriminator": [
+        169,
+        48,
+        238,
+        118,
+        236,
+        81,
+        88,
+        80
+      ]
+    },
+    {
+      "name": "ParamsUpdated",
+      "discriminator": [
+        2,
+        163,
+        138,
+        99,
+        135,
+        11,
+        136,
+        169
+      ]
+    },
+    {
+      "name": "PotRecorded",
+      "discriminator": [
+        190,
+        223,
+        64,
+        96,
+        165,
+        56,
+        39,
+        97
+      ]
+    },
+    {
+      "name": "ProofInitialized",
+      "discriminator": [
+        93,
+        55,
+        219,
+        38,
+        41,
+        198,
+        112,
+        250
+      ]
+    },
+    {
+      "name": "ResolverStaked",
+      "discriminator": [
+        172,
+        209,
+        193,
+        244,
+        229,
+        86,
+        112,
+        128
+      ]
+    },
+    {
+      "name": "ResolverUnstaked",
+      "discriminator": [
+        198,
+        190,
+        33,
+        101,
+        72,
+        232,
+        14,
+        103
+      ]
+    },
+    {
+      "name": "Revealed",
+      "discriminator": [
+        180,
+        7,
+        199,
+        88,
+        154,
+        19,
+        181,
+        154
+      ]
+    },
+    {
+      "name": "SeatSettled",
+      "discriminator": [
+        32,
+        9,
+        67,
+        129,
+        165,
+        179,
+        88,
+        7
+      ]
+    },
+    {
+      "name": "VerdictFinalized",
+      "discriminator": [
+        102,
+        111,
+        73,
+        128,
+        115,
+        8,
+        216,
+        145
+      ]
+    },
+    {
+      "name": "VerdictSettled",
+      "discriminator": [
+        22,
+        37,
+        95,
+        129,
+        233,
+        148,
+        146,
+        49
+      ]
+    },
+    {
+      "name": "VoteCast",
+      "discriminator": [
+        39,
+        53,
+        195,
+        104,
+        188,
+        17,
+        225,
+        213
+      ]
+    },
+    {
+      "name": "WindowRevealed",
+      "discriminator": [
+        170,
+        92,
+        68,
+        32,
+        223,
+        76,
+        71,
+        2
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Unauthorized",
+      "msg": "Signer is not allowed to do this"
+    },
+    {
+      "code": 6001,
+      "name": "UnauthorizedCaller",
+      "msg": "Caller PDA is not the configured program's CALLER_AUTH"
+    },
+    {
+      "code": 6002,
+      "name": "CoreNotLinked",
+      "msg": "onair_core config does not point at this program"
+    },
+    {
+      "code": 6003,
+      "name": "BadParams",
+      "msg": "Bad parameters"
+    },
+    {
+      "code": 6004,
+      "name": "BadMode",
+      "msg": "Mode must be 0 or 1, with that mode's mint"
+    },
+    {
+      "code": 6005,
+      "name": "BadGrade",
+      "msg": "Grade must be F or R for settle_feed"
+    },
+    {
+      "code": 6006,
+      "name": "BadOutcome",
+      "msg": "Outcome must be YES (1), NO (2) or VOID (3)"
+    },
+    {
+      "code": 6007,
+      "name": "BadKind",
+      "msg": "Unknown kind"
+    },
+    {
+      "code": 6008,
+      "name": "BadStatus",
+      "msg": "Verdict status does not allow this"
+    },
+    {
+      "code": 6009,
+      "name": "HouseOnly",
+      "msg": "House creators only"
+    },
+    {
+      "code": 6010,
+      "name": "NotFeedKey",
+      "msg": "Signer is not the creator's feed key"
+    },
+    {
+      "code": 6011,
+      "name": "NotVerdictKey",
+      "msg": "Signer is not the verdict service key"
+    },
+    {
+      "code": 6012,
+      "name": "WrongCreator",
+      "msg": "Account belongs to another creator"
+    },
+    {
+      "code": 6013,
+      "name": "MissingFeedSignature",
+      "msg": "No Ed25519 instruction in this transaction verified the canonical message under the feed key"
+    },
+    {
+      "code": 6014,
+      "name": "BadInstructionsSysvar",
+      "msg": "Not the instructions sysvar"
+    },
+    {
+      "code": 6015,
+      "name": "AlreadyRevealed",
+      "msg": "Already revealed"
+    },
+    {
+      "code": 6016,
+      "name": "CommitmentMismatch",
+      "msg": "Reveal does not match the commitment"
+    },
+    {
+      "code": 6017,
+      "name": "WindowNotRevealed",
+      "msg": "Grade R needs the window secret revealed for the same drand round"
+    },
+    {
+      "code": 6018,
+      "name": "BadDrandRound",
+      "msg": "drand round is not valid here"
+    },
+    {
+      "code": 6019,
+      "name": "BadDrandSig",
+      "msg": "drand signature must be 48 or 96 bytes"
+    },
+    {
+      "code": 6020,
+      "name": "AlreadySet",
+      "msg": "Already set"
+    },
+    {
+      "code": 6021,
+      "name": "WalletExcluded",
+      "msg": "Wallet is on the excluded list"
+    },
+    {
+      "code": 6022,
+      "name": "NotEligible",
+      "msg": "Wallet has no active eligibility pass"
+    },
+    {
+      "code": 6023,
+      "name": "RepTooLow",
+      "msg": "Resolvers need Silver reputation"
+    },
+    {
+      "code": 6024,
+      "name": "RegistryFull",
+      "msg": "Resolver registry is full"
+    },
+    {
+      "code": 6025,
+      "name": "NotResolver",
+      "msg": "Not a resolver"
+    },
+    {
+      "code": 6026,
+      "name": "SeatOpen",
+      "msg": "Resolver is seated on an unsettled panel"
+    },
+    {
+      "code": 6027,
+      "name": "NotEnoughResolvers",
+      "msg": "Not enough eligible resolvers to draw a panel"
+    },
+    {
+      "code": 6028,
+      "name": "NoDispute",
+      "msg": "No dispute for this verdict"
+    },
+    {
+      "code": 6029,
+      "name": "PanelClosed",
+      "msg": "Panel is closed"
+    },
+    {
+      "code": 6030,
+      "name": "PanelStillOpen",
+      "msg": "Panel is still open"
+    },
+    {
+      "code": 6031,
+      "name": "NotOnPanel",
+      "msg": "Signer is not on this panel"
+    },
+    {
+      "code": 6032,
+      "name": "AlreadyVoted",
+      "msg": "Already voted"
+    },
+    {
+      "code": 6033,
+      "name": "SeatSettled",
+      "msg": "Seat already settled"
+    },
+    {
+      "code": 6034,
+      "name": "DisputeWindowClosed",
+      "msg": "Dispute window has closed"
+    },
+    {
+      "code": 6035,
+      "name": "DisputeWindowOpen",
+      "msg": "Dispute window is still open"
+    },
+    {
+      "code": 6036,
+      "name": "SameOutcome",
+      "msg": "Claimed outcome equals the verdict"
+    },
+    {
+      "code": 6037,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "AiVerdictPosted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "ai_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "models_agree",
+            "type": "bool"
+          },
+          {
+            "name": "confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "needs_panel",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Commitment",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "committed_at",
+            "type": "i64"
+          },
+          {
+            "name": "revealed",
+            "type": "bool"
+          },
+          {
+            "name": "revealed_at",
+            "type": "i64"
+          },
+          {
+            "name": "answer",
+            "docs": [
+              "QUESTION: the revealed answer (outcome code)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "secret",
+            "docs": [
+              "WINDOW: the revealed secret."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "drand_sig",
+            "docs": [
+              "drand BLS signature bytes (48 for quicknet, 96 for the default chain); verified off chain and in the browser."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                96
+              ]
+            }
+          },
+          {
+            "name": "drand_sig_len",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CommitmentPosted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "committed_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Fields may be appended, never reordered or removed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "docs": [
+              "Play-mode points mint (PTS). Real mode uses the native mint (wrapped devnet SOL)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "house_creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_program",
+            "docs": [
+              "Programs allowed to call add_exposure / release_exposure / slash_bond (their CALLER_AUTH PDAs)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "exposure_cap_bps",
+            "docs": [
+              "Max exposure as basis points of bond (8000 = 80%)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "pass_mint",
+            "docs": [
+              "Non-transferable Token-2022 eligibility pass mint (default until init_pass_mint)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of calls_program, cached so the hot path skips find_program_address."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of proof_program."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "bond_cooldown",
+            "type": "i64"
+          },
+          {
+            "name": "mint_auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_auth_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Creator",
+      "docs": [
+        "FROZEN INTERFACE (wave 0)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_key",
+            "docs": [
+              "Signs Grade F feed events and Grade R checkpoints for this creator."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "bond",
+            "docs": [
+              "Bond per mode, in that mode's mint base units. index 0 = play, 1 = real."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "exposure",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "slashed",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "last_exposure_at",
+            "docs": [
+              "Unix time of the last add/release exposure; bond withdrawals wait config.bond_cooldown after it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "disputes_open",
+            "docs": [
+              "Open disputes against this creator's verdicts (set by onair_proof). Withdrawals blocked while > 0."
+            ],
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Dispute",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "disputer",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "bond",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "slashed",
+            "type": "u64"
+          },
+          {
+            "name": "reward",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "disputer",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "bond",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeRuled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "overturned",
+            "type": "bool"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "slashed",
+            "type": "u64"
+          },
+          {
+            "name": "reward",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "EscrowCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "escrow",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FrameRoot",
+      "docs": [
+        "Merkle root of a call's frame hashes (video streams, one frame every 2 s)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "frame_count",
+            "type": "u32"
+          },
+          {
+            "name": "first_ts",
+            "type": "i64"
+          },
+          {
+            "name": "last_ts",
+            "type": "i64"
+          },
+          {
+            "name": "committed_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FramesCommitted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "frame_count",
+            "type": "u32"
+          },
+          {
+            "name": "first_ts",
+            "type": "i64"
+          },
+          {
+            "name": "last_ts",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Panel",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "members",
+            "type": {
+              "vec": "pubkey"
+            }
+          },
+          {
+            "name": "votes",
+            "docs": [
+              "Parallel to members: 0 not voted, else outcome code."
+            ],
+            "type": "bytes"
+          },
+          {
+            "name": "seed",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "draw_slot",
+            "type": "u64"
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          },
+          {
+            "name": "tallied",
+            "type": "bool"
+          },
+          {
+            "name": "has_majority",
+            "type": "bool"
+          },
+          {
+            "name": "result",
+            "type": "u8"
+          },
+          {
+            "name": "settled_mask",
+            "docs": [
+              "Bit i set once member i's seat is settled."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PanelDrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "panel",
+            "type": "pubkey"
+          },
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "members",
+            "type": {
+              "vec": "pubkey"
+            }
+          },
+          {
+            "name": "seed",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "draw_slot",
+            "type": "u64"
+          },
+          {
+            "name": "closes_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PanelTallied",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "panel",
+            "type": "pubkey"
+          },
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "result",
+            "type": "u8"
+          },
+          {
+            "name": "has_majority",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ParamsUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "dispute_unit",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "vote_window",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_window",
+            "type": "i64"
+          },
+          {
+            "name": "min_confidence_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PotRecorded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "pot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Profile",
+      "docs": [
+        "FROZEN INTERFACE (wave 0)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "last_claim",
+            "type": "i64"
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          },
+          {
+            "name": "tier",
+            "docs": [
+              "0 none, 1 bronze, 2 silver, 3 gold"
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "eligible",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProofConfig",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "verdict_key",
+            "docs": [
+              "Verdict service key allowed to post Grade M verdicts."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "dispute_unit",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "resolver_stake",
+            "type": "u64"
+          },
+          {
+            "name": "panel_size",
+            "type": "u8"
+          },
+          {
+            "name": "dispute_panel_size",
+            "type": "u8"
+          },
+          {
+            "name": "vote_window",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_window",
+            "type": "i64"
+          },
+          {
+            "name": "min_confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "penalty_pool",
+            "docs": [
+              "Resolver penalties held in the stake vault, not owed to any resolver."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "caller_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProofInitialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "verdict_key",
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RegistryEntry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "weight",
+            "docs": [
+              "Draw weight = whole points staked x max(rep, 1)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "open_seats",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Resolver",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake",
+            "type": "u64"
+          },
+          {
+            "name": "joined_at",
+            "type": "i64"
+          },
+          {
+            "name": "votes_correct",
+            "type": "u32"
+          },
+          {
+            "name": "votes_wrong",
+            "type": "u32"
+          },
+          {
+            "name": "votes_missed",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ResolverRegistry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "entries",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "RegistryEntry"
+                }
+              }
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ResolverStaked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake",
+            "type": "u64"
+          },
+          {
+            "name": "weight",
+            "type": "u64"
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ResolverUnstaked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Revealed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "answer",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SeatSettled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "panel",
+            "type": "pubkey"
+          },
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "u8"
+          },
+          {
+            "name": "penalty",
+            "type": "u64"
+          },
+          {
+            "name": "rep_delta",
+            "type": "i32"
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Verdict",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
+        "PDA seeds: [VERDICT, subject.as_ref()]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "evidence_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "onair_core Creator PDA whose bond backs this verdict."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 play, 1 real: which bond and which dispute escrow."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "pot",
+            "docs": [
+              "Total pool of the subject, recorded by onair_calls (record_pot); sizes the dispute bond and slash."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "models_agree",
+            "docs": [
+              "Grade M: both models agreed."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "ai_outcome",
+            "docs": [
+              "Grade M: the AI's proposed outcome (outcome stays NONE while a review panel is pending)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "docs": [
+              "Outcome before a dispute overturned it."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "settled_by",
+            "docs": [
+              "Key whose signature (or post) settled this verdict."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerdictFinalized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict_subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VerdictSettled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict_subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "evidence_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "settled_by",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VoteCast",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "panel",
+            "type": "pubkey"
+          },
+          {
+            "name": "voter",
+            "type": "pubkey"
+          },
+          {
+            "name": "choice",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WindowRevealed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "secret",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "drand_sig",
+            "type": "bytes"
+          }
+        ]
+      }
+    }
+  ]
+}

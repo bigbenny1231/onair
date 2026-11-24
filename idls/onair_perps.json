@@ -1,0 +1,2933 @@
+{
+  "address": "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH",
+  "metadata": {
+    "name": "onair_perps",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Onair onair_perps program"
+  },
+  "instructions": [
+    {
+      "name": "close",
+      "docs": [
+        "Owner closes at the current mark (allowed while frozen; not after the cut)."
+      ],
+      "discriminator": [
+        98,
+        165,
+        201,
+        177,
+        108,
+        65,
+        206,
+        96
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "writable": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "tempo_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "tempo_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  59,
+                  230,
+                  38,
+                  123,
+                  202,
+                  243,
+                  251,
+                  1,
+                  75,
+                  35,
+                  63,
+                  177,
+                  34,
+                  252,
+                  50,
+                  79,
+                  247,
+                  77,
+                  53,
+                  108,
+                  129,
+                  71,
+                  211,
+                  48,
+                  131,
+                  51,
+                  138,
+                  140,
+                  143,
+                  144,
+                  48,
+                  172
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "tempo_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_market",
+      "docs": [
+        "Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets."
+      ],
+      "discriminator": [
+        103,
+        226,
+        97,
+        235,
+        200,
+        188,
+        251,
+        254
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "perp_market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  101,
+                  114,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market_link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "market_link"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "perp_market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "tempo_vault"
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "CreatePerpArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "freeze_moment",
+      "docs": [
+        "House channels: the keeper makes the perp close-only until `until` (each watch window),",
+        "so nobody trades on a faster replay."
+      ],
+      "discriminator": [
+        81,
+        157,
+        152,
+        207,
+        69,
+        14,
+        71,
+        126
+      ],
+      "accounts": [
+        {
+          "name": "keeper",
+          "signer": true
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "until",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "knockout",
+      "docs": [
+        "Keeper knocks out a position whose mark history reached its trigger, or whose equity",
+        "(collateral + pnl - borrow) is gone. The trader loses the collateral, nothing more."
+      ],
+      "discriminator": [
+        242,
+        216,
+        224,
+        217,
+        125,
+        103,
+        240,
+        86
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "writable": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "tempo_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "tempo_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  59,
+                  230,
+                  38,
+                  123,
+                  202,
+                  243,
+                  251,
+                  1,
+                  75,
+                  35,
+                  63,
+                  177,
+                  34,
+                  252,
+                  50,
+                  79,
+                  247,
+                  77,
+                  53,
+                  108,
+                  129,
+                  71,
+                  211,
+                  48,
+                  131,
+                  51,
+                  138,
+                  140,
+                  143,
+                  144,
+                  48,
+                  172
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "tempo_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "open",
+      "docs": [
+        "Open a long (YES) or short (NO) at the current mark. `limit_mark` bounds slippage:",
+        "longs need mark <= limit, shorts mark >= limit. Pays collateral plus the 0.10% fee."
+      ],
+      "discriminator": [
+        228,
+        220,
+        155,
+        71,
+        199,
+        189,
+        60,
+        45
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "perp_market"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "account",
+                "path": "perp_market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "tempo_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "tempo_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  59,
+                  230,
+                  38,
+                  123,
+                  202,
+                  243,
+                  251,
+                  1,
+                  75,
+                  35,
+                  63,
+                  177,
+                  34,
+                  252,
+                  50,
+                  79,
+                  247,
+                  77,
+                  53,
+                  108,
+                  129,
+                  71,
+                  211,
+                  48,
+                  131,
+                  51,
+                  138,
+                  140,
+                  143,
+                  144,
+                  48,
+                  172
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "tempo_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "side",
+          "type": "u8"
+        },
+        {
+          "name": "collateral",
+          "type": "u64"
+        },
+        {
+          "name": "leverage",
+          "type": "u8"
+        },
+        {
+          "name": "limit_mark",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "poke_mark",
+      "docs": [
+        "Read the pm-AMM pool, record a spot sample and update the 15 s average mark.",
+        "Permissionless; clients bundle it in front of open and close."
+      ],
+      "discriminator": [
+        250,
+        7,
+        180,
+        147,
+        43,
+        188,
+        118,
+        126
+      ],
+      "accounts": [
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "pm_market"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "settle_cut",
+      "docs": [
+        "After the scheduled cut: latch the average mark (if nothing settled the perp yet) and",
+        "settle one position at the latched result. Permissionless."
+      ],
+      "discriminator": [
+        54,
+        245,
+        3,
+        43,
+        145,
+        169,
+        67,
+        74
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "writable": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "tempo_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "tempo_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  59,
+                  230,
+                  38,
+                  123,
+                  202,
+                  243,
+                  251,
+                  1,
+                  75,
+                  35,
+                  63,
+                  177,
+                  34,
+                  252,
+                  50,
+                  79,
+                  247,
+                  77,
+                  53,
+                  108,
+                  129,
+                  71,
+                  211,
+                  48,
+                  131,
+                  51,
+                  138,
+                  140,
+                  143,
+                  144,
+                  48,
+                  172
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "tempo_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "settle_outcome",
+      "docs": [
+        "When the market's Verdict (subject = market link) is provisional or final: latch 1.0 for",
+        "Yes, 0 for No, or void (collateral back), then settle one position. Permissionless."
+      ],
+      "discriminator": [
+        204,
+        183,
+        148,
+        170,
+        112,
+        151,
+        178,
+        121
+      ],
+      "accounts": [
+        {
+          "name": "exit",
+          "accounts": [
+            {
+              "name": "signer",
+              "writable": true,
+              "signer": true
+            },
+            {
+              "name": "perp_market",
+              "writable": true
+            },
+            {
+              "name": "position",
+              "writable": true
+            },
+            {
+              "name": "owner",
+              "writable": true
+            },
+            {
+              "name": "owner_token",
+              "writable": true
+            },
+            {
+              "name": "escrow",
+              "writable": true
+            },
+            {
+              "name": "tempo_vault",
+              "writable": true
+            },
+            {
+              "name": "allowance",
+              "writable": true,
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      97,
+                      108,
+                      108,
+                      111,
+                      119,
+                      97,
+                      110,
+                      99,
+                      101
+                    ]
+                  },
+                  {
+                    "kind": "account",
+                    "path": "tempo_vault"
+                  },
+                  {
+                    "kind": "const",
+                    "value": [
+                      59,
+                      230,
+                      38,
+                      123,
+                      202,
+                      243,
+                      251,
+                      1,
+                      75,
+                      35,
+                      63,
+                      177,
+                      34,
+                      252,
+                      50,
+                      79,
+                      247,
+                      77,
+                      53,
+                      108,
+                      129,
+                      71,
+                      211,
+                      48,
+                      131,
+                      51,
+                      138,
+                      140,
+                      143,
+                      144,
+                      48,
+                      172
+                    ]
+                  }
+                ],
+                "program": {
+                  "kind": "const",
+                  "value": [
+                    57,
+                    162,
+                    226,
+                    166,
+                    55,
+                    127,
+                    15,
+                    248,
+                    59,
+                    130,
+                    81,
+                    226,
+                    172,
+                    92,
+                    246,
+                    11,
+                    236,
+                    99,
+                    188,
+                    92,
+                    217,
+                    38,
+                    30,
+                    17,
+                    89,
+                    70,
+                    193,
+                    211,
+                    169,
+                    120,
+                    126,
+                    11
+                  ]
+                }
+              }
+            },
+            {
+              "name": "tempo_treasury",
+              "writable": true
+            },
+            {
+              "name": "grantee_auth",
+              "pda": {
+                "seeds": [
+                  {
+                    "kind": "const",
+                    "value": [
+                      111,
+                      110,
+                      97,
+                      105,
+                      114,
+                      95,
+                      103,
+                      114,
+                      97,
+                      110,
+                      116,
+                      101,
+                      101
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "name": "quorum_vaults_program",
+              "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+            },
+            {
+              "name": "token_program",
+              "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            }
+          ]
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "exit.perp_market",
+                "account": "Exit"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "PerpMarket",
+      "discriminator": [
+        10,
+        223,
+        12,
+        44,
+        107,
+        245,
+        55,
+        247
+      ]
+    },
+    {
+      "name": "PerpPosition",
+      "discriminator": [
+        49,
+        27,
+        181,
+        207,
+        128,
+        154,
+        176,
+        45
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "MarkPoked",
+      "discriminator": [
+        138,
+        81,
+        12,
+        156,
+        245,
+        119,
+        49,
+        237
+      ]
+    },
+    {
+      "name": "MomentFrozen",
+      "discriminator": [
+        144,
+        5,
+        249,
+        67,
+        79,
+        18,
+        8,
+        224
+      ]
+    },
+    {
+      "name": "PerpMarketCreated",
+      "discriminator": [
+        156,
+        220,
+        158,
+        192,
+        118,
+        228,
+        151,
+        240
+      ]
+    },
+    {
+      "name": "PerpSettled",
+      "discriminator": [
+        181,
+        13,
+        17,
+        229,
+        147,
+        4,
+        206,
+        249
+      ]
+    },
+    {
+      "name": "PositionClosed",
+      "discriminator": [
+        157,
+        163,
+        227,
+        228,
+        13,
+        97,
+        138,
+        121
+      ]
+    },
+    {
+      "name": "PositionOpened",
+      "discriminator": [
+        237,
+        175,
+        243,
+        230,
+        147,
+        117,
+        101,
+        121
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "NotAdmin",
+      "msg": "only the Onair admin may do this"
+    },
+    {
+      "code": 6001,
+      "name": "BadMode",
+      "msg": "unknown mode"
+    },
+    {
+      "code": 6002,
+      "name": "BadKind",
+      "msg": "unknown perp kind"
+    },
+    {
+      "code": 6003,
+      "name": "WrongMint",
+      "msg": "mint does not match the mode or the vault"
+    },
+    {
+      "code": 6004,
+      "name": "WrongLink",
+      "msg": "market link does not match"
+    },
+    {
+      "code": 6005,
+      "name": "BadCut",
+      "msg": "cut time must be in the future and no later than the pm-AMM end"
+    },
+    {
+      "code": 6006,
+      "name": "MarkUnavailable",
+      "msg": "pm-AMM market has no live price"
+    },
+    {
+      "code": 6007,
+      "name": "StaleMark",
+      "msg": "mark is stale; poke it first"
+    },
+    {
+      "code": 6008,
+      "name": "BadSide",
+      "msg": "unknown side"
+    },
+    {
+      "code": 6009,
+      "name": "BadLeverage",
+      "msg": "leverage out of range for this market"
+    },
+    {
+      "code": 6010,
+      "name": "LeverageTooHighHere",
+      "msg": "leverage too high this close to an edge"
+    },
+    {
+      "code": 6011,
+      "name": "ZeroCollateral",
+      "msg": "zero collateral"
+    },
+    {
+      "code": 6012,
+      "name": "Slippage",
+      "msg": "mark moved past your limit"
+    },
+    {
+      "code": 6013,
+      "name": "CloseOnly",
+      "msg": "trades are close-only right now"
+    },
+    {
+      "code": 6014,
+      "name": "Excluded",
+      "msg": "wallet is excluded from trading"
+    },
+    {
+      "code": 6015,
+      "name": "Paused",
+      "msg": "Onair is paused"
+    },
+    {
+      "code": 6016,
+      "name": "AlreadySettled",
+      "msg": "market already settled; use settle"
+    },
+    {
+      "code": 6017,
+      "name": "PastCut",
+      "msg": "market past its cut; use settle_cut"
+    },
+    {
+      "code": 6018,
+      "name": "BeforeCut",
+      "msg": "not past the cut yet"
+    },
+    {
+      "code": 6019,
+      "name": "NotKnocked",
+      "msg": "position is not knocked out"
+    },
+    {
+      "code": 6020,
+      "name": "NotOwner",
+      "msg": "only the position owner may close"
+    },
+    {
+      "code": 6021,
+      "name": "NotKeeper",
+      "msg": "only the keeper may freeze"
+    },
+    {
+      "code": 6022,
+      "name": "NotHouse",
+      "msg": "freeze is only for house channels"
+    },
+    {
+      "code": 6023,
+      "name": "FreezeTooLong",
+      "msg": "freeze too long"
+    },
+    {
+      "code": 6024,
+      "name": "VerdictNotReady",
+      "msg": "verdict is not usable yet"
+    },
+    {
+      "code": 6025,
+      "name": "EscrowShort",
+      "msg": "escrow does not cover open obligations"
+    },
+    {
+      "code": 6026,
+      "name": "WrongTokenAccount",
+      "msg": "token account does not match"
+    },
+    {
+      "code": 6027,
+      "name": "WrongVault",
+      "msg": "vault does not match"
+    },
+    {
+      "code": 6028,
+      "name": "Overflow",
+      "msg": "math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "Allowance",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Standing allowance the quorum signed for a grantee program.",
+        "PDA seeds: [ALLOWANCE, vault.as_ref(), grantee_program.as_ref()]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "grantee_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "max_per_draw",
+            "type": "u64"
+          },
+          {
+            "name": "max_outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "grantee_auth",
+            "docs": [
+              "PDA [GRANTEE_AUTH] of grantee_program, the only key that may draw or repay."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "total_drawn",
+            "type": "u64"
+          },
+          {
+            "name": "total_repaid",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          },
+          {
+            "name": "proposal",
+            "type": "u64"
+          },
+          {
+            "name": "updated_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Fields may be appended, never reordered or removed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "docs": [
+              "Play-mode points mint (PTS). Real mode uses the native mint (wrapped devnet SOL)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "house_creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_program",
+            "docs": [
+              "Programs allowed to call add_exposure / release_exposure / slash_bond (their CALLER_AUTH PDAs)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "exposure_cap_bps",
+            "docs": [
+              "Max exposure as basis points of bond (8000 = 80%)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "pass_mint",
+            "docs": [
+              "Non-transferable Token-2022 eligibility pass mint (default until init_pass_mint)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of calls_program, cached so the hot path skips find_program_address."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of proof_program."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "bond_cooldown",
+            "type": "i64"
+          },
+          {
+            "name": "mint_auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_auth_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreatePerpArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "sym",
+            "type": {
+              "array": [
+                "u8",
+                16
+              ]
+            }
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "cut_ts",
+            "docs": [
+              "Scheduled end; close-only from cut_ts - 60 s, settle at the average mark after it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "keeper",
+            "docs": [
+              "Signs freeze_moment on house channels."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "borrow_bps_hour",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarkBucket",
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "start",
+            "docs": [
+              "Aligned bucket start; 0 = empty."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "min",
+            "type": "u32"
+          },
+          {
+            "name": "max",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarkPoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "spot",
+            "type": "u64"
+          },
+          {
+            "name": "mark",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarkSample",
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "spot",
+            "docs": [
+              "pm-AMM spot, ppm."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "mark",
+            "docs": [
+              "TWAP mark at this sample, ppm."
+            ],
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Market",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "collateral_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "no_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "l_zero",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_yes",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_no",
+            "type": "u128"
+          },
+          {
+            "name": "last_accrual_ts",
+            "type": "i64"
+          },
+          {
+            "name": "cum_yes_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "cum_no_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "total_yes_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_no_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_lp_shares",
+            "type": "u128"
+          },
+          {
+            "name": "resolved",
+            "type": "bool"
+          },
+          {
+            "name": "winning_side",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "name",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "initial_price_bps",
+            "type": "u16"
+          },
+          {
+            "name": "group",
+            "type": "pubkey"
+          },
+          {
+            "name": "unclaimed_excess_yes",
+            "type": "u64"
+          },
+          {
+            "name": "unclaimed_excess_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketLink",
+      "docs": [
+        "One per pm-AMM market. Verdict subject for resolution is this account's key.",
+        "PDA seeds: [LINK, pm_market]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market_id",
+            "type": "u64"
+          },
+          {
+            "name": "stream",
+            "docs": [
+              "onair_calls Stream this market belongs to."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "segment",
+            "type": "u32"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "docs": [
+              "onair_proof outcome once resolved (1 yes, 2 no, 3 void)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "Creator wallet that receives 0.5% of volume."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "fee_account",
+            "type": "pubkey"
+          },
+          {
+            "name": "stage",
+            "type": "pubkey"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "lp_deposited",
+            "type": "u64"
+          },
+          {
+            "name": "lp_returned",
+            "type": "u64"
+          },
+          {
+            "name": "fees_to_creator",
+            "type": "u64"
+          },
+          {
+            "name": "fees_to_oracle",
+            "type": "u64"
+          },
+          {
+            "name": "auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MomentFrozen",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "until",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PerpMarket",
+      "docs": [
+        "One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 5 KB)."
+      ],
+      "serialization": "bytemuck",
+      "repr": {
+        "kind": "c"
+      },
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "keeper",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "escrow",
+            "type": "pubkey"
+          },
+          {
+            "name": "tempo_vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_link",
+            "type": "pubkey"
+          },
+          {
+            "name": "subject",
+            "docs": [
+              "onair_proof Verdict subject for settle_outcome (the market link)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "cut_ts",
+            "type": "i64"
+          },
+          {
+            "name": "frozen_until",
+            "type": "i64"
+          },
+          {
+            "name": "last_mark_ts",
+            "type": "i64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "last_mark",
+            "type": "u64"
+          },
+          {
+            "name": "settle_mark",
+            "type": "u64"
+          },
+          {
+            "name": "oi_long",
+            "docs": [
+              "Open notional per side."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "oi_short",
+            "type": "u64"
+          },
+          {
+            "name": "total_collateral",
+            "type": "u64"
+          },
+          {
+            "name": "total_reserved",
+            "type": "u64"
+          },
+          {
+            "name": "fees_collected",
+            "type": "u64"
+          },
+          {
+            "name": "next_position_id",
+            "type": "u64"
+          },
+          {
+            "name": "twap_window_secs",
+            "type": "u32"
+          },
+          {
+            "name": "max_staleness_secs",
+            "type": "u32"
+          },
+          {
+            "name": "bucket_secs",
+            "type": "u32"
+          },
+          {
+            "name": "close_only_secs",
+            "type": "u32"
+          },
+          {
+            "name": "open_positions",
+            "type": "u32"
+          },
+          {
+            "name": "ring_head",
+            "type": "u16"
+          },
+          {
+            "name": "ring_len",
+            "type": "u16"
+          },
+          {
+            "name": "open_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "borrow_bps_hour",
+            "type": "u16"
+          },
+          {
+            "name": "sym",
+            "type": {
+              "array": [
+                "u8",
+                16
+              ]
+            }
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "settle_kind",
+            "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "type": "u8"
+          },
+          {
+            "name": "max_leverage",
+            "type": "u8"
+          },
+          {
+            "name": "gain_cap_k",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "escrow_bump",
+            "type": "u8"
+          },
+          {
+            "name": "_pad",
+            "type": {
+              "array": [
+                "u8",
+                12
+              ]
+            }
+          },
+          {
+            "name": "ring",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "MarkSample"
+                  }
+                },
+                256
+              ]
+            }
+          },
+          {
+            "name": "buckets",
+            "type": {
+              "array": [
+                {
+                  "defined": {
+                    "name": "MarkBucket"
+                  }
+                },
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PerpMarketCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "sym",
+            "type": {
+              "array": [
+                "u8",
+                16
+              ]
+            }
+          },
+          {
+            "name": "market_link",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "max_leverage",
+            "type": "u8"
+          },
+          {
+            "name": "gain_cap_k",
+            "type": "u8"
+          },
+          {
+            "name": "cut_ts",
+            "type": "i64"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PerpPosition",
+      "docs": [
+        "PDA seeds: [POSITION, perp_market, owner, id (u64 le)]. Closed (rent to owner) on exit."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "side",
+            "type": "u8"
+          },
+          {
+            "name": "leverage",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "collateral",
+            "docs": [
+              "Collateral at risk (the open fee was paid on top)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "notional",
+            "type": "u64"
+          },
+          {
+            "name": "entry",
+            "docs": [
+              "Entry mark, YES ppm."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "ko_yes",
+            "docs": [
+              "Knock-out trigger, YES ppm."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "reserve",
+            "docs": [
+              "Max gain, reserved from Tempo."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "open_fee",
+            "type": "u64"
+          },
+          {
+            "name": "borrow_bps_hour",
+            "type": "u16"
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PerpSettled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "settle_mark",
+            "type": "u64"
+          },
+          {
+            "name": "at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PositionClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "position",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "reason",
+            "docs": [
+              "See `exit`."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "mark",
+            "type": "u64"
+          },
+          {
+            "name": "payout",
+            "type": "u64"
+          },
+          {
+            "name": "pnl",
+            "docs": [
+              "payout - collateral, before borrow (borrow reported apart)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "borrow_fee",
+            "type": "u64"
+          },
+          {
+            "name": "vault_repaid",
+            "type": "u64"
+          },
+          {
+            "name": "vault_loss",
+            "type": "u64"
+          },
+          {
+            "name": "vault_income",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PositionOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "position",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "side",
+            "type": "u8"
+          },
+          {
+            "name": "leverage",
+            "type": "u8"
+          },
+          {
+            "name": "collateral",
+            "type": "u64"
+          },
+          {
+            "name": "notional",
+            "type": "u64"
+          },
+          {
+            "name": "entry",
+            "type": "u64"
+          },
+          {
+            "name": "ko_yes",
+            "type": "u64"
+          },
+          {
+            "name": "reserve",
+            "type": "u64"
+          },
+          {
+            "name": "open_fee",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Vault",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). PDA seeds: [VAULT, &[kind], &[mode]]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "Token account owned by this vault PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "share_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "free",
+            "docs": [
+              "Free, reserved for open obligations, and lent out to grantees, in mint base units."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "reserved",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "admin",
+            "docs": [
+              "Policy key, held by a Squads v4 multisig."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "threshold",
+            "type": "u8"
+          },
+          {
+            "name": "signer_count",
+            "type": "u8"
+          },
+          {
+            "name": "signers",
+            "type": {
+              "array": [
+                "pubkey",
+                7
+              ]
+            }
+          },
+          {
+            "name": "signer_epoch",
+            "docs": [
+              "Bumps on every signer change; approvals from an older set stop counting."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "deployed",
+            "docs": [
+              "Cost basis of funds moved out by Transfer proposals (strategy positions)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_adjust",
+            "docs": [
+              "Marked value change of deployed funds."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "nav_marked_at",
+            "type": "i64"
+          },
+          {
+            "name": "withdraw_delay",
+            "docs": [
+              "Seconds a withdrawal request waits before it can be processed (the epoch)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "deposit_cap",
+            "docs": [
+              "Max NAV after a deposit; 0 means no cap."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_mark_step_bps",
+            "docs": [
+              "Max NAV change one agent may make in one mark_nav or return_funds."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "proposal_ttl",
+            "type": "i64"
+          },
+          {
+            "name": "next_proposal",
+            "type": "u64"
+          },
+          {
+            "name": "queue_head",
+            "type": "u64"
+          },
+          {
+            "name": "queue_tail",
+            "type": "u64"
+          },
+          {
+            "name": "queued_shares",
+            "type": "u64"
+          },
+          {
+            "name": "treasury_bump",
+            "type": "u8"
+          },
+          {
+            "name": "share_bump",
+            "type": "u8"
+          },
+          {
+            "name": "escrow_bump",
+            "type": "u8"
+          },
+          {
+            "name": "total_gain",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Verdict",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
+        "PDA seeds: [VERDICT, subject.as_ref()]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "evidence_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "onair_core Creator PDA whose bond backs this verdict."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 play, 1 real: which bond and which dispute escrow."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "pot",
+            "docs": [
+              "Total pool of the subject, recorded by onair_calls (record_pot); sizes the dispute bond and slash."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "models_agree",
+            "docs": [
+              "Grade M: both models agreed."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "ai_outcome",
+            "docs": [
+              "Grade M: the AI's proposed outcome (outcome stays NONE while a review panel is pending)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "docs": [
+              "Outcome before a dispute overturned it."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "settled_by",
+            "docs": [
+              "Key whose signature (or post) settled this verdict."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    }
+  ]
+}
