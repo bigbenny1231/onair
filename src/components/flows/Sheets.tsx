@@ -153,7 +153,7 @@ function EligBody() {
   const started = useRef(false);
   useEffect(() => {
     if (started.current) return; started.current = true;
-    (async () => { const it = api.wallet.checkEligibility(); for (;;) { const r = await it.next(); if (r.done) { setDone(true); break; } setSteps((s) => [...s, r.value.step]); } })();
+    (async () => { const it = api.wallet.checkEligibility(); for (;;) { const r = await it.next(); if (r.done) { if (r.value) setDone(true); else { toast({ title: "No eligibility pass on this wallet yet", tone: "neutral" }); close(); } break; } setSteps((s) => [...s, r.value.step]); } })().catch((e: Error) => { toast({ title: e.message, tone: "no" }); close(); });
   }, []);
   return (
     <div className="pt-1">

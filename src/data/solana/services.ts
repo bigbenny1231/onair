@@ -1,0 +1,653 @@
+/**
+ * Services on Solana: the same contracts as mock/, backed by a ChainPort (sdkPort.ts on @onair/sdk), the
+ * indexer REST API (indexer.ts) and RPC websocket subscriptions. Money paths (calls, rides, markets, perps,
+ * coins, vaults, bonds, resolvers, disputes, wallet, proof) read and write the chain. What has no chain side
+ * yet (chat, house tick feed and coach cards, LiveKit go-live, Bridge keys, show packs) comes from `base`.
+ *
+ * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
+ * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
+ */
+import { CALL_PHASE, DISPUTE_STATUS, fromBase, GRADE_LETTER, OUTCOME, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
+import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
+import { LOCK_MS } from "../timing";
+import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
+import type { CallStatus, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry } from "../types";
+import type { Catalog, Indexer, IxCall } from "./indexer";
+import type { CallView, ChainPort, RideView, TxResult } from "./port";
+import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
+
+export interface ModeSource { get(): Mode; subscribe(cb: () => void): Unsub }
+export interface SolanaDeps {
+  port: ChainPort; indexer: Indexer; catalog: Promise<Catalog>; base: Services; mode: ModeSource;
+  proofUrl: string; fetch?: ProofFetch; now?: () => number;
+  /** Poll interval for things with no account to subscribe to (ms). */
+  pollMs?: number;
+}
+
+/** DBC Show Coin base mints use 6 decimals. */
+const COIN_DECIMALS = 6;
+const shortAddr = (a: string) => (a.length > 8 ? `${a.slice(0, 4)}…${a.slice(-3)}` : a);
+const sideOf = (o: number): Side | undefined => (o === OUTCOME.YES ? "YES" : o === OUTCOME.NO ? "NO" : undefined);
+const sideCode = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
+const round = (v: number, mode: Mode) => +v.toFixed(mode === "play" ? 0 : 4);
+const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
+const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
+
+class Hub<T> {
+  private s = new Set<(v: T) => void>();
+  on(cb: (v: T) => void): Unsub { this.s.add(cb); return () => { this.s.delete(cb); }; }
+  emit(v: T) { this.s.forEach((cb) => cb(v)); }
+}
+
+async function sha256HexBytes(text: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function createSolanaServices(d: SolanaDeps): Services {
+  const { port, indexer, base, mode } = d;
+  const now = d.now ?? (() => Date.now());
+  const pollMs = d.pollMs ?? 5000;
+  let catalog: Catalog = { streams: [], markets: [], perps: [], coins: [], vaults: [] };
+  const ready = d.catalog.then((c) => { catalog = c; return c; });
+
+  const addrOf = (list: ({ [k: string]: unknown } & Partial<Record<Mode, string>>)[], key: string, k: string, m: Mode) => list.find((x) => x[key] === k)?.[m];
+  const streamAddr = (id: string, m: Mode) => addrOf(catalog.streams, "id", id, m);
+  const streamIdOf = (addr: string) => catalog.streams.find((s) => s.play === addr || s.real === addr)?.id;
+
+  // ---------------------------------------------------------------- wallet state
+  let wallet: WalletState = { balance: { play: 0, real: 0 }, positions: [], address: "", eligible: false, pnl30: { play: 0, real: 0 } };
+  const walletHub = new Hub<void>();
+  const setWallet = (p: Partial<WalletState>) => { wallet = { ...wallet, ...p }; walletHub.emit(); };
+  const addPosition = (p: Position) => setWallet({ positions: [p, ...wallet.positions.filter((x) => x.id !== p.id)] });
+  const updatePosition = (id: string, patch: Partial<Position>) => setWallet({ positions: wallet.positions.map((p) => (p.id === id ? { ...p, ...patch } : p)) });
+  const positionById = (id: string) => wallet.positions.find((p) => p.id === id);
+
+  async function refreshWallet() {
+    const owner = port.owner();
+    if (!owner) return;
+    const [bal, eligible, ix] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner)]);
+    const patch: Partial<WalletState> = { address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) } };
+    if (ix) patch.pnl30 = { play: ui("play", BigInt(ix.pnl30.play)), real: ui("real", BigInt(ix.pnl30.real)) };
+    const ixPositions = await indexer.positions(owner);
+    if (ixPositions) {
+      const mine = new Map(wallet.positions.map((p) => [p.id, p]));
+      for (const x of ixPositions) mine.set(x.id, { ...fromIndexerPosition(x), ...(mine.get(x.id) ?? {}) });
+      patch.positions = [...mine.values()].sort((a, b) => b.at - a.at);
+    }
+    setWallet(patch);
+  }
+  port.onOwner(() => { void refreshWallet(); });
+  const walletPoll = setInterval(() => { if (port.owner()) void refreshWallet(); }, pollMs * 2);
+  void walletPoll;
+
+  async function ensureOwner() { return port.owner() ?? (await port.connect()); }
+  const receipt = (tx: TxResult, position: Position) => ({ ok: true as const, tx: tx.signature, at: now(), position: { ...position, status: "open" as const, tx: tx.signature } });
+  const afterTx = () => { void refreshWallet(); };
+
+  // ---------------------------------------------------------------- calls: registry, questions, live state
+  const calls = new Map<string, { address: string; stream: string; streamId: string; mode: Mode; view?: CallView; live?: LiveCall }>();
+  const callKey = (v: { index: number; stream: string }) => `#${v.index}·${v.stream.slice(0, 4)}`;
+  const qCache = new Map<string, string>();
+  async function questionFor(streamId: string, hash: string, fromIx?: string | null): Promise<string> {
+    if (fromIx) { qCache.set(hash, fromIx); return fromIx; }
+    if (qCache.has(hash)) return qCache.get(hash)!;
+    for (const q of [...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : [])]) {
+      if ((await sha256HexBytes(q)) === hash) { qCache.set(hash, q); return q; }
+    }
+    const t = (await indexer.question(hash))?.text;
+    if (t) { qCache.set(hash, t); return t; }
+    return "What happens next?";
+  }
+
+  function statusOf(v: CallView, at: number): CallStatus {
+    if (v.phase === CALL_PHASE.SETTLED || v.phase === CALL_PHASE.VOIDED) return "resolved";
+    const lock = v.lockAt * 1000, watch = v.watchStartsAt ? v.watchStartsAt * 1000 : lock + LOCK_MS, end = v.watchEndsAt * 1000;
+    if (at < lock) return v.phase === CALL_PHASE.OPEN ? "open" : "closed";
+    if (at < watch) return "closed";
+    if (at < end) return "watch";
+    return "resolving";
+  }
+  function toLive(v: CallView, streamId: string, question: string, history: Side[]): LiveCall {
+    const lock = v.lockAt * 1000, watch = v.watchStartsAt ? v.watchStartsAt * 1000 : lock + LOCK_MS;
+    return {
+      id: callKey(v), streamId, question, opensAt: v.openedAt * 1000, closesAt: lock, lockAt: lock, watchAt: watch, watchEndsAt: v.watchEndsAt * 1000,
+      yesPool: sol(v.mode, v.yesPool), noPool: sol(v.mode, v.noPool), status: statusOf(v, now()),
+      outcome: sideOf(v.outcome), voided: v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID, history, drandRound: v.drandRound || undefined,
+    };
+  }
+
+  /** Settle local call positions once a call's verdict lands on chain; claims go to the internal wallet. */
+  const settled = new Set<string>();
+  async function onResolved(key: string, v: CallView) {
+    if (settled.has(key)) return;
+    settled.add(key);
+    const owner = port.owner();
+    const mine = wallet.positions.filter((p) => p.kind === "call" && p.callId === key && p.status === "open");
+    if (!owner || !mine.length) return;
+    const pos = await port.callPosition(v.address, owner);
+    const voided = v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID;
+    const out = sideOf(v.outcome);
+    for (const p of mine) {
+      if (voided || !out) { updatePosition(p.id, { status: "closed", payout: p.size }); continue; }
+      const won = p.side === out;
+      const payout = won ? round(winPayout(p.size, sol(v.mode, v.yesPool), sol(v.mode, v.noPool), p.side as Side), p.mode) : 0;
+      updatePosition(p.id, { status: won ? "won" : "lost", payout });
+    }
+    if (pos && !pos.claimed) { try { await port.claim({ call: v.address, owner }); } catch { /* claimable later; balance refresh shows it */ } }
+    afterTx();
+  }
+
+  async function historyFor(streamAddress: string, streamId: string, index: number, m: Mode): Promise<Side[]> {
+    const ix = await indexer.calls(streamAddress, 12);
+    if (ix) return ix.filter((c) => c.index < index).map((c) => sideOf(c.outcome)).filter((s): s is Side => !!s).slice(0, 10).reverse();
+    const out: Side[] = [];
+    for (let i = index - 1; i >= Math.max(0, index - 10); i--) {
+      const { view } = await port.callAt(streamAddress, i);
+      const s = view && sideOf(view.outcome);
+      if (s) out.unshift(s);
+    }
+    void streamId; void m;
+    return out;
+  }
+
+  function subscribeCall(streamId: string, cb: (c: LiveCall) => void): Unsub {
+    let alive = true; let subs: Unsub[] = []; let cur: { key: string; view: CallView; question: string; history: Side[] } | undefined;
+    const drop = () => { subs.forEach((u) => u()); subs = []; };
+    const emit = () => {
+      if (!cur || !alive) return;
+      const live = toLive(cur.view, streamId, cur.question, cur.history);
+      const reg = calls.get(cur.key); if (reg) reg.live = live;
+      cb(live);
+      if (live.status === "resolved") void onResolved(cur.key, cur.view);
+    };
+    const reloadCall = async (address: string) => { const v = await port.call(address); if (v && cur && cur.view.address === address) { cur.view = v; emit(); } };
+    const load = async () => {
+      await ready;
+      const m = mode.get(); const sAddr = streamAddr(streamId, m);
+      if (!sAddr || !alive) return;
+      const s = await port.stream(sAddr);
+      if (!s || s.nextCall === 0 || !alive) return;
+      const { address, view } = await port.callAt(sAddr, s.nextCall - 1);
+      if (!view || !alive) return;
+      const key = callKey(view);
+      if (cur?.key === key) { cur.view = view; emit(); return; }
+      const ixCall: IxCall | undefined = (await indexer.calls(sAddr, 1))?.find((c) => c.address === address);
+      const question = await questionFor(streamId, view.questionHash, ixCall?.question);
+      const history = await historyFor(sAddr, streamId, view.index, m);
+      calls.set(key, { address, stream: sAddr, streamId, mode: m, view });
+      drop();
+      cur = { key, view, question, history };
+      subs.push(port.onAccount(address, () => void reloadCall(address)), port.onAccount(sAddr, () => void load()));
+      emit();
+    };
+    void load();
+    const clock = setInterval(emit, 1000);
+    const poll = setInterval(() => void load(), pollMs);
+    const offMode = mode.subscribe(() => { cur = undefined; drop(); void load(); });
+    return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
+  }
+
+  // ---------------------------------------------------------------- rides
+  const rides = new Map<string, Ride>();
+  const rideAddr = new Map<string, { address: string; mode: Mode }>();
+  function toRide(rv: RideView, rung: CallView | undefined, streamId: string, question: string, history: Ride["history"]): Ride {
+    const m = rung?.mode ?? mode.get();
+    const survive = rung ? (rv.surviveSide === 1 ? rung.yesPool : rung.noPool) : 0n;
+    const bust = rung ? (rv.surviveSide === 1 ? rung.noPool : rung.yesPool) : 0n;
+    const st = rung ? statusOf(rung, now()) : "open";
+    const phase: Ride["phase"] = rv.status === RIDE_STATUS.BUSTED ? "bust" : st === "open" ? "boarding" : st === "closed" ? "locked" : st === "watch" ? "watch" : st === "resolving" ? "verdict" : "boarding";
+    const s = sol(m, survive), b = sol(m, bust);
+    return {
+      id: rv.address, streamId, question, rung: rv.rungs + 1, index: Number(rv.index) / 1e9, riders: rv.riders, survivePool: s, bustPool: b, phase, history,
+      nextStep: s > 0 ? 1 + (0.98 * b) / s : 1, callId: rung ? callKey(rung) : "",
+    };
+  }
+  function subscribeRide(streamId: string, cb: (r: Ride) => void): Unsub {
+    let alive = true; let subs: Unsub[] = [];
+    const load = async () => {
+      await ready;
+      const m = mode.get(); const sAddr = streamAddr(streamId, m);
+      if (!sAddr) return;
+      const s = await port.stream(sAddr);
+      if (!s?.activeRide || !alive) return;
+      const rv = await port.ride(s.activeRide);
+      if (!rv) return;
+      const rung = rv.rungCall ? await port.call(rv.rungCall) : undefined;
+      if (rung) calls.set(callKey(rung), { address: rung.address, stream: sAddr, streamId, mode: m, view: rung });
+      const ix = await indexer.currentRide(sAddr);
+      const question = await questionFor(streamId, rv.questionHash, ix?.question);
+      const history = (ix?.history ?? []).map((h) => ({ rung: h.rung, step: Number(h.step), survived: h.survived, callId: h.call }));
+      const r = toRide(rv, rung, streamId, question, history);
+      rides.set(streamId, r); rideAddr.set(r.id, { address: rv.address, mode: m });
+      if (rv.status === RIDE_STATUS.BUSTED) for (const p of wallet.positions) if (p.kind === "ride" && p.rideId === rv.address && p.status === "open") updatePosition(p.id, { status: "lost", payout: 0, rungs: rv.rungs - (p.rung ?? 1) + 1 });
+      subs.forEach((u) => u());
+      subs = [port.onAccount(rv.address, () => void load()), ...(rv.rungCall ? [port.onAccount(rv.rungCall, () => void load())] : [])];
+      if (alive) cb(r);
+    };
+    void load();
+    const poll = setInterval(() => void load(), pollMs);
+    const offMode = mode.subscribe(() => void load());
+    return () => { alive = false; subs.forEach((u) => u()); clearInterval(poll); offMode(); };
+  }
+
+  // ---------------------------------------------------------------- markets (pm-AMM)
+  const marketState = new Map<string, { link: string; mode: Mode; yesR: number; noR: number; yes: number }>();
+  async function marketRow(m: SegmentMarket, md: Mode): Promise<SegmentMarket | undefined> {
+    const link = addrOf(catalog.markets, "id", m.id, md);
+    if (!link) return undefined;
+    const ix = (await indexer.markets())?.find((x) => x.link === link);
+    const mv = await port.market(link);
+    const yesR = mv ? sol(md, mv.reserveYes) : 1, noR = mv ? sol(md, mv.reserveNo) : 1;
+    // Exact price from the indexer (pm-AMM curve); else the reserve ratio as an estimate.
+    const yes = ix ? ix.yesPriceBps / 100 : (noR / (yesR + noR)) * 100;
+    marketState.set(m.id, { link, mode: md, yesR, noR, yes });
+    return { ...m, yes: Math.round(yes), volume: ix ? sol(md, BigInt(ix.volume)) : 0 };
+  }
+
+  // ---------------------------------------------------------------- perps
+  const marks = new Map<string, number>();
+  const markHub = new Map<string, Hub<{ time: number; value: number }>>();
+  const perpAddr = (sym: string, md: Mode) => addrOf(catalog.perps, "sym", sym, md);
+  const fxPerp = (sym: string) => fxPerps.find((p) => p.sym === sym)!;
+  const borrow = new Map<string, number>();
+  async function readMark(sym: string) {
+    await ready;
+    const a = perpAddr(sym, mode.get());
+    if (!a) return marks.get(sym);
+    const pv = await port.perp(a);
+    if (!pv) return marks.get(sym);
+    const v = Number(pv.lastMark) / 10_000;
+    marks.set(sym, v); borrow.set(sym, pv.borrowBpsHour / 10_000);
+    markHub.get(sym)?.emit({ time: Math.floor(now() / 1000), value: +v.toFixed(2) });
+    return v;
+  }
+  const markOf = (sym: string) => marks.get(sym) ?? 50;
+
+  // ---------------------------------------------------------------- coins
+  const held = new Map<string, number>();
+  const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
+  const supply = new Map(fxCoins.map((c) => [c.sym, c.supply]));
+  async function refreshHeld(sym: string, md: Mode) {
+    const owner = port.owner(); const mint = coinMint(sym, md);
+    if (!owner || !mint) return 0;
+    const n = Number(await port.tokenBalance(owner, mint)) / 10 ** COIN_DECIMALS;
+    held.set(`${sym}:${md}`, n);
+    return n;
+  }
+
+  // ---------------------------------------------------------------- vault log + resolvers
+  let vlog: VaultLogEntry[] = [];
+  const vlogHub = new Hub<VaultLogEntry>();
+  async function pollVaultLog() {
+    const xs = await indexer.vaultLog();
+    if (!xs) return;
+    const seen = new Set(vlog.map((e) => e.id));
+    const fresh = xs.filter((e) => !seen.has(e.id));
+    vlog = [...fresh, ...vlog].slice(0, 60);
+    fresh.reverse().forEach((e) => vlogHub.emit(e));
+  }
+  const resHub = new Hub<void>();
+  const tierOf = (correct: number): Resolver["tier"] => (correct >= 500 ? "Gold" : correct >= 100 ? "Silver" : "Bronze");
+
+  // ---------------------------------------------------------------- studio
+  let studioChain: Partial<StudioState> = {};
+  const studioHub = new Hub<void>();
+  async function refreshStudio() {
+    const owner = port.owner(); if (!owner) return;
+    const c = await port.creator(owner); if (!c) return;
+    const md = mode.get();
+    const bond = sol(md, c.bond[md]);
+    studioChain = { bond, exposure: sol(md, c.exposure[md]), exposureCap: bond * 0.8 };
+    studioHub.emit();
+  }
+
+  return {
+    streams: {
+      list: base.streams.list,
+      get: base.streams.get,
+      creator: base.streams.creator,
+      segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
+      subscribeCall,
+      subscribeChat: (sid: string, cb: (m: ChatMsg) => void) => base.streams.subscribeChat(sid, cb),
+      sendChat: (sid, text) => base.streams.sendChat(sid, text),
+    },
+
+    calls: {
+      multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side),
+      async place({ callId, streamId, side, amount, mode: md }) {
+        const reg = calls.get(callId);
+        if (!reg || reg.mode !== md) throw new Error("This call is not on chain in this mode");
+        const live = reg.live;
+        if (!live || live.status !== "open" || now() >= live.lockAt) throw new Error("This call is locked");
+        await ensureOwner();
+        const position: Position = { id: `${reg.address}:${now()}`, kind: "call", label: live.question, side, size: amount, entry: 0, status: "pending", mode: md, at: now(), callId, streamId };
+        addPosition(position);
+        try {
+          const tx = await port.placeCall({ stream: reg.stream, call: reg.address, side, amount: toBase(md, amount), mode: md });
+          updatePosition(position.id, { status: "open", tx: tx.signature });
+          afterTx();
+          return receipt(tx, position);
+        } catch (e) { setWallet({ positions: wallet.positions.filter((p) => p.id !== position.id) }); throw e; }
+      },
+    },
+
+    rides: {
+      streams: () => fxStreams.filter((s) => s.bust && catalog.streams.some((c) => c.id === s.id)).map((s) => s.id),
+      subscribe: subscribeRide,
+      current: (sid) => rides.get(sid),
+      async join({ streamId, amount, mode: md }) {
+        const r = rides.get(streamId); const ra = r && rideAddr.get(r.id);
+        if (!r || !ra || r.phase !== "boarding") throw new Error("Boards at the next rung's open phase");
+        await ensureOwner();
+        const tx = await port.joinRide({ ride: ra.address, amount: toBase(md, amount), mode: md });
+        const position: Position = { id: `${ra.address}:ride`, kind: "ride", label: r.question, side: "NO", size: amount, entry: r.index, rung: r.rung, rideId: ra.address, status: "open", mode: md, at: now(), streamId, tx: tx.signature };
+        addPosition(position); afterTx();
+        return receipt(tx, position);
+      },
+      async cashOut(id) {
+        const p = positionById(id);
+        if (!p || p.status !== "open" || !p.rideId) throw new Error("Nothing to cash out");
+        const r = p.streamId ? rides.get(p.streamId) : undefined;
+        if (!r || r.id !== p.rideId || r.phase !== "boarding") throw new Error("Cash out between rungs, while calls are open");
+        const tx = await port.cashOut({ ride: p.rideId });
+        const ev = tx.events.find((e) => e.name === "RideCashedOut")?.data as { payout?: bigint } | undefined;
+        const payout = ev?.payout != null ? round(ui(p.mode, ev.payout), p.mode) : round(p.size * (r.index / p.entry), p.mode);
+        const rungs = r.rung - (p.rung ?? 1);
+        updatePosition(id, { status: "won", payout, rungs, callId: r.history[r.history.length - 1]?.callId });
+        afterTx();
+        return { payout, rungs, index: p.size ? payout / p.size : 1 };
+      },
+    },
+
+    markets: {
+      list: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
+      quote({ id, side, amount }) {
+        // Estimate on the last read reserves (complete-set mint + swap, as the mock); the program's own
+        // curve sets the fill and the receipt shows the real shares.
+        const m = marketState.get(id) ?? { yesR: 1000, noR: 1000 };
+        const k = m.yesR * m.noR;
+        const [a, b] = side === "YES" ? [m.yesR + amount, m.noR + amount] : [m.noR + amount, m.yesR + amount];
+        const keep = k / b; const shares = a - keep;
+        const after = side === "YES" ? (b / (keep + b)) * 100 : (keep / (keep + b)) * 100;
+        return { shares, avg: amount / Math.max(1e-9, shares), after };
+      },
+      async buy({ id, side, amount, mode: md }) {
+        await ready;
+        const link = addrOf(catalog.markets, "id", id, md);
+        if (!link) throw new Error("This market is not on chain in this mode");
+        await ensureOwner();
+        const tx = await port.marketBuy({ link, side, amount: toBase(md, amount), mode: md });
+        const shares = sol(md, tx.shares);
+        const label = fxMarkets.find((m) => m.id === id)?.question ?? id;
+        const position: Position = { id: `${link}:${side}`, kind: "market", label, side, size: amount, entry: shares ? (fromUnit(amount, md) / shares) * 100 : 0, shares, marketId: id, streamId: fxMarkets.find((m) => m.id === id)?.streamId, status: "open", mode: md, at: now(), tx: tx.signature };
+        const prev = positionById(position.id);
+        addPosition(prev && prev.status === "open" ? { ...position, size: prev.size + amount, shares: (prev.shares ?? 0) + shares } : position);
+        afterTx();
+        return receipt(tx, position);
+      },
+      async sell(id) {
+        const p = positionById(id);
+        if (!p || !p.marketId) throw new Error("Nothing to sell");
+        const link = addrOf(catalog.markets, "id", p.marketId, p.mode)!;
+        const tx = await port.marketSell({ link, side: p.side as Side, shares: toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
+        const proceeds = round(ui(p.mode, tx.proceeds), p.mode);
+        updatePosition(id, { status: "closed", payout: proceeds }); afterTx();
+        return { proceeds };
+      },
+    },
+
+    perps: {
+      async list() {
+        await ready; const md = mode.get();
+        const ix = await indexer.perps();
+        const rows = await Promise.all(fxPerps.filter((p) => perpAddr(p.sym, md)).map(async (p): Promise<Perp> => {
+          const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.address === a);
+          const mark = (await readMark(p.sym)) ?? p.mark;
+          const series = (await indexer.marks(a, Math.floor(now() / 1000) - 86_400))?.map((s) => ({ time: s.time, value: Number(s.value) / 10_000 })) ?? [{ time: Math.floor(now() / 1000), value: mark }];
+          return { ...p, mark, change24h: row?.change24h ?? 0, oi: row ? sol(md, BigInt(row.oiLong) + BigInt(row.oiShort)) : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series };
+        }));
+        return rows;
+      },
+      mark: markOf,
+      subscribeMark(sym, cb) {
+        if (!markHub.has(sym)) markHub.set(sym, new Hub());
+        const off = markHub.get(sym)!.on(cb);
+        let sub: Unsub | undefined;
+        void ready.then(() => { const a = perpAddr(sym, mode.get()); if (a) sub = port.onAccount(a, () => void readMark(sym)); void readMark(sym); });
+        const poll = setInterval(() => void readMark(sym), pollMs);
+        return () => { off(); sub?.(); clearInterval(poll); };
+      },
+      quote: ({ sym, side, collateral, lev }) => { const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
+      async open({ sym, side, collateral, lev, mode: md }) {
+        await ready;
+        const a = perpAddr(sym, md);
+        if (!a) throw new Error("This perp is not on chain in this mode");
+        await ensureOwner();
+        const p = fxPerp(sym); const entry = (await readMark(sym)) ?? markOf(sym);
+        const q = perpQuote({ yesMark: entry, side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour });
+        const tx = await port.perpOpen({ perp: a, side, collateral: toBase(md, collateral), leverage: q.lev, mode: md });
+        const pv = await port.perpPosition(tx.position);
+        const position: Position = {
+          id: tx.position, kind: "perp", label: sym, sym, side, size: collateral, lev: q.lev, entry: pv ? Number(pv.entry) / 10_000 : entry,
+          knockOut: pv ? Number(pv.koYes) / 10_000 : q.knockOut, maxGain: pv ? ui(md, pv.reserve) : q.maxGain, status: "open", mode: md, at: now(), tx: tx.signature,
+        };
+        addPosition(position); afterTx();
+        return receipt(tx, position);
+      },
+      pnl(pos, mark) { const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
+      async close(id) {
+        const pos = positionById(id);
+        if (!pos) throw new Error("No such position");
+        const tx = await port.perpClose({ position: id, mode: pos.mode });
+        const out = round(ui(pos.mode, tx.out), pos.mode);
+        const pnl = round(out - pos.size, pos.mode);
+        updatePosition(id, { status: "closed", payout: out }); afterTx();
+        return { pnl };
+      },
+    },
+
+    coins: {
+      async list() {
+        await ready; const md = mode.get();
+        const ix = await indexer.coins();
+        return fxCoins.filter((c) => coinMint(c.sym, md)).map((c): Coin => {
+          const row = ix?.find((x) => x.sym === c.sym && x.mode === md);
+          if (row) supply.set(c.sym, Number(BigInt(row.supply)) / 10 ** COIN_DECIMALS / 1e6);
+          void refreshHeld(c.sym, md);
+          return row ? { ...c, supply: supply.get(c.sym)!, holders: row.holders, change24h: row.change24h, topHolders: row.topHolders.map((h) => ({ name: shortAddr(h.owner), amount: Number(BigInt(h.amount)) / 10 ** COIN_DECIMALS })) } : { ...c, supply: supply.get(c.sym)! };
+        });
+      },
+      price: (sym) => base.coins.curvePrice(supply.get(sym) ?? 1),
+      curvePrice: (s) => base.coins.curvePrice(s),
+      quote: (sym, s) => base.coins.quote(sym, s),
+      sellQuote: (sym, t) => base.coins.sellQuote(sym, t),
+      held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
+      async buy({ sym, sol: amt, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const tx = await port.coinBuy({ mint, amount: toBase(md, toUnit(amt, md)), mode: md });
+        const tokens = Number(tx.tokens) / 10 ** COIN_DECIMALS;
+        await refreshHeld(sym, md);
+        const position: Position = { id: `${mint}:${tx.signature.slice(0, 8)}`, kind: "coin", label: `$${sym}`, sym, size: Math.round(tokens), entry: tokens ? amt / tokens : 0, status: "open", mode: md, at: now(), tx: tx.signature };
+        addPosition(position); afterTx();
+        return receipt(tx, position);
+      },
+      async sell({ sym, tokens, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        const have = await refreshHeld(sym, md);
+        const amt = Math.min(tokens, have);
+        if (amt <= 0) throw new Error(`No $${sym} to sell`);
+        const tx = await port.coinSell({ mint, tokens: BigInt(Math.floor(amt * 10 ** COIN_DECIMALS)), mode: md });
+        await refreshHeld(sym, md);
+        let left = amt;
+        for (const p of wallet.positions.filter((x) => x.kind === "coin" && x.sym === sym && x.mode === md && x.status === "open").reverse()) {
+          if (left <= 0) break; const take = Math.min(p.size, left); left -= take;
+          updatePosition(p.id, take >= p.size ? { size: 0, status: "closed" } : { size: p.size - take });
+        }
+        afterTx();
+        return { sol: fromUnit(ui(md, tx.out), md), tx: tx.signature };
+      },
+    },
+
+    vaults: {
+      async list() {
+        await ready; const md = mode.get();
+        const ix = await indexer.vaults();
+        return fxVaults.map((v): Vault => {
+          const kind = catalog.vaults.find((c) => c.id === v.id)?.kind;
+          const row = ix?.find((x) => x.kind === kind && x.mode === md);
+          return row ? { ...v, tvl: sol(md, BigInt(row.tvl)), navChange30d: row.navChange30d, drawdown: row.drawdown, agents: row.agents, quorum: row.quorum, series: row.series.length ? row.series : v.series } : v;
+        });
+      },
+      async deposit({ id, amount, mode: md }) {
+        await ready;
+        const kind = catalog.vaults.find((c) => c.id === id)?.kind;
+        if (kind == null) throw new Error("This vault is not on chain");
+        await ensureOwner();
+        const tx = await port.vaultDeposit({ kind, amount: toBase(md, amount), mode: md });
+        const position: Position = { id: `vault:${id}:${md}`, kind: "vault", label: fxVaults.find((v) => v.id === id)?.name ?? id, size: amount, entry: 1, status: "open", mode: md, at: now(), tx: tx.signature };
+        const prev = positionById(position.id);
+        addPosition(prev ? { ...position, size: prev.size + amount } : position); afterTx();
+        return receipt(tx, position);
+      },
+      subscribeLog(cb) { const off = vlogHub.on(cb); void pollVaultLog(); const t = setInterval(() => void pollVaultLog(), pollMs + 2000); return () => { off(); clearInterval(t); }; },
+      log: () => vlog,
+    },
+
+    proof: {
+      async get(callId) {
+        const reg = calls.get(callId);
+        if (!reg) return undefined;
+        const [v, fr, ix, call] = await Promise.all([port.verdict(reg.address), port.frameRoot(reg.address), indexer.proof(reg.address), port.call(reg.address)]);
+        const s = fxStreams.find((x) => x.id === reg.streamId);
+        const live = reg.live;
+        const grade = v ? GRADE_LETTER[v.grade] ?? "M" : s?.grade ?? "M";
+        const st = call ? statusOf(call, now()) : live?.status ?? "open";
+        const verdictIn = !!v && v.status >= VERDICT_STATUS.PROVISIONAL;
+        const final = !!v && v.status === VERDICT_STATUS.FINAL;
+        const inDispute = !!v && (v.status === VERDICT_STATUS.DISPUTED || (v.status === VERDICT_STATUS.PROVISIONAL && now() < v.disputeEndsAt * 1000));
+        const step = (key: string, label: string, detail: string, state: ProofStep["state"]): ProofStep => ({ key, label, detail, state });
+        const steps: ProofStep[] = [
+          step("hash", grade === "F" ? "Feed signed" : grade === "R" ? "Checkpoints signed" : grade === "C" ? "Pack committed" : "Frames committed", fr ? `${fr.frameCount} frames · root on chain` : grade === "F" ? "Bridge signs with the bonded feed key" : "Waiting for the commit", fr || (grade === "F" && verdictIn) ? "done" : st === "watch" ? "active" : "todo"),
+          step("lock", "Call locked", "Before the window starts", st === "open" ? "active" : "done"),
+          step("ai", grade === "F" ? "Feed verdict" : "AI verdict", v ? `${sideOf(v.outcome) ?? "pending"}${grade === "M" ? ` · ${(v.confidenceBps / 100).toFixed(1)}%` : ""}` : "Not posted yet", verdictIn ? "done" : st === "resolving" ? "active" : "todo"),
+          step("panel", "Resolver panel", v && !v.modelsAgree && grade === "M" ? "Drawn: the models disagreed" : "Only if a check disagrees", verdictIn ? "done" : "todo"),
+          step("dispute", "Dispute window", v?.disputeEndsAt ? "10 min, bond-backed" : "Opens with the verdict", final ? "done" : inDispute ? "active" : "todo"),
+          step("paid", "Paid out", "Claimed to winners' wallets", call && call.phase === CALL_PHASE.SETTLED ? "done" : "todo"),
+        ];
+        const out: Proof = {
+          callId, question: live?.question ?? "", outcome: sideOf(v?.outcome ?? 0) ?? live?.outcome ?? "YES", confidence: v ? v.confidenceBps / 100 || 100 : 0, grade,
+          steps, frames: [], resolvers: (ix?.panel ?? []).map((r) => ({ name: shortAddr(r.wallet), vote: sideOf(r.vote) ?? "YES", stake: sol(reg.mode, BigInt(r.stake)) })),
+          feedSig: ix?.feedSig ?? undefined,
+          root: { kind: s?.kind === "house" ? "checkpoint" : "frame", hash: fr?.root ?? v?.evidenceRoot ?? "" },
+          drandRound: v?.drandRound || live?.drandRound, disputeEndsAt: (v?.disputeEndsAt ?? 0) * 1000, slot: ix?.slot ?? 0, sig: ix?.tx ?? "",
+        };
+        return out;
+      },
+      async verifyClip(callId) {
+        const reg = calls.get(callId);
+        if (!reg) return { ok: false, checked: 0, total: 0, detail: "This call is not on chain" };
+        const grade = fxStreams.find((x) => x.id === reg.streamId)?.grade ?? "M";
+        return runVerifyClip({ subject: reg.address, grade, port, proofUrl: d.proofUrl, fetch: d.fetch });
+      },
+    },
+
+    resolvers: {
+      async list() {
+        const owner = port.owner();
+        const ix = await indexer.resolvers();
+        const rows = ix ? ix.map((r) => ({ wallet: r.wallet, stake: BigInt(r.stake), votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed, onPanel: r.onPanel })) : (await port.resolvers()).map((r) => ({ ...r, onPanel: false }));
+        return rows.map((r): Resolver => {
+          const votes = r.votesCorrect + r.votesWrong;
+          return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol("play", r.stake), accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: r.onPanel ? "panel" : "active" };
+        });
+      },
+      async disputes() {
+        const ix = await indexer.disputes();
+        const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
+        if (ix) return ix.map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.call)?.[0] ?? shortAddr(x.call), question: x.question ?? "", bond: sol(x.mode, BigInt(x.bond)), opener: shortAddr(x.disputer), status: stat(x.status), endsAt: x.endsAt * 1000, votes: x.votes, panel: x.panel }));
+        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11 }));
+      },
+      subscribe: (cb) => resHub.on(cb),
+      requirements: (md) => ({ stake: md === "play" ? 10000 : 100, tier: "Silver", yourTier: "Silver" }),
+      async join() { await ensureOwner(); const tx = await port.stakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      disputeBond(callId) { const c = calls.get(callId)?.live; return disputeBond(c ? c.yesPool + c.noPool : 0); },
+      async openDispute({ callId }) {
+        const reg = calls.get(callId);
+        if (!reg) throw new Error("This call is not on chain");
+        await ensureOwner();
+        const v = await port.verdict(reg.address);
+        if (!v || !sideOf(v.outcome)) throw new Error("No verdict to dispute yet");
+        const claimed = v.outcome === OUTCOME.YES ? OUTCOME.NO : OUTCOME.YES;
+        const tx = await port.openDispute({ subject: reg.address, claimedOutcome: claimed });
+        afterTx(); resHub.emit();
+        return { id: tx.signature, callId, question: reg.live?.question ?? "", bond: this.disputeBond(callId), opener: "you", status: "open", endsAt: now() + 10 * 6e4, votes: { uphold: 0, reject: 0 }, panel: 11 };
+      },
+      async vote({ disputeId, uphold }) {
+        const all = await port.disputes();
+        const dsp = all.find((x) => x.address === disputeId);
+        if (!dsp || dsp.status !== DISPUTE_STATUS.OPEN || !dsp.subject) throw new Error("Dispute closed");
+        const tx = await port.vote({ subject: dsp.subject, uphold });
+        resHub.emit();
+        return { tx: tx.signature };
+      },
+    },
+
+    studio: {
+      state: () => ({ ...base.studio.state(), ...studioChain }),
+      subscribe: (cb) => { const a = base.studio.subscribe(cb); const b = studioHub.on(cb); void refreshStudio(); return () => { a(); b(); }; },
+      goLive: () => base.studio.goLive(),
+      endLive: () => base.studio.endLive(),
+      connectGame: (i) => base.studio.connectGame(i),
+      async postBond({ amount, mode: md }) { await ensureOwner(); const tx = await port.postBond({ amount: toBase(md, amount), mode: md }); await refreshStudio(); afterTx(); return { tx: tx.signature }; },
+      async *launchCoin() {
+        const owner = await ensureOwner();
+        const c = await port.creator(owner);
+        if (!c) throw new Error("Register as a creator first");
+        yield { step: "Creator bond checked", ok: true };
+        // Launch needs the screening swarm's attestation (onair_coins attest_screening) from the screening
+        // service, which the app does not reach yet. Say so instead of showing steps that did not happen.
+        throw new Error("Coin launch from the app is not wired yet: it needs the screening service");
+      },
+    },
+
+    shows: base.shows,
+    house: base.house,
+
+    wallet: {
+      get: () => wallet,
+      subscribe: (cb) => walletHub.on(cb),
+      async *checkEligibility() {
+        const owner = await ensureOwner();
+        await refreshWallet();
+        if (!(await port.eligible(owner))) return false;
+        // The pass is issued only after the region, age and wallet screening checks, so holding it backs all four rows.
+        for (const step of ["Region: outside restricted jurisdictions", "Age 18+ confirmed", "Wallet screening passed", "Eligibility pass issued (non-transferable)"]) yield { step, ok: true };
+        setWallet({ eligible: true });
+        return true;
+      },
+      connect: async () => { const a = await ensureOwner(); await refreshWallet(); return a; },
+    },
+  };
+
+  function fromIndexerPosition(x: { id: string; kind: Position["kind"]; mode: Mode; status: Position["status"]; at: number; tx: string; [k: string]: unknown }): Position {
+    const md = x.mode; const big = (k: string) => (x[k] != null ? BigInt(String(x[k])) : 0n);
+    const p: Position = { id: x.id, kind: x.kind, label: String(x.label ?? x.sym ?? x.kind), size: 0, entry: 0, status: x.status, mode: md, at: x.at * 1000, tx: x.tx };
+    switch (x.kind) {
+      case "call": { const key = [...calls.entries()].find(([, c]) => c.address === x.call)?.[0]; return { ...p, side: big("yes") > 0n || x.side === 1 ? "YES" : "NO", size: ui(md, big("amount")), payout: ui(md, big("payout")), callId: key, streamId: streamIdOf(String(x.stream)) }; }
+      case "ride": return { ...p, side: "NO", size: ui(md, big("stake")), entry: Number(big("entryIndex")) / 1e9, rideId: String(x.ride), payout: ui(md, big("payout")), rungs: Number(x.rungs ?? 0), streamId: streamIdOf(String(x.stream)) };
+      case "perp": return { ...p, sym: String(x.sym), label: String(x.sym), side: x.side === 1 ? "SHORT" : "LONG", size: ui(md, big("collateral")), lev: Number(x.leverage), entry: Number(big("entry")) / 10_000, knockOut: Number(big("koYes")) / 10_000, maxGain: ui(md, big("maxGain")) };
+      case "market": return { ...p, side: x.side === 2 ? "NO" : "YES", size: ui(md, big("cost")), shares: sol(md, big("shares")), marketId: catalog.markets.find((m) => m.play === x.link || m.real === x.link)?.id };
+      case "coin": return { ...p, sym: String(x.sym), label: `$${String(x.sym)}`, size: Number(big("amount")) / 10 ** COIN_DECIMALS, entry: 0 };
+      case "vault": return { ...p, size: ui(md, big("deposited")), entry: 1 };
+    }
+  }
+}
+
+export { sideCode };

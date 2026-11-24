@@ -1,0 +1,37 @@
+/**
+ * Solana data layer settings, all from Vite env (VITE_DATA=solana turns this layer on).
+ *   VITE_RPC_URL        RPC http endpoint (default http://127.0.0.1:8899)
+ *   VITE_RPC_WS         RPC websocket (default: the http URL with ws:// and port + 1)
+ *   VITE_CLUSTER        devnet | localnet | mainnet (burner Play keys and airdrops only off mainnet)
+ *   VITE_INDEXER_URL    indexer REST base (docs/build/INDEXER_API.md); empty = getProgramAccounts fallback
+ *   VITE_CATALOG_URL    catalog JSON when there is no indexer (default ./catalog.json)
+ *   VITE_PROOF_URL      proof worker HTTP base for Verify clip (docs/build/PROOF_WORKER.md; default /proof)
+ *   VITE_SESSION_KEYS   on | off: one approval, then calls and rides are signed by an in-memory session key
+ *   VITE_SESSION_CAP    session spend cap in base units (default 10000000000 = 10,000 pts or 10 SOL)
+ */
+export interface SolanaConfig {
+  rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
+  indexerUrl?: string; catalogUrl: string; proofUrl: string;
+  sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
+}
+
+const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
+const wsFor = (http: string) => {
+  try { const u = new URL(http); u.protocol = u.protocol === "https:" ? "wss:" : "ws:"; if (u.port) u.port = String(Number(u.port) + 1); return u.toString(); }
+  catch { return "ws://127.0.0.1:8900"; }
+};
+
+export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
+  const rpcUrl = over.rpcUrl ?? env.VITE_RPC_URL ?? "http://127.0.0.1:8899";
+  const cluster = (over.cluster ?? env.VITE_CLUSTER ?? "localnet") as SolanaConfig["cluster"];
+  return {
+    rpcUrl, cluster,
+    wsUrl: over.wsUrl ?? env.VITE_RPC_WS ?? wsFor(rpcUrl),
+    indexerUrl: over.indexerUrl ?? (env.VITE_INDEXER_URL || undefined),
+    catalogUrl: over.catalogUrl ?? env.VITE_CATALOG_URL ?? "./catalog.json",
+    proofUrl: over.proofUrl ?? env.VITE_PROOF_URL ?? "/proof",
+    sessionKeys: over.sessionKeys ?? env.VITE_SESSION_KEYS !== "off",
+    sessionCap: over.sessionCap ?? BigInt(env.VITE_SESSION_CAP ?? "10000000000"),
+    sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
+  };
+}

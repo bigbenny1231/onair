@@ -336,7 +336,8 @@ function LaunchCoin() {
   const go = async () => {
     setRun("pending"); setDone([]);
     const it = api.studio.launchCoin({ sym, name, pitch, mode });
-    for (;;) { const r = await it.next(); if (r.done) break; setDone((d) => [...d, r.value.step]); }
+    try { for (;;) { const r = await it.next(); if (r.done) break; setDone((d) => [...d, r.value.step]); } }
+    catch (e) { setRun("idle"); toast({ title: (e as Error).message, tone: "no" }); return; }
     setRun("done"); toast({ title: `$${sym} is live`, body: "First buyers pay the lowest price on the curve", tone: "tally" });
   };
   const launched = st.coinLaunched;

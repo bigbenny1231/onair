@@ -155,6 +155,8 @@ export interface WalletService {
   get(): WalletState;
   subscribe(cb: () => void): Unsub;
   checkEligibility(): AsyncGenerator<{ step: string; ok: boolean }, boolean>;
+  /** Solana mode: connect a Wallet Standard wallet (or the devnet Play burner). Mock has no wallet to connect. */
+  connect?(): Promise<string>;
 }
 
 export interface Services {

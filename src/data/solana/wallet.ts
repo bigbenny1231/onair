@@ -1,0 +1,88 @@
+/**
+ * Wallets for the Solana data layer.
+ *  - Wallet Standard: Phantom, Solflare, Backpack and any wallet that registers standard:connect and
+ *    solana:signTransaction. Its signTransaction feature becomes a @solana/kit TransactionModifyingSigner,
+ *    so the SDK's send() signs through the extension.
+ *  - Play burner (devnet / localnet only): a fresh in-memory key, funded by airdrop for fees, that plays
+ *    with free points from claim_daily. It is never written to storage and is gone on reload.
+ *  - Session keys: after one approval (create_session, which also funds the key's fees), place_call,
+ *    join_ride and cash_out are signed by an in-memory session key up to a spend cap and an expiry.
+ */
+import { getWallets } from "@wallet-standard/app";
+import type { Wallet, WalletAccount } from "@wallet-standard/base";
+import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/features";
+import { SolanaSignTransaction, type SolanaSignTransactionFeature } from "@solana/wallet-standard-features";
+import { address, generateKeyPairSigner, getTransactionDecoder, getTransactionEncoder, type Address, type KeyPairSigner, type Transaction, type TransactionModifyingSigner, type TransactionSigner } from "@solana/kit";
+import type { SolanaConfig } from "./config";
+
+export const PREFERRED_WALLETS = ["Phantom", "Solflare", "Backpack"];
+type Chain = `solana:${string}`;
+export const chainOf = (c: SolanaConfig["cluster"]): Chain => (c === "mainnet" ? "solana:mainnet" : c === "devnet" ? "solana:devnet" : "solana:localnet");
+
+const hasFeatures = (w: Wallet) => StandardConnect in w.features && SolanaSignTransaction in w.features;
+
+/** Solana wallets that registered through Wallet Standard, preferred ones first. */
+export function standardWallets(list: readonly Wallet[] = getWallets().get()): Wallet[] {
+  const rank = (w: Wallet) => { const i = PREFERRED_WALLETS.indexOf(w.name); return i < 0 ? 99 : i; };
+  return list.filter(hasFeatures).sort((a, b) => rank(a) - rank(b));
+}
+
+/** Kit signer over a Wallet Standard account: the wallet signs (and may modify) the wire transaction. */
+export function walletStandardSigner(wallet: Wallet, account: WalletAccount, chain: Chain): TransactionModifyingSigner {
+  const feature = (wallet.features as unknown as SolanaSignTransactionFeature)[SolanaSignTransaction];
+  const enc = getTransactionEncoder(); const dec = getTransactionDecoder();
+  const signer: TransactionModifyingSigner = {
+    address: address(account.address),
+    modifyAndSignTransactions: (async (txs: readonly Transaction[]) => {
+      const out = await feature.signTransaction(...txs.map((t) => ({ account, chain, transaction: new Uint8Array(enc.encode(t)) })));
+      // Keep the lifetime the SDK set; take the wallet's bytes and signatures.
+      return out.map((o, i) => ({ ...txs[i], ...dec.decode(o.signedTransaction) }));
+    }) as unknown as TransactionModifyingSigner["modifyAndSignTransactions"],
+  };
+  return signer;
+}
+
+export interface Session { key: KeyPairSigner; expiresAt: number; cap: bigint; spent: bigint }
+
+export class WalletManager {
+  signer?: TransactionSigner;
+  kind?: "standard" | "burner";
+  name?: string;
+  session?: Session;
+  private subs = new Set<() => void>();
+  constructor(readonly cfg: SolanaConfig, private readonly listWallets: () => readonly Wallet[] = () => getWallets().get()) {}
+
+  get owner(): Address | undefined { return this.signer?.address; }
+  on(cb: () => void) { this.subs.add(cb); return () => { this.subs.delete(cb); }; }
+  private emit() { this.subs.forEach((cb) => cb()); }
+
+  /** Connect the first preferred Wallet Standard wallet; with none, a Play burner off mainnet. */
+  async connect(prefer?: string): Promise<Address> {
+    if (this.signer) return this.signer.address;
+    const ws = standardWallets(this.listWallets());
+    const w = (prefer && ws.find((x) => x.name === prefer)) || ws[0];
+    if (w) {
+      const { accounts } = await (w.features as unknown as StandardConnectFeature)[StandardConnect].connect();
+      const account = accounts[0];
+      if (!account) throw new Error(`${w.name} did not share an account`);
+      this.signer = walletStandardSigner(w, account, chainOf(this.cfg.cluster));
+      this.kind = "standard"; this.name = w.name;
+    } else {
+      if (this.cfg.cluster === "mainnet") throw new Error("No Solana wallet found. Install Phantom, Solflare or Backpack.");
+      this.signer = await generateKeyPairSigner();
+      this.kind = "burner"; this.name = "Play burner";
+    }
+    this.session = undefined;
+    this.emit();
+    return this.signer.address;
+  }
+
+  disconnect() { this.signer = undefined; this.kind = undefined; this.name = undefined; this.session = undefined; this.emit(); }
+
+  /** Sessions only make sense for an extension wallet (a burner already signs locally). */
+  get wantsSession() { return this.cfg.sessionKeys && this.kind === "standard"; }
+  liveSession(nowSecs: number, amount: bigint): Session | undefined {
+    const s = this.session;
+    return s && nowSecs < s.expiresAt - 30 && s.spent + amount <= s.cap ? s : undefined;
+  }
+}

@@ -3,7 +3,7 @@
  * verdict posting by a feed key. The app never calls these; local end to end, the e2e tests and the house
  * runner do. Every account comes from src/pda.ts, so the same code bootstraps a test validator or devnet.
  */
-import { address, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import type { Address, Instruction, TransactionSigner } from "@solana/kit";
 import * as coreIx from "./generated/core/instructions";
 import * as proofIx from "./generated/proof/instructions";
 import * as callsIx from "./generated/calls/instructions";
