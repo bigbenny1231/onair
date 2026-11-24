@@ -1101,7 +1101,8 @@
     {
       "name": "open_dispute",
       "docs": [
-        "Dispute a PROVISIONAL verdict inside its window. Bond = 10% of pot, clamped to [5, 50] units."
+        "Dispute a PROVISIONAL verdict inside its window. Bond = 10% of pot, clamped to [5, 50] units.",
+        "Refused (`NotEnoughResolvers`) when fewer than MIN_PANEL resolvers could be drawn for its panel."
       ],
       "discriminator": [
         137,
@@ -1424,8 +1425,8 @@
       "docs": [
         "Grade M: the verdict service posts an outcome and evidence root. With two-model agreement and",
         "confidence at or above the bar it is PROVISIONAL at once; otherwise PENDING for a review panel.",
-        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
-        "(Call, MarketLink) must match `mode`."
+        "Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a",
+        "Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink)."
       ],
       "discriminator": [
         76,
@@ -1814,8 +1815,8 @@
       "name": "reveal",
       "docs": [
         "Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL.",
-        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
-        "(Call, MarketLink) must match `mode`."
+        "Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a",
+        "Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink)."
       ],
       "discriminator": [
         9,
@@ -2283,8 +2284,8 @@
       "docs": [
         "Grade F / Grade R: the creator's feed key signed `settle_message`, checked by an Ed25519 precompile",
         "instruction in this transaction. Grade R needs a house creator and a revealed window for the same round.",
-        "Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode",
-        "(Call, MarketLink) must match `mode`."
+        "Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a",
+        "Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink)."
       ],
       "discriminator": [
         28,
@@ -3840,6 +3841,11 @@
       "code": 6046,
       "name": "PanelDrawn",
       "msg": "A panel was drawn; rule or tally it instead"
+    },
+    {
+      "code": 6047,
+      "name": "SubjectNotReady",
+      "msg": "Subject not ready for a verdict (a call before it locks, a market before it ends)"
     }
   ],
   "types": [

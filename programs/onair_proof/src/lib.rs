@@ -119,6 +119,13 @@ pub mod params {
     pub const MARKET_LINK_MODE_OFFSET: usize = 85;
     pub const CALL_STREAM_OFFSET: usize = 8;
     pub const STREAM_MODE_OFFSET: usize = 112;
+    /// Call `lock_at` and MarketLink `end_ts` byte offsets: no verdict on a Call before it locks, or on a
+    /// MarketLink before it ends (wave 1f). Pinned by the LiteSVM suites.
+    pub const CALL_LOCK_AT_OFFSET: usize = 89;
+    pub const MARKET_LINK_END_TS_OFFSET: usize = 248;
+    /// Real-mode calls and markets open only while at least this many resolvers (weight > 0) are staked, so a
+    /// dispute on them can be heard (wave 1f). Play mode is not gated.
+    pub const REAL_MIN_RESOLVERS: usize = MIN_PANEL as usize + 3;
 }
 
 /// onair_markets program (Anchor.toml). Its MarketLink subjects never delegate, so the owner identifies them.
@@ -137,20 +144,28 @@ pub fn account_discriminator(name: &[u8]) -> [u8; 8] {
     h[..8].try_into().unwrap()
 }
 
-/// The mode of a verdict's subject, read from the trailing (remaining) accounts every verdict writer takes:
-/// `[subject]`, plus `[stream]` when the subject is an onair_calls Call. A MarketLink (onair_markets) or a
-/// Call (onair_calls, or the delegation program while on the ER) has a mode the verdict must match; any other
-/// subject (no account, another program) has none. The subject account itself is always required.
-pub fn subject_mode(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<u8>> {
+/// The mode of a verdict's subject and the earliest time a verdict on it may be written, read from the
+/// trailing (remaining) accounts every verdict writer takes: `[subject]`, plus `[stream]` when the subject is an
+/// onair_calls Call. The subject must exist and not be a bare system account (a verdict cannot be written ahead
+/// for a predictable Call or MarketLink address that is not open yet). A MarketLink (onair_markets: its mode, not
+/// before `end_ts`) or a Call (onair_calls, or the delegation program while on the ER: its Stream's mode, not
+/// before `lock_at`) is checked; a subject owned by any other program has neither.
+pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8, i64)>> {
     let s = rem.first().ok_or_else(|| error!(ProofError::WrongSubject))?;
     require_keys_eq!(*s.key, *subject, ProofError::WrongSubject);
+    require!(*s.owner != anchor_lang::system_program::ID && !s.data_is_empty(), ProofError::WrongSubject);
     let data = s.try_borrow_data()?;
+    let i64_at = |d: &[u8], o: usize| -> Result<i64> {
+        let b: [u8; 8] = d.get(o..o + 8).and_then(|x| x.try_into().ok()).ok_or_else(|| error!(ProofError::WrongSubject))?;
+        Ok(i64::from_le_bytes(b))
+    };
     let calls_owned = |o: &Pubkey| *o == CALLS_PROGRAM_ID || *o == DELEGATION_PROGRAM_ID;
     if *s.owner == MARKETS_PROGRAM_ID && data.len() > params::MARKET_LINK_MODE_OFFSET && data[..8] == market_link_discriminator() {
-        return Ok(Some(data[params::MARKET_LINK_MODE_OFFSET]));
+        return Ok(Some((data[params::MARKET_LINK_MODE_OFFSET], i64_at(&data, params::MARKET_LINK_END_TS_OFFSET)?)));
     }
     let so = params::CALL_STREAM_OFFSET;
     if calls_owned(s.owner) && data.len() >= so + 32 && data[..8] == account_discriminator(b"Call") {
+        let lock_at = i64_at(&data, params::CALL_LOCK_AT_OFFSET)?;
         let stream = Pubkey::try_from(&data[so..so + 32]).map_err(|_| error!(ProofError::WrongSubject))?;
         let st = rem.get(1).ok_or_else(|| error!(ProofError::WrongSubject))?;
         require_keys_eq!(*st.key, stream, ProofError::WrongSubject);
@@ -158,16 +173,33 @@ pub fn subject_mode(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<u8>>
         let sd = st.try_borrow_data()?;
         let mo = params::STREAM_MODE_OFFSET;
         require!(sd.len() > mo && sd[..8] == account_discriminator(b"Stream"), ProofError::WrongSubject);
-        return Ok(Some(sd[mo]));
+        return Ok(Some((sd[mo], lock_at)));
     }
     Ok(None)
 }
 
+/// The subject's mode (see `subject_gate`).
+pub fn subject_mode(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<u8>> {
+    Ok(subject_gate(subject, rem)?.map(|(m, _)| m))
+}
+
 fn check_subject_mode(subject: &Pubkey, mode: u8, rem: &[AccountInfo]) -> Result<()> {
-    if let Some(m) = subject_mode(subject, rem)? {
+    if let Some((m, not_before)) = subject_gate(subject, rem)? {
         require!(m == mode, ProofError::BadMode);
+        require!(now()? >= not_before, ProofError::SubjectNotReady);
     }
     Ok(())
+}
+
+/// Resolvers in the registry with weight > 0, for the Real-mode open gate. `info` counts only if it is the
+/// ResolverRegistry: owned by this program with its discriminator (only `initialize` creates one, at the
+/// [b"resolvers"] PDA); any other account counts 0, so the caller refuses with its own error.
+pub fn staked_resolvers(info: &AccountInfo) -> Result<usize> {
+    if *info.owner != crate::ID {
+        return Ok(0);
+    }
+    let data = info.try_borrow_data()?;
+    Ok(ResolverRegistry::try_deserialize(&mut &data[..]).map_or(0, |reg| reg.entries.iter().filter(|e| e.weight > 0).count()))
 }
 
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
@@ -534,6 +566,17 @@ pub struct DrawSnapshot {
 
 /// Fills the snapshot from the registry and locks every drawable entry: its `open_seats` counts this pending
 /// draw too, so it cannot unstake until the draw runs or the wait lapses (it is never seated stake-free).
+/// Entries a draw from this snapshot can seat (weight > 0, barred wallets already 0).
+fn snapshot_eligible(snap: &DrawSnapshot) -> usize {
+    snap.entries.iter().filter(|x| x.weight > 0).count()
+}
+
+/// A snapshot locks its drawable entries only when a panel can be drawn from it (at least MIN_PANEL); a
+/// snapshot nobody can draw from never pins resolvers. Entries never change after fill, so release agrees.
+fn snapshot_locks(snap: &DrawSnapshot) -> bool {
+    snapshot_eligible(snap) >= params::MIN_PANEL as usize
+}
+
 fn fill_snapshot(snap: &mut DrawSnapshot, reg: &mut ResolverRegistry, panel_slot: u64) -> Result<()> {
     let barred = snap.barred;
     snap.panel_slot = panel_slot;
@@ -545,6 +588,9 @@ fn fill_snapshot(snap: &mut DrawSnapshot, reg: &mut ResolverRegistry, panel_slot
             weight: if barred.iter().any(|b| *b != Pubkey::default() && *b == e.wallet) { 0 } else { e.weight },
         })
         .collect();
+    if !snapshot_locks(snap) {
+        return Ok(());
+    }
     for e in reg.entries.iter_mut() {
         if snap.entries.iter().any(|x| x.weight > 0 && x.wallet == e.wallet) {
             e.open_seats = e.open_seats.checked_add(1).ok_or(ProofError::MathOverflow)?;
@@ -555,6 +601,9 @@ fn fill_snapshot(snap: &mut DrawSnapshot, reg: &mut ResolverRegistry, panel_slot
 
 /// Releases the pending-draw locks fill_snapshot took (draw, recommit, lapse).
 fn release_snapshot(snap: &DrawSnapshot, reg: &mut ResolverRegistry) {
+    if !snapshot_locks(snap) {
+        return;
+    }
     for x in snap.entries.iter().filter(|x| x.weight > 0) {
         if let Some(e) = reg.entries.iter_mut().find(|e| e.wallet == x.wallet) {
             e.open_seats = e.open_seats.saturating_sub(1);
@@ -745,8 +794,8 @@ pub mod onair_proof {
     }
 
     /// Grade C: reveal a show answer + salt. Checks the commitment and settles the verdict as PROVISIONAL.
-    /// Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode
-    /// (Call, MarketLink) must match `mode`.
+    /// Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a
+    /// Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink).
     pub fn reveal(
         ctx: Context<Reveal>,
         subject: Pubkey,
@@ -819,8 +868,8 @@ pub mod onair_proof {
 
     /// Grade F / Grade R: the creator's feed key signed `settle_message`, checked by an Ed25519 precompile
     /// instruction in this transaction. Grade R needs a house creator and a revealed window for the same round.
-    /// Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode
-    /// (Call, MarketLink) must match `mode`.
+    /// Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a
+    /// Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink).
     #[allow(clippy::too_many_arguments)]
     pub fn settle_feed(
         ctx: Context<SettleFeed>,
@@ -869,8 +918,8 @@ pub mod onair_proof {
 
     /// Grade M: the verdict service posts an outcome and evidence root. With two-model agreement and
     /// confidence at or above the bar it is PROVISIONAL at once; otherwise PENDING for a review panel.
-    /// Trailing accounts: the subject, then its Stream when the subject is a Call; a subject with a mode
-    /// (Call, MarketLink) must match `mode`.
+    /// Trailing accounts: the subject (an existing, non-system account), then its Stream when the subject is a
+    /// Call; a Call or MarketLink must match `mode` and be locked (Call) or ended (MarketLink).
     #[allow(clippy::too_many_arguments)]
     pub fn post_ai_verdict(
         ctx: Context<PostAiVerdict>,
@@ -1210,6 +1259,7 @@ pub mod onair_proof {
     }
 
     /// Dispute a PROVISIONAL verdict inside its window. Bond = 10% of pot, clamped to [5, 50] units.
+    /// Refused (`NotEnoughResolvers`) when fewer than MIN_PANEL resolvers could be drawn for its panel.
     pub fn open_dispute(ctx: Context<OpenDispute>, claimed_outcome: u8) -> Result<()> {
         require!(valid_outcome(claimed_outcome), ProofError::BadOutcome);
         require!(onair_core::is_not_excluded(&ctx.accounts.excluded), ProofError::WalletExcluded);
@@ -1285,6 +1335,9 @@ pub mod onair_proof {
         snap.barred = [ctx.accounts.creator.authority, ctx.accounts.creator.feed_key, ctx.accounts.disputer.key()];
         snap.bump = ctx.bumps.snapshot;
         fill_snapshot(snap, &mut ctx.accounts.registry, panel_slot)?;
+        // No dispute nobody can hear: with fewer than MIN_PANEL drawable resolvers it is refused and the
+        // verdict follows its normal path (a lapse to VOID would otherwise be a void for the price of a bond).
+        require!(snapshot_eligible(snap) >= params::MIN_PANEL as usize, ProofError::NotEnoughResolvers);
         emit!(DisputeOpened { verdict: verdict_key, disputer: d.disputer, claimed_outcome, bond, mode });
         Ok(())
     }
@@ -2193,4 +2246,6 @@ pub enum ProofError {
     LapseTooEarly,
     #[msg("A panel was drawn; rule or tally it instead")]
     PanelDrawn,
+    #[msg("Subject not ready for a verdict (a call before it locks, a market before it ends)")]
+    SubjectNotReady,
 }

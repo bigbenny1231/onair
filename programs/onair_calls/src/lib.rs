@@ -178,7 +178,8 @@ pub mod onair_calls {
 
     /// Opens the next call on a stream: 12 s open, lock, 30 s watch. On house streams it stores
     /// the sealed window secret; the keeper may seed both sides from Sentinel; as a ride rung the
-    /// riders' block joins the survive side.
+    /// riders' block joins the survive side. Real mode: the onair_proof ResolverRegistry is the first trailing
+    /// account and must hold `REAL_MIN_RESOLVERS` staked resolvers (`TooFewResolvers`).
     pub fn open_call(ctx: Context<OpenCall>, args: OpenCallArgs) -> Result<()> {
         let now = now()?;
         let a = &mut *ctx.accounts;
@@ -189,6 +190,15 @@ pub mod onair_calls {
         let stream_key = a.stream.key();
         let mode = a.stream.mode;
         let is_house = a.stream.is_house;
+        // Real mode opens only while a dispute on the call can be heard: the onair_proof ResolverRegistry is
+        // passed as the first trailing account and must hold REAL_MIN_RESOLVERS resolvers. Play is not gated.
+        if mode == onair_core::constants::MODE_REAL {
+            let reg = ctx.remaining_accounts.first().ok_or_else(|| error!(CallsError::TooFewResolvers))?;
+            require!(
+                onair_proof::staked_resolvers(reg)? >= onair_proof::params::REAL_MIN_RESOLVERS,
+                CallsError::TooFewResolvers
+            );
+        }
 
         if is_house {
             require!(args.secret_hash != [0u8; 32], CallsError::MissingSecret);
@@ -402,10 +412,13 @@ pub mod onair_calls {
         // A verdict under the wrong mode (onair_proof refuses one when the Call is passed, so this is a
         // backstop) occupies the call's only verdict PDA and can never settle it. It stays disputable like any
         // other; once it is FINAL (or overturned) the call voids and everyone is refunded. Until then it waits.
-        let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode);
+        // Wave 1f: so is a verdict written before the call locked (onair_proof refuses one when the Call is
+        // passed; a verdict for a call that did not exist yet, or one still open, is never accepted).
+        let lock_at = a.call.lock_at;
+        let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode || v.settled_at < lock_at);
         let bad_mode_final = verdict
             .as_ref()
-            .is_some_and(|v| v.mode != mode && matches!(v.status, onair_proof::status::FINAL | onair_proof::status::OVERTURNED));
+            .is_some_and(|v| bad_mode && matches!(v.status, onair_proof::status::FINAL | onair_proof::status::OVERTURNED));
         // House: the window account must be passed, so a missing account is never read as "nothing sealed".
         // An absent commitment at the PDA is proven on chain: nothing was sealed, no Grade R verdict can match.
         let window = if is_house && !bad_mode {

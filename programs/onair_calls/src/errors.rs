@@ -90,4 +90,6 @@ pub enum CallsError {
     VerdictInFlight,
     #[msg("House calls need the window commitment account")]
     WindowRequired,
+    #[msg("Real-mode calls need the onair_proof resolver registry with enough staked resolvers")]
+    TooFewResolvers,
 }

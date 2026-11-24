@@ -1241,7 +1241,8 @@
       "docs": [
         "Opens the next call on a stream: 12 s open, lock, 30 s watch. On house streams it stores",
         "the sealed window secret; the keeper may seed both sides from Sentinel; as a ride rung the",
-        "riders' block joins the survive side."
+        "riders' block joins the survive side. Real mode: the onair_proof ResolverRegistry is the first trailing",
+        "account and must hold `REAL_MIN_RESOLVERS` staked resolvers (`TooFewResolvers`)."
       ],
       "discriminator": [
         153,
@@ -3255,6 +3256,11 @@
       "code": 6043,
       "name": "WindowRequired",
       "msg": "House calls need the window commitment account"
+    },
+    {
+      "code": 6044,
+      "name": "TooFewResolvers",
+      "msg": "Real-mode calls need the onair_proof resolver registry with enough staked resolvers"
     }
   ],
   "types": [
