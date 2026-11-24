@@ -159,7 +159,7 @@ export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: st
 export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
-export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean }
+export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean; /** The stream of the disputed call, when this app knows it (the stream room lists its challenges). */ streamId?: string }
 
 export interface BotballTick { kind: "botball"; t: number; ball: [number, number]; cars: { team: "red" | "blue"; x: number; y: number; a: number }[]; score: { red: number; blue: number } }
 export interface ChessTick { kind: "chess"; t: number; board: string[]; lastMove?: [number, number]; evalCp: number; moveNo: number; white: string; black: string; illegal: { white: number; black: number } }

@@ -22,21 +22,22 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys, feedUp]);
   if (!call) return <div className="skeleton h-[260px] rounded-xl" />;
   const yes = yesShare(call);
-  const pool = (v: number) => (mode === "play" ? `${compact(toUnit(v, mode))} pts` : `${toUnit(v, mode).toFixed(2)} SOL`);
+  const ptsOnly = !onChain || mode === "play"; // the demo always showed points
+  const pool = (v: number) => (ptsOnly ? `${compact(toUnit(v, "play"))} pts` : `${v.toFixed(2)} SOL`);
   const isOpen = call.status === "open";
   return (
     <div className={cn("surface relative overflow-hidden rounded-xl", dense ? "p-4" : "p-5 md:p-6")}>
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? (call.voided ? "Void" : "Settled") : call.status === "closed" ? "Locked" : call.status === "watch" ? "Watching" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
-        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">{onChain ? "Proof of Moment" : "Sample proof (demo)"}</span><span className="sm:hidden">Proof</span></button>
+        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">{onChain ? "Proof of Moment" : "Verified by Proof of Moment"}</span><span className="sm:hidden">Proof</span></button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
         <CountdownRing call={call} size={dense ? 60 : 76} />
         <h3 className={cn("min-w-0 flex-1 font-semibold tracking-[-0.02em] text-balance", dense ? "text-[18px] leading-tight" : "text-[21px] leading-[1.15] md:text-[24px]")}>{call.question}</h3>
       </div>
       <SplitBar yes={yes} thick className="mt-5" outcome={call.status === "resolved" ? call.outcome : undefined} />
-      <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span className="num">{pool(call.yesPool)}</span><span>pool <Ticker value={+toUnit(call.yesPool + call.noPool, mode).toFixed(mode === "play" ? 0 : 3)} format={(v) => (mode === "play" ? `${compact(v)} pts` : `${v.toFixed(2)} SOL`)} /></span><span className="num">{pool(call.noPool)}</span></div>
+      <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span className="num">{pool(call.yesPool)}</span><span>pool <Ticker value={+toUnit(call.yesPool + call.noPool, ptsOnly ? "play" : mode).toFixed(ptsOnly ? 0 : 3)} format={(v) => (ptsOnly ? `${compact(v)} pts` : `${v.toFixed(2)} SOL`)} /></span><span className="num">{pool(call.noPool)}</span></div>
 
       <AnimatePresence mode="wait" initial={false}>
         {mine ? (

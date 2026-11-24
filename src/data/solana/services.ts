@@ -781,8 +781,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async disputes() {
         const ix = await indexer.disputes();
         const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
-        if (ix) return ix.map((x) => ({ ...x, callId: [...calls.entries()].find(([, c]) => c.address === x.callId)?.[0] ?? shortAddr(x.callId) }));
-        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }));
+        const reg = (address: string | undefined) => [...calls.entries()].find(([, c]) => c.address === address);
+        if (ix) return ix.map((x) => { const r = reg(x.callId); return { ...x, callId: r?.[0] ?? shortAddr(x.callId), streamId: r?.[1].streamId || undefined }; });
+        return (await port.disputes()).map((x) => { const r = reg(x.subject); return { id: x.address, callId: r?.[0] ?? shortAddr(x.subject ?? x.verdict), streamId: r?.[1].streamId || undefined, question: r?.[1].live?.question ?? "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }; });
       },
       subscribe: (cb) => resHub.on(cb),
       // onair_proof: the stake is ProofConfig.resolver_stake in PTS in both modes, and the tier comes from the profile's rep.

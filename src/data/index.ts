@@ -10,7 +10,7 @@ import { chatLines, chatNames } from "./fixtures";
 import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
-export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
+export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, callPayoutPreview, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
 export * from "./timing";
 export * from "./fixtures";
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";

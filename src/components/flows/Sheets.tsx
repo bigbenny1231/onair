@@ -62,12 +62,12 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     finally { setClip("idle"); }
   };
   const dispute = async () => {
-    try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${money(toUnit(d.bond, mode), mode)} · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
+    try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${onChain ? money(toUnit(d.bond, mode), mode) : `${fmt(d.bond, 1)} SOL`} · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
     catch (e) { toast({ title: "Couldn't open the dispute", body: (e as Error).message, tone: "no" }); }
   };
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />{onChain ? "Proof of Moment" : "Proof of Moment (demo)"}</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
+      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
         <h2 className="max-w-[560px] text-[22px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[26px]">{p.question}</h2>
         <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.voided ? "bg-white/[.06] text-fg-1" : !p.outcome ? "bg-white/[.06] text-fg-2" : p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.voided ? "VOID" : p.outcome ?? "PENDING"}{p.voided && p.provisional && <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[.14em] text-fg-3">provisional</span>}</motion.div>
@@ -93,7 +93,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
       <div className="mt-7 grid gap-4 md:grid-cols-[1.35fr_1fr]">
         <div className="overflow-hidden rounded-[18px] border border-line-1 bg-black">
           <div className="vid-shade relative aspect-video"><StreamVideo src={s.video} poster={s.poster} />
-            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />{onChain ? "Stream (looping sample)" : "Sample clip (demo)"}</div>
+            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />{onChain ? "Stream (looping sample)" : "Replay · 30 s window"}</div>
             <div className="num absolute right-3 top-3 rounded-[8px] bg-black/60 px-2 py-1 text-[11px] text-white/70 backdrop-blur-md">{house ? "checkpoint" : "frame"} {p.frames[Math.min(p.frames.length - 1, Math.floor(t * p.frames.length))]?.slice(0, 10)}</div>
           </div>
           <div className="px-4 py-3">
@@ -115,12 +115,12 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
             <p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">{grade.how}</p>
           </div>
           <div className="rounded-[18px] border border-line-1 bg-white/[.02] p-4">
-            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="users" size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">{p.resolvers.length} on call · {money(toUnit(p.resolvers.reduce((a, r) => a + r.stake, 0), mode), mode)} staked</span></div>
+            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="users" size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">{p.resolvers.length} on call · {onChain ? money(toUnit(p.resolvers.reduce((a, r) => a + r.stake, 0), mode), mode) : `${fmt(p.resolvers.reduce((a, r) => a + r.stake, 0))} SOL`} staked</span></div>
             <div className="mt-3 flex -space-x-2">{p.resolvers.map((r, i) => <motion.span key={r.name} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.5 + i * 0.08, ...spring.bouncy }}><Identicon seed={r.name} kind="resolver" size={30} className="rounded-[10px] ring-2 ring-ink-1" /></motion.span>)}</div>
             <p className="mt-2 text-[12px] text-fg-3">Drawn only when a check disagrees or someone disputes.</p>
           </div>
           <div className="flex gap-2">
-            <Button variant="secondary" className="flex-1" disabled={!p.outcome && !p.voided} onClick={dispute}><Icon name="resolver" size={15} />Dispute · {money(toUnit(bond, mode), mode)}</Button>
+            <Button variant="secondary" className="flex-1" disabled={!p.outcome && !p.voided} onClick={dispute}><Icon name="resolver" size={15} />Dispute · {onChain ? money(toUnit(bond, mode), mode) : `${fmt(bond, 1)} SOL`}</Button>
             {house
               ? <Button variant="secondary" className="flex-1" disabled={replay === "running"} onClick={verifyReplay}><Icon name={replay === "ok" ? "check" : "replay"} size={15} />{replay === "running" ? "Re-running…" : replay === "ok" ? "Replay matches" : replay === "bad" ? "Mismatch" : "Verify replay"}</Button>
               : <Button variant="secondary" className="flex-1" disabled={clip === "running"} onClick={verifyClip}><Icon name="fingerprint" size={15} />{clip === "running" ? "Checking…" : "Verify clip"}</Button>}

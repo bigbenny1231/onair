@@ -4,13 +4,14 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, endSessionIxs, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, decode, endSessionIxs, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { CallView, ChainPort, TxResult, WithdrawRequestView } from "./port";
 import { slippageBps } from "../settings";
 import type { WalletManager } from "./wallet";
+import { clearHint, loadHint, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
 
 const DEFAULT = "11111111111111111111111111111111";
 const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -110,9 +111,12 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     // Move only what the user's quick actions need: the bet itself, topped up to a modest session budget (Withdraw gives it back).
     const budget = avail < SESSION_DEPOSIT[m] ? avail : SESSION_DEPOSIT[m];
     const target = amount > budget ? amount : budget;
-    const { plan, ixs } = await planSession({ owner, nowSecs: nowSecs(), ttlSecs: cfg.sessionTtlSecs, spendCap: cfg.sessionCap, feeLamports: SESSION_KEY_LAMPORTS });
+    // The key is derived from a signed message (or random as a fallback) so a reload can find it again: see sessionStore.ts.
+    const { key, derived, secret } = await newSessionKey(owner.address);
+    const { plan, ixs } = await planSession({ owner, nowSecs: nowSecs(), ttlSecs: cfg.sessionTtlSecs, spendCap: cfg.sessionCap, feeLamports: SESSION_KEY_LAMPORTS, key });
     await send([...(await topUp(owner, m, target)), ...ixs], owner); // the one approval
     wallet.session = { key: plan.signer, expiresAt: Number(plan.expiresAt), cap: plan.spendCap, spent: 0n };
+    saveHint({ owner: owner.address, signer: plan.signer.address, expiresAt: Number(plan.expiresAt), cap: plan.spendCap.toString(), derived }, secret);
     return { s: plan.signer, pre: [] };
   }
   /** Revoke the session token and sweep what is left on the key back to the owner. */
@@ -121,7 +125,40 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     const left = await onair.client.lamports(s.key.address).catch(() => 0n);
     return endSessionIxs({ owner: signer(), session: s.key, leftoverLamports: left });
   }
-  async function endSessionQuiet() { try { await send(await endSessionIxsFor(), signer()); } catch { /* the token expires on its own */ } wallet.session = undefined; }
+  /** A failed end keeps the stored hint, so the next connect sweeps the key (recoverSession). */
+  async function endSessionQuiet() { const o = signer().address; try { await send(await endSessionIxsFor(), signer()); clearHint(o); } catch { /* recoverSession retries on the next connect */ } wallet.session = undefined; }
+  /** A fresh session key: derived from the wallet's signature when it can sign messages (recoverable after a reload), else random. */
+  async function newSessionKey(owner: string) {
+    if (wallet.canSignMessage) {
+      try { return { key: await sessionKeyFromBytes(await seedFromSignature(await wallet.signMessage(sessionMessage(owner)))), derived: true, secret: undefined as Uint8Array | undefined }; } catch { /* declined: use a random key */ }
+    }
+    const secret = crypto.getRandomValues(new Uint8Array(32));
+    return { key: await sessionKeyFromBytes(secret), derived: false, secret };
+  }
+  /**
+   * After a reload or a reconnect: find the session key this wallet left behind. A live session is resumed (spent comes from the
+   * on-chain token); an expired or used-up one is revoked and its lamports swept back to the owner, in one transaction.
+   */
+  const recoverTried = new Set<string>();
+  async function recoverSession(): Promise<"none" | "resumed" | "swept"> {
+    const owner = wallet.owner; if (!owner || wallet.session || recoverTried.has(owner)) return "none";
+    recoverTried.add(owner); // once per page load: a declined prompt is not asked again until the next reload
+    const hint = loadHint(owner); if (!hint) return "none";
+    const [tokenPda, lamports] = await Promise.all([pda.calls.session(A(owner), A(hint.signer)), onair.client.lamports(A(hint.signer)).catch(() => 0n)]);
+    const token = await safe(() => read.session(tokenPda));
+    if (!token && lamports === 0n) { clearHint(owner); return "none"; }
+    let key;
+    if (hint.derived) { if (!wallet.canSignMessage) return "none"; key = await sessionKeyFromBytes(await seedFromSignature(await wallet.signMessage(sessionMessage(owner)))); }
+    else { const secret = loadSecret(owner); if (!secret) { clearHint(owner); return "none"; } key = await sessionKeyFromBytes(secret); }
+    if (key.address !== hint.signer) return "none"; // a wallet whose signatures are not deterministic: leave the hint, nothing to guess
+    if (token && nowSecs() < Number(token.expiresAt) - 30 && token.spent < token.spendCap && lamports >= 3n * PER_CALL_LAMPORTS) {
+      wallet.session = { key, expiresAt: Number(token.expiresAt), cap: token.spendCap, spent: token.spent };
+      return "resumed";
+    }
+    await send(await endSessionIxs({ owner: signer(), session: key, leftoverLamports: lamports, revoke: !!token }), signer());
+    clearHint(owner);
+    return "swept";
+  }
   const spend = (amount: bigint) => { if (wallet.session) wallet.session.spent += amount; };
 
   async function callView(address: string): Promise<CallView | undefined> {
@@ -148,19 +185,33 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   /** Slippage floor: the quoted output less the user's tolerance, never zero (a zero would accept any fill). */
   const withSlip = (out: bigint) => { const v = (out * BigInt(10_000 - slippageBps())) / 10_000n; return v > 0n ? v : 1n; };
   /**
-   * The program's own quote: dry-run the swap and read how much the output token account would gain. Falls back to a
-   * 1 base unit floor (which still refuses a zero fill) only when the RPC cannot simulate.
+   * The program's own quote: dry-run the swap and read how much the output TOKEN ACCOUNT (the owner's ATA, never the mint) would
+   * gain; the floor is that gain less the user's slippage. When the dry run cannot price the trade (RPC cannot simulate, the program
+   * errs, the account is missing or gains nothing) the trade is refused: sending it with a 1 base unit floor would mean no price
+   * protection exactly when something is wrong. Nothing has been sent at that point.
    */
   async function minOutFor(ixs: Instruction[], payer: TransactionSigner, watch: string, before: bigint, computeUnits: number): Promise<bigint> {
-    try {
-      const r = await onair.simulate(ixs, payer, { computeUnits, accounts: [A(watch)] });
-      const d = r.err ? undefined : r.accounts[0];
-      if (d && d.length >= TOKEN_AMOUNT_OFFSET + 8) {
-        const after = new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true);
-        return after > before ? withSlip(after - before) : 1n;
-      }
-    } catch { /* cannot simulate here */ }
-    return 1n;
+    const refuse = (why: string) => new Error(`Couldn't price this trade (${why}). Nothing was sent. Try again in a moment.`);
+    let r: Awaited<ReturnType<typeof onair.simulate>>;
+    try { r = await onair.simulate(ixs, payer, { computeUnits, accounts: [A(watch)] }); } catch { throw refuse("the network can't simulate it right now"); }
+    if (r.err) throw refuse("the dry run failed");
+    const d = r.accounts[0];
+    if (!d || d.length < TOKEN_AMOUNT_OFFSET + 8) throw refuse("no token account in the dry run");
+    const after = new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(TOKEN_AMOUNT_OFFSET, true);
+    if (after <= before) throw refuse("it would return nothing");
+    return withSlip(after - before);
+  }
+  /** A fresh mark: the poke the open bundles is dry-run and the market's mark is read back, so the price limit never rests on a stale stored mark. */
+  async function freshMark(perp: string, payer: TransactionSigner): Promise<bigint> {
+    const fail = () => new Error("Couldn't read the current price. Nothing was sent. Try again in a moment.");
+    let r: Awaited<ReturnType<typeof onair.simulate>>;
+    try { r = await onair.simulate([await actions.trade.pokeMarkIx(read, A(perp))], payer, { computeUnits: 200_000, accounts: [A(perp)] }); } catch { throw fail(); }
+    const d = r.err ? undefined : r.accounts[0];
+    if (!d) throw fail();
+    let mark: unknown; try { mark = decode.perpMarket(d).lastMark; } catch { throw fail(); }
+    const m = typeof mark === "bigint" ? mark : typeof mark === "number" ? BigInt(Math.trunc(mark)) : 0n;
+    if (m <= 0n) throw fail();
+    return m;
   }
 
   return {
@@ -173,8 +224,10 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
         try { if ((await onair.client.lamports(a)) < 50_000_000n) { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); } } catch { /* faucet limits */ }
         try { await send([await actions.core.claimDailyIx(signer())]); } catch { /* already claimed today */ }
       }
+      if (wallet.wantsSession) await recoverSession().catch(() => undefined); // a session left by a reload or a disconnect: resume or sweep it
       return a;
     },
+    recoverSession,
     signMessage: (message) => wallet.signMessage(message),
     nowSecs,
 
@@ -279,7 +332,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       if (!pm) throw new Error("Market not found");
       const out = side === "YES" ? pm.yesMint : pm.noMint;
       const buy = (minOut: bigint) => actions.trade.marketBuyIxs(read, { trader: owner, link: A(link), side, amount, wrapLamports: m === "real" ? amount : undefined, minOut });
-      const minOut = await minOutFor(await buy(0n), owner, out, await tokenBal(owner.address, out), PM_AMM_CU);
+      const minOut = await minOutFor(await buy(0n), owner, await tokenAddr(owner.address, out), await tokenBal(owner.address, out), PM_AMM_CU);
       const { r, delta } = await withDelta(owner.address, out, async () => send(await buy(minOut), owner, PM_AMM_CU));
       return { ...r, shares: delta };
     },
@@ -288,7 +341,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
       if (!pm) throw new Error("Market not found");
       const sell = (minOut: bigint) => actions.trade.marketSellIxs(read, { trader: owner, link: A(link), side, amount: shares, minOut });
-      const minOut = await minOutFor(await sell(0n), owner, pm.collateralMint, await tokenBal(owner.address, pm.collateralMint), PM_AMM_CU);
+      const minOut = await minOutFor(await sell(0n), owner, await tokenAddr(owner.address, pm.collateralMint), await tokenBal(owner.address, pm.collateralMint), PM_AMM_CU);
       const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(await sell(minOut), owner, PM_AMM_CU));
       return { ...r, proceeds: delta, unwrapped: await unwrapIfReal(m) };
     },
@@ -305,9 +358,10 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const owner = signer();
       const pm = await read.perpMarket(A(perp)); if (!pm) throw new Error("Perp not found");
       const fee = (collateral * BigInt(leverage) * BigInt(pm.openFeeBps)) / 10_000n;
-      // Worst acceptable mark: the current one moved by the user's slippage tolerance (LONG opens at or below it, SHORT at or above).
-      const bps = BigInt(slippageBps()); const mark = typeof pm.lastMark === "bigint" ? pm.lastMark : undefined;
-      const limitMark = side === "LONG" ? (mark === undefined ? 1_000_000n : mark * (10_000n + bps) / 10_000n > 1_000_000n ? 1_000_000n : mark * (10_000n + bps) / 10_000n) : mark === undefined ? 0n : (mark * (10_000n - bps)) / 10_000n;
+      // Worst acceptable mark: a fresh mark (the bundled poke, dry-run) moved by the user's slippage tolerance (LONG opens at or below it, SHORT at or above).
+      const bps = BigInt(slippageBps()); const mark = await freshMark(perp, owner);
+      const up = (mark * (10_000n + bps)) / 10_000n;
+      const limitMark = side === "LONG" ? (up > 1_000_000n ? 1_000_000n : up) : (mark * (10_000n - bps)) / 10_000n;
       const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
       // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
       return { ...(await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]))), position };
@@ -371,23 +425,25 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const have = await internal(owner.address, m);
       const amt = amount === undefined ? have : amount;
       if (amt > have) throw new Error("That is more than the app wallet holds");
+      // Real mode: any wrapped SOL the owner holds (a sale whose unwrap failed) is closed to plain SOL here, even with nothing in the app wallet.
+      const wsolHeld = m === "real" ? await tokenBal(owner.address, await modeMint(1)) : 0n;
       const ixs: Instruction[] = [];
       if (amt > 0n) {
         ixs.push((await ensureAtaIx(owner, owner.address, await modeMint(code(m)))).ix);
         ixs.push(await actions.calls.withdrawIx({ owner, mode: code(m), amount: amt }));
-        if (m === "real") ixs.push(...(await unwrapSolIxs(owner))); // proceeds arrive as wSOL: close it so they are plain SOL
       }
+      if (m === "real" && (amt > 0n || wsolHeld > 0n)) ixs.push(...(await unwrapSolIxs(owner))); // proceeds arrive as wSOL: close it so they are plain SOL
       const ending = await endSessionIxsFor(); // leaving also revokes the session key and takes its lamports back
       ixs.push(...ending);
       if (!ixs.length) throw new Error("Nothing to withdraw");
       const r = await send(ixs, owner);
-      if (ending.length) wallet.session = undefined;
-      return { ...r, amount: amt };
+      if (ending.length) { wallet.session = undefined; clearHint(owner.address); }
+      return { ...r, amount: amt + wsolHeld };
     },
     async endSession() {
       if (!wallet.session) return undefined;
       const r = await send(await endSessionIxsFor(), signer());
-      wallet.session = undefined;
+      wallet.session = undefined; clearHint(signer().address);
       return r;
     },
     canSignSilently: () => wallet.kind === "burner" || !!wallet.liveSession(nowSecs(), 0n),

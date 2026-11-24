@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, copy, realModeLine, money, previewPayout, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, callPayoutPreview, copy, realModeLine, money, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -34,7 +34,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   useHotkeys({ enter: () => confirmRef.current?.() }, []);
   if (!call) return null;
   // Your stake joins the winning pool, so the payout is worked out with it inside; later calls before the lock dilute it further.
-  const payNow = previewPayout(amt, call.yesPool, call.noPool, side);
+  const payNow = callPayoutPreview(amt, call.yesPool, call.noPool, side, mode);
   const mult = amt > 0 ? payNow / amt : 1;
   const yes = yesShare(call);
   const price = side === "YES" ? yes : 100 - yes;
