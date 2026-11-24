@@ -3,9 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, compact, DATA_SOURCE, fmt, money, onChain, perps, segmentMarkets, streams, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { api, compact, DATA_SOURCE, fmt, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
-import type { SegmentMarket, Stream } from "@/data/types";
+import type { Dispute, SegmentMarket, Stream } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
 import { CoachStrip, HouseBadge } from "@/components/house";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -85,7 +85,7 @@ function Room({ s }: { s: Stream }) {
               <Corner pos="left-4 top-4 border-l-2 border-t-2 rounded-tl-[6px] md:left-6 md:top-6" /><Corner pos="right-4 top-4 border-r-2 border-t-2 rounded-tr-[6px] md:right-6 md:top-6" />
               <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
               <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
-              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? "Demo stream" : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
+              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? (s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream") : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
               <div data-b="lower" className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
                 <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
                 <LiveCallGraphic call={call} compactMode={false} ride={ride} />
@@ -103,10 +103,10 @@ function Room({ s }: { s: Stream }) {
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Saved on this device. Live alerts aren't available yet", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" }); }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
+              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
@@ -144,7 +144,7 @@ function MoreMarkets({ streamId }: { streamId: string }) {
   );
 }
 /** One line on how this stream's calls are proven (by grade). */
-const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : onChain ? "Proof of Moment: the stream's frames are hashed every 2 seconds and their root is committed to Solana. A call is proven once that root is on chain." : "Demo stream. With a live creator, Proof of Moment commits a frame hash every 2 seconds.";
+const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : onChain ? "Proof of Moment: the stream's frames are hashed every 2 seconds and their root is committed to Solana. A call is proven once that root is on chain." : "Proof of Moment commits a frame hash every 2 seconds.";
 
 function MarketRow({ m }: { m: SegmentMarket }) {
   const { toast, mode } = useUI();
@@ -189,7 +189,7 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
   const flairOf = (who: string, holder?: boolean) => { if (holder !== undefined) return who === "you" ? v?.lvl.idx ?? (holder ? 0 : -1) : holder ? 0 : -1; if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
-      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), ...(onChain ? [] : [{ v: "challenges" as const, l: "Challenges" }])]} />
+      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges" as const, l: "Challenges" }]} />
       {tab === "chat" && <>
         {v && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
@@ -217,13 +217,36 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
       </>}
       {tab === "coin" && coin && <div className="thin-scroll flex-1 overflow-y-auto p-4"><CoinPanel sym={coin} streamId={streamId} /></div>}
       {tab === "challenges" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
-        {[["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
+        {onChain ? <ChainChallenges streamId={streamId} /> : [["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
           <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
         <Button variant="secondary" className="w-full" onClick={() => toast({ title: "Challenges aren't open yet", body: onChain ? "Nothing was funded" : "Demo · nothing was funded", tone: "neutral" })}><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
     </div>
   );
+}
+
+/**
+ * Solana mode, Challenges tab: the real challenges to this stream's calls, which are the disputes on their verdicts (indexer, else the chain),
+ * drawn in the same cards as the demo list. Viewer-funded challenges have no program yet, so with no dispute the tab shows its empty state.
+ */
+function ChainChallenges({ streamId }: { streamId: string }) {
+  const mode = useUI((s) => s.mode);
+  const [list, setList] = useState<Dispute[] | undefined>();
+  useEffect(() => {
+    let live = true;
+    const load = () => api.resolvers.disputes().then((d) => live && setList(d), () => live && setList((x) => x ?? []));
+    load(); const t = setInterval(load, 15_000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
+  const mine = (list ?? []).filter((d) => d.streamId === streamId);
+  if (!mine.length) return <div className="p-8 text-center text-[14px] text-fg-3">{list ? "No challenges on this stream's calls yet." : "Loading challenges…"}</div>;
+  return <>{mine.map((d) => {
+    const total = d.votes.uphold + d.votes.reject;
+    return (
+      <div key={d.id} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{d.question || `Call ${d.callId}`}</div><Chip className="h-5 text-[10.5px]" tone={d.status === "open" ? "tally" : d.status === "upheld" ? "warn" : "neutral"}>{d.status === "open" ? "Open" : d.status === "upheld" ? "Overturned" : "Result kept"}</Chip></div><Bar value={total ? (d.votes.uphold / total) * 100 : 0} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{money(toUnit(d.bond, mode), mode)} bond</span><span>{d.votes.uphold} overturn · {d.votes.reject} keep</span></div></div>
+    );
+  })}</>;
 }
 
 /** Pinned at the top of chat: the live holder vote. Locked viewers see it, with one tap to unlock. */

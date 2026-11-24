@@ -32,6 +32,11 @@ vi.mock("@onair/sdk", async (orig) => {
     list = {};
     rpc = {};
     client = { tokenBalance: async () => 0n, lamports: async () => 100_000_000_000n };
+    /** A dry run that shows the output token account (u64 amount at byte 64) holding 5_000_000 after the swap; a poke dry run shows a 600_000 ppm mark (decode below). */
+    async simulate(_ixs: unknown[], _payer: unknown, opts?: { accounts?: string[] }) {
+      const d = new Uint8Array(165); new DataView(d.buffer).setBigUint64(64, 5_000_000n, true);
+      return { err: null, logs: [], accounts: (opts?.accounts ?? []).map(() => d) };
+    }
     now = async () => Math.floor(Date.now() / 1000);
     async send(ixs: unknown[], payer: { address: string }) {
       h.sends.push({ ixs, payer: payer.address });
@@ -55,6 +60,7 @@ vi.mock("@onair/sdk", async (orig) => {
   return {
     ...a,
     Onair: FakeOnair,
+    decode: { ...a.decode, perpMarket: () => ({ lastMark: 600_000n }) },
     unwrapSolIxs: async () => [marker("unwrap")],
     wrapSolIxs: async () => [marker("wrap")],
     subjectCreator: async () => "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",

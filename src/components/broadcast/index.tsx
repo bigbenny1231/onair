@@ -79,7 +79,7 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
   const mode = useUI((s) => s.mode);
   if (!call) return null;
   const yes = yesShare(call);
-  const pool = money(toUnit(call.yesPool + call.noPool, mode), mode);
+  const pool = DATA_SOURCE === "mock" ? `${compact((call.yesPool + call.noPool) * 100)} pts` : money(toUnit(call.yesPool + call.noPool, mode), mode);
   return (
     <AnimatePresence mode="wait">
       <motion.div key={call.id} className="pointer-events-none flex items-stretch overflow-hidden rounded-[12px] shadow-float"

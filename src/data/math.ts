@@ -37,6 +37,12 @@ export function previewPayout(stake: number, yesPool: number, noPool: number, si
   return stake + (stake * (1 - FEE) * Math.max(0, lose)) / (Math.max(0, win) + stake);
 }
 
+/**
+ * The call sheet's "Pays if right", in the mode's own unit. The pools are SOL-equivalent in both modes (points = SOL x 100) while the stake
+ * is typed in the mode's unit (50 / 100 / 250 / 500 pts in Play), so the stake goes into previewPayout as SOL-equivalent and the result comes back in points.
+ */
+export const callPayoutPreview = (amount: number, yesPool: number, noPool: number, side: Side, mode: Mode) => toUnit(previewPayout(fromUnit(amount, mode), yesPool, noPool, side), mode);
+
 /** Ride: one rung's step when the survive side wins. Riders sit on the survive side (decision 2). */
 export const rideStep = (survivePool: number, bustPool: number) => (survivePool > 0 ? 1 + ((1 - FEE) * Math.max(0, bustPool)) / survivePool : 1);
 

@@ -96,6 +96,8 @@ export interface ChainPort {
 
   /** Leave the app's wallet: the internal onair_calls Wallet balance (all of it by default) back to the owner's own account (Real: as SOL), and end any session key. */
   withdraw(i: { mode: Mode; amount?: bigint }): Promise<TxResult & { amount: bigint }>;
+  /** After a reload or reconnect: resume a stored session key, or revoke it and sweep its lamports back to the owner. */
+  recoverSession?(): Promise<"none" | "resumed" | "swept">;
   /** Revoke the session key and sweep its lamports back to the owner (no-op without a session). */
   endSession(): Promise<TxResult | undefined>;
   /** True when the next quick action will not open a wallet popup (burner, or a live session key). */

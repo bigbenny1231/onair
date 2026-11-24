@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, money, multiplier, realModeLine, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, compact, money, multiplier, onChain, realModeLine, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -83,7 +83,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
         <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
         {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
-        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", tone: "neutral" }); }} />
+        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }} />
       </div>
       {/* bottom: title + call */}
       <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(96px+var(--safe-b))]">

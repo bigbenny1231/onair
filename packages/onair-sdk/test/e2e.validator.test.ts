@@ -19,7 +19,7 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
+import { Onair, actions, admin, endSessionIxs, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 import { stakeResolvers } from "./resolvers";
@@ -395,4 +395,26 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect(await o.client.lamports(trader.address)).toBeGreaterThan(lam);
     void parseEvents;
   }, 240_000);
+
+  it("ending a funded session empties the key (a 5000 lamport remainder on a rent-exempt system account fails the whole transaction)", async () => {
+    const owner = await funded(2);
+    const { plan, ixs } = await planSession({ owner, nowSecs: await o.now(), ttlSecs: 600, spendCap: PTS(10), feeLamports: 80_000_000n });
+    await send(ixs, owner);
+    const left = await o.client.lamports(plan.signer.address);
+    expect(left).toBe(80_000_000n);
+    // the old sweep: leftover - 5000 leaves 5000 lamports on the key, below rent exemption: the runtime refuses, nothing lands
+    const { getTransferSolInstruction } = await import("@solana-program/system");
+    await expect(send([await actions.calls.revokeSessionIx({ owner, sessionSigner: plan.signer.address }), getTransferSolInstruction({ source: plan.signer, destination: owner.address, amount: left - 5000n })], owner)).rejects.toBeTruthy();
+    expect(await o.read.session(await pda.calls.session(owner.address, plan.signer.address))).not.toBeNull(); // atomic: the token is still there
+    // the fix: sweep the whole balance
+    await send(await endSessionIxs({ owner, session: plan.signer, leftoverLamports: left }), owner);
+    expect(await o.client.lamports(plan.signer.address)).toBe(0n);
+    expect(await o.read.session(await pda.calls.session(owner.address, plan.signer.address))).toBeNull();
+    // sweep-only (the token is already gone) for a key that still holds lamports
+    const again = await planSession({ owner, nowSecs: await o.now(), ttlSecs: 600, spendCap: PTS(10), feeLamports: 5_000_000n });
+    await send(again.ixs, owner);
+    await send([await actions.calls.revokeSessionIx({ owner, sessionSigner: again.plan.signer.address })], owner);
+    await send(await endSessionIxs({ owner, session: again.plan.signer, leftoverLamports: 5_000_000n, revoke: false }), owner);
+    expect(await o.client.lamports(again.plan.signer.address)).toBe(0n);
+  }, 120_000);
 });

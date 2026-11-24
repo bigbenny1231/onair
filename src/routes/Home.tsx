@@ -311,7 +311,7 @@ function ProofBand() {
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
       <div className="pointer-events-none absolute inset-0 opacity-[.35] [background-image:linear-gradient(rgba(255,255,255,.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.04)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(70%_70%_at_50%_40%,#000,transparent)]" />
       <div className="relative">
-        <SectionHead n="06" kicker="Proof of Moment" title={onChain ? <>Every call, proven <span className="text-yes">on chain.</span></> : <>Every call, proven <span className="text-yes">(demo).</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
+        <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
             { l: "Call window", v: "30s", s: "open 12 s, then lock" },
@@ -322,7 +322,7 @@ function ProofBand() {
         </div>
         <div className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="overflow-hidden rounded-[20px] border border-line-1 bg-black/30">
-            <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />{onChain ? "Recently settled" : "Settling now (sample feed)"}</span><span>{onChain ? "outcome" : "outcome · time to proof"}</span></div>
+            <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />{onChain ? "Recently settled" : "Settling now"}</span><span>{onChain ? "outcome" : "outcome · time to proof"}</span></div>
             {!feed.length && <div className="px-4 py-6 text-center text-[13px] text-fg-3">{recent ? "Settled calls show up here as streams resolve them." : "Loading…"}</div>}
             {feed.map(([id, q, o, t], i) => (
               <motion.div key={id} initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0">
