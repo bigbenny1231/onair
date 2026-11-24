@@ -21,6 +21,7 @@ solana-account = "*"
 solana-transaction-error = "*"
 solana-instruction-error = "*"
 sha2 = "0.10"
+serde_json = "1"
 onair-core = { path = "../../programs/onair_core", features = ["no-entrypoint"] }
 onair-coins = { path = "../../programs/onair_coins", features = ["no-entrypoint"] }
 quorum-vaults = { path = "../../programs/quorum_vaults", features = ["no-entrypoint"] }
