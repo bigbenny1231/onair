@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# P1-13: the stub-delegation ER tests (tests/er_stub.rs) build onair_calls with its `er` feature.
+er = ["onair-calls/er"]
+
 [dependencies]
 # Used by src/coins_helpers.rs (shared LiteSVM helpers for the coins and vaults tests).
 litesvm = "0.18"

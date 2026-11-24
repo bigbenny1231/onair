@@ -7,6 +7,11 @@
 //! them back (for example before a withdraw). The delegation program calls back into the
 //! `process_undelegation` handler that `#[ephemeral]` adds to the program.
 //!
+//! P1-13 hardening: every delegation pins the validator (`CallsConfig.er_validator`, set by the upgrade authority through
+//! `set_extra_config`; a delegation with none pinned is refused), so a runner cannot hand the stream or a user's accounts to a
+//! validator of its choosing. A delegated Call records `delegated_at`; `undelegate_stale_call` lets anyone pull a call back
+//! once it has sat on the ER longer than `ER_MAX_SECS`, so a stuck runner cannot hold it for ever.
+//!
 //! Accounts must exist before they are delegated, so Call, Position and RidePosition PDAs are
 //! created on the base layer first (the house runner opens calls there, then delegates them).
 use anchor_lang::prelude::*;
@@ -91,7 +96,10 @@ pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> R
     let stream_key = a.stream.key();
     let runner = is_runner(&signer, &a.stream, &a.config);
     let info = a.pda.to_account_info();
-    let config = DelegateConfig::default();
+    // P1-13: the validator is pinned by the config, never chosen by the caller.
+    let validator = a.config.er_validator;
+    require!(validator != Pubkey::default(), CallsError::BadValidator);
+    let config = DelegateConfig { validator: Some(validator.to_bytes().into()), ..DelegateConfig::default() };
     macro_rules! go {
         ($($s:expr),+) => {{
             let seeds: &[&[u8]] = &[$($s),+];
@@ -106,9 +114,17 @@ pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> R
             go!(seeds::STREAM, s.authority.as_ref(), &s.id.to_le_bytes())
         }
         delegate_kind::CALL => {
-            let c: Call = load(&info)?;
+            let mut c: Call = load(&info)?;
             require_keys_eq!(c.stream, stream_key, CallsError::Unauthorized);
             require!(runner, CallsError::Unauthorized);
+            // when it went to the ER, so `undelegate_stale_call` can tell how long it has been there (the delegation
+            // program copies the account after this write)
+            c.delegated_at = crate::logic::now()?;
+            {
+                let mut data = info.try_borrow_mut_data()?;
+                let mut w: &mut [u8] = &mut data;
+                c.try_serialize(&mut w)?;
+            }
             go!(seeds::CALL, c.stream.as_ref(), &c.index.to_le_bytes())
         }
         delegate_kind::RIDE => {
@@ -203,5 +219,26 @@ pub fn handle_undelegate_state<'info>(ctx: Context<'info, CommitState<'info>>) -
     let infos: Vec<&AccountInfo> = ctx.remaining_accounts.iter().collect();
     commit_and_undelegate_accounts(&a.signer.to_account_info(), infos, &a.magic_context.to_account_info(), &a.magic_program.to_account_info(), None)?;
     emit!(crate::events::BatchCommitted { stream: a.stream.key(), next_call: a.stream.next_call, at: crate::logic::now()?, ephemeral: true });
+    Ok(())
+}
+
+/// Inside the ER: commit and undelegate one call that has been delegated for longer than `ER_MAX_SECS`. Permissionless.
+#[commit]
+#[derive(Accounts)]
+pub struct UndelegateStaleCall<'info> {
+    #[account(mut)]
+    pub signer: Signer<'info>,
+    #[account(mut)]
+    pub call: Box<Account<'info, Call>>,
+}
+
+pub fn handle_undelegate_stale_call(ctx: Context<UndelegateStaleCall>) -> Result<()> {
+    let a = &ctx.accounts;
+    let now = crate::logic::now()?;
+    require!(a.call.delegated_at != 0, CallsError::NotStale);
+    require!(now > a.call.delegated_at.checked_add(ER_MAX_SECS).ok_or_else(|| error!(CallsError::MathOverflow))?, CallsError::NotStale);
+    let call = a.call.to_account_info();
+    commit_and_undelegate_accounts(&a.signer.to_account_info(), vec![&call], &a.magic_context.to_account_info(), &a.magic_program.to_account_info(), None)?;
+    emit!(crate::events::StaleCallUndelegated { call: a.call.key(), delegated_at: a.call.delegated_at, at: now });
     Ok(())
 }

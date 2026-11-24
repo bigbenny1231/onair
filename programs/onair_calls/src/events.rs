@@ -94,3 +94,5 @@ pub struct RemainderSwept { pub call: Pubkey, pub amount: u64, pub kind: u8 }
 pub struct HouseVoidRecorded { pub stream: Pubkey, pub voided: bool, pub void_bits: u32 }
 #[event]
 pub struct ExtraConfigSet { pub real_pot_cap: u64, pub er_validator: Pubkey }
+#[event]
+pub struct StaleCallUndelegated { pub call: Pubkey, pub delegated_at: i64, pub at: i64 }

@@ -1407,4 +1407,10 @@ pub mod onair_calls {
     pub fn undelegate_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
         er::handle_undelegate_state(ctx)
     }
+
+    /// Inside the ER: anyone may commit and undelegate a call that has been delegated for longer than `ER_MAX_SECS`.
+    #[cfg(feature = "er")]
+    pub fn undelegate_stale_call(ctx: Context<UndelegateStaleCall>) -> Result<()> {
+        er::handle_undelegate_stale_call(ctx)
+    }
 }
