@@ -48,11 +48,29 @@ export type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json
 export class Indexer {
   constructor(readonly base: string | undefined, private readonly f: Fetch = (u) => fetch(u)) {}
   get enabled() { return !!this.base; }
-  private async get<T>(path: string): Promise<T | undefined> {
-    if (!this.base) return undefined;
+  /** R2 (RT-D-7): identical reads in flight share one request (a markets call per row is one call), and a read the indexer refuses with 429 keeps showing the last good answer instead of dropping the data. */
+  private flights = new Map<string, Promise<unknown>>();
+  private last = new Map<string, { at: number; v: unknown }>();
+  private static readonly STALE_MS = 5 * 60_000;
+  private get<T>(path: string): Promise<T | undefined> {
+    if (!this.base) return Promise.resolve(undefined);
+    const live = this.flights.get(path);
+    if (live) return live as Promise<T | undefined>;
+    const p = this.fetchOnce<T>(path).finally(() => this.flights.delete(path));
+    this.flights.set(path, p);
+    return p;
+  }
+  private async fetchOnce<T>(path: string): Promise<T | undefined> {
     try {
-      const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`);
-      return r.ok ? ((await r.json()) as T) : undefined;
+      const r = await this.f(`${this.base!.replace(/\/$/, "")}${path}`);
+      if (r.ok) {
+        const v = (await r.json()) as T;
+        this.last.set(path, { at: Date.now(), v });
+        if (this.last.size > 200) this.last.delete(this.last.keys().next().value!);
+        return v;
+      }
+      const old = this.last.get(path);
+      return r.status === 429 && old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined;
     } catch { return undefined; }
   }
   catalog = () => this.get<Catalog>("/v1/catalog");

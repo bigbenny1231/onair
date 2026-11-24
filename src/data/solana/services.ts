@@ -82,13 +82,29 @@ export function createSolanaServices(d: SolanaDeps): Services {
   async function pinCatalog(c: Catalog): Promise<Catalog> {
     if (!port.pinCatalogAddress) return c;
     const pin = port.pinCatalogAddress.bind(port);
-    const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", house: (x: T) => boolean = () => false): Promise<T[]> =>
+    type Opts = { house?: boolean; stream?: string; streams?: string[] };
+    const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", opts: (x: T, m: Mode) => Opts | null = () => ({})): Promise<T[]> =>
       Promise.all(items.map(async (x) => {
         const out = { ...x } as T;
-        for (const m of ["play", "real"] as Mode[]) { const a = x[m]; if (a && (await pin(kind, a, m, { house: house(x) })) === false) delete out[m]; }
+        for (const m of ["play", "real"] as Mode[]) {
+          const a = x[m]; if (!a) continue;
+          const o = opts(x, m);
+          if (o === null || (await pin(kind, a, m, o)) === false) delete out[m];
+        }
         return out;
       })).then((xs) => xs.filter((x) => x.play || x.real));
-    const [streams, markets, perps, coins] = await Promise.all([keep(c.streams, "stream", (x) => x.id in CHANNEL_OF), keep(c.markets, "market"), keep(c.perps, "perp"), keep(c.coins, "coin")]);
+    // Streams first: the other kinds are then bound to the pinned stream address of the entry the app's own list puts them on (RT-E-3).
+    const streams = await keep(c.streams, "stream", (x) => ({ house: x.id in CHANNEL_OF }));
+    const streamOf = (sid: string | undefined, m: Mode) => streams.find((s) => s.id === sid)?.[m];
+    const onStream = (sid: string | undefined) => (_x: unknown, m: Mode): Opts | null => {
+      const stream = streamOf(sid, m);
+      return stream ? { stream, house: !!sid && sid in CHANNEL_OF } : null; // no pinned stream for it: nothing to hang the entry on
+    };
+    const [markets, perps, coins] = await Promise.all([
+      keep(c.markets, "market", (x, m) => onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m)),
+      keep(c.perps, "perp", (x, m) => onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m)),
+      keep(c.coins, "coin", (x, m) => ({ streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
+    ]);
     return { ...c, streams, markets, perps, coins };
   }
   const ready = d.catalog.then(async (c) => { catalog = await pinCatalog(c).catch(() => ({ ...c, streams: [], markets: [], perps: [], coins: [] })); return catalog; });
