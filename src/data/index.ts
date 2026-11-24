@@ -1,17 +1,24 @@
 /**
- * The data layer entry point. Swap `services` for a Solana/API-backed implementation here —
- * nothing in components/ or routes/ imports from mock/ directly except unit helpers below.
+ * The data layer entry point. Components and routes only ever reach data through `api` and the hooks below;
+ * nothing outside src/data imports from mock/. VITE_DATA=solana swaps `services` for src/data/solana
+ * (same contracts), added in a later wave.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { services } from "./mock";
 import { chatLines, chatNames } from "./fixtures";
-import type { LiveCall, Mode } from "./types";
+import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
 import type { ChatMsg } from "./services/contracts";
-export { markOf, curvePrice, toUnit, fromUnit } from "./mock";
+import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
+export { toUnit, fromUnit, maxLeverage, payoutMultiplier, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
+export * from "./timing";
 export * from "./fixtures";
 export type * from "./types";
 
 export const api = services;
+/** Live perp mark (YES scale, 0 to 100). */
+export const markOf = (sym: string) => api.perps.mark(sym);
+/** The coin curve: SOL per token at s million sold. */
+export const curvePrice = (s: number) => api.coins.curvePrice(s);
 
 /** Minimal async-resource hook (swap for TanStack Query when wiring real APIs). */
 export function useResource<T>(key: string, fn: () => Promise<T>) {
@@ -57,15 +64,49 @@ export function useMark(sym: string, initial: number) {
   return v;
 }
 
+export function useRide(streamId: string | undefined) {
+  const [r, set] = useState<Ride | undefined>(() => (streamId ? api.rides.current(streamId) : undefined));
+  useEffect(() => { if (!streamId) { set(undefined); return; } return api.rides.subscribe(streamId, set); }, [streamId]);
+  return r;
+}
+
+export function useHouseTicks(streamId: string | undefined) {
+  const [t, set] = useState<HouseTick>();
+  useEffect(() => (streamId ? api.house.subscribeTicks(streamId, set) : undefined), [streamId]);
+  return t;
+}
+
+export function useCoaches(streamId: string | undefined) {
+  const [c, set] = useState<CoachCard[]>(() => (streamId ? api.house.coaches(streamId) : []));
+  useEffect(() => { if (!streamId) return; set(api.house.coaches(streamId)); return api.house.subscribeCoaches(streamId, set); }, [streamId]);
+  return c;
+}
+
+export function useVaultLog(vault?: string, max = 20) {
+  const pick = () => api.vaults.log().filter((e) => !vault || e.vault === vault).slice(0, max);
+  const [log, set] = useState<VaultLogEntry[]>(pick);
+  useEffect(() => api.vaults.subscribeLog(() => set(pick())), [vault, max]); // eslint-disable-line react-hooks/exhaustive-deps
+  return log;
+}
+
 /** formatting */
 export const fmt = (n: number, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 export const compact = (n: number) => (Math.abs(n) >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : Math.abs(n) >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : Math.abs(n) >= 1e4 ? `${(n / 1e3).toFixed(1)}K` : fmt(n));
 /** amount in the mode's unit → label */
 export const money = (v: number, mode: Mode, d?: number) => (mode === "play" ? `${fmt(Math.round(v))} pts` : `${fmt(v, d ?? (Math.abs(v) < 10 ? 3 : 2))} SOL`);
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
-export { CALL_MS } from "./mock/engine";
-/** parimutuel multiplier for a side given pools (2% fee) */
-export const multiplier = (c: LiveCall, side: "YES" | "NO") => Math.max(1.05, ((c.yesPool + c.noPool) * 0.98) / (side === "YES" ? c.yesPool : c.noPool));
+/** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
+export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
+/** When the call's current phase ends, and how long the phase runs, for rings and bars. */
+export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
+  switch (c.status) {
+    case "open": return { endsAt: c.lockAt, total: OPEN_MS };
+    case "closed": return { endsAt: c.watchAt, total: LOCK_MS + BEACON_MS };
+    case "watch": return { endsAt: c.watchEndsAt, total: WATCH_MS };
+    case "resolving": return { endsAt: c.watchEndsAt + VERDICT_MS, total: VERDICT_MS };
+    default: return { endsAt: c.watchEndsAt + VERDICT_MS, total: VERDICT_MS };
+  }
+}
 /** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
 export const coinPx = (sym: string, mode: Mode) => services.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
 /** Format a per-token SOL price as a per-1K label in the active mode. */

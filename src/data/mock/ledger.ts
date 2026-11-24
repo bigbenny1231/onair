@@ -5,11 +5,12 @@ import { Emitter, sig } from "./util";
 
 const now = Date.now();
 const seedPositions: Position[] = [
-  { id: "p1", kind: "perp", label: "TABLE-BIG", sym: "TABLE-BIG", side: "LONG", size: 400, entry: 51.2, lev: 4, status: "open", mode: "play", at: now - 864e5, tx: sig() },
-  { id: "p2", kind: "coin", label: "$NOVA", sym: "NOVA", size: 11904, entry: 0.00021, status: "open", mode: "play", at: now - 3 * 864e5, tx: sig() },
-  { id: "p3", kind: "call", label: "Three cherries on the next spin?", side: "NO", size: 50, entry: 0.61, status: "won", payout: 82, mode: "play", at: now - 36e5, tx: sig(), streamId: "fruit-machine", callId: "#48190" },
-  { id: "p4", kind: "call", label: "Survives the next 60 seconds?", side: "YES", size: 120, entry: 0.48, status: "lost", mode: "play", at: now - 72e5, tx: sig(), streamId: "ranked", callId: "#48102" },
-  { id: "p5", kind: "call", label: "Flames reach the hood in the next 60s?", side: "YES", size: 80, entry: 0.42, status: "won", payout: 190, mode: "play", at: now - 9e6, tx: sig(), streamId: "velvet-kitchen", callId: "#47988" },
+  { id: "p1", kind: "perp", label: "BOTS-SWEEP", sym: "BOTS-SWEEP", side: "LONG", size: 400, entry: 51.2, lev: 4, knockOut: 38.4, maxGain: 800, status: "open", mode: "play", at: now - 864e5, tx: sig() },
+  { id: "p2", kind: "coin", label: "$NOVA", sym: "NOVA", size: 1190400, entry: 0.0000021, status: "open", mode: "play", at: now - 3 * 864e5, tx: sig() },
+  { id: "p3", kind: "call", label: "Does the chain break on the next card?", side: "NO", size: 50, entry: 0.61, status: "won", payout: 82, mode: "play", at: now - 36e5, tx: sig(), streamId: "hilo", callId: "#48190" },
+  { id: "p4", kind: "call", label: "Survives the next 30 seconds?", side: "YES", size: 120, entry: 0.48, status: "lost", mode: "play", at: now - 72e5, tx: sig(), streamId: "ranked", callId: "#48102" },
+  { id: "p5", kind: "call", label: "Flames reach the hood in the next 30 s?", side: "YES", size: 80, entry: 0.42, status: "won", payout: 190, mode: "play", at: now - 9e6, tx: sig(), streamId: "velvet-kitchen", callId: "#47988" },
+  { id: "p6", kind: "ride", label: "Blue concedes in the next 30 s?", side: "NO", size: 60, entry: 1, rung: 1, rungs: 6, status: "won", payout: 204, mode: "play", at: now - 54e5, tx: sig(), streamId: "botball" },
 ];
 
 class Ledger {
