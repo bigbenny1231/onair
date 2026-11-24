@@ -719,7 +719,10 @@
         "nor the disputer is proven right and a subject that has not paid out refunds everyone. A call that",
         "already settled on the PROVISIONAL verdict is unaffected (calls never re-read a verdict after settle and",
         "nothing is clawed back), so its winners keep the payout. The disputer's bond goes back in full and the",
-        "creator's dispute hold is released."
+        "creator's dispute hold is released. Wave 1g: a MarketLink subject lapses to VOID too, not to",
+        "`original_outcome`: a market void is now a fair 0.5 refund for every holder (onair_markets refund_void),",
+        "while keeping the creator's outcome would let a wrong verdict win whenever its dispute goes unheard (a draw",
+        "is permissionless and only needs MIN_PANEL drawable resolvers, so a lapse means nobody acted for 6 h)."
       ],
       "discriminator": [
         252,
@@ -1991,7 +1994,7 @@
     {
       "name": "rule_dispute",
       "docs": [
-        "Rule on a dispute once its panel closes. Majority against the verdict overturns it: status OVERTURNED,",
+        "Rule on a dispute once its panel closes. A majority of all seats against the verdict overturns it: status OVERTURNED,",
         "creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool.",
         "Otherwise the verdict stands FINAL and the disputer's bond goes to the dispute pool."
       ],
@@ -2903,8 +2906,10 @@
     {
       "name": "tally_panel",
       "docs": [
-        "Close a Grade M review panel: majority of cast votes sets the outcome (no majority = VOID) and the",
-        "verdict becomes PROVISIONAL with a fresh dispute window."
+        "Close a Grade M review panel: a majority of all seats sets the outcome and the verdict becomes PROVISIONAL",
+        "with a fresh dispute window. Wave 1g: with no majority of all seats (seats that stay silent count against",
+        "every outcome) the result is VOID, still PROVISIONAL and disputable: everyone is refunded rather than a few",
+        "seats deciding, and a re-draw is not offered because a silent minority could then stall the subject forever."
       ],
       "discriminator": [
         37,

@@ -11,11 +11,16 @@
       "name": "collect_liquidity",
       "docs": [
         "After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand",
-        "everything back to the Oracle vault. A void market (pm-AMM stays unresolved) collects after",
-        "its end time instead: withdraw the whole LP position and redeem the YES+NO pairs at 1 each;",
-        "unpaired tokens are worth nothing in a void, so that part is the loss.",
+        "everything back to the Oracle vault. Wave 1g, a void market: only once its refund window has run",
+        "(`RefundWindowOpen`); the LP comes out and every YES+NO pair the escrow holds is redeemed, then pm-AMM is",
+        "resolved to the side the holders still outside hold on net (the side opposite the escrow's unpaired",
+        "tokens; on a tie, the larger supply). Late holders then claim from pm-AMM, which backs the winning side 1:1",
+        "(nothing is left stranded there), and together they get at least the 0.5 refund they skipped: the Oracle,",
+        "not the late holders, carries the difference. The whole stage (what the refunds left) goes back to the",
+        "Oracle vault.",
         "`repay(principal - loss, loss)` closes the drawn principal exactly (amount + loss ==",
-        "principal); anything above principal is booked with `book_gain`. Permissionless."
+        "principal); anything above principal is booked with `book_gain`. The creator's exposure is released.",
+        "Permissionless."
       ],
       "discriminator": [
         232,
@@ -46,6 +51,9 @@
         },
         {
           "name": "pm_market",
+          "docs": [
+            "(wave 1g; raw reads keep this context within the BPF stack)."
+          ],
           "writable": true,
           "relations": [
             "link"
@@ -349,6 +357,154 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_creator",
+          "docs": [
+            "address checked here, deserialized by onair_core. Unchecked to keep this context within the BPF stack."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link.creator",
+                "account": "MarketLink"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "onair_core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
         }
       ],
       "args": []
@@ -667,7 +823,8 @@
       "docs": [
         "Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)",
         "into the market's stage account, then deposit as the market authority. The LP position",
-        "belongs to the authority and comes back to the vault through `collect_liquidity`."
+        "belongs to the authority and comes back to the vault through `collect_liquidity`. Wave 1g: the amount",
+        "is added to the market creator's onair_core exposure (so the creator needs a bond covering it)."
       ],
       "discriminator": [
         245,
@@ -980,6 +1137,99 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "core_creator",
+          "docs": [
+            "Wave 1g: the market creator's onair_core Creator (its bond carries the market's exposure)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link.creator",
+                "account": "MarketLink"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "onair_core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
         }
       ],
       "args": [
@@ -990,11 +1240,233 @@
       ]
     },
     {
+      "name": "refund_void",
+      "docs": [
+        "Wave 1g: a void market refunds every holder half a unit per YES or NO token. The holder hands `yes` YES",
+        "and `no` NO in to the market's escrow (lp_yes / lp_no); the first call also withdraws the Oracle's LP",
+        "into it. Every YES+NO pair the escrow then holds is redeemed at 1 into the stage, and the holder is paid",
+        "(yes + no) / 2 from it. The Oracle's paired LP collateral and its unpaired LP tokens (which offset the",
+        "holders' net side exactly) are the float, so a refund only waits (`RefundNotReady`, nothing moves) when",
+        "the escrow is short of the other side; a smaller amount or a later try goes through. Open from the end",
+        "of trading (pm-AMM refuses swaps after end_ts) until the liquidity is collected, at least",
+        "`VOID_REFUND_SECS` after the void. Permissionless for the holder's own tokens."
+      ],
+      "discriminator": [
+        130,
+        90,
+        19,
+        172,
+        45,
+        198,
+        115,
+        86
+      ],
+      "accounts": [
+        {
+          "name": "holder",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "link"
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "pm_market",
+          "docs": [
+            "(wave 1g; raw reads keep this context within the BPF stack)."
+          ],
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "collateral_mint"
+        },
+        {
+          "name": "yes_mint",
+          "writable": true
+        },
+        {
+          "name": "no_mint",
+          "writable": true
+        },
+        {
+          "name": "pm_vault",
+          "writable": true
+        },
+        {
+          "name": "stage",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "lp_yes",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  121,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_no",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  110,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                230,
+                11,
+                216,
+                166,
+                97,
+                199,
+                123,
+                207,
+                167,
+                171,
+                211,
+                156,
+                233,
+                61,
+                237,
+                53,
+                57,
+                36,
+                9,
+                216,
+                222,
+                103,
+                112,
+                255,
+                94,
+                34,
+                20,
+                176,
+                230,
+                154,
+                132,
+                194
+              ]
+            }
+          }
+        },
+        {
+          "name": "holder_yes",
+          "docs": [
+            "The holder's YES (needed when `yes` > 0)."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "holder_no",
+          "docs": [
+            "The holder's NO (needed when `no` > 0)."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "holder_collateral",
+          "docs": [
+            "Receives the refund (any account of the market's collateral mint)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "pm_amm_program",
+          "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "yes",
+          "type": "u64"
+        },
+        {
+          "name": "no",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "resolve",
       "docs": [
         "Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose",
         "subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM",
-        "unresolved and marks the link. A verdict under the wrong mode, or written before `end_ts` (onair_proof",
+        "unresolved and marks the link (wave 1g: holders then refund through `refund_void`). A verdict under the wrong mode, or written before `end_ts` (onair_proof",
         "refuses both when the link is passed; this is a backstop), can never resolve the market, so once it is",
         "FINAL it voids the market."
       ],
@@ -1322,6 +1794,38 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "void_stale",
+      "docs": [
+        "Wave 1g: an open market with no verdict at all `MARKET_STALE_SECS` after its end voids, so its",
+        "collateral never sits in pm-AMM forever (holders then refund through `refund_void`). A market with a",
+        "verdict in any state resolves through `resolve` instead (`VerdictInFlight`). Permissionless."
+      ],
+      "discriminator": [
+        203,
+        244,
+        15,
+        146,
+        222,
+        43,
+        30,
+        226
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "signer": true
+        },
+        {
+          "name": "link",
+          "writable": true
+        },
+        {
+          "name": "verdict"
+        }
+      ],
+      "args": []
     }
   ],
   "accounts": [
@@ -1403,6 +1907,19 @@
         106,
         199,
         202
+      ]
+    },
+    {
+      "name": "VoidRefunded",
+      "discriminator": [
+        0,
+        49,
+        183,
+        78,
+        113,
+        65,
+        105,
+        2
       ]
     }
   ],
@@ -1506,6 +2023,26 @@
       "code": 6019,
       "name": "TooFewResolvers",
       "msg": "Real-mode markets need the onair_proof resolver registry with enough staked resolvers"
+    },
+    {
+      "code": 6020,
+      "name": "RefundNotReady",
+      "msg": "not enough paired collateral yet to refund this much; try a smaller amount or later"
+    },
+    {
+      "code": 6021,
+      "name": "RefundWindowOpen",
+      "msg": "the void refund window is still open"
+    },
+    {
+      "code": 6022,
+      "name": "NotStale",
+      "msg": "the market is not stale yet"
+    },
+    {
+      "code": 6023,
+      "name": "VerdictInFlight",
+      "msg": "a verdict exists for this market; it resolves through resolve"
     }
   ],
   "types": [
@@ -2065,6 +2602,13 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "void_at",
+            "docs": [
+              "When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at)."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -2371,6 +2915,37 @@
               "Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).",
               "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
             ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VoidRefunded",
+      "docs": [
+        "Wave 1g: a holder handed `yes` YES and `no` NO in to a void market and was paid `payout` (half of each)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "holder",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes",
+            "type": "u64"
+          },
+          {
+            "name": "no",
+            "type": "u64"
+          },
+          {
+            "name": "payout",
             "type": "u64"
           }
         ]
