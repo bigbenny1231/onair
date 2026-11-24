@@ -83,6 +83,7 @@ export type DepositLiquidityInstruction<
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountOnairCoreProgram extends string | AccountMeta<string> =
     "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+  TAccountPayerToken extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -149,6 +150,9 @@ export type DepositLiquidityInstruction<
       TAccountOnairCoreProgram extends string
         ? ReadonlyAccount<TAccountOnairCoreProgram>
         : TAccountOnairCoreProgram,
+      TAccountPayerToken extends string
+        ? WritableAccount<TAccountPayerToken>
+        : TAccountPayerToken,
       ...TRemainingAccounts,
     ]
   >;
@@ -215,7 +219,9 @@ export type DepositLiquidityAsyncInput<
   TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
   TAccountOnairCoreProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPayerToken extends InstructionAccountInput = InstructionAccountInput,
 > = {
+  /** P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility). */
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
   link: TAccountLink;
@@ -237,6 +243,8 @@ export type DepositLiquidityAsyncInput<
   coreCreator: TAccountCoreCreator;
   callerAuth?: TAccountCallerAuth;
   onairCoreProgram?: TAccountOnairCoreProgram;
+  /** P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0). */
+  payerToken?: TAccountPayerToken;
   amount: DepositLiquidityInstructionDataArgs["amount"];
 };
 
@@ -261,6 +269,7 @@ export async function getDepositLiquidityInstructionAsync<
   TAccountCoreCreator extends InstructionAccountInput,
   TAccountCallerAuth extends InstructionAccountInput,
   TAccountOnairCoreProgram extends InstructionAccountInput,
+  TAccountPayerToken extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: DepositLiquidityAsyncInput<
@@ -283,7 +292,8 @@ export async function getDepositLiquidityInstructionAsync<
     TAccountTokenProgram,
     TAccountCoreCreator,
     TAccountCallerAuth,
-    TAccountOnairCoreProgram
+    TAccountOnairCoreProgram,
+    TAccountPayerToken
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -370,6 +380,10 @@ export async function getDepositLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountOnairCoreProgram,
       InstructionAccountInputAddress<TAccountOnairCoreProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayerToken,
+      InstructionAccountInputAddress<TAccountPayerToken>
     >
   >
 > {
@@ -473,6 +487,11 @@ export async function getDepositLiquidityInstructionAsync<
       value: input.onairCoreProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    payerToken: {
+      value: input.payerToken ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -587,6 +606,7 @@ export async function getDepositLiquidityInstructionAsync<
       getAccountMeta("coreCreator", accounts.coreCreator),
       getAccountMeta("callerAuth", accounts.callerAuth),
       getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
+      getAccountMeta("payerToken", accounts.payerToken),
     ],
     data: getDepositLiquidityInstructionDataEncoder().encode(
       args as DepositLiquidityInstructionDataArgs,
@@ -673,6 +693,10 @@ export async function getDepositLiquidityInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountOnairCoreProgram,
       InstructionAccountInputAddress<TAccountOnairCoreProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayerToken,
+      InstructionAccountInputAddress<TAccountPayerToken>
     >
   >);
 }
@@ -705,7 +729,9 @@ export type DepositLiquidityInput<
   TAccountCallerAuth extends InstructionAccountInput = InstructionAccountInput,
   TAccountOnairCoreProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPayerToken extends InstructionAccountInput = InstructionAccountInput,
 > = {
+  /** P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility). */
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
   link: TAccountLink;
@@ -727,6 +753,8 @@ export type DepositLiquidityInput<
   coreCreator: TAccountCoreCreator;
   callerAuth: TAccountCallerAuth;
   onairCoreProgram?: TAccountOnairCoreProgram;
+  /** P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0). */
+  payerToken?: TAccountPayerToken;
   amount: DepositLiquidityInstructionDataArgs["amount"];
 };
 
@@ -751,6 +779,7 @@ export function getDepositLiquidityInstruction<
   TAccountCoreCreator extends InstructionAccountInput,
   TAccountCallerAuth extends InstructionAccountInput,
   TAccountOnairCoreProgram extends InstructionAccountInput,
+  TAccountPayerToken extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: DepositLiquidityInput<
@@ -773,7 +802,8 @@ export function getDepositLiquidityInstruction<
     TAccountTokenProgram,
     TAccountCoreCreator,
     TAccountCallerAuth,
-    TAccountOnairCoreProgram
+    TAccountOnairCoreProgram,
+    TAccountPayerToken
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -859,6 +889,10 @@ export function getDepositLiquidityInstruction<
   ResolvedInstructionAccountMeta<
     TAccountOnairCoreProgram,
     InstructionAccountInputAddress<TAccountOnairCoreProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayerToken,
+    InstructionAccountInputAddress<TAccountPayerToken>
   >
 > {
   // Program address.
@@ -962,6 +996,11 @@ export function getDepositLiquidityInstruction<
       isSigner: false,
       isWritable: false,
     },
+    payerToken: {
+      value: input.payerToken ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -1015,6 +1054,7 @@ export function getDepositLiquidityInstruction<
       getAccountMeta("coreCreator", accounts.coreCreator),
       getAccountMeta("callerAuth", accounts.callerAuth),
       getAccountMeta("onairCoreProgram", accounts.onairCoreProgram),
+      getAccountMeta("payerToken", accounts.payerToken),
     ],
     data: getDepositLiquidityInstructionDataEncoder().encode(
       args as DepositLiquidityInstructionDataArgs,
@@ -1101,6 +1141,10 @@ export function getDepositLiquidityInstruction<
     ResolvedInstructionAccountMeta<
       TAccountOnairCoreProgram,
       InstructionAccountInputAddress<TAccountOnairCoreProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayerToken,
+      InstructionAccountInputAddress<TAccountPayerToken>
     >
   >);
 }
@@ -1111,6 +1155,7 @@ export type ParsedDepositLiquidityInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
+    /** P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility). */
     admin: TAccountMetas[0];
     coreConfig: TAccountMetas[1];
     link: TAccountMetas[2];
@@ -1132,6 +1177,8 @@ export type ParsedDepositLiquidityInstruction<
     coreCreator: TAccountMetas[17];
     callerAuth: TAccountMetas[18];
     onairCoreProgram: TAccountMetas[19];
+    /** P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0). */
+    payerToken?: TAccountMetas[20] | undefined;
   };
   data: DepositLiquidityInstructionData;
 };
@@ -1144,12 +1191,12 @@ export function parseDepositLiquidityInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedDepositLiquidityInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 20) {
+  if (instruction.accounts.length < 21) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 20,
+        expectedAccountMetas: 21,
       },
     );
   }
@@ -1158,6 +1205,12 @@ export function parseDepositLiquidityInstruction<
     const accountMeta = (instruction.accounts as TAccountMetas)[accountIndex]!;
     accountIndex += 1;
     return accountMeta;
+  };
+  const getNextOptionalAccount = () => {
+    const accountMeta = getNextAccount();
+    return accountMeta.address === ONAIR_MARKETS_PROGRAM_ADDRESS
+      ? undefined
+      : accountMeta;
   };
   return {
     programAddress: instruction.programAddress,
@@ -1182,6 +1235,7 @@ export function parseDepositLiquidityInstruction<
       coreCreator: getNextAccount(),
       callerAuth: getNextAccount(),
       onairCoreProgram: getNextAccount(),
+      payerToken: getNextOptionalAccount(),
     },
     data: getDepositLiquidityInstructionDataDecoder().decode(instruction.data),
   };

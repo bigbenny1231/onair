@@ -382,6 +382,30 @@ and retry `open`/`close` after `MarkLagging`; perp creators pick `cut_ts <= late
 remaining room per side; pass `verdict` as None to `settle_outcome` for a void with no verdict; decode
 `Dispute.market_subject`; tell market holders a void pays only through the refund window (late losers get 0).
 
+## Zero-residual round, package P2 (quorum_vaults, onair_perps, onair_markets)
+
+Layouts only grew at the end (re-initialise devnet accounts of the three programs: `Vault`, `Allowance` and
+`MarketLink` are longer; `PerpMarket` is unchanged).
+
+- quorum_vaults (P2-01, P2-02): `Allowance.exit_haircut_bps` (default 1,000, max 5,000; SetAllowance proposal's
+  `adjust` sets it, 0 keeps it) and `Vault.exit_discount`, `nav_anchor`, `nav_anchor_at`. Withdrawals
+  (`request_withdraw` cap and `process_withdrawals`) price lent funds at `1 - haircut`; deposits stay at par. A
+  withdrawal that would leave free funds under 20% of NAV (`MIN_FREE_BPS`) stays queued. A quorum `MarkNav` is
+  spaced 300 s (`MarkTooSoon`) and moves NAV at most 25% of base NAV (`MarkTooLarge`); after any mark-down deposits
+  pay max(NAV, pre-mark NAV) for 24 h; while a withdrawal is queued a solo mark may raise NAV 0.5% of base per
+  drift window. `set_allowance`: `vault` is now writable. `AllowanceSet` event: `exit_haircut_bps` appended.
+- onair_perps (P2-03, P2-05, P2-07): new instruction `close_with_limit(min_payout: u64)` on the `Exit` accounts
+  (`Slippage` when the payout is lower); `open` refuses `MarketDrawCap` (appended error) past 25% of the Tempo
+  allowance's `max_outstanding` as the market's reserve; `CUT_GRACE_SECS` 300 and a post-grace `settle_cut`
+  needs at least `CUT_MIN_PARTIAL_SECS` (60 s) of weight.
+- onair_markets (P2-04, P2-06, P2-08, P2-09): `deposit_liquidity`'s first account (still named `admin`) may be the
+  market's creator wallet or the Onair admin (`NotFunder` otherwise); a creator funder is capped at
+  `max_creator_seed(mode)` per market (`SeedOverCap`); a new trailing optional account `payer_token` pays the
+  seed-skew fee `skew_fee(seed, seed_price_bps)` on the first deposit of a non-house creator's market (`SkewFeeMissing`
+  when due and absent; it sits in the stage and returns to the Oracle vault at collection). `MIN_SEED` is one
+  whole unit (`min_seed(mode)`). `MarketLink` appends `seed_price_bps`, `void_yes`, `void_no` (the void winner is
+  the side with more counted escrow tokens, so a donation cannot tilt it); `RefundVoid.link` is writable.
+
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).
 - Programs: LiteSVM tests in `tests/litesvm/tests/<program>.rs`, loading `target/deploy/*.so`

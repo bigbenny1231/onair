@@ -193,6 +193,198 @@
       "args": []
     },
     {
+      "name": "close_with_limit",
+      "docs": [
+        "P2-03: `close` with an on-chain floor: reverts with `Slippage` when the payout (after borrow, knock-out and",
+        "the mark at send time) is below `min_payout`, so a price move between the client's dry run and the send cannot",
+        "cost the trader more than they accepted."
+      ],
+      "discriminator": [
+        103,
+        223,
+        94,
+        243,
+        30,
+        125,
+        153,
+        155
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "owner",
+          "writable": true
+        },
+        {
+          "name": "owner_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "tempo_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "tempo_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  59,
+                  230,
+                  38,
+                  123,
+                  202,
+                  243,
+                  251,
+                  1,
+                  75,
+                  35,
+                  63,
+                  177,
+                  34,
+                  252,
+                  50,
+                  79,
+                  247,
+                  77,
+                  53,
+                  108,
+                  129,
+                  71,
+                  211,
+                  48,
+                  131,
+                  51,
+                  138,
+                  140,
+                  143,
+                  144,
+                  48,
+                  172
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "tempo_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "min_payout",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "create_market",
       "docs": [
         "Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets."
@@ -1768,6 +1960,11 @@
       "code": 6032,
       "name": "OpenInterestCap",
       "msg": "open interest on this side is at its cap for the pool's depth"
+    },
+    {
+      "code": 6033,
+      "name": "MarketDrawCap",
+      "msg": "this market already holds its share of the Tempo allowance; try a smaller position or wait for exits"
     }
   ],
   "types": [
@@ -1830,6 +2027,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -2309,6 +2513,25 @@
               "When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at)."
             ],
             "type": "i64"
+          },
+          {
+            "name": "seed_price_bps",
+            "docs": [
+              "P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "void_yes",
+            "docs": [
+              "P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'",
+              "refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "void_no",
+            "type": "u64"
           }
         ]
       }
@@ -3038,6 +3261,24 @@
           },
           {
             "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
             "type": "i64"
           }
         ]

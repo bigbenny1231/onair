@@ -7,6 +7,7 @@
  */
 
 export * from "./close";
+export * from "./closeWithLimit";
 export * from "./createMarket";
 export * from "./freezeMoment";
 export * from "./knockout";

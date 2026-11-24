@@ -23,6 +23,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
   getU32Decoder,
   getU32Encoder,
   getU64Decoder,
@@ -83,6 +85,14 @@ export type MarketLink = {
   bump: number;
   /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
   voidAt: bigint;
+  /** P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it). */
+  seedPriceBps: number;
+  /**
+   * P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'
+   * refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
+   */
+  voidYes: bigint;
+  voidNo: bigint;
 };
 
 export type MarketLinkArgs = {
@@ -112,6 +122,14 @@ export type MarketLinkArgs = {
   bump: number;
   /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
   voidAt: number | bigint;
+  /** P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it). */
+  seedPriceBps: number;
+  /**
+   * P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'
+   * refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
+   */
+  voidYes: number | bigint;
+  voidNo: number | bigint;
 };
 
 /** Gets the encoder for {@link MarketLinkArgs} account data. */
@@ -141,6 +159,9 @@ export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
       ["authBump", getU8Encoder()],
       ["bump", getU8Encoder()],
       ["voidAt", getI64Encoder()],
+      ["seedPriceBps", getU16Encoder()],
+      ["voidYes", getU64Encoder()],
+      ["voidNo", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: MARKET_LINK_DISCRIMINATOR }),
   );
@@ -172,6 +193,9 @@ export function getMarketLinkDecoder(): FixedSizeDecoder<MarketLink> {
     ["authBump", getU8Decoder()],
     ["bump", getU8Decoder()],
     ["voidAt", getI64Decoder()],
+    ["seedPriceBps", getU16Decoder()],
+    ["voidYes", getU64Decoder()],
+    ["voidNo", getU64Decoder()],
   ]);
 }
 
@@ -253,5 +277,5 @@ export async function fetchAllMaybeMarketLink(
 }
 
 export function getMarketLinkSize(): number {
-  return 306;
+  return 324;
 }

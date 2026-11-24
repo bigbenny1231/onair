@@ -88,7 +88,7 @@ export type RefundVoidInstruction<
             AccountSignerMeta<TAccountHolder>
         : TAccountHolder,
       TAccountLink extends string
-        ? ReadonlyAccount<TAccountLink>
+        ? WritableAccount<TAccountLink>
         : TAccountLink,
       TAccountAuthority extends string
         ? WritableAccount<TAccountAuthority>
@@ -368,7 +368,7 @@ export async function getRefundVoidInstructionAsync<
   // Original accounts.
   const originalAccounts = {
     holder: { value: input.holder ?? null, isSigner: true, isWritable: true },
-    link: { value: input.link ?? null, isSigner: false, isWritable: false },
+    link: { value: input.link ?? null, isSigner: false, isWritable: true },
     authority: {
       value: input.authority ?? null,
       isSigner: false,
@@ -785,7 +785,7 @@ export function getRefundVoidInstruction<
   // Original accounts.
   const originalAccounts = {
     holder: { value: input.holder ?? null, isSigner: true, isWritable: true },
-    link: { value: input.link ?? null, isSigner: false, isWritable: false },
+    link: { value: input.link ?? null, isSigner: false, isWritable: true },
     authority: {
       value: input.authority ?? null,
       isSigner: false,

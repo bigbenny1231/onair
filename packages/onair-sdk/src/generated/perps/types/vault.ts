@@ -78,6 +78,11 @@ export type Vault = {
   /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
   soloAnchorAdjust: bigint;
   soloAnchorAt: bigint;
+  /** Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds. */
+  exitDiscount: bigint;
+  /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
+  navAnchor: bigint;
+  navAnchorAt: bigint;
 };
 
 export type VaultArgs = {
@@ -124,6 +129,11 @@ export type VaultArgs = {
   /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
   soloAnchorAdjust: number | bigint;
   soloAnchorAt: number | bigint;
+  /** Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds. */
+  exitDiscount: number | bigint;
+  /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
+  navAnchor: number | bigint;
+  navAnchorAt: number | bigint;
 };
 
 export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
@@ -161,6 +171,9 @@ export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
     ["totalLoss", getU64Encoder()],
     ["soloAnchorAdjust", getI64Encoder()],
     ["soloAnchorAt", getI64Encoder()],
+    ["exitDiscount", getU64Encoder()],
+    ["navAnchor", getU64Encoder()],
+    ["navAnchorAt", getI64Encoder()],
   ]);
 }
 
@@ -199,6 +212,9 @@ export function getVaultDecoder(): FixedSizeDecoder<Vault> {
     ["totalLoss", getU64Decoder()],
     ["soloAnchorAdjust", getI64Decoder()],
     ["soloAnchorAt", getI64Decoder()],
+    ["exitDiscount", getU64Decoder()],
+    ["navAnchor", getU64Decoder()],
+    ["navAnchorAt", getI64Decoder()],
   ]);
 }
 

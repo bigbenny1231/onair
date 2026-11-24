@@ -60,6 +60,12 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   VoteTooEarly: "A release vote can only start after the fund's deadline or last release.",
   BadDeadline: "A fund's deadline can be at most 90 days out.",
   NotUpgradeAuthority: "Only the program's upgrade authority can set this up.",
+  // Zero-residual round P2: creator-funded markets, skew fee, per-market Tempo cap, close floor.
+  SeedOverCap: "A market you fund yourself takes at most 10,000 PTS (5 SOL in Real mode) of Oracle liquidity. Ask Onair to fund a larger market.",
+  SkewFeeMissing: "A seed price away from 50% costs a small fee, paid on the first liquidity deposit. Pass the token account that pays it.",
+  NotFunder: "Only the market's creator or Onair can fund this market.",
+  MarketDrawCap: "This market already holds its share of the Tempo vault's allowance. Try a smaller position, or wait for positions to close.",
+  Slippage: "The price moved past your limit. Try again.",
 };
 
 

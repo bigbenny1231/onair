@@ -69,6 +69,12 @@ export const ONAIR_MARKETS_ERROR__FUNDING_MISSING = 0x1788; // 6024
 export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED = 0x1789; // 6025
 /** SeedPriceOutOfBand: A creator's market must open at a seed price of 45% to 55% (house markets may set any price) */
 export const ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND = 0x178a; // 6026
+/** SeedOverCap: a creator-funded market takes at most MAX_CREATOR_SEED of Oracle liquidity */
+export const ONAIR_MARKETS_ERROR__SEED_OVER_CAP = 0x178b; // 6027
+/** SkewFeeMissing: this seed price needs the funder's collateral token account to pay the skew fee */
+export const ONAIR_MARKETS_ERROR__SKEW_FEE_MISSING = 0x178c; // 6028
+/** NotFunder: only the market creator or the Onair admin may fund a market */
+export const ONAIR_MARKETS_ERROR__NOT_FUNDER = 0x178d; // 6029
 
 export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__BAD_KIND
@@ -79,6 +85,7 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__NO_OUTCOME
   | typeof ONAIR_MARKETS_ERROR__NOT_ADMIN
   | typeof ONAIR_MARKETS_ERROR__NOT_ENDED
+  | typeof ONAIR_MARKETS_ERROR__NOT_FUNDER
   | typeof ONAIR_MARKETS_ERROR__NOTHING_TO_ROUTE
   | typeof ONAIR_MARKETS_ERROR__NOT_OPEN
   | typeof ONAIR_MARKETS_ERROR__NOT_RESOLVED
@@ -87,7 +94,9 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__REFUND_NOT_READY
   | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED
   | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN
+  | typeof ONAIR_MARKETS_ERROR__SEED_OVER_CAP
   | typeof ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND
+  | typeof ONAIR_MARKETS_ERROR__SKEW_FEE_MISSING
   | typeof ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS
   | typeof ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL
@@ -110,6 +119,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__NO_OUTCOME]: `verdict has no outcome`,
     [ONAIR_MARKETS_ERROR__NOT_ADMIN]: `only the Onair admin may do this`,
     [ONAIR_MARKETS_ERROR__NOT_ENDED]: `market has not reached its end time`,
+    [ONAIR_MARKETS_ERROR__NOT_FUNDER]: `only the market creator or the Onair admin may fund a market`,
     [ONAIR_MARKETS_ERROR__NOTHING_TO_ROUTE]: `nothing to route`,
     [ONAIR_MARKETS_ERROR__NOT_OPEN]: `market is not open`,
     [ONAIR_MARKETS_ERROR__NOT_RESOLVED]: `market is not resolved`,
@@ -118,7 +128,9 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__REFUND_NOT_READY]: `not enough paired collateral yet to refund this much; try a smaller amount or later`,
     [ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED]: `the void refund window has closed; the liquidity is collected from now`,
     [ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN]: `the void refund window is still open`,
+    [ONAIR_MARKETS_ERROR__SEED_OVER_CAP]: `a creator-funded market takes at most MAX_CREATOR_SEED of Oracle liquidity`,
     [ONAIR_MARKETS_ERROR__SEED_PRICE_OUT_OF_BAND]: `A creator's market must open at a seed price of 45% to 55% (house markets may set any price)`,
+    [ONAIR_MARKETS_ERROR__SKEW_FEE_MISSING]: `this seed price needs the funder's collateral token account to pay the skew fee`,
     [ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS]: `Real-mode markets need the onair_proof resolver registry with enough staked resolvers`,
     [ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT]: `a verdict exists for this market; it resolves through resolve`,
     [ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL]: `verdict is not final`,

@@ -828,7 +828,12 @@
         "Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)",
         "into the market's stage account, then deposit as the market authority. The LP position",
         "belongs to the authority and comes back to the vault through `collect_liquidity`. Wave 1g: the amount",
-        "is added to the market creator's onair_core exposure (so the creator needs a bond covering it)."
+        "is added to the market creator's onair_core exposure (so the creator needs a bond covering it).",
+        "P2-09: the funder (`admin` account, kept under that name for the IDL) is the market's creator or the Onair",
+        "admin, so a creator launches and funds a market alone. A creator-funded market is bounded three ways: the",
+        "allowance's `max_per_draw` (the draw below), `max_creator_seed` per market, and the creator's bond exposure.",
+        "P2-08: on the first deposit of a non-house creator's market the funder also pays the seed-skew fee",
+        "(`skew_fee`) from `payer_token` into the market's stage; collect_liquidity hands it to the Oracle vault."
       ],
       "discriminator": [
         245,
@@ -843,6 +848,9 @@
       "accounts": [
         {
           "name": "admin",
+          "docs": [
+            "P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility)."
+          ],
           "writable": true,
           "signer": true
         },
@@ -1234,6 +1242,14 @@
         {
           "name": "onair_core_program",
           "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "payer_token",
+          "docs": [
+            "P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0)."
+          ],
+          "writable": true,
+          "optional": true
         }
       ],
       "args": [
@@ -1272,7 +1288,8 @@
           "signer": true
         },
         {
-          "name": "link"
+          "name": "link",
+          "writable": true
         },
         {
           "name": "authority",
@@ -2101,6 +2118,21 @@
       "code": 6026,
       "name": "SeedPriceOutOfBand",
       "msg": "A creator's market must open at a seed price of 45% to 55% (house markets may set any price)"
+    },
+    {
+      "code": 6027,
+      "name": "SeedOverCap",
+      "msg": "a creator-funded market takes at most MAX_CREATOR_SEED of Oracle liquidity"
+    },
+    {
+      "code": 6028,
+      "name": "SkewFeeMissing",
+      "msg": "this seed price needs the funder's collateral token account to pay the skew fee"
+    },
+    {
+      "code": 6029,
+      "name": "NotFunder",
+      "msg": "only the market creator or the Onair admin may fund a market"
     }
   ],
   "types": [
@@ -2163,6 +2195,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -2681,6 +2720,25 @@
               "When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at)."
             ],
             "type": "i64"
+          },
+          {
+            "name": "seed_price_bps",
+            "docs": [
+              "P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "void_yes",
+            "docs": [
+              "P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'",
+              "refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "void_no",
+            "type": "u64"
           }
         ]
       }
@@ -2882,6 +2940,24 @@
           },
           {
             "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
             "type": "i64"
           }
         ]

@@ -1226,6 +1226,7 @@
       "accounts": [
         {
           "name": "vault",
+          "writable": true,
           "relations": [
             "proposal"
           ]
@@ -1946,6 +1947,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -1982,6 +1990,10 @@
           {
             "name": "proposal",
             "type": "u64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "type": "u16"
           }
         ]
       }
@@ -2780,6 +2792,24 @@
           },
           {
             "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
             "type": "i64"
           }
         ]
