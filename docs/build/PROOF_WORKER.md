@@ -8,8 +8,16 @@ sign state checkpoints in the house runner instead.
 1. **Source.** `POST /streams` starts one ffmpeg per stream. `{kind:"url"}` reads any RTMP, RTMPS, SRT,
    RTSP or HLS URL (local files only with `PROOF_ALLOW_FILE_INPUTS=true`). `{kind:"livekit", room, identity}`
    finds the creator's camera (else screen share) track and starts a LiveKit track-composite egress that
-   pushes RTMP into an ffmpeg listener on this box (`PROOF_RTMP_PUSH_URL`, ports from 1935). LiveKit has no
+   pushes RTMP into this box's RTMP ingest (`PROOF_RTMP_PUSH_URL`, ports from 1935). LiveKit has no
    server-side frame tap, so egress is the server SDK route. Both give the same frames.
+   **The RTMP ingest** (`src/sources/rtmpgate.ts`) is the worker's own small RTMP server, not `ffmpeg -listen`: it does the
+   handshake, answers `connect` / `createStream`, and compares the `publish` stream name (the secret stream key, constant
+   time) with the expected one. ffmpeg is started only after a publisher has authenticated and reads its audio and video as FLV on
+   stdin, so an unauthenticated, wrong-key or extra connection never reaches ffmpeg and cannot disturb a live ingest. Before
+   `publish` only control messages and AMF0 commands are accepted (AMF3 commands, shared objects, media and data drop the
+   connection); at most 64 pre-publish sockets at once (16 per address), the oldest dropped first, each with a 10 s deadline and a
+   256 KB cap. A second publisher while one is live is refused. When the publisher goes away the stream (and ffmpeg) ends: the
+   encoder starts a new stream with a new call, it does not splice into the old one.
 2. **Frames.** One frame every 2 s, scaled to 1280 wide, mjpeg (`-q:v 4`). The JPEG is split out of the
    pipe byte for byte, stored under `sha256(bytes)` (`/data/frames/ab/<hash>.jpg`) and re-hashed on every
    read. The same ffmpeg writes rolling 2 s MPEG-TS segments for the clip.

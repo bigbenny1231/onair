@@ -26,17 +26,47 @@ u8   channel             1
 u64  windowId            8
 i64  openAtMs            8   unix ms
 i64  lockAtMs            8   the call's on-chain lock_at (whole seconds, from the Call account after open_call)
-u64  openTick            8   live sim tick at open; with the drand round it fixes the window's start tick (below)
+u64  openTick            8   live sim tick when the open was sealed (informational: the start tick does not depend on it)
 [32] secretHash         32   sha256("ONAIR/HOUSE/SECRET/v1" || secret32)
 u16  questionId          2   table id (Botball 101-108, Engine Room 201-207) or pack index (Higher or Lower)
 [32] questionHash       32   sha256(UTF-8 question text)
 [32] configRoot         32   house config root (below)
 ```
 
-The window starts at exactly `startTick = openTick + ceil((roundTimeMs(round) + 3000 - openAtMs) * hz / 1000)`
-(Engine Room rounds up to an even tick), so the operator cannot choose the start after the beacon is known. If the
-beacon is not in hand at that tick the window voids; it never slides. A bundle's `liveAnchor` is the last signed live
-checkpoint before the start; checkpoint 0 links to it by `prevDigest`, which ties the snapshot to the public checkpoint chain.
+The open message is signed only AFTER `open_call` has landed and the call's `lock_at` is read back from the chain, and `openAtMs`
+/ `openTick` are informational: **the start tick is a pure function of chain data and the committed config**, so nothing the
+operator signs can move it. The house clock is a config part per channel, `clock.<channel>` =
+`{"epochMs":E,"baseTick":B,"hz":H}` (canonical text), written into the config root that is on chain before any window
+opens (the runner refuses `open_call` until the config commit has gone through). Sim tick `B` happens at wall time `E` and the
+channel ticks at `H` from there. With `round = lockRound(Call.lock_at)`:
+
+```
+startTick = B + ceil((roundTimeMs(round) + 3000 - E) * H / 1000)     (Engine Room: rounded up to an even tick)
+```
+
+If the beacon is not in hand at that tick the window voids; it never slides. The chain's `lock_at` must land 8 to 22 s after the
+local open time (else the call is voided and no window plays: validator clock skew would fix a round that is already public).
+
+**The snapshot hangs off the signed live checkpoint chain.** A bundle carries `liveAnchor`, a signed live checkpoint AT the start
+tick, taken before the window reseeds, whose `stateHash` is the initial snapshot's hash (verify checks equality); checkpoint 0 links
+to it by `prevDigest`. `livePrefix` holds the live checkpoints before it (oldest first, linked by `prevDigest`), the first at or before
+the drand round's time on the committed clock (a checkpoint is signed at lock, before any round can exist). Anyone who recorded the live
+feed can compare them. **What this does not close:** the live sim has no on-chain commitment of its own, so the 3 s between the
+round's time and the start tick is live play the operator controls; it is checkable only by observers who recorded the live
+checkpoints, and a hash of the open message / live anchor on chain (one more `commit_questions` Commitment) is the step before
+real-money house calls.
+
+`open_call` runs off the tick loop (phase `opening`, at most 10 s): the sim and the 2 s checkpoint stream keep running while it is
+in flight. A timeout, a send error, a missing call record or an unreadable `lock_at` skips the window with an advisory `VOID` and
+asks the chain adapter to reconcile: it looks for the call the open would have made (even one whose send errored but landed) and
+voids it (`abandonOpen` / `voidCall`; before `lock_at` only; after that `settle_call` voids a house call with no verdict at the
+reveal deadline). A beacon timeout never fires once the beacon signature is in hand, and is never earlier than the start time plus 1 s.
+
+**Headline games (Engine Room, LLM vs LLM).** The model's move is picked by the operator's gateway, so a call on that game cannot
+be trustless. It is allowed on **Play-mode streams only** (the adapter reports the stream's mode; an unknown mode counts as
+Real), labelled operator-trusted: `trust: "operator-trusted"` on the `phase` (`open`, `watch`) and `verdict` events and
+`display.trust` in the bundle. A Real-mode stream opens no call while a headline game is on or queued (the game still airs).
+`HEADLINE_WINDOWS=false` cuts calls on it everywhere.
 
 ### Input (a coach card or an LLM chess move)
 
@@ -103,7 +133,7 @@ A voided window has no verdict message: the chain adapter calls `voidCall` inste
 - **House config root**: `sha256("ONAIR/HOUSE/CONFIG/v1" || u16 n || for each part sorted by key: str16 key || [32] sha256(UTF-8 value))`.
   Parts: `sim.version`, `sim.physics`, `sim.engine`, `timing`, `questions.botball`, `questions.engine-room`,
   `coach.prompt.red`, `coach.prompt.blue`, `coach.model`, `chess.config`, `chess.house-engines`,
-  `chess.headline-models`, `drand.chain` (values in `services/house-runner/src/runner.ts`, written to `DATA_DIR/config.json`).
+  `chess.headline-models`, `drand.chain`, and one `clock.<channel>` per running channel (values in `services/house-runner/src/runner.ts`, written to `DATA_DIR/config.json`).
 - **Higher or Lower packs**: answer commitment `sha256("ONAIR/HILO/ANSWER/v1" || str16 answer || salt32)`;
   leaf item `"ONAIR/HILO/LEAF/v1" || u32 index || [32] sha256(canonicalQuestion) || [32] commitment`; the pack root is the
   Merkle root over the leaf items, committed (`commitPack`) before the pack's first question. Answers are decimal
@@ -116,15 +146,21 @@ question 101, with secretHash = questionHash = configRoot = `sha256("a")`, hashe
 ## Replay bundle (`GET /bundles/<channel>/<windowId>.json`)
 
 JSON, type `ReplayBundle` in `packages/house-sim/src/bundle.ts`: version, channel, windowId, feedKey, configRoot,
-sim versions, drand chain, the signed open fields, the question (Botball/Engine Room: id, text, predicate; Higher or Lower:
+`configParts` (every part hashed into `configRoot`, so the committed clock can be read and the root recomputed), sim versions, drand chain, the signed open fields, the question (Botball/Engine Room: id, text, predicate; Higher or Lower:
 the pack entry, its Merkle proof and the pack root), the drand round and signature, the revealed secret, the start tick,
 the initial state (Botball: Rapier world snapshot plus game state; Engine Room: chess state; Higher or Lower: tick,
 pack root, cursor), the signed inputs, the 16 signed checkpoints, the Higher or Lower reveal (answer, salt), the signed
 verdict and an unverified `display` block (coach reasons, play-by-play, stats).
 
-`verify(bundle, { expectedFeedKey, expectedConfigRoot, expectedPackRoot, chains, engine })` re-runs the window with the
+`verify(bundle, { expectedFeedKey, expectedConfigRoot, expectedPackRoot, chains, engine, expectedLockAtMs, expectedDrandRound,
+expectedQuestionHash, call: { pubkey, secretHash }, configCommittedAtMs, callOpenedAtMs })` re-runs the window with the
 same code the runner used and checks every signature, the seal, the drand round and BLS signature, each checkpoint
-hash and link, the final hash, the root and the outcome. CLI: `node packages/house-sim/scripts/verify-bundle.ts <file>`.
+hash and link, the final hash, the root and the outcome. **Pass the on-chain Call fields** (`Call.lock_at x 1000`, `drand_round`,
+`question_hash`, the call address and `secret_hash`, and the pinned config root): with them the lock time, round, question and window
+commitment are the chain's, not the operator's claim, and `result.pinned` is true. Without them the bundle is only checked for
+self-consistency. The browser's Botball and Higher or Lower verify should pass them; the Engine Room path in the browser
+checks the signature chain only (it does not load the stockfish wasm), so it cannot pin anything beyond the checkpoint root and
+should be labelled "signature chain only" until it runs `verify()` with an engine. CLI: `node packages/house-sim/scripts/verify-bundle.ts <file>`.
 
 ## WebSocket feed (`ws://<host>:<port>/feed`)
 
