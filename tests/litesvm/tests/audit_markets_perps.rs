@@ -406,3 +406,17 @@ fn pmp8_authority_lamports_are_returned_after_collect() {
     // no instruction can move them out; a sweep (fix) would leave <= rent_exempt(0) + dust
     assert!(lam <= floor + 1_000_000, "{lam} lamports stranded in the authority PDA");
 }
+
+/// r2: the Oracle's first deposit must be at least MIN_SEED base units (no dust-funded markets).
+#[test]
+fn r2_funded_market_rejects_a_dust_seed() {
+    let mut env = Env::new();
+    let k = MarketKeys::derive(9_806);
+    let c = env.creator.insecure_clone();
+    let a = env.admin.insecure_clone();
+    let create = env.create_market_ix(&k, 9_806, 1_200, 5000);
+    let dust = env.deposit_ix(&k, onair_markets::MIN_SEED - 1);
+    env.fails(&[create.clone(), dust], &c, &[&a], "FundingMissing");
+    let ok = env.deposit_ix(&k, onair_markets::MIN_SEED);
+    env.ok(&[create, ok], &c, &[&a]);
+}

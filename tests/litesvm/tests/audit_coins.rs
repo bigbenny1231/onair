@@ -283,3 +283,55 @@ fn partner_claims_reach_dbc_and_reject_foreign_accounts() {
         assert_eq!(err_code(&r), Some(e(CoinsError::BadTokenAccount)));
     }
 }
+
+fn decide_vs(t: &mut T, k: &CoinK, target: Pubkey, param: u64, yes: u64, no: u64) -> Pubkey {
+    let creator = t.creator.insecure_clone();
+    let vote = t.create_vote(k, &creator, action::RELEASE_MILESTONE, target, 0, param, 600, None).unwrap();
+    for (opt, w) in [(0u8, yes), (1u8, no)] {
+        if w > 0 {
+            let v = t.env.funded();
+            let (acct, _) = t.buy(k, &v, PTS / 100);
+            t.set_base_balance(&acct, w);
+            t.cast(k, &vote, &v, opt, w).unwrap();
+        }
+    }
+    t.env.warp(600);
+    t.execute(&vote).unwrap();
+    vote
+}
+
+/// r2 PCV-5(d): a failed milestone vote cannot fail the fund on the spot while a passing vote for the same
+/// milestone exists; the passing vote still releases. A failed vote nobody answers fails the fund after the grace.
+#[test]
+fn r2_failed_vote_does_not_preempt_a_passing_vote() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let creator = t.creator.insecure_clone();
+    let deadline = t.env.now() + DAY;
+    let fund = t.create_fund(&k, &creator, 100 * PTS, deadline, vec![5_000, 5_000]).unwrap();
+    let a = t.env.funded();
+    let a_src = t.quote_account(&k, &a.pubkey(), 400 * PTS);
+    t.contribute(&k, &fund, &a, a_src, 400 * PTS).unwrap();
+    t.env.set_time(deadline);
+    let ct = t.quote_account(&k, &creator.pubkey(), 0);
+    let bad = decide_vs(&mut t, &k, fund, 0, 10_000_000 * TOK, 25_000_000 * TOK);
+    let good = decide_vs(&mut t, &k, fund, 0, 30_000_000 * TOK, 0);
+    // a third party settles the failed vote first
+    t.release(&k, &fund, &bad, ct).unwrap();
+    assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::RAISING, "the fund must not fail yet");
+    assert!(t.refund(&k, &fund, &a, a_src).is_err(), "no refund inside the grace");
+    // the passing vote still releases the milestone
+    t.release(&k, &fund, &good, ct).unwrap();
+    assert_eq!(t.env.balance(&ct), 200 * PTS);
+    let f = t.env.fetch::<CreatorFund>(&fund);
+    assert_eq!((f.status, f.next_milestone, f.fail_marked_at), (fund_status::RAISING, 1, 0));
+    // milestone 1 is voted down and nobody presents a passing vote: after the grace the backer refunds the rest
+    let bad1 = decide_vs(&mut t, &k, fund, 1, 10_000_000 * TOK, 25_000_000 * TOK);
+    t.release(&k, &fund, &bad1, ct).unwrap();
+    assert!(t.refund(&k, &fund, &a, a_src).is_err());
+    t.env.warp(onair_coins::FAIL_GRACE_SECS);
+    let before = t.env.balance(&a_src);
+    t.refund(&k, &fund, &a, a_src).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&a_src) - before, 200 * PTS);
+    assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::FAILED);
+}

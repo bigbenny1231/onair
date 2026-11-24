@@ -372,15 +372,19 @@ fn creator_fund_milestones_then_failed_vote_refunds_the_rest() {
     t.release(&k, &fund, &v1, creator_token).unwrap();
     assert_eq!(t.env.balance(&creator_token), 480 * PTS + 420 * PTS);
 
-    // milestone 2 is voted down: the fund fails and the last 300 points go back pro rata
+    // milestone 2 is voted down: the failure grace starts (audit r2), then the fund fails and the last 300 points
+    // go back pro rata
     let v2 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 10_000_000 * TOK, 25_000_000 * TOK);
-    let m = t.release(&k, &fund, &v2, creator_token).unwrap();
+    t.release(&k, &fund, &v2, creator_token).unwrap();
+    assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::RAISING);
+    expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "refund inside the grace");
+    t.env.warp(onair_coins::FAIL_GRACE_SECS);
+    let a_before = t.env.balance(&a_src);
+    let m = t.refund(&k, &fund, &a, a_src).unwrap();
     let ev = events::<onair_coins::FundFailed>(&m.logs);
     assert_eq!((ev[0].reason, ev[0].refund_base), (1, 300 * PTS));
     let f: CreatorFund = t.env.fetch(&fund);
     assert_eq!((f.status, f.released), (fund_status::FAILED, 900 * PTS));
-    let a_before = t.env.balance(&a_src);
-    let m = t.refund(&k, &fund, &a, a_src).unwrap();
     println!("refund: {} CU", m.compute_units_consumed);
     assert_eq!(t.env.balance(&a_src) - a_before, 225 * PTS); // 900/1200 of 300
     t.refund(&k, &fund, &b, b_src).unwrap();

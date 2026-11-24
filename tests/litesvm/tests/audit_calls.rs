@@ -2,6 +2,7 @@
 #[path = "../src/calls_helpers.rs"]
 mod calls_helpers;
 
+use calls_helpers::stack::h;
 use calls_helpers::*;
 use onair_calls::errors::CallsError as E;
 use onair_math::calls as m;
@@ -257,4 +258,70 @@ fn calls4_clamped_index_never_overvalues() {
     let i = m::index_after_survive(1, p, m::INDEX_SCALE).unwrap();
     assert_eq!(i, u64::MAX);
     assert!(m::ride_value(1, i).unwrap() <= p);
+}
+
+/// r2 CALLS-1: a busted rider can still close their RidePosition and the RideRound after the busting Call was closed.
+#[test]
+fn r2_busted_rider_closes_after_the_bust_call_is_closed() {
+    let mut env = Env::new();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let ride = env.start_ride(&c, &stream, YES);
+    let rider = env.user(1000);
+    let nobody = env.user(1000);
+    ok(env.join(&rider, &ride, 100 * UNIT));
+    let mut args = env.args(&stream);
+    args.ride_rung = true;
+    let call = env.open(&c, &stream, args);
+    ok(env.place(&nobody, &call, NO, 100 * UNIT));
+    let cc = env.call(&call);
+    env.set_time(cc.lock_at);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::NO, status::PROVISIONAL, cc.drand_round);
+    ok(env.settle(&call));
+    assert_eq!(env.ride(&ride).status, onair_calls::state::ride_status::BUSTED);
+    ok(env.claim(&call, &kp(&nobody)));
+    // the verdict becomes FINAL, the only position closes, then the call itself
+    let vk = env.vpda(&call);
+    let v: onair_proof::Verdict = env.get(&vk);
+    env.set_time(v.dispute_ends_at);
+    calls_helpers::stack::h::ok(env.stack.finalize(&mut env.svm, &call));
+    ok(env.close_position(&call, &kp(&nobody)));
+    ok(env.close_call(&call));
+    assert!(env.svm.get_account(&call).map(|a| a.lamports == 0).unwrap_or(true));
+    // the rider (never cashed out) and the ride still close
+    ok(env.close_ride_position(&ride, &kp(&rider)));
+    ok(env.close_ride(&ride));
+    assert!(env.svm.get_account(&ride).map(|a| a.lamports == 0).unwrap_or(true));
+}
+
+/// r2 proof: a disputer who closed their token account cannot freeze their own dispute (or the creator's hold);
+/// the cranker's rule_dispute / lapse_dispute recreates the associated account and pays the bond into it.
+#[test]
+fn r2_lapse_dispute_completes_when_the_disputer_has_no_token_account() {
+    let mut env = Env::new();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let _rs: Vec<_> = (0..3).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let auth = kp(&c);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&c, &stream, args);
+    ok(env.place(&y, &call, YES, 100 * UNIT));
+    ok(env.place(&n, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    ok(env.record_pot(&call));
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    // the disputer drains and closes their token account
+    env.svm.set_account(dtoken, solana_account::Account::default()).unwrap();
+    env.warp(onair_proof::params::LAPSE_SECS);
+    h::ok(env.stack.lapse_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
+    assert_eq!(h::token_balance(&env.svm, &dtoken), 20 * UNIT, "the bond came back to the recreated associated account");
 }

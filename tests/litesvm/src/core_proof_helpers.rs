@@ -240,6 +240,13 @@ pub fn token_account(svm: &mut LiteSVM, mint: &Pubkey, owner: &Pubkey, amount: u
     addr
 }
 
+/// A token account at the owner's associated address (what rule_dispute / lapse_dispute pay the disputer into).
+pub fn ata_account(svm: &mut LiteSVM, mint: &Pubkey, owner: &Pubkey, amount: u64) -> Pubkey {
+    let addr = p::ata(owner, mint, &TOKEN_ID);
+    set_token_account(svm, &addr, mint, owner, amount);
+    addr
+}
+
 pub fn set_token_account(svm: &mut LiteSVM, addr: &Pubkey, mint: &Pubkey, owner: &Pubkey, amount: u64) {
     let mut d = vec![0u8; 165];
     d[0..32].copy_from_slice(mint.as_ref());

@@ -79,6 +79,7 @@ run() {
 }
 
 run onair-math cargo test -p onair-math
+run onair-perps-unit cargo test -p onair-perps --lib
 suites=${*:-$(ls tests/litesvm/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')}
 for s in $suites; do
   run "litesvm/$s" cargo test -p onair-litesvm-tests --test "$s"

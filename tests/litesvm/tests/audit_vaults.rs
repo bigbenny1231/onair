@@ -610,3 +610,38 @@ fn init_registry_is_gated_on_the_upgrade_authority() {
     env.ok(&[init_registry_ix(&deployer)], &[&deployer]);
     assert_eq!(env.fetch::<quorum_vaults::Registry>(&registry()).admin, deployer.pubkey());
 }
+
+/// r2 PCV-3 follow-up: a cancelled (0-share) slot needs no destination token account, so an owner who never
+/// made one cannot clog the queue; the crank closes it with a placeholder destination.
+#[test]
+fn r2_cancelled_slot_needs_no_destination_account() {
+    let mut v = setup(kind::SENTINEL);
+    let a = v.user(100_000 * PTS);
+    v.deposit(&a, 1_000 * PTS).unwrap();
+    let (r, ra) = v.request(&a, 10 * PTS);
+    r.unwrap();
+    v.cancel_withdraw(&a, ra).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    v.env.warp(3_601);
+    let nobody_token = Pubkey::new_unique(); // not a token account at all
+    let extra = vec![
+        AccountMeta::new(ra, false),
+        AccountMeta::new_readonly(nobody_token, false),
+        AccountMeta::new(a.kp.pubkey(), false),
+    ];
+    let i = ix_with(
+        QV,
+        qa::ProcessWithdrawals {
+            vault: v.vault,
+            mint: v.mint,
+            treasury: v.treasury,
+            share_mint: v.share_mint,
+            escrow: v.escrow,
+            token_program: TOKEN,
+        },
+        qi::ProcessWithdrawals { max: 5 },
+        extra,
+    );
+    v.env.send(&[i], &[]).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(!v.env.exists(&ra));
+    assert_eq!(v.vault().queue_head, 1);
+}

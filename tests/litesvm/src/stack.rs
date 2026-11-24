@@ -357,7 +357,7 @@ impl Stack {
     /// open_dispute from a fresh wallet holding `fund` of the mode token. Gives (disputer, its token account).
     pub fn open_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, claimed: u8, fund: u64) -> (Keypair, Pubkey, TxResult) {
         let d = funded(svm);
-        let from = token_account(svm, &mode_mint(mode), &d.pubkey(), fund);
+        let from = ata_account(svm, &mode_mint(mode), &d.pubkey(), fund);
         let v = p::verdict_of(creator_auth, subject);
         let i = ix(
             PROOF_ID,
@@ -430,6 +430,7 @@ impl Stack {
     pub fn rule_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
         let payer = funded(svm);
+        let disputer = fetch::<onair_proof::Dispute>(svm, &p::dispute(&v)).disputer;
         let i = ix(
             PROOF_ID,
             pa::RuleDispute {
@@ -446,9 +447,14 @@ impl Stack {
                 dispute_pool: p::dispute_pool(mode),
                 escrow: p::escrow(mode),
                 disputer_token: *disputer_token,
+                mint: mode_mint(mode),
+                disputer,
+                payer: payer.pubkey(),
+                associated_token_program: ATA_ID,
+                system_program: SYSTEM_ID,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
-                disputer_lock: p::disputer_lock(&token_owner(svm, disputer_token)),
+                disputer_lock: p::disputer_lock(&disputer),
             },
             pi::RuleDispute {},
         );
@@ -459,6 +465,7 @@ impl Stack {
     pub fn lapse_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
         let payer = funded(svm);
+        let disputer = fetch::<onair_proof::Dispute>(svm, &p::dispute(&v)).disputer;
         let i = ix(
             PROOF_ID,
             pa::LapseDispute {
@@ -474,10 +481,15 @@ impl Stack {
                 proof_auth: p::proof_auth(),
                 escrow: p::escrow(mode),
                 disputer_token: *disputer_token,
+                mint: mode_mint(mode),
+                disputer,
+                payer: payer.pubkey(),
+                associated_token_program: ATA_ID,
+                system_program: SYSTEM_ID,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
                 registry: p::registry(),
-                disputer_lock: p::disputer_lock(&token_owner(svm, disputer_token)),
+                disputer_lock: p::disputer_lock(&disputer),
             },
             pi::LapseDispute {},
         );

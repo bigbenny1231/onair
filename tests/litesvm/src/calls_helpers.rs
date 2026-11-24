@@ -768,7 +768,8 @@ impl Env {
                 rider: rp,
                 rent_receiver: p.rent_payer,
                 bust_call: busted.then_some(r.bust_call),
-                verdict: busted.then(|| self.vpda(&r.bust_call)),
+                // a closed busting call needs no verdict (its close already proved claims were over)
+                verdict: (busted && self.exists(&r.bust_call)).then(|| self.vpda(&r.bust_call)),
             },
             onair_calls::instruction::CloseRidePosition {},
         );
