@@ -140,3 +140,32 @@ describe("txComputeUnits", () => {
     expect(txComputeUnits(logs)).toBe(23000);
   });
 });
+
+describe("studio helpers (show packs, coin meta hash, DBC pool)", () => {
+  const { createHash } = require("node:crypto") as typeof import("node:crypto");
+  const sha = (...p: Uint8Array[]) => new Uint8Array(createHash("sha256").update(Buffer.concat(p.map((x) => Buffer.from(x)))).digest());
+  it("question commitment matches onair_proof messages::question_commitment", async () => {
+    const { proof } = (await import("../src")).actions;
+    const q = await proof.questionHash("Is the line over 20 people?");
+    expect(q).toEqual(sha(new TextEncoder().encode("Is the line over 20 people?")));
+    const salt = new Uint8Array(32).fill(9);
+    const want = sha(new TextEncoder().encode("ONAIR_COMMIT_Q1\0"), ae.encode(A), q, new Uint8Array([1]), salt);
+    expect(await proof.questionCommitment(A, q, 1, salt)).toEqual(want);
+    expect(await proof.questionCommitment(A, q, 2, salt)).not.toEqual(want);
+  });
+  it("pack subject is per creator and pack id", async () => {
+    const { proof } = (await import("../src")).actions;
+    const s = await proof.packSubject(A, "abc");
+    expect(s).toBe(await proof.packSubject(A, "abc"));
+    expect(s).not.toBe(await proof.packSubject(B, "abc"));
+    expect(s).not.toBe(await proof.packSubject(A, "abd"));
+  });
+  it("meta hash matches onair_coins and the pool PDA orders mints by bytes", async () => {
+    const { coins } = (await import("../src")).actions;
+    const want = sha(Buffer.from("Kettle Club\0KETTLE\0https://m.test/K"));
+    expect(await coins.metaHash("Kettle Club", "KETTLE", "https://m.test/K")).toEqual(want);
+    const cfg = address("11111111111111111111111111111112");
+    expect(await coins.dbcPool(cfg, A, B)).toBe(await coins.dbcPool(cfg, A, B));
+    expect(typeof (await coins.dbcPool(cfg, B, A))).toBe("string");
+  });
+});

@@ -65,6 +65,8 @@ export interface StudioPort {
   disputes(authority: string): Promise<CreatorDispute[]>;
   drawPanel(verdict: string): Promise<TxResult>;
   ruleDispute(verdict: string): Promise<TxResult>;
+  /** lapse_dispute (wave 1d, permissionless 6 h after a dispute opened with no panel drawn). */
+  lapseDispute?(verdict: string): Promise<TxResult>;
 
   /** A fresh base mint for a coin (its address goes to the screening swarm, the key signs register_coin). */
   newMint(): Promise<{ address: string; signer: unknown }>;

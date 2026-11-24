@@ -44,6 +44,10 @@ const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const outcomeOf = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
 const short = (a: string) => (a.length > 10 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** onair_proof (wave 1d): a dispute with no panel drawn this long after it opened can be lapsed by anyone. */
+const LAPSE_SECS = 6 * 3600;
+/** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
+const DISPUTE_LAPSED = 3;
 
 /** A Studio request body: the exact signed message and its Ed25519 signature (hex). */
 export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now()) {
@@ -267,11 +271,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       disputes = ds.map((x) => {
         const i = Object.entries(pack?.calls ?? {}).find(([, r]) => r.callId === x.subject)?.[0];
         const p = x.panel;
-        const next = x.status !== DISPUTE_STATUS.OPEN ? undefined : !p ? "draw" : !p.tallied && (t >= p.closesAt || p.votes === p.seats) ? "rule" : undefined;
+        const lapseAt = x.openedAt + LAPSE_SECS;
+        const next = x.status !== DISPUTE_STATUS.OPEN ? undefined : !p ? (t >= lapseAt && port.lapseDispute ? "lapse" : "draw") : !p.tallied && (t >= p.closesAt || p.votes === p.seats) ? "rule" : undefined;
         return {
           id: x.verdict, callId: x.subject, question: i !== undefined ? pack!.questions[Number(i)]?.q : undefined, bond: toSolEq(x.mode, x.bond), mode: x.mode, opener: short(x.disputer),
-          status: x.status === DISPUTE_STATUS.OPEN ? "open" : x.status === DISPUTE_STATUS.UPHELD ? "upheld" : "overturned", openedAt: x.openedAt * 1000,
+          status: x.status === DISPUTE_STATUS.OPEN ? "open" : x.status === DISPUTE_STATUS.UPHELD ? "upheld" : x.status === DISPUTE_LAPSED ? "lapsed" : "overturned", openedAt: x.openedAt * 1000,
           panel: p ? { closesAt: p.closesAt * 1000, votes: p.votes, seats: p.seats, tallied: p.tallied } : undefined, next,
+          lapseAt: x.status === DISPUTE_STATUS.OPEN && !p ? lapseAt * 1000 : undefined,
         } as CreatorDispute;
       });
     }
@@ -365,7 +371,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     disputes: () => disputes,
     async advanceDispute(id) {
       const x = disputes.find((y) => y.id === id); if (!x) throw new Error("Dispute not found");
-      const tx = x.next === "draw" ? await port.drawPanel(id) : x.next === "rule" ? await port.ruleDispute(id) : undefined;
+      const tx = x.next === "draw" ? await port.drawPanel(id) : x.next === "rule" ? await port.ruleDispute(id) : x.next === "lapse" && port.lapseDispute ? await port.lapseDispute(id) : undefined;
       if (!tx) throw new Error("Nothing to do yet: the panel is still voting");
       await refreshShows();
       return { tx: tx.signature };

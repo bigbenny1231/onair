@@ -169,10 +169,13 @@ export interface HostCall {
 /** A dispute raised against one of the creator's verdicts (appended, wave 3). */
 export interface CreatorDispute {
   id: string; callId: string; question?: string; bond: number; mode: Mode; opener: string;
-  status: "open" | "upheld" | "overturned"; openedAt: number;
+  /** "lapsed": no panel was drawn in time (onair_proof LAPSE_SECS); the verdict stands and the bond went back. */
+  status: "open" | "upheld" | "overturned" | "lapsed"; openedAt: number;
   panel?: { closesAt: number; votes: number; seats: number; tallied: boolean };
-  /** What the console can crank: seat the panel, or rule once it closed. */
-  next?: "draw" | "rule";
+  /** Unix ms from which anyone may lapse an open dispute that still has no panel. */
+  lapseAt?: number;
+  /** What the console can crank: seat the panel, rule once it closed, or lapse it once no panel came in time. */
+  next?: "draw" | "rule" | "lapse";
 }
 export interface ShowService {
   /** Salts and hashes every answer, then posts the pack's root before air. */
