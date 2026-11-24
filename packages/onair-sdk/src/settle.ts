@@ -149,6 +149,6 @@ export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disput
     proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
     ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
     proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))),
-    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(),
+    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(), disputerLock: await pda.proof.disputerLock(d.disputer),
   }, { programAddress: ids().proof });
 }

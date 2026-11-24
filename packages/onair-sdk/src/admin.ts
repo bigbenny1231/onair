@@ -27,7 +27,7 @@ export async function bootstrapIxs(i: { admin: TransactionSigner; verdictKey: Ad
   const coreConfig = await pda.core.config();
   const ptsMint = await pda.core.ptsMint();
   const batches: Instruction[][] = [];
-  batches.push([coreIx.getInitializeInstruction({ admin, config: coreConfig, mintAuth: await pda.core.mintAuth(), ptsMint, callsProgram: ids().calls, proofProgram: ids().proof, exposureCapBps: i.exposureCapBps ?? 8000 }, { programAddress: ids().core })]);
+  batches.push([coreIx.getInitializeInstruction({ admin, config: coreConfig, mintAuth: await pda.core.mintAuth(), ptsMint, program: ids().core, programData: await pda.programData(ids().core), callsProgram: ids().calls, proofProgram: ids().proof, exposureCapBps: i.exposureCapBps ?? 8000 }, { programAddress: ids().core })]);
   const modeVaults: Instruction[] = [];
   for (const mode of [0, 1] as ModeCode[]) {
     modeVaults.push(coreIx.getInitModeVaultsInstruction({ admin, config: coreConfig, mint: mode === 0 ? ptsMint : NATIVE_MINT, vaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode), mode }, { programAddress: ids().core }));
@@ -37,7 +37,7 @@ export async function bootstrapIxs(i: { admin: TransactionSigner; verdictKey: Ad
   const proofBatch: Instruction[] = [proofIx.getInitializeInstruction({ admin, coreConfig, proofConfig: await pda.proof.config(), registry: await pda.proof.registry(), proofAuth: await pda.proof.auth(), ptsMint, stakeVault: await pda.proof.stakeVault(), verdictKey: i.verdictKey }, { programAddress: ids().proof })];
   for (const mode of [0, 1] as ModeCode[]) proofBatch.push(proofIx.getInitEscrowInstruction({ admin, proofConfig: await pda.proof.config(), coreConfig, mint: await modeMint(mode), proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), mode }, { programAddress: ids().proof }));
   batches.push(proofBatch);
-  const callsBatch: Instruction[] = [callsIx.getInitConfigInstruction({ admin, config: await pda.calls.config(), keeper: i.keeper, feeRecipients: i.feeRecipients }, { programAddress: ids().calls })];
+  const callsBatch: Instruction[] = [callsIx.getInitConfigInstruction({ admin, config: await pda.calls.config(), program: ids().calls, programData: await pda.programData(ids().calls), keeper: i.keeper, feeRecipients: i.feeRecipients }, { programAddress: ids().calls })];
   for (const mode of [0, 1] as ModeCode[]) callsBatch.push(callsIx.getInitTreasuryInstruction({ admin, config: await pda.calls.config(), coreConfig, mint: await modeMint(mode), treasury: await pda.calls.treasury(mode), granteeAuth: await pda.calls.granteeAuth(), escrow: await pda.calls.escrow(mode), tokenProgram: TOKEN_PROGRAM, mode }, { programAddress: ids().calls }));
   batches.push(callsBatch);
   return batches;
@@ -64,7 +64,14 @@ export async function setExcludedIx(admin: TransactionSigner, wallet: Address, r
 // ------------------------------------------------------------------ quorum vaults
 
 export async function initVaultRegistryIx(admin: TransactionSigner): Promise<Instruction> {
-  return vaultsIx.getInitRegistryInstruction({ registry: await pda.vaults.registry(), admin }, { programAddress: ids().vaults });
+  return vaultsIx.getInitRegistryInstruction({ registry: await pda.vaults.registry(), admin, program: ids().vaults, programData: await pda.programData(ids().vaults) }, { programAddress: ids().vaults });
+}
+
+/** Owner takes back a pending withdraw request (its shares return from the escrow) before it is processed. */
+export async function cancelWithdrawIx(i: { owner: TransactionSigner; kind: number; mode: ModeCode; request: Address }): Promise<Instruction> {
+  const vault = await pda.vaults.vault(i.kind, i.mode);
+  const shareMint = await pda.vaults.shares(vault);
+  return vaultsIx.getCancelWithdrawInstruction({ vault, owner: i.owner, shareMint, shareAccount: await pda.ata(i.owner.address, shareMint), escrow: await pda.vaults.escrow(vault), request: i.request }, { programAddress: ids().vaults });
 }
 
 export const VAULT_QUORUM: Record<number, [number, number]> = { [VAULT_KIND.SENTINEL]: [3, 5], [VAULT_KIND.ORACLE]: [4, 7], [VAULT_KIND.TEMPO]: [3, 4], [VAULT_KIND.HERALD]: [2, 3] };
@@ -131,6 +138,18 @@ export async function createMarketIx(i: { creator: TransactionSigner; marketId: 
     tokenMetadataProgram: ids().tokenMetadata, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM, rent: RENT_SYSVAR,
     marketId: i.marketId, endTs: i.endTs, name: i.name, initialPriceBps: i.initialPriceBps, kind: i.kind, mode: i.mode, stream: i.stream, segment: i.segment,
   }, { programAddress: ids().markets }), await realOpenAccounts(i.mode));
+}
+
+/**
+ * create_market must be followed, as the NEXT top-level instruction of the same transaction, by the Oracle
+ * deposit_liquidity for the same link (else FundingMissing), signed by the Onair admin as well as the creator: send
+ * both partial-signed. `admin` is the onair_core admin (it also draws the Oracle allowance).
+ */
+export async function createFundedMarketIxs(i: Parameters<typeof createMarketIx>[0] & { admin: TransactionSigner; amount: bigint }): Promise<Instruction[]> {
+  return [
+    await createMarketIx(i),
+    await depositLiquidityIx({ admin: i.admin, marketId: i.marketId, mode: i.mode, amount: i.amount, creator: i.creator.address }),
+  ];
 }
 
 /**

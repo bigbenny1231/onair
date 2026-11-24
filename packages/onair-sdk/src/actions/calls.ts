@@ -124,3 +124,81 @@ export async function revokeSessionIx(i: { owner: TransactionSigner; sessionSign
   return ix.getRevokeSessionInstruction({ owner: i.owner, session: await pda.calls.session(i.owner.address, i.sessionSigner) }, { programAddress: pda.programIds().calls });
 }
 
+
+// ------------------------------------------------------------------ rent reclaim and dispute payouts (audit fix set)
+
+/** The call's verdict PDA ([verdict, stream.creator, call] under onair_proof); the account may not exist. */
+async function verdictFor(stream: Address, creator: Address, call: Address): Promise<Address> {
+  void stream;
+  return pda.proof.verdict(creator, call);
+}
+
+/** Closes a settled or void call's Position and sends its rent back to whoever paid it (`position.rentPayer`). Permissionless. */
+export async function closePositionIx(read: Reader, i: { call: Address; owner: Address }): Promise<Instruction> {
+  const call = await read.call(i.call);
+  const stream = call && (await read.stream(call.stream));
+  if (!call || !stream) throw new Error("call not found");
+  const position = await pda.calls.position(i.call, i.owner);
+  const p = await read.position(position);
+  if (!p) throw new Error("position not found");
+  return ix.getClosePositionInstruction({ stream: call.stream, call: i.call, position, rentReceiver: p.rentPayer, verdict: await verdictFor(call.stream, stream.creator, i.call) }, { programAddress: pda.programIds().calls });
+}
+
+/** Closes a finished call once its positions are closed; rent goes to `call.rentPayer`. Permissionless. */
+export async function closeCallIx(read: Reader, call: Address): Promise<Instruction> {
+  const c = await read.call(call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  return ix.getCloseCallInstruction({ stream: c.stream, call, rentReceiver: c.rentPayer, verdict: await verdictFor(c.stream, stream.creator, call) }, { programAddress: pda.programIds().calls });
+}
+
+/** Closes a rider's RidePosition; a busted ride that still has bust shares unclaimed needs its bust call and verdict. */
+export async function closeRidePositionIx(read: Reader, i: { ride: Address; owner: Address }): Promise<Instruction> {
+  const ride = await read.ride(i.ride);
+  const stream = ride && (await read.stream(ride.stream));
+  if (!ride || !stream) throw new Error("ride not found");
+  const rider = await pda.calls.rider(i.ride, i.owner);
+  const r = await read.rider(rider);
+  if (!r) throw new Error("rider not found");
+  const bust = !none(ride.bustCall);
+  return ix.getCloseRidePositionInstruction({
+    stream: ride.stream, ride: i.ride, rider, rentReceiver: r.rentPayer,
+    bustCall: bust ? ride.bustCall : undefined, verdict: bust ? await verdictFor(ride.stream, stream.creator, ride.bustCall) : undefined,
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Closes an ended ride once all its riders are closed; rent goes to `ride.rentPayer`. */
+export async function closeRideIx(read: Reader, ride: Address): Promise<Instruction> {
+  const r = await read.ride(ride);
+  if (!r) throw new Error("ride not found");
+  return ix.getCloseRideInstruction({ stream: r.stream, ride, rentReceiver: r.rentPayer }, { programAddress: pda.programIds().calls });
+}
+
+async function disputePayoutAccounts(stream: { mode: number }) {
+  const mode = stream.mode as ModeCode;
+  return { coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), coreVaultAuth: await pda.core.vaultAuth(), disputePool: await pda.core.disputePool(mode), treasury: await pda.calls.treasury(mode), escrow: await pda.calls.escrow(mode) };
+}
+
+/** Pays a call position's share of an overturned verdict's dispute pool into its owner's Wallet (claim_dispute_payout). */
+export async function claimDisputePayoutIx(read: Reader, i: { call: Address; owner: Address }): Promise<Instruction> {
+  const call = await read.call(i.call);
+  const stream = call && (await read.stream(call.stream));
+  if (!call || !stream) throw new Error("call not found");
+  const verdict = await verdictFor(call.stream, stream.creator, i.call);
+  return ix.getClaimDisputePayoutInstruction({
+    stream: call.stream, call: i.call, position: await pda.calls.position(i.call, i.owner), wallet: await pda.calls.wallet(i.owner, stream.mode as ModeCode),
+    verdict, dispute: await pda.proof.dispute(verdict), ...(await disputePayoutAccounts(stream)),
+  }, { programAddress: pda.programIds().calls });
+}
+
+/** Same for a ride rider (claim_ride_dispute_payout): `call` is the ride's busting call. */
+export async function claimRideDisputePayoutIx(read: Reader, i: { ride: Address; call: Address; owner: Address }): Promise<Instruction> {
+  const ride = await read.ride(i.ride);
+  const stream = ride && (await read.stream(ride.stream));
+  if (!ride || !stream) throw new Error("ride not found");
+  const verdict = await verdictFor(ride.stream, stream.creator, i.call);
+  return ix.getClaimRideDisputePayoutInstruction({
+    stream: ride.stream, call: i.call, ride: i.ride, rider: await pda.calls.rider(i.ride, i.owner), wallet: await pda.calls.wallet(i.owner, stream.mode as ModeCode),
+    verdict, dispute: await pda.proof.dispute(verdict), ...(await disputePayoutAccounts(stream)),
+  }, { programAddress: pda.programIds().calls });
+}

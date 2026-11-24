@@ -27,7 +27,24 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   BadCut: `A perp's cut must sit at least ${MIN_CUT_GAP_SECS / 60} minutes before its market ends, or a quarter of the time left if that is longer.`,
   MarkLagging: "The perp's mark is still catching up with a big move in the pool. Try again in a few seconds.",
   OpenInterestCap: "This side of the perp is full: open positions are capped at a share of the pool's depth. Try a smaller size, or wait for positions to close.",
+  // Audit fix set: dispute lock, Studio timing, ride stake, rent reclaim, funded markets, fresh marks, vault marks.
+  DisputerBusy: "You already have a dispute open. Wait until it is ruled on before opening another.",
+  ResolversNeeded: "A verdict is still disputable, or too few resolvers would be left to hear it. Try unstaking later.",
+  CommitTooLate: "It is too late to reveal this answer: the reveal window for this call has closed.",
+  CooldownBelowDisputeWindow: "The bond cooldown must be at least as long as the dispute window.",
+  RideStakeTooSmall: "That is below the minimum Ride stake (1 token). Stake a little more.",
+  CloseNotReady: "This account cannot be closed yet: its call or ride is not finished or still has open positions.",
+  BadRentReceiver: "The rent refund must go to whoever paid for the account.",
+  FundingMissing: "A market opens together with its Oracle funding in one transaction; the funding step was missing.",
+  RefundWindowClosed: "The refund window for this void market has closed.",
+  StaleMark: "The perp's mark is older than 5 seconds. Try again in a moment.",
+  NavJustMarked: "The vault's value was just updated. Try again in a moment.",
+  MarkTooSoon: "The vault's value was marked too recently to mark again.",
+  VoteTooEarly: "A release vote can only start after the fund's deadline or last release.",
+  BadDeadline: "A fund's deadline can be at most 90 days out.",
+  NotUpgradeAuthority: "Only the program's upgrade authority can set this up.",
 };
+
 
 /** Friendly copy for an Anchor error name, if there is one. */
 export function friendlyError(code: string | undefined): string | undefined {

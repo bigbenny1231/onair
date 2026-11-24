@@ -33,7 +33,11 @@ export interface OpenPerpInput {
   wrapLamports?: bigint;
 }
 
-/** Opens a position; gives the instructions and the new position address (id = next_position_id now). */
+/**
+ * Opens a position; gives the instructions and the new position address (id = next_position_id now).
+ * The program refuses a mark older than 5 s (StaleMark): put `pokeMarkIx` for the same perp immediately before these
+ * instructions in the same transaction (the app's sdkPort does).
+ */
 export async function openPerpIxs(read: Reader, i: OpenPerpInput): Promise<{ ixs: Instruction[]; position: Address }> {
   const m = await read.perpMarket(i.perpMarket);
   if (!m) throw new Error("perp market not found");
@@ -43,13 +47,16 @@ export async function openPerpIxs(read: Reader, i: OpenPerpInput): Promise<{ ixs
   const side = i.side === "LONG" ? PERP_SIDE.LONG : PERP_SIDE.SHORT;
   const ixx = perpsIx.getOpenInstruction({
     owner: i.owner, coreConfig: await pda.core.config(), excluded: await pda.core.excluded(i.owner.address), perpMarket: i.perpMarket, position,
-    ownerToken, escrow: m.escrow, ...(await tempoAccounts(m.mode as ModeCode)), tokenProgram: TOKEN_PROGRAM,
+    ownerToken, escrow: m.escrow, ...(await tempoAccounts(m.mode as ModeCode)), tokenProgram: TOKEN_PROGRAM, pmMarket: m.pmMarket,
     side, collateral: i.collateral, leverage: i.leverage, limitMark: i.limitMark ?? (side === PERP_SIDE.LONG ? 1_000_000n : 0n),
   }, { programAddress: pda.programIds().perps });
   return { ixs: [...pre, ixx], position };
 }
 
-/** Owner closes at the current 15 s average mark (gain capped, loss floored at the collateral). */
+/**
+ * Owner closes at the current 15 s average mark (gain capped, loss floored at the collateral). The last poke must be
+ * at most 5 s old (StaleMark): send `pokeMarkIx` right before it in the same transaction.
+ */
 export async function closePerpIx(read: Reader, i: { owner: TransactionSigner; position: Address }): Promise<Instruction> {
   const p = await read.perpPosition(i.position);
   if (!p) throw new Error("position not found");

@@ -108,7 +108,7 @@ describe("wave 1d builders", () => {
     const read = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A } });
     const [ix] = await actions.proof.openDisputeIxs(read, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B, preflight: false });
     const keys = keysOf(ix!);
-    expect(keys.slice(-2)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict)]);
+    expect(keys.slice(-3)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict), await pda.proof.disputerLock(A)]);
   });
 
   it("draw_panel and the lapses close the snapshot to its payer; lapse_dispute refunds the disputer's ATA", async () => {
@@ -123,7 +123,8 @@ describe("wave 1d builders", () => {
     expect(draw).toContain(await pda.proof.panel(verdict, 1));
     expect(keysOf(await actions.proof.lapseReviewIx(read, verdict))).toEqual([verdict, await pda.proof.panel(verdict, 0), snapshot, payer, await pda.proof.registry()]);
     const ld = keysOf(await actions.proof.lapseDisputeIx(read, { verdict }));
-    expect(ld.at(-1)).toBe(await pda.proof.registry());
+    expect(ld.at(-1)).toBe(await pda.proof.disputerLock(A));
+    expect(ld.at(-2)).toBe(await pda.proof.registry());
     expect(ld.slice(0, 6)).toEqual([await pda.proof.config(), verdict, dispute, await pda.proof.panel(verdict, 1), snapshot, payer]);
     expect(ld[11]).toBe(await pda.ata(A, await pda.core.ptsMint()));
     expect(keysOf(await settle.recommitPanelSlotIx(verdict)).slice(-2)).toEqual([await pda.proof.registry(), snapshot]);

@@ -38,7 +38,7 @@ export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSig
     disputer: i.disputer, proofConfig: await pda.proof.config(), verdict: verdictAddr, excluded: await pda.core.excluded(i.disputer.address),
     dispute: await pda.proof.dispute(verdictAddr), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
     from, escrow: await pda.proof.escrow(mode), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, subject: v.subject,
-    registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdictAddr), claimedOutcome: i.claimedOutcome,
+    registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdictAddr), disputerLock: await pda.proof.disputerLock(i.disputer.address), claimedOutcome: i.claimedOutcome,
   }, prog())];
 }
 
@@ -125,7 +125,7 @@ export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Ins
   return ix.getRuleDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict, dispute: disputeAddr, panel: await pda.proof.panel(verdict, PANEL_KIND.DISPUTE), coreConfig: await pda.core.config(), creator: v.creator,
     proofCaller: await pda.proof.callerAuth(), proofAuth: await pda.proof.auth(), coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode),
-    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM,
+    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
   }, prog());
 }
 

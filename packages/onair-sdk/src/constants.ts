@@ -24,6 +24,8 @@ export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5D
 export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+/** BPF Loader Upgradeable: every Onair program is deployed under it and its ProgramData names the upgrade authority. */
+export const BPF_LOADER_UPGRADEABLE = address("BPFLoaderUpgradeab1e11111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const RENT_SYSVAR = address("SysvarRent111111111111111111111111111111111");
 /** pm-AMM takes its protocol fee into this owner's collateral token account. */

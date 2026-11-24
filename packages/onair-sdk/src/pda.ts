@@ -4,7 +4,7 @@
  * All functions resolve to the address only (bumps are read back from the accounts when needed).
  */
 import { getAddressEncoder, getProgramDerivedAddress, getU64Encoder, type Address } from "@solana/kit";
-import { ASSOCIATED_TOKEN_PROGRAM, PROGRAM_IDS, TOKEN_PROGRAM, type ModeCode, type ProgramIds } from "./constants";
+import { ASSOCIATED_TOKEN_PROGRAM, BPF_LOADER_UPGRADEABLE, PROGRAM_IDS, TOKEN_PROGRAM, type ModeCode, type ProgramIds } from "./constants";
 
 const ae = getAddressEncoder();
 const u64 = getU64Encoder();
@@ -29,6 +29,12 @@ let ids: ProgramIds = { ...PROGRAM_IDS };
 /** Point the PDA helpers at other program addresses (tests, a redeploy). */
 export function setProgramIds(over: Partial<ProgramIds>) { ids = { ...ids, ...over }; }
 export function programIds(): ProgramIds { return ids; }
+
+/** ProgramData account of an upgradeable program: the init gates read the upgrade authority from it. */
+export const programData = async (program: Address): Promise<Address> => {
+  const [a] = await getProgramDerivedAddress({ programAddress: BPF_LOADER_UPGRADEABLE, seeds: [new Uint8Array(ae.encode(program))] });
+  return a;
+};
 
 const m = (mode: ModeCode) => ({ u8: mode });
 
@@ -81,6 +87,8 @@ export const proof = {
   resolver: (wallet: Address) => pda(ids.proof, ["resolver", wallet]),
   panel: (verdict: Address, kind: number) => pda(ids.proof, ["panel", verdict, { u8: kind }]),
   dispute: (verdict: Address) => pda(ids.proof, ["dispute", verdict]),
+  /** One open dispute per wallet at a time (DisputerBusy): created by open_dispute, released by rule/lapse. */
+  disputerLock: (disputer: Address) => pda(ids.proof, ["disputer", disputer]),
   /** DrawSnapshot: registry weights frozen when a panel slot is committed (closed by draw_panel or a lapse). */
   snapshot: (verdict: Address) => pda(ids.proof, ["snapshot", verdict]),
   callerAuth: () => callerAuth(ids.proof),
