@@ -246,6 +246,34 @@ appended as the last account of `lapse_review` and `lapse_dispute`. Everything e
   NAV counts outstanding draws at face value until each position settles. Keepers should settle every position
   of a latched perp (or apply `mark_nav`) before running `process_withdrawals`.
 
+## Changes in wave 1f
+Fourth round of security fixes. No account was added to any instruction and no type changed. IDL changes:
+errors appended (onair_proof `SubjectNotReady` 6047, onair_calls `TooFewResolvers` 6044, onair_markets
+`TooFewResolvers` 6019) and doc text.
+
+- Item 1, no verdict ahead of the subject: `settle_feed`, `reveal` and `post_ai_verdict` refuse a trailing
+  subject that is missing or a bare system account (`WrongSubject`), so a verdict cannot be written for a Call
+  or MarketLink address that is not open yet (both PDAs are predictable). A Call must be past `lock_at` (raw
+  offset 89) and a MarketLink past `end_ts` (raw offset 248), else `SubjectNotReady`. Subjects owned by any
+  other program are not timed. Backstops on `Verdict.settled_at` (written from the clock at each write, and at
+  a review tally): calls `settle_call` treats a verdict settled before `call.lock_at` like a wrong-mode one
+  (waits while it can change, voids `BAD_VERDICT` once FINAL); markets `resolve` voids on one settled before
+  `end_ts`; perps `settle_outcome` refuses one settled before the link's `end_ts` (`VerdictNotReady`), so the
+  perp settles at its cut instead. Grade R house settles are unchanged (they land after the drand round,
+  after lock). Writers must now wait for a market's end before any verdict, Void included.
+- Item 2, no free void: `open_dispute` is refused (`NotEnoughResolvers`, no bond taken) when its snapshot has
+  fewer than `MIN_PANEL` drawable resolvers; the verdict then follows its normal path. A dispute that opens can
+  always be drawn (its resolvers are locked), by anyone, so a lapse to VOID needs everyone to leave it undrawn
+  for `LAPSE_SECS`; keepers should draw. Real-mode `open_call` and markets `create_market` need the onair_proof
+  ResolverRegistry as the first trailing account (not in the IDL) holding `params::REAL_MIN_RESOLVERS`
+  (`MIN_PANEL + 3` = 6) resolvers with weight > 0, else `TooFewResolvers`. The gate is a program constant
+  (no config account change). Play mode passes nothing and is not gated.
+- Item 3: a snapshot with fewer than `MIN_PANEL` drawable entries takes no `open_seats` locks (and its
+  release releases none), so a review nobody can draw never pins resolvers.
+
+Client impact: Real-mode `open_call` / `create_market` must append the registry PDA [b"resolvers"] (onair_proof);
+verdict writers must wait for lock (calls) or end (markets).
+
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).
 - Programs: LiteSVM tests in `tests/litesvm/tests/<program>.rs`, loading `target/deploy/*.so`

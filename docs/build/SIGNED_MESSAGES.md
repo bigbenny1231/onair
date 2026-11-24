@@ -140,10 +140,12 @@ of letting the creator's outcome win by default; a call that already settled on 
 its payout (nothing is clawed back). The disputer loses nothing, because the panel's absence is not the
 disputer's fault.
 
-Locks: every entry with weight > 0 in a filled snapshot counts one pending draw in `RegistryEntry.open_seats`
-until the draw, a lapse or a recommit releases it, and a resolver with `open_seats > 0` cannot unstake. A
-resolver eligible at the snapshot therefore still has its stake at the draw, so a draw only fails for want of
-resolvers when fewer than 3 were eligible when the snapshot was taken.
+Locks: when a filled snapshot has at least `MIN_PANEL` entries with weight > 0, each of them counts one
+pending draw in `RegistryEntry.open_seats` until the draw, a lapse or a recommit releases it, and a resolver
+with `open_seats > 0` cannot unstake. A resolver eligible at the snapshot therefore still has its stake at the
+draw. A snapshot with fewer drawable entries takes no locks (wave 1f), and `open_dispute` refuses to open on
+one (`NotEnoughResolvers`), so a dispute that opens can always be drawn; a lapse to VOID then needs everyone,
+creator and keepers included, to leave it undrawn for `LAPSE_SECS`.
 
 ## 5. Grade M (AI verdict)
 

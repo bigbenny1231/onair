@@ -357,7 +357,9 @@
       "name": "create_market",
       "docs": [
         "Create a pm-AMM binary market with this program's per-market PDA as authority, linked to",
-        "a stream and segment. The signer must be a registered creator (house included)."
+        "a stream and segment. The signer must be a registered creator (house included). Real mode: the",
+        "onair_proof ResolverRegistry is the first trailing account and must hold `REAL_MIN_RESOLVERS` staked",
+        "resolvers (`TooFewResolvers`)."
       ],
       "discriminator": [
         103,
@@ -992,8 +994,9 @@
       "docs": [
         "Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose",
         "subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM",
-        "unresolved and marks the link. A verdict under the wrong mode (onair_proof refuses one when the link is",
-        "passed; this is a backstop) can never resolve the market, so once it is FINAL it voids the market."
+        "unresolved and marks the link. A verdict under the wrong mode, or written before `end_ts` (onair_proof",
+        "refuses both when the link is passed; this is a backstop), can never resolve the market, so once it is",
+        "FINAL it voids the market."
       ],
       "discriminator": [
         246,
@@ -1498,6 +1501,11 @@
       "code": 6018,
       "name": "VoidBeforeEnd",
       "msg": "a void market's liquidity comes back after its end time"
+    },
+    {
+      "code": 6019,
+      "name": "TooFewResolvers",
+      "msg": "Real-mode markets need the onair_proof resolver registry with enough staked resolvers"
     }
   ],
   "types": [
