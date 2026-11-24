@@ -14,6 +14,8 @@ export class CallFeed {
   private stopped = false;
   private backoff = 1000;
   private seen = new Set<string>();
+  /** transaction signature -> the chat lines (room, line id) posted for it, so a fork can retract them */
+  private posted_ = new Map<string, { room: string; id: string }[]>();
   posted = 0;
 
   private readonly o: { indexer: IndexerClient; rooms: RoomSink; log: (m: string, extra?: Record<string, unknown>) => void; WebSocketImpl?: typeof WebSocket };
@@ -51,7 +53,16 @@ export class CallFeed {
 
   /** One indexer push (exported for tests). */
   async onPush(raw: string): Promise<void> {
-    const m = JSON.parse(raw) as { topic?: string; data?: { signature?: string; seq?: number; name?: string; data?: Record<string, unknown> } };
+    const m = JSON.parse(raw) as { topic?: string; data?: { retract?: string[]; signature?: string; seq?: number; name?: string; data?: Record<string, unknown> } };
+    // The indexer saw a transaction forked out: take back the call lines posted for it.
+    if (m.topic === "events" && Array.isArray(m.data?.retract)) {
+      for (const sig of m.data.retract) {
+        for (const l of this.posted_.get(sig) ?? []) this.o.rooms.publish({ type: "retract", room: l.room, id: l.id });
+        this.posted_.delete(sig);
+        for (const k of [...this.seen]) if (k.startsWith(`${sig}:`)) this.seen.delete(k);
+      }
+      return;
+    }
     if (m.topic !== "events" || m.data?.name !== "CallPlaced" || !m.data.data) return;
     const id = `${m.data.signature}:${m.data.seq}`;
     if (this.seen.has(id)) return;
@@ -65,7 +76,12 @@ export class CallFeed {
     const amount = mode === "real" ? base / 1e9 : base / 1e6;
     const side = Number(e.side) === 1 ? "YES" : "NO";
     const owner = String(e.owner ?? "");
+    const lines = rooms.map((room) => ({ room, id: `c${id}` }));
     for (const room of rooms) this.o.rooms.publish({ type: "call", room, id: `c${id}`, who: short(owner), wallet: owner, side, amount, mode: mode ?? "play", call: call.id, at: Date.now() });
+    if (m.data.signature) {
+      this.posted_.set(m.data.signature, [...(this.posted_.get(m.data.signature) ?? []), ...lines]);
+      if (this.posted_.size > 5000) this.posted_.delete(this.posted_.keys().next().value!);
+    }
     this.posted++;
   }
 }

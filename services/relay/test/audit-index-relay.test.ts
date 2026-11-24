@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { bytesToHex, canonicalJson, randomBytes, sha256, toBase58, utf8ToBytes } from "@onair/bridge/src/bytes.ts";
 import { keyFromSeed } from "@onair/bridge/src/keystore.ts";
-import { digest, eventMessage, programIdBytes, sessionMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
+import { eventMessage, programIdBytes, sessionMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
 import { BridgeHub } from "../src/bridge.ts";
 import { authMessage, ChatHub } from "../src/chat.ts";
 import { loadConfig } from "../src/config.ts";
@@ -115,7 +115,13 @@ describe("OFF-INDEX-RELAY-8: Bridge sessions", () => {
     });
     const victimSid = "aa".repeat(16);
     const v = new Sock();
-    await hub.open(v, new URLSearchParams({ feedKey, sessionId: victimSid }));
+    const onV = (await hub.open(v, new URLSearchParams({ feedKey, sessionId: victimSid })))!;
+    // (changed from the verifier's version: a session now exists only after a valid session frame, so the victim sends one)
+    const vSid = Uint8Array.from(Buffer.from(victimSid, "hex"));
+    const vNonce = Uint8Array.from(Buffer.from(v.out[0]!.nonce as string, "hex"));
+    const vsm = sessionMessage({ programId: programIdBytes(), sessionId: vSid, game: 0, startedAtMs: 1000n, nextSeq: 1n, prevDigest: ZERO32, relayNonce: vNonce });
+    onV(JSON.stringify({ type: "session", feedKey, sessionId: victimSid, game: "lichess", msg: bytesToHex(vsm), sig: bytesToHex(f0.sign(vsm)), bridgeVersion: "t" }));
+    await flush();
     for (let i = 0; i < 600; i++) await hub.open(new Sock(), new URLSearchParams({ feedKey, sessionId: i.toString(16).padStart(32, "0") }));
     expect((hub as any).sessions.has(`${feedKey}:${victimSid}`)).toBe(true); // currently evicted by the FIFO cap
   });
