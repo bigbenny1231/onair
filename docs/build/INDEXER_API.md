@@ -94,19 +94,21 @@ drawdown, alloc: [[label, amount]], series, log: [[hh:mm:ss, text]], mode, pause
 `Proof`: `{ callId, question, outcome, confidence, grade: "F" | "R" | "M", steps: [{ key, label,
 detail, state: "done" | "active" | "todo" }], frames, resolvers: [{ name, vote, stake }], feedSig?,
 feedKey?, root: { kind: "checkpoint" | "frame", hash }, drandRound?, disputeEndsAt, slot, sig,
-status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?, mode }`. `lapsed: true`
-(and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed` event exists for
-the verdict: a lapsed review is `final` with no outcome (the call voids), a lapsed dispute is `final`
-with the original outcome. The verdict is
+status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?, voided?, mode }`.
+`lapsed: true` (and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed`
+event exists for the verdict; a lapsed review or (since wave 1e) a lapsed dispute is `final` with
+outcome VOID. `voided: true` whenever the verdict's outcome is VOID (the subject refunds; `outcome`
+stays a side for the contract type, so read `voided` first). The verdict is
 found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
 
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
 
-`Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", lapsed?, endsAt,
+`Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", lapsed?, voided?, endsAt,
 votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verdict shows as
 `upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`. A LAPSED
-dispute (no panel drawn within 6 h; the verdict stands and the bond went back) shows as `rejected`
-with `lapsed: true`.
+dispute (no panel drawn within 6 h; since wave 1e the verdict becomes VOID, anything unpaid refunds, and
+the bond goes back) has `lapsed: true, voided: true`; its status is `upheld` when the opener claimed VOID,
+otherwise `rejected`.
 
 `WalletState`: `{ address, balance: { play, real }, positions: Position[], pnl30: { play, real } }`.
 Positions cover calls (`kind: "call"`, status `open | pending | won | lost | closed`), rides and
