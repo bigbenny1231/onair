@@ -1,0 +1,462 @@
+//! Shared helpers for tests/core.rs and tests/proof.rs (included with #[path]).
+#![allow(dead_code)]
+
+use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
+use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
+use litesvm::LiteSVM;
+use solana_instruction::{AccountMeta, Instruction};
+use solana_keypair::Keypair;
+use solana_message::Message;
+use solana_pubkey::Pubkey;
+use solana_signer::Signer;
+use solana_transaction::Transaction;
+
+pub use onair_core::constants::{DAILY_CLAIM, NATIVE_MINT, PTS_UNIT};
+
+pub const CORE_ID: Pubkey = onair_core::ID;
+pub const PROOF_ID: Pubkey = onair_proof::ID;
+pub const CALLS_ID: Pubkey = onair_calls::ID;
+pub const TOKEN_ID: Pubkey = anchor_lang::pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+pub const TOKEN_2022_ID: Pubkey = anchor_lang::pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+pub const ATA_ID: Pubkey = anchor_lang::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+pub const SYSTEM_ID: Pubkey = anchor_lang::pubkey!("11111111111111111111111111111111");
+pub const IX_SYSVAR_ID: Pubkey = anchor_lang::pubkey!("Sysvar1nstructions1111111111111111111111111");
+pub const ED25519_ID: Pubkey = anchor_lang::pubkey!("Ed25519SigVerify111111111111111111111111111");
+
+/// 2026-11-24 12:00:00 UTC.
+pub const T0: i64 = 1_795_521_600;
+pub const DAY: i64 = 86_400;
+pub const SOL: u64 = 1_000_000_000;
+
+pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
+
+pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(seeds, program).0
+}
+
+pub mod p {
+    use super::*;
+    pub fn config() -> Pubkey { pda(&[b"config"], &CORE_ID) }
+    pub fn mint_auth() -> Pubkey { pda(&[b"mint_auth"], &CORE_ID) }
+    pub fn vault_auth() -> Pubkey { pda(&[b"vault_auth"], &CORE_ID) }
+    pub fn pts_mint() -> Pubkey { pda(&[b"pts_mint"], &CORE_ID) }
+    pub fn pass_mint() -> Pubkey { pda(&[b"pass_mint"], &CORE_ID) }
+    pub fn bond_vault(mode: u8) -> Pubkey { pda(&[b"bond_vault", &[mode]], &CORE_ID) }
+    pub fn dispute_pool(mode: u8) -> Pubkey { pda(&[b"dispute_pool", &[mode]], &CORE_ID) }
+    pub fn creator(auth: &Pubkey) -> Pubkey { pda(&[b"creator", auth.as_ref()], &CORE_ID) }
+    pub fn excluded(w: &Pubkey) -> Pubkey { pda(&[b"excluded", w.as_ref()], &CORE_ID) }
+    pub fn profile(w: &Pubkey) -> Pubkey { pda(&[b"profile", w.as_ref()], &CORE_ID) }
+    pub fn calls_caller() -> Pubkey { pda(&[b"onair_caller"], &CALLS_ID) }
+    pub fn proof_caller() -> Pubkey { pda(&[b"onair_caller"], &PROOF_ID) }
+    pub fn ata(owner: &Pubkey, mint: &Pubkey, token_program: &Pubkey) -> Pubkey {
+        pda(&[owner.as_ref(), token_program.as_ref(), mint.as_ref()], &ATA_ID)
+    }
+    // proof
+    pub fn proof_config() -> Pubkey { pda(&[b"proof_config"], &PROOF_ID) }
+    pub fn proof_auth() -> Pubkey { pda(&[b"proof_auth"], &PROOF_ID) }
+    pub fn registry() -> Pubkey { pda(&[b"resolvers"], &PROOF_ID) }
+    pub fn stake_vault() -> Pubkey { pda(&[b"stake_vault"], &PROOF_ID) }
+    pub fn escrow(mode: u8) -> Pubkey { pda(&[b"escrow", &[mode]], &PROOF_ID) }
+    pub fn verdict(subject: &Pubkey) -> Pubkey { pda(&[b"verdict", subject.as_ref()], &PROOF_ID) }
+    pub fn frames(subject: &Pubkey) -> Pubkey { pda(&[b"frames", subject.as_ref()], &PROOF_ID) }
+    pub fn commit(subject: &Pubkey, kind: u8) -> Pubkey { pda(&[b"commit", subject.as_ref(), &[kind]], &PROOF_ID) }
+    pub fn resolver(w: &Pubkey) -> Pubkey { pda(&[b"resolver", w.as_ref()], &PROOF_ID) }
+    pub fn panel(verdict: &Pubkey, kind: u8) -> Pubkey { pda(&[b"panel", verdict.as_ref(), &[kind]], &PROOF_ID) }
+    pub fn dispute(verdict: &Pubkey) -> Pubkey { pda(&[b"dispute", verdict.as_ref()], &PROOF_ID) }
+}
+
+pub fn ix<A: ToAccountMetas, D: InstructionData>(program: Pubkey, accounts: A, data: D) -> Instruction {
+    Instruction { program_id: program, accounts: accounts.to_account_metas(None), data: data.data() }
+}
+
+/// Same, with extra metas appended (remaining accounts) or an account re-flagged.
+pub fn ix_with(program: Pubkey, metas: Vec<AccountMeta>, data: Vec<u8>) -> Instruction {
+    Instruction { program_id: program, accounts: metas, data }
+}
+
+pub fn new_svm() -> LiteSVM {
+    let mut svm = LiteSVM::new().with_transaction_history(0);
+    let root = env!("CARGO_MANIFEST_DIR");
+    svm.add_program_from_file(CORE_ID, format!("{root}/../../target/deploy/onair_core.so")).unwrap();
+    svm.add_program_from_file(PROOF_ID, format!("{root}/../../target/deploy/onair_proof.so")).unwrap();
+    set_time(&mut svm, T0);
+    // Native mint (wrapped SOL), decimals 9, no authority.
+    let mut data = vec![0u8; 82];
+    data[44] = 9;
+    data[45] = 1;
+    put_account(&mut svm, NATIVE_MINT, data, TOKEN_ID, None);
+    svm
+}
+
+pub fn set_time(svm: &mut LiteSVM, ts: i64) {
+    let mut c: anchor_lang::prelude::Clock = svm.get_sysvar();
+    c.unix_timestamp = ts;
+    c.slot += 1;
+    svm.set_sysvar(&c);
+}
+
+pub fn now(svm: &LiteSVM) -> i64 {
+    let c: anchor_lang::prelude::Clock = svm.get_sysvar();
+    c.unix_timestamp
+}
+
+pub fn warp(svm: &mut LiteSVM, secs: i64) {
+    let t = now(svm);
+    set_time(svm, t + secs);
+}
+
+pub fn funded(svm: &mut LiteSVM) -> Keypair {
+    let k = Keypair::new();
+    svm.airdrop(&k.pubkey(), 100 * SOL).unwrap();
+    k
+}
+
+pub fn send(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Keypair, extra: &[&Keypair]) -> TxResult {
+    let mut signers: Vec<&Keypair> = vec![payer];
+    for k in extra {
+        if k.pubkey() != payer.pubkey() && !signers.iter().any(|s| s.pubkey() == k.pubkey()) {
+            signers.push(k);
+        }
+    }
+    let tx = Transaction::new_signed_with_payer(ixs, Some(&payer.pubkey()), &signers, svm.latest_blockhash());
+    let r = svm.send_transaction(tx);
+    svm.expire_blockhash();
+    r
+}
+
+/// Send with signature checks off so a PDA (e.g. another program's CALLER_AUTH) can be marked as signer.
+pub fn send_unchecked(svm: &mut LiteSVM, ixs: &[Instruction], payer: &Pubkey) -> TxResult {
+    let msg = Message::new_with_blockhash(ixs, Some(payer), &svm.latest_blockhash());
+    let n = msg.header.num_required_signatures as usize;
+    let mut tx = Transaction::new_unsigned(msg);
+    tx.signatures = vec![Default::default(); n];
+    let prev = svm.get_sigverify();
+    let mut owned = std::mem::take(svm);
+    owned = owned.with_sigverify(false);
+    let r = owned.send_transaction(tx);
+    owned = owned.with_sigverify(prev);
+    *svm = owned;
+    svm.expire_blockhash();
+    r
+}
+
+pub fn ok(r: TxResult) -> TransactionMetadata {
+    match r {
+        Ok(m) => m,
+        Err(e) => panic!("tx failed: {:?}\n{}", e.err, e.meta.logs.join("\n")),
+    }
+}
+
+/// Anchor custom error code for the n-th variant of an #[error_code] enum.
+pub fn code(n: u32) -> u32 {
+    6000 + n
+}
+
+pub fn expect_code(r: TxResult, c: u32) {
+    match r {
+        Ok(_) => panic!("expected error {c}, tx succeeded"),
+        Err(e) => {
+            let s = format!("{:?}", e.err);
+            assert!(s.contains(&format!("Custom({c})")), "expected Custom({c}), got {s}\n{}", e.meta.logs.join("\n"));
+        }
+    }
+}
+
+pub fn expect_fail(r: TxResult) -> String {
+    match r {
+        Ok(_) => panic!("expected failure, tx succeeded"),
+        Err(e) => format!("{:?} {}", e.err, e.meta.logs.join("\n")),
+    }
+}
+
+pub fn fetch<T: AccountDeserialize>(svm: &LiteSVM, addr: &Pubkey) -> T {
+    let a = svm.get_account(addr).unwrap_or_else(|| panic!("missing account {addr}"));
+    T::try_deserialize(&mut a.data.as_slice()).unwrap()
+}
+
+pub fn exists(svm: &LiteSVM, addr: &Pubkey) -> bool {
+    svm.get_account(addr).map(|a| a.lamports > 0).unwrap_or(false)
+}
+
+fn put_account(svm: &mut LiteSVM, addr: Pubkey, data: Vec<u8>, owner: Pubkey, lamports: Option<u64>) {
+    let mut acc = svm.get_account(&SYSTEM_ID).unwrap();
+    acc.lamports = lamports.unwrap_or_else(|| svm.minimum_balance_for_rent_exemption(data.len()));
+    acc.data = data;
+    acc.owner = owner;
+    acc.executable = false;
+    svm.set_account(addr, acc).unwrap();
+}
+
+/// Writes an initialized classic SPL token account with `amount` at a fresh address.
+pub fn token_account(svm: &mut LiteSVM, mint: &Pubkey, owner: &Pubkey, amount: u64) -> Pubkey {
+    let addr = Keypair::new().pubkey();
+    set_token_account(svm, &addr, mint, owner, amount);
+    addr
+}
+
+pub fn set_token_account(svm: &mut LiteSVM, addr: &Pubkey, mint: &Pubkey, owner: &Pubkey, amount: u64) {
+    let mut d = vec![0u8; 165];
+    d[0..32].copy_from_slice(mint.as_ref());
+    d[32..64].copy_from_slice(owner.as_ref());
+    d[64..72].copy_from_slice(&amount.to_le_bytes());
+    d[108] = 1; // initialized
+    let rent = svm.minimum_balance_for_rent_exemption(165);
+    let mut lamports = rent;
+    if *mint == NATIVE_MINT {
+        d[109..113].copy_from_slice(&1u32.to_le_bytes());
+        d[113..121].copy_from_slice(&rent.to_le_bytes());
+        lamports = rent + amount;
+    }
+    put_account(svm, *addr, d, TOKEN_ID, Some(lamports));
+}
+
+pub fn token_balance(svm: &LiteSVM, addr: &Pubkey) -> u64 {
+    let a = svm.get_account(addr).unwrap();
+    u64::from_le_bytes(a.data[64..72].try_into().unwrap())
+}
+
+pub fn token_owner(svm: &LiteSVM, addr: &Pubkey) -> Pubkey {
+    let a = svm.get_account(addr).unwrap();
+    Pubkey::new_from_array(a.data[32..64].try_into().unwrap())
+}
+
+pub fn mint_supply(svm: &LiteSVM, mint: &Pubkey) -> u64 {
+    let a = svm.get_account(mint).unwrap();
+    u64::from_le_bytes(a.data[36..44].try_into().unwrap())
+}
+
+/// Ed25519 precompile instruction data with all offsets pointing inside this instruction.
+pub fn ed25519_data(pubkey: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> Vec<u8> {
+    let pk_off: u16 = 16;
+    let sig_off: u16 = 48;
+    let msg_off: u16 = 112;
+    let mut d = vec![1u8, 0u8];
+    for v in [sig_off, u16::MAX, pk_off, u16::MAX, msg_off, msg.len() as u16, u16::MAX] {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(pubkey);
+    d.extend_from_slice(sig);
+    d.extend_from_slice(msg);
+    d
+}
+
+pub fn ed25519_ix(signer: &Keypair, msg: &[u8]) -> Instruction {
+    let sig = signer.sign_message(msg);
+    let sig_bytes: [u8; 64] = sig.as_ref().try_into().unwrap();
+    ed25519_ix_raw(&signer.pubkey().to_bytes(), &sig_bytes, msg)
+}
+
+pub fn ed25519_ix_raw(pubkey: &[u8; 32], sig: &[u8; 64], msg: &[u8]) -> Instruction {
+    Instruction { program_id: ED25519_ID, accounts: vec![], data: ed25519_data(pubkey, sig, msg) }
+}
+
+// ------------------------------------------------------------------ core setup
+
+pub struct Core {
+    pub admin: Keypair,
+}
+
+pub fn core_initialize(svm: &mut LiteSVM) -> Core {
+    use onair_core::{accounts as a, instruction as i};
+    let admin = funded(svm);
+    ok(send(
+        svm,
+        &[ix(
+            CORE_ID,
+            a::Initialize {
+                admin: admin.pubkey(),
+                config: p::config(),
+                mint_auth: p::mint_auth(),
+                pts_mint: p::pts_mint(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 8000 },
+        )],
+        &admin,
+        &[],
+    ));
+    for mode in [0u8, 1] {
+        let mint = if mode == 0 { p::pts_mint() } else { NATIVE_MINT };
+        ok(send(
+            svm,
+            &[ix(
+                CORE_ID,
+                a::InitModeVaults {
+                    admin: admin.pubkey(),
+                    config: p::config(),
+                    mint,
+                    vault_auth: p::vault_auth(),
+                    bond_vault: p::bond_vault(mode),
+                    dispute_pool: p::dispute_pool(mode),
+                    token_program: TOKEN_ID,
+                    system_program: SYSTEM_ID,
+                },
+                i::InitModeVaults { mode },
+            )],
+            &admin,
+            &[],
+        ));
+    }
+    ok(send(
+        svm,
+        &[ix(
+            CORE_ID,
+            a::InitPassMint {
+                admin: admin.pubkey(),
+                config: p::config(),
+                pass_mint: p::pass_mint(),
+                mint_auth: p::mint_auth(),
+                token_2022_program: TOKEN_2022_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::InitPassMint {},
+        )],
+        &admin,
+        &[],
+    ));
+    Core { admin }
+}
+
+pub fn mode_mint(mode: u8) -> Pubkey {
+    if mode == 0 { p::pts_mint() } else { NATIVE_MINT }
+}
+
+/// Registers a creator with a fresh feed key. Returns (authority, feed key).
+pub fn register_creator(svm: &mut LiteSVM) -> (Keypair, Keypair) {
+    use onair_core::{accounts as a, instruction as i};
+    let auth = funded(svm);
+    let feed = Keypair::new();
+    ok(send(
+        svm,
+        &[ix(
+            CORE_ID,
+            a::RegisterCreator {
+                authority: auth.pubkey(),
+                config: p::config(),
+                creator: p::creator(&auth.pubkey()),
+                system_program: SYSTEM_ID,
+            },
+            i::RegisterCreator { feed_key: feed.pubkey() },
+        )],
+        &auth,
+        &[],
+    ));
+    (auth, feed)
+}
+
+pub fn register_house(svm: &mut LiteSVM, core: &Core) -> (Keypair, Keypair) {
+    use onair_core::{accounts as a, instruction as i};
+    let house = funded(svm);
+    let feed = Keypair::new();
+    ok(send(
+        svm,
+        &[ix(
+            CORE_ID,
+            a::RegisterHouseCreator {
+                admin: core.admin.pubkey(),
+                config: p::config(),
+                house_authority: house.pubkey(),
+                creator: p::creator(&house.pubkey()),
+                authority_excluded: p::excluded(&house.pubkey()),
+                feed_excluded: p::excluded(&feed.pubkey()),
+                system_program: SYSTEM_ID,
+            },
+            i::RegisterHouseCreator { feed_key: feed.pubkey() },
+        )],
+        &core.admin,
+        &[&house],
+    ));
+    (house, feed)
+}
+
+pub fn post_bond_ix(auth: &Pubkey, from: &Pubkey, mode: u8, amount: u64) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    ix(
+        CORE_ID,
+        a::PostBond {
+            authority: *auth,
+            config: p::config(),
+            creator: p::creator(auth),
+            from: *from,
+            bond_vault: p::bond_vault(mode),
+            token_program: TOKEN_ID,
+        },
+        i::PostBond { mode, amount },
+    )
+}
+
+/// Funds the creator with `amount` of the mode's token and posts it as bond.
+pub fn bond(svm: &mut LiteSVM, auth: &Keypair, mode: u8, amount: u64) {
+    let from = token_account(svm, &mode_mint(mode), &auth.pubkey(), amount);
+    ok(send(svm, &[post_bond_ix(&auth.pubkey(), &from, mode, amount)], auth, &[]));
+}
+
+pub fn exposure_ix(creator_auth: &Pubkey, caller: &Pubkey, mode: u8, amount: u64, add: bool) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    let accts = a::Exposure { config: p::config(), creator: p::creator(creator_auth), caller_auth: *caller };
+    if add {
+        ix(CORE_ID, accts, i::AddExposure { mode, amount })
+    } else {
+        ix(CORE_ID, accts, i::ReleaseExposure { mode, amount })
+    }
+}
+
+pub fn set_excluded_ix(admin: &Pubkey, wallet: &Pubkey, reason: u8) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    ix(
+        CORE_ID,
+        a::SetExcluded { admin: *admin, config: p::config(), excluded: p::excluded(wallet), system_program: SYSTEM_ID },
+        i::SetExcluded { wallet: *wallet, reason },
+    )
+}
+
+pub fn claim_ix(wallet: &Pubkey) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    ix(
+        CORE_ID,
+        a::ClaimDaily {
+            wallet: *wallet,
+            config: p::config(),
+            profile: p::profile(wallet),
+            excluded: p::excluded(wallet),
+            pts_mint: p::pts_mint(),
+            mint_auth: p::mint_auth(),
+            wallet_pts: p::ata(wallet, &p::pts_mint(), &TOKEN_ID),
+            token_program: TOKEN_ID,
+            associated_token_program: ATA_ID,
+            system_program: SYSTEM_ID,
+        },
+        i::ClaimDaily {},
+    )
+}
+
+pub fn issue_pass_ix(admin: &Pubkey, wallet: &Pubkey) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    ix(
+        CORE_ID,
+        a::IssuePass {
+            admin: *admin,
+            config: p::config(),
+            wallet: *wallet,
+            profile: p::profile(wallet),
+            excluded: p::excluded(wallet),
+            pass_mint: p::pass_mint(),
+            mint_auth: p::mint_auth(),
+            wallet_pass: p::ata(wallet, &p::pass_mint(), &TOKEN_2022_ID),
+            token_2022_program: TOKEN_2022_ID,
+            associated_token_program: ATA_ID,
+            system_program: SYSTEM_ID,
+        },
+        i::IssuePass {},
+    )
+}
+
+pub fn rep_ix(authority: &Pubkey, wallet: &Pubkey, delta: i32) -> Instruction {
+    use onair_core::{accounts as a, instruction as i};
+    ix(
+        CORE_ID,
+        a::UpdateReputation { authority: *authority, config: p::config(), profile: p::profile(wallet) },
+        i::UpdateReputation { delta },
+    )
+}

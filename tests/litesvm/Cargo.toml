@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 
 [dev-dependencies]
-litesvm = "0.18"
+litesvm = { version = "0.18", features = ["precompiles"] }
 anchor-lang.workspace = true
 onair-math.workspace = true
 solana-keypair = "*"
