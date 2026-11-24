@@ -72,9 +72,9 @@ pub struct FeesSwept { pub stream: Pubkey, pub protocol: u64, pub holder: u64, p
 #[event]
 pub struct BatchCommitted { pub stream: Pubkey, pub next_call: u64, pub at: i64, pub ephemeral: bool }
 #[event]
-pub struct PotRecorded { pub call: Pubkey, pub pot: u64 }
+pub struct CallPotRecorded { pub call: Pubkey, pub pot: u64 }
 #[event]
-pub struct DisputePaid {
+pub struct CallDisputePaid {
     pub call: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64,
     pub outcome: u8, pub original_outcome: u8,
 }

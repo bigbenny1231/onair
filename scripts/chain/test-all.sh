@@ -13,7 +13,10 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 DEPLOY=target/deploy
-export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}   # keeps target/debug small on shared disks
+# Keep target/debug small on shared disks: no incremental cache, no debuginfo in test binaries.
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-0}
+export CARGO_PROFILE_TEST_DEBUG=${CARGO_PROFILE_TEST_DEBUG:-0}
 
 sbf() {
   if command -v cargo-build-sbf >/dev/null 2>&1; then bash -c "$1"; else scripts/chain/docker.sh "$1"; fi

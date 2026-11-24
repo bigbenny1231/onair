@@ -426,7 +426,7 @@ pub mod onair_calls {
                         mode,
                         pot,
                     )?;
-                    emit!(PotRecorded { call: call_key, pot });
+                    emit!(CallPotRecorded { call: call_key, pot });
                 }
                 let ride = ride_for(&a.call, &mut a.ride)?;
                 match v.outcome {
@@ -465,7 +465,7 @@ pub mod onair_calls {
             a.stream.mode,
             pot,
         )?;
-        emit!(PotRecorded { call: a.call.key(), pot });
+        emit!(CallPotRecorded { call: a.call.key(), pot });
         Ok(())
     }
 
@@ -518,7 +518,7 @@ pub mod onair_calls {
         a.position.dispute_claimed = true;
         a.position.dispute_payout = amount;
         a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
-        emit!(DisputePaid {
+        emit!(CallDisputePaid {
             call: call_key,
             owner: a.position.owner,
             entitled: owed,
