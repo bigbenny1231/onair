@@ -1,0 +1,33 @@
+{
+  "name": "@onair/bridge",
+  "version": "0.1.0",
+  "description": "Onair Bridge: runs on the streamer's PC, reads the streamer's own game events (Lichess, Rocket League Stats API, CS2 game state once cleared), signs them with the bonded feed key, delivers them to the Onair relay and records sessions for replays.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22.18" },
+  "bin": { "onair-bridge": "src/cli.ts" },
+  "scripts": {
+    "start": "node src/cli.ts run",
+    "bridge": "node src/cli.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "vectors": "node scripts/write-vectors.ts"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "@noble/hashes": "2.4.0",
+    "@scure/base": "2.4.0",
+    "chess.js": "1.4.0",
+    "ws": "8.23.0"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "2.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "@types/ws": "8.18.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  }
+}
