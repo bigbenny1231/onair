@@ -1,0 +1,5 @@
+.env
+keys/*
+!keys/.gitkeep
+agents-config/*.json
+agents-config/*.txt

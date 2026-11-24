@@ -1,0 +1,123 @@
+# Deploying Onair on one Hetzner CX33
+
+One box (4 vCPU, 8 GB RAM, 80 GB disk) running Ubuntu 24.04. This folder holds everything the box
+needs: `docker-compose.yml`, `Caddyfile`, `.env.example` and the Ollama start script. Nothing here
+creates a server or an account; the steps below assume you already have the box and a domain.
+
+| Service | Exposed | Limits | Notes |
+|---|---|---|---|
+| caddy | 80, 443 | 0.5 CPU, 128 MB | TLS for `ONAIR_DOMAIN`, proxies the indexer and house runner only |
+| ollama | no | 2 CPU, 5 GB (see below) | Qwen3Guard-Gen 0.6B (chat moderation), Gemma 4 E2B (host lines) |
+| ai-gateway | no | 0.5 CPU, 256 MB | holds the API keys and the $30 monthly cap ledger |
+| agents | no | 0.5 CPU, 256 MB | vault agents, Sentinel seeds, screening, verdicts, Higher or Lower host |
+| house-runner, indexer, postgres | no | profile `wave2` | placeholders until those services land |
+
+## 1. Prepare the box
+
+```sh
+# As root on a fresh Ubuntu 24.04 box.
+apt-get update && apt-get -y upgrade
+adduser --disabled-password --gecos "" onair && usermod -aG sudo onair
+# Copy your SSH key to the new user, then turn off password and root logins.
+mkdir -p /home/onair/.ssh && cp ~/.ssh/authorized_keys /home/onair/.ssh/ && chown -R onair:onair /home/onair/.ssh
+sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/; s/^#\?PermitRootLogin .*/PermitRootLogin no/' /etc/ssh/sshd_config
+systemctl restart ssh
+
+# Firewall: SSH and the web only. Caddy is the only container that publishes ports.
+ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 443/udp && ufw --force enable
+
+# A swap file gives the models room when a pack is generated during a busy show.
+fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+apt-get -y install unattended-upgrades
+```
+
+## 2. Install Docker Engine and Compose
+
+```sh
+apt-get -y install ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update && apt-get -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+usermod -aG docker onair
+```
+
+## 3. Get the code and configure
+
+```sh
+# As onair.
+git clone <repo-url> ~/onair && cd ~/onair/deploy
+cp .env.example .env && chmod 600 .env
+openssl rand -hex 32   # run three times: GATEWAY_TOKEN, AGENTS_TOKEN, POSTGRES_PASSWORD
+nano .env              # domain, email, tokens, and the API keys when you have them
+```
+
+Point the DNS A (and AAAA) record of `ONAIR_DOMAIN` at the box before the first start, so Caddy
+can get its certificate.
+
+**Agent keys.** Each agent role signs with its own Solana keypair. Generate them on the box and
+never copy them anywhere else (needs the Solana CLI on the box, or generate them on an offline
+machine and copy only these files over):
+
+```sh
+for r in sentinel oracle tempo herald screening verdict; do solana-keygen new --no-bip39-passphrase -s -o keys/$r.json; done
+sudo chown 1000:1000 keys/*.json && sudo chmod 600 keys/*.json   # the containers run as uid 1000
+```
+
+Register the public keys (`curl` the agents `/signers` endpoint from inside the network, or
+`solana-keygen pubkey keys/<role>.json`) with the vault and proof programs. For a dry run without
+keys, set `AGENT_DEV_KEYS=true` and `GATEWAY_DRY_RUN=true`.
+
+## 4. Start
+
+```sh
+docker compose up -d --build
+docker compose logs -f ollama      # first start pulls both models (about 5 GB), then prints nothing
+docker compose ps                  # ollama turns healthy when both models are in place
+```
+
+Wave 2 services start with `docker compose --profile wave2 up -d --build` once their folders exist
+under `services/`.
+
+## Checks
+
+```sh
+docker compose exec ai-gateway node -e "fetch('http://127.0.0.1:8787/v1/usage',{headers:{authorization:'Bearer '+process.env.GATEWAY_TOKEN}}).then(r=>r.json()).then(console.log)"
+docker compose exec agents node -e "fetch('http://127.0.0.1:8788/signers',{headers:{authorization:'Bearer '+process.env.AGENTS_TOKEN}}).then(r=>r.json()).then(console.log)"
+curl -s https://onair.example.com/healthz   # your ONAIR_DOMAIN
+```
+
+The usage call shows the month's spend against the cap, per job and model. Once the cap is
+reached no paid call is made until the next UTC month: chat lines are held, host lines use
+templates, coach picks are scripted, headline chess plays engine-only, vault moves are held and
+verdicts go to the panel.
+
+## Ollama memory: why 5 GB and not the planned 3 GB
+
+The plan caps Ollama at 2 vCPU and 3 GB. Qwen3Guard-Gen 0.6B (Q4_K_M) needs about 0.5 GB, but Gemma
+4 E2B is about 4.5 GB, so it cannot load in 3 GB, and a model that does not fit can get the whole
+container killed, taking moderation down with it. The default here is therefore `OLLAMA_MEM_LIMIT=5g`
+with a 2048-token context. The host model unloads 10 minutes after a pack's lines are written, so
+most of the time only the guard model is resident.
+
+To keep the planned 3 GB, set in `.env`:
+
+```sh
+OLLAMA_MEM_LIMIT=3g
+OLLAMA_HOST_MODEL=none
+OLLAMA_MAX_LOADED_MODELS=1
+```
+
+Host lines then go straight to Haiku 5.5 (a few hundred tokens per question, counted against the cap).
+
+## Updating
+
+```sh
+cd ~/onair && git pull && cd deploy && docker compose up -d --build
+```
+
+Volumes keep the models (`ollama_models`), the usage ledger (`gateway_data`), Caddy's certificates
+and the indexer database across updates. Back up `gateway_data`, `postgres_data` and `deploy/keys`
+(the keys offline only).
