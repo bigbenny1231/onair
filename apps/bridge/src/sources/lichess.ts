@@ -199,7 +199,7 @@ export class LichessMapper implements Mapper {
     const check = g.chess.inCheck();
     const mate = g.chess.isCheckmate();
     const q = queens(g.chess);
-    const payload = {
+    const payload: Record<string, unknown> = {
       gameId: g.id,
       ply: g.ply,
       uci: line.lm,
@@ -215,9 +215,11 @@ export class LichessMapper implements Mapper {
       wc: line.wc ?? null,
       bc: line.bc ?? null,
     };
-    out.push({ kind: "move", atMs: r.atMs, tMs, payload });
-    if (mv.captured) out.push({ kind: "capture", atMs: r.atMs, tMs, payload: { gameId: g.id, ply: g.ply, color, by, piece: mv.captured, queens: q } });
-    if (check) out.push({ kind: "check", atMs: r.atMs, tMs, payload: { gameId: g.id, ply: g.ply, color, by, mate } });
+    // the first plies after joining a delayed stream cannot be dated: judges treat their time as unknown
+    const undated = tMs === undefined ? { undated: true } : {};
+    out.push({ kind: "move", atMs: r.atMs, tMs, payload: { ...payload, ...undated } });
+    if (mv.captured) out.push({ kind: "capture", atMs: r.atMs, tMs, payload: { gameId: g.id, ply: g.ply, color, by, piece: mv.captured, queens: q, ...undated } });
+    if (check) out.push({ kind: "check", atMs: r.atMs, tMs, payload: { gameId: g.id, ply: g.ply, color, by, mate, ...undated } });
     return out;
   }
 }

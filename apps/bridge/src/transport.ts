@@ -225,6 +225,11 @@ export class RelayClient implements Transport {
         const sf = h.sessionFrame(hexToBytes(m.nonce), next, next === 1 ? ZERO32 : prev);
         ws.send(JSON.stringify(sf));
         this.resumeFloor = next - 1;
+        if (next - 1 > this.ackSeq) {
+          // the relay already holds everything before its resume point
+          this.ackSeq = next - 1;
+          this.o.outbox?.update({ ackSeq: this.ackSeq });
+        }
         this.live = true;
         this.backoff = this.o.minBackoffMs;
         this.st = { ...this.st, state: "up", detail: next > 1 ? `connected, resumed at seq ${next}` : "connected" };

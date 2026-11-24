@@ -136,11 +136,16 @@ function windowTemplate(o: {
       const leaves = inWin.map((se) => se.seq);
       const start = activeAt(o.game, ctx.events, a);
       if (start) leaves.unshift(start.seq);
+      let undated: SeqEvent | null = null;
       for (const se of inWin) {
         const m = o.match(se.ev, p);
         if (m === "unknown") return voided("the streamer's side is not known for this event", leaves);
-        if (m) return yes(`${se.ev.kind} at seq ${se.seq}`, leaves);
+        if (m && P(se.ev).undated === true) undated ??= se;
+        else if (m) return yes(`${se.ev.kind} at seq ${se.seq}`, leaves);
       }
+      // a matching event whose time is unknown (it arrived in the window but may have happened before it)
+      if (undated && (ctx.watermark > b || ctx.now > b + ctx.maxLagMs)) return voided(`time of ${undated.ev.kind} at seq ${undated.seq} is not known`, leaves);
+      if (undated) return null;
       const gaps = uncovered(ctx.events).filter((i) => overlaps(i, a, b));
       if (gaps.length > 0) {
         const g = gaps[0]!;
