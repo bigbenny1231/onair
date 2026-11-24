@@ -62,7 +62,7 @@ export async function buildVectors() {
   const tree = trees.find((t) => t.frameCount === 21)!;
   const args = { subject, root: tree.root, frameCount: 21, firstTs: 1_795_521_600, lastTs: 1_795_521_640 };
   const creator = await creatorPda(authority.address);
-  const frames = await framesPda(subject);
+  const frames = await framesPda(creator, subject);
   const accounts = HandCodec.accountMetas({ payer: payer.address, feed: feed.address, creator, frames });
   // A second root for the same subject: the program must refuse it (FrameRoot is init-once).
   const otherRoot = trees.find((t) => t.frameCount === 17)!;

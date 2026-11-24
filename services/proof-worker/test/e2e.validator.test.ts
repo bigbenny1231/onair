@@ -102,7 +102,7 @@ describe.skipIf(!ENABLED)("solana-test-validator: commit_frames through the Sola
     const r = await chain.commitFrames(args);
     expect(r.status).toBe("posted");
     expect(r.signature).toBeTruthy();
-    const fr = (await chain.readFrameRoot(s))!;
+    const fr = (await chain.readFrameRoot(creator, s))!;
     expect(fr).toMatchObject({ subject: s, creator, root, frameCount: 21, firstTs: 1_795_521_600n, lastTs: 1_795_521_640n });
     expect(fr.committedAt).toBeGreaterThan(0n);
     expect((await chain.commitFrames(args)).status).toBe("already");
@@ -121,7 +121,7 @@ describe.skipIf(!ENABLED)("solana-test-validator: commit_frames through the Sola
     sneaky.feedSignerFor = async (c) => (c === creator ? stranger : orig(c));
     const s = await subject(`notfeed-${Date.now()}`);
     await expect(sneaky.commitFrames({ subject: s, root: "8d".repeat(32), frameCount: 1, firstTs: 1, lastTs: 1, creator })).rejects.toThrow(/custom error/);
-    expect(await chain.readFrameRoot(s)).toBeNull();
+    expect(await chain.readFrameRoot(creator, s)).toBeNull();
   });
 
   it("full worker: synthetic stream -> call window -> root on chain equals the worker's root", async () => {
@@ -136,7 +136,7 @@ describe.skipIf(!ENABLED)("solana-test-validator: commit_frames through the Sola
     const rec = await worker.closeCall(callId);
     expect(rec.status).toBe("posted");
     expect(rec.root).toBe(toHex(merkleRoot(rec.frames.map((f) => fromHex(f.hash)))));
-    const fr = (await chain.readFrameRoot(callId))!;
+    const fr = (await chain.readFrameRoot(creator, callId))!;
     expect(fr.root).toBe(rec.root);
     expect(fr.frameCount).toBe(rec.frames.length);
     expect(Number(fr.firstTs)).toBe(rec.firstTs);
