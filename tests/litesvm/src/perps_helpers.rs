@@ -143,7 +143,7 @@ impl Env {
         let cfg: onair_core::Config = self.get_anchor(&core_config());
         let ix = h::ix(
             onair_core::ID,
-            oa::AdminConfig { admin: self.admin.pubkey(), config: core_config() },
+            oa::AdminConfig { admin: self.admin.pubkey(), config: core_config(), proof_config: h::p::proof_config() },
             oi::UpdateConfig { exposure_cap_bps: cfg.exposure_cap_bps, bond_cooldown: cfg.bond_cooldown, paused },
         );
         let a = self.admin.insecure_clone();

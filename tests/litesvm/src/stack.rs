@@ -347,6 +347,7 @@ impl Stack {
                 subject: *subject,
                 registry: p::registry(),
                 snapshot: p::snapshot(&v),
+                disputer_lock: p::disputer_lock(&d.pubkey()),
             },
             pi::OpenDispute { claimed_outcome: claimed },
         );
@@ -416,6 +417,7 @@ impl Stack {
                 disputer_token: *disputer_token,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
+                disputer_lock: p::disputer_lock(&token_owner(svm, disputer_token)),
             },
             pi::RuleDispute {},
         );
@@ -444,6 +446,7 @@ impl Stack {
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
                 registry: p::registry(),
+                disputer_lock: p::disputer_lock(&token_owner(svm, disputer_token)),
             },
             pi::LapseDispute {},
         );

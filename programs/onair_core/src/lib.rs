@@ -96,6 +96,11 @@ pub struct Config {
     pub bond_cooldown: i64,
     pub mint_auth_bump: u8,
     pub vault_auth_bump: u8,
+    // ---- appended in the audit fixes ----
+    /// Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with
+    /// `record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may
+    /// take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here.
+    pub dispute_forfeited: [u64; 2],
 }
 
 impl Config {
@@ -172,6 +177,17 @@ fn init_profile_if_new(profile: &mut Profile, wallet: Pubkey, bump: u8) {
 /// Oracle liquidity sits on the creator's bond like a call's pot (no config field: the PDA is derived).
 pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
 
+/// onair_calls and onair_proof program ids (Anchor.toml). `initialize` refuses any other pair, so the cached
+/// CALLER_AUTH PDAs in Config can never point at a wrong program. The one place the ids are written (onair_proof
+/// re-exports them); pinned against `onair_calls::ID` / `onair_proof::ID` by tests/litesvm/tests/audit_core_proof.rs.
+pub const CALLS_PROGRAM_ID: Pubkey = pubkey!("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo");
+pub const PROOF_PROGRAM_ID: Pubkey = pubkey!("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ");
+
+/// onair_proof ProofConfig: seed and the byte offset of `dispute_window` (8-byte discriminator included). `update_config`
+/// refuses a bond cooldown shorter than it. Pinned by tests/litesvm/tests/audit_core_proof.rs.
+pub const PROOF_CONFIG_SEED: &[u8] = b"proof_config";
+pub const PROOF_CONFIG_DISPUTE_WINDOW_OFFSET: usize = 138;
+
 /// onair_markets' CALLER_AUTH PDA ([CALLER_AUTH] under onair_markets).
 pub fn markets_caller() -> Pubkey {
     Pubkey::find_program_address(&[seeds::CALLER_AUTH], &MARKETS_PROGRAM_ID).0
@@ -195,6 +211,10 @@ pub mod onair_core {
         exposure_cap_bps: u16,
     ) -> Result<()> {
         require!(exposure_cap_bps as u64 <= constants::BPS_DENOM, CoreError::BadCap);
+        // The caller programs are fixed: a wrong id would cache a CALLER_AUTH nobody can sign with (or one an
+        // attacker controls), and Config cannot be re-initialized.
+        require_keys_eq!(calls_program, CALLS_PROGRAM_ID, CoreError::WrongProgramId);
+        require_keys_eq!(proof_program, PROOF_PROGRAM_ID, CoreError::WrongProgramId);
         let c = &mut ctx.accounts.config;
         c.admin = ctx.accounts.admin.key();
         c.pts_mint = ctx.accounts.pts_mint.key();
@@ -210,6 +230,7 @@ pub mod onair_core {
         c.bond_cooldown = constants::DEFAULT_BOND_COOLDOWN;
         c.mint_auth_bump = ctx.bumps.mint_auth;
         c.vault_auth_bump = Pubkey::find_program_address(&[seeds::VAULT_AUTH], &crate::ID).1;
+        c.dispute_forfeited = [0; 2];
         emit!(Initialized {
             admin: c.admin,
             pts_mint: c.pts_mint,
@@ -229,6 +250,18 @@ pub mod onair_core {
     ) -> Result<()> {
         require!(exposure_cap_bps as u64 <= constants::BPS_DENOM, CoreError::BadCap);
         require!(bond_cooldown >= 0, CoreError::BadCooldown);
+        // A verdict stays disputable for onair_proof's dispute window after the exposure that backs it is released,
+        // so the bond must stay put at least that long (open disputes block withdrawal on their own).
+        let pc = &ctx.accounts.proof_config;
+        if *pc.owner == ctx.accounts.config.proof_program {
+            let data = pc.try_borrow_data()?;
+            let o = PROOF_CONFIG_DISPUTE_WINDOW_OFFSET;
+            let window = data
+                .get(o..o + 8)
+                .map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+                .ok_or(CoreError::BadCooldown)?;
+            require!(bond_cooldown >= window, CoreError::CooldownBelowDisputeWindow);
+        }
         let c = &mut ctx.accounts.config;
         c.exposure_cap_bps = exposure_cap_bps;
         c.bond_cooldown = bond_cooldown;
@@ -548,6 +581,45 @@ pub mod onair_core {
         Ok(())
     }
 
+    /// Only onair_proof: an upheld dispute's bond moved from its escrow into the dispute pool; nothing owes it
+    /// to anyone, so the admin may sweep it (`sweep_dispute_pool`).
+    pub fn record_forfeit(ctx: Context<RecordForfeit>, mode: u8, amount: u64) -> Result<()> {
+        let m = mode_index(mode)?;
+        let config = &mut ctx.accounts.config;
+        require_keys_eq!(ctx.accounts.caller_auth.key(), config.proof_caller, CoreError::UnauthorizedCaller);
+        config.dispute_forfeited[m] = config.dispute_forfeited[m].checked_add(amount).ok_or(CoreError::MathOverflow)?;
+        emit!(DisputeForfeited { mode, amount, forfeited: config.dispute_forfeited[m] });
+        Ok(())
+    }
+
+    /// Admin: sweep forfeited dispute bonds out of the dispute pool to `to` (the treasury). Bounded by
+    /// `config.dispute_forfeited[mode]`, which only counts upheld-dispute bonds, so the slashed bond a dispute
+    /// still owes (the disputer's reward and the wronged side's budget) can never be taken.
+    pub fn sweep_dispute_pool(ctx: Context<SweepDisputePool>, mode: u8, amount: u64) -> Result<()> {
+        let m = mode_index(mode)?;
+        require!(amount > 0, CoreError::ZeroAmount);
+        let config = &mut ctx.accounts.config;
+        require!(amount <= config.dispute_forfeited[m], CoreError::SweepExceedsFree);
+        require!(amount <= ctx.accounts.dispute_pool.amount, CoreError::SweepExceedsFree);
+        config.dispute_forfeited[m] -= amount;
+        let bump = [config.vault_auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.dispute_pool.to_account_info(),
+                    to: ctx.accounts.to.to_account_info(),
+                    authority: ctx.accounts.vault_auth.to_account_info(),
+                },
+                signer,
+            ),
+            amount,
+        )?;
+        emit!(DisputePoolSwept { mode, to: ctx.accounts.to.key(), amount, forfeited: config.dispute_forfeited[m] });
+        Ok(())
+    }
+
     /// Admin: put a wallet on the excluded list (it may not trade).
     pub fn set_excluded(ctx: Context<SetExcluded>, wallet: Pubkey, reason: u8) -> Result<()> {
         require!(reason <= 4, CoreError::BadReason);
@@ -639,6 +711,11 @@ pub struct Initialize<'info> {
     pub pts_mint: Account<'info, Mint>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// This program; its ProgramData names the upgrade authority, the only wallet that may initialize.
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()) @ CoreError::Unauthorized)]
+    pub program: Program<'info, crate::program::OnairCore>,
+    #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()) @ CoreError::Unauthorized)]
+    pub program_data: Account<'info, ProgramData>,
 }
 
 #[derive(Accounts)]
@@ -647,6 +724,36 @@ pub struct AdminConfig<'info> {
     pub admin: Signer<'info>,
     #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
     pub config: Account<'info, Config>,
+    /// CHECK: onair_proof's ProofConfig PDA ([PROOF_CONFIG_SEED] under config.proof_program); its dispute window is
+    /// read raw when it exists (empty before onair_proof is initialized).
+    #[account(seeds = [PROOF_CONFIG_SEED], seeds::program = config.proof_program, bump)]
+    pub proof_config: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct RecordForfeit<'info> {
+    #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// onair_proof's CALLER_AUTH PDA.
+    pub caller_auth: Signer<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(mode: u8)]
+pub struct SweepDisputePool<'info> {
+    #[account(address = config.admin @ CoreError::Unauthorized)]
+    pub admin: Signer<'info>,
+    #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: vault owner PDA.
+    #[account(seeds = [seeds::VAULT_AUTH], bump = config.vault_auth_bump)]
+    pub vault_auth: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::DISPUTE_POOL, &[mode]], bump)]
+    pub dispute_pool: Account<'info, TokenAccount>,
+    /// The treasury token account that receives the swept funds (same mint as the pool).
+    #[account(mut, constraint = to.mint == dispute_pool.mint @ CoreError::BadMode)]
+    pub to: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
@@ -1029,6 +1136,19 @@ pub struct DisputeHoldChanged {
     pub disputes_open: u16,
 }
 #[event]
+pub struct DisputePoolSwept {
+    pub mode: u8,
+    pub to: Pubkey,
+    pub amount: u64,
+    pub forfeited: u64,
+}
+#[event]
+pub struct DisputeForfeited {
+    pub mode: u8,
+    pub amount: u64,
+    pub forfeited: u64,
+}
+#[event]
 pub struct DisputePaid {
     pub mode: u8,
     pub to: Pubkey,
@@ -1108,4 +1228,10 @@ pub enum CoreError {
     AlreadyEligible,
     #[msg("Wrong mint")]
     BadMint,
+    #[msg("calls_program / proof_program must be the real onair_calls / onair_proof ids")]
+    WrongProgramId,
+    #[msg("Bond cooldown must be at least onair_proof's dispute window")]
+    CooldownBelowDisputeWindow,
+    #[msg("Sweep is larger than the forfeited dispute bonds the pool holds")]
+    SweepExceedsFree,
 }
