@@ -15,10 +15,24 @@ export interface RunnerConfig {
   /** Daily headline game start, "HH:MM" UTC; empty disables it. */
   headlineUtc: string;
   /**
-   * Calls on LLM headline games (default on, set HEADLINE_WINDOWS=false to cut them): honoured on Play-mode streams only,
-   * where the model's moves are operator-trusted and labelled so. A Real-mode stream never opens a call on a headline game.
+   * Calls on LLM headline games (default on, set HEADLINE_WINDOWS=false to cut them). With the AI gateway's attestation key pinned in the
+   * config root every model move is gateway-signed and single-shot, so Real-mode streams take calls on the headline game too (P4-01).
+   * Without it (no key, gateway down) only Play-mode streams do, with the moves labelled operator-trusted.
    */
   headlineWindows: boolean;
+  /**
+   * The longest an open may take from the bind to the lock, ms (OPEN_TIMEOUT_MS, default OPEN_MS + the open_call timeout = 22000). Committed
+   * in the config root (part `timing`): the chain's lock_at must land within it and verify() bounds its bind replay by it (P4-06).
+   */
+  openTimeoutMs: number;
+  /**
+   * P4-05: stop opening house calls when `max` of the last `of` locked windows (within `cooldownMs`) were voided after lock. The ledger's
+   * on-chain cap of P1-04 is 3 in 20 (HOUSE_VOID_RATE_MAX / HOUSE_VOID_RATE_OF): these are the DEFAULTS, read from VOID_CAP_MAX, VOID_CAP_OF
+   * and VOID_COOLDOWN_MS so the runner follows whatever the program is deployed with.
+   */
+  voidCap: { max: number; of: number; cooldownMs: number };
+  /** Serve the feed (HTTP and WebSocket) and write the heartbeat from a worker thread, so a busy sim never delays /status (P4-06). */
+  feedWorker: boolean;
   /** Windows per Botball match before a fresh kickoff. */
   botballMatchWindows: number;
   channels: ("botball" | "engine-room" | "hilo")[];
@@ -29,6 +43,13 @@ export interface RunnerConfig {
   chainAdapter: "logging" | "solana";
   /** "system" (default) or "chain": follow the local validator's clock (dev only; see ChainClock). */
   clock: "system" | "chain";
+}
+
+function intIn(v: string | undefined, dflt: number, min: number, max: number, name: string): number {
+  if (v === undefined || v === "") return dflt;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be an integer from ${min} to ${max}`);
+  return n;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -64,6 +85,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
     headlineWindows: env.HEADLINE_WINDOWS !== "false",
+    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 22_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
+    voidCap: { max: intIn(env.VOID_CAP_MAX, 3, 0, 1000, "VOID_CAP_MAX"), of: intIn(env.VOID_CAP_OF, 20, 1, 1000, "VOID_CAP_OF"), cooldownMs: intIn(env.VOID_COOLDOWN_MS, 3_600_000, 1000, 7 * 86_400_000, "VOID_COOLDOWN_MS") },
+    feedWorker: env.FEED_WORKER !== "false",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),
     channels: channels as RunnerConfig["channels"],
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,

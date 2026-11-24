@@ -4,6 +4,7 @@
  *
  *   commitHouseConfig  onair_proof commit_questions(subject = config root, kind CONFIG_ROOT)
  *   commitPack         onair_proof commit_questions(subject = pack root, kind CONFIG_ROOT)
+ *   commitOpenAnchor   onair_proof commit_questions(subject = base58(anchor), kind CONFIG_ROOT), right after open_call (P4-02)
  *   openCall           onair_calls open_call + onair_proof commit_questions(kind WINDOW) in one tx
  *                      (a Real-mode stream also passes the resolver registry: TooFewResolvers below 6).
  *                      The on-chain sealed secret is the window commitment
@@ -312,6 +313,14 @@ export class SolanaHouseChain implements ChainAdapter {
 
   commitPack(a: { packId: string; root: string; count: number }): Promise<void> {
     return this.enqueue("config", `commitPack ${a.packId}`, () => this.commitRoot(a.root, `hilo pack ${a.packId} root`));
+  }
+
+  /**
+   * P4-02: the open anchor sha256(open message || bind checkpoint digest), posted right after open_call as one more config-root style
+   * commitment (subject = base58(hash)). The promise rejects when it did not land (the runner then voids the call before it locks).
+   */
+  commitOpenAnchor(a: { channel: ChannelName; windowId: number; hash: string }): Promise<void> {
+    return this.runOnLane(`${a.channel}:open`, `commitOpenAnchor ${a.channel} #${a.windowId}`, () => this.retry(() => this.commitRoot(a.hash, `open anchor ${a.channel} #${a.windowId}`), 2));
   }
 
   /* ---------------- windows ---------------- */

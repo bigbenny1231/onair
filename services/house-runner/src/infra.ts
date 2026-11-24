@@ -1,5 +1,5 @@
 /** Clock, feed key, beacon sources, chain adapter and disk stores for the house runner. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -242,6 +242,12 @@ export interface SettleArgs {
 export interface ChainAdapter {
   commitHouseConfig(args: { configRoot: string; parts: { key: string; value: string }[] }): Promise<void>;
   commitPack(args: { packId: string; root: string; count: number }): Promise<void>;
+  /**
+   * P4-02: commits sha256(open message || bind checkpoint digest) right after open_call (onair_proof commit_questions, kind CONFIG_ROOT, subject =
+   * base58(hash), the same instruction as every other root commit; no program change). Rejects when it did not land: the window is then voided
+   * before it locks. An adapter without it plays windows without the chain-level anchor (verify() reports `openAnchor` for whoever checks).
+   */
+  commitOpenAnchor?(args: { channel: ChannelName; windowId: number; hash: string }): Promise<void>;
   /** Resolves once the call exists on chain, with the chain's own lock time when it has one (the drand round comes from it). */
   openCall(args: OpenCallArgs): Promise<void | { lockAtMs: number }>;
   lockCall(args: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void>;
@@ -287,6 +293,9 @@ export class LoggingChainAdapter implements ChainAdapter {
   }
   commitPack(a: Parameters<ChainAdapter["commitPack"]>[0]) {
     return this.record("commitPack", a);
+  }
+  commitOpenAnchor(a: { channel: ChannelName; windowId: number; hash: string }) {
+    return this.record("commitOpenAnchor", a);
   }
   openCall(a: OpenCallArgs): Promise<void | { lockAtMs: number }> {
     const { secret: _sealed, ...rest } = a;
@@ -360,6 +369,16 @@ export class DiskStore {
     const p = join(this.dir, rel);
     if (!existsSync(p)) return null;
     return JSON.parse(readFileSync(p, "utf8")) as T;
+  }
+
+  /** Names of the files in a directory under the store (no recursion), or [] when it does not exist. */
+  list(rel: string): string[] {
+    const p = join(this.dir, rel);
+    try {
+      return readdirSync(p);
+    } catch {
+      return [];
+    }
   }
 
   remove(rel: string): void {

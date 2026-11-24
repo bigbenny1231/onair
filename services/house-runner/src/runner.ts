@@ -2,22 +2,32 @@
 import { writeFileSync } from "node:fs";
 import {
   BOTBALL_QUESTIONS,
+  ATTEST_KEY_PART,
   bytesToHex,
   CHECKPOINT_MS,
   coachPrompt,
   DEFAULT_CHESS_CONFIG,
+  datasetRootHex,
   ENGINE_QUESTIONS,
   ENGINE_VERSION,
+  FALLBACK_NODES_PART,
+  GATEWAY_FINGERPRINT_PART,
+  headlineScheduleValue,
+  HEADLINE_SCHEDULE_PART,
+  HILO_DATASET_PART,
   HOUSE_ENGINES,
   houseConfigRoot,
   initPhysics,
+  LLM_FALLBACK_NODES,
   LocalTestBeacon,
   randomBytes,
   OPEN_MS,
   PHYSICS_VERSION,
+  SAMPLE_FACT_SETS,
   ScriptedCoach,
   SIM_VERSION,
   tableHash,
+  timingPartValue,
   UciClient,
   VERDICT_MS,
   WATCH_MS,
@@ -27,6 +37,7 @@ import {
   type Coach,
   type DrandChain,
   type FeedSigner,
+  type HeadlineSchedule,
   type PlayerCfg,
 } from "@onair/house-sim";
 import { nodeStockfishTransport } from "@onair/house-sim/node";
@@ -35,6 +46,7 @@ import type { FeedEvent, HouseChannel } from "./channel.ts";
 import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
 import type { RunnerConfig } from "./config.ts";
 import { FeedServer } from "./feed-server.ts";
+import { FeedWorkerHost } from "./feed-host.ts";
 import { SolanaHouseChain, solanaHouseOptionsFromEnv } from "./solana-chain.ts";
 import { alignOpenToRound, DiskStore, HttpBeaconSource, LocalBeaconSource, LoggingChainAdapter, loadFeedSigner, systemClock, type BeaconSource, type ChainAdapter, type Clock } from "./infra.ts";
 
@@ -54,13 +66,26 @@ export interface RunnerOverrides {
   noServer?: boolean;
 }
 
-/** Public config parts hashed into the house config root posted before air. */
-export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels">, chain: DrandChain, aiEnabled: boolean): ConfigPart[] {
+/** The daily headline game (P4-11): committed in the config root so who plays the next game is a pure function of the clock. */
+export function headlineScheduleOf(cfg: Pick<RunnerConfig, "headlineUtc" | "headlineModels">, aiEnabled: boolean): HeadlineSchedule | null {
+  return aiEnabled && cfg.headlineUtc ? { utc: cfg.headlineUtc, durationMs: 3_600_000, models: cfg.headlineModels } : null;
+}
+
+/**
+ * Public config parts hashed into the house config root posted before air. `gw` is what the AI gateway reported at startup (P4-04): its
+ * fingerprint (routes, prompts, models, screens) and the key that attests headline moves (P4-01); verify() pins both.
+ */
+export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels"> & Partial<Pick<RunnerConfig, "openTimeoutMs" | "headlineUtc">>, chain: DrandChain, aiEnabled: boolean, gw: { fingerprint: string | null; attestKey: string | null } = { fingerprint: null, attestKey: null }): ConfigPart[] {
   return [
     { key: "sim.version", value: SIM_VERSION },
     { key: "sim.physics", value: PHYSICS_VERSION },
     { key: "sim.engine", value: ENGINE_VERSION },
-    { key: "timing", value: JSON.stringify({ OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS }) },
+    { key: "timing", value: timingPartValue({ OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs: cfg.openTimeoutMs ?? OPEN_MS + 10_000 }) },
+    { key: HILO_DATASET_PART, value: datasetRootHex(SAMPLE_FACT_SETS) },
+    { key: HEADLINE_SCHEDULE_PART, value: headlineScheduleValue(headlineScheduleOf({ headlineUtc: cfg.headlineUtc ?? "", headlineModels: cfg.headlineModels }, aiEnabled)) },
+    { key: GATEWAY_FINGERPRINT_PART, value: gw.fingerprint ?? "none" },
+    { key: ATTEST_KEY_PART, value: gw.attestKey ?? "none" },
+    { key: FALLBACK_NODES_PART, value: String(LLM_FALLBACK_NODES) },
     { key: "questions.botball", value: bytesToHex(tableHash(BOTBALL_QUESTIONS)) },
     { key: "questions.engine-room", value: bytesToHex(tableHash(ENGINE_QUESTIONS)) },
     { key: "coach.prompt.red", value: coachPrompt(0) },
@@ -91,6 +116,8 @@ export class HouseRunner {
   engineRoom?: EngineChannel;
   hilo?: HiloChannel;
   server: FeedServer | null = null;
+  /** The feed on its own thread (cfg.feedWorker), otherwise `server` serves it in-process. */
+  host: FeedWorkerHost | null = null;
   port = 0;
   private engine: UciClient | null = null;
   private ownsEngine = false;
@@ -129,12 +156,17 @@ export class HouseRunner {
     this.configRoot = houseConfigRoot(this.parts);
   }
 
+  private gatewayPins(): { fingerprint: string | null; attestKey: string | null } {
+    return { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null };
+  }
+
   onEvent(fn: (e: FeedEvent) => void): void {
     this.listeners.push(fn);
   }
 
   private emit = (e: FeedEvent): void => {
     this.server?.publish(e);
+    this.host?.publish(e);
     for (const l of this.listeners) l(e);
   };
 
@@ -147,13 +179,23 @@ export class HouseRunner {
       beacon: this.beacon.label,
       channels: this.channels.map((c) => c.name),
       status: this.channels.map((c) => c.status()),
+      // P4-07: one source for the trust label: per channel, who the current window's play depends on and how many played windows were of each kind.
+      trust: Object.fromEntries(this.channels.map((c) => [c.name, (c.status() as { trust: unknown }).trust])),
+      gateway: { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null },
       ...(this.chain instanceof SolanaHouseChain && this.chain.bond.length ? { bond: this.chain.bond } : {}),
     };
   }
 
   /** Build channels, resume from the last committed windows, commit the config, start the feed. */
   async init(): Promise<void> {
-    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, configParts: this.parts, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
+    // P4-04 / P4-01: pin what the AI gateway is (fingerprint) and the key that signs headline moves, before the config root is computed.
+    if (this.gateway) {
+      const ok = await this.gateway.loadFingerprint();
+      this.log(ok ? `AI gateway fingerprint ${this.gateway.fingerprintHash!.slice(0, 16)}…, move attestation ${this.gateway.attestKey ? "on" : "off"}` : "AI gateway fingerprint unreadable at start: nothing pinned, headline moves are operator-trusted");
+    }
+    this.parts = configParts(this.cfg, this.beacon.chain, !!this.gateway, this.gatewayPins());
+    this.configRoot = houseConfigRoot(this.parts);
+    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, configParts: this.parts, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, openTimeoutMs: this.cfg.openTimeoutMs, voidCap: this.cfg.voidCap, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
     if (this.cfg.channels.includes("botball")) {
       await initPhysics();
       const coaches: [Coach, Coach] = this.gateway ? [new AiCoach(0, this.gateway, this.cfg.coachModel), new AiCoach(1, this.gateway, this.cfg.coachModel)] : [new ScriptedCoach(0), new ScriptedCoach(1)];
@@ -164,7 +206,7 @@ export class HouseRunner {
       this.engine = this.overrides.engine ?? new UciClient(nodeStockfishTransport());
       this.ownsEngine = !this.overrides.engine;
       await this.engine.init();
-      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc, headlineWindows: this.cfg.headlineWindows });
+      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc, headlineWindows: this.cfg.headlineWindows, schedule: headlineScheduleOf(this.cfg, !!this.gateway), attestKey: this.gateway?.attestKey ?? null });
       await this.engineRoom.init(this.overrides.seed, this.overrides.chessPlayers);
       this.channels.push(this.engineRoom as HouseChannel<unknown>);
     }
@@ -180,13 +222,18 @@ export class HouseRunner {
     // any window opens (openCall refuses until it is): a window's start tick is then a pure function of the call's lock_at.
     const now = this.clock.now();
     for (const c of this.channels) c.start(now);
-    this.parts = [...configParts(this.cfg, this.beacon.chain, !!this.gateway), ...this.channels.map((c) => ({ key: clockPartKey(c.name), value: clockPartValue(c.name, c.clock()) }))];
+    this.parts = [...configParts(this.cfg, this.beacon.chain, !!this.gateway, this.gatewayPins()), ...this.channels.map((c) => ({ key: clockPartKey(c.name), value: clockPartValue(c.name, c.clock()) }))];
     this.configRoot = houseConfigRoot(this.parts);
     deps.configRoot = this.configRoot;
     deps.configParts = this.parts;
     this.store.writeJson("config.json", { configRoot: bytesToHex(this.configRoot), parts: this.parts, feedKey: bytesToHex(this.signer.publicKey) });
     await this.chain.commitHouseConfig({ configRoot: bytesToHex(this.configRoot), parts: this.parts });
-    if (!this.overrides.noServer) {
+    if (!this.overrides.noServer && this.cfg.feedWorker) {
+      this.host = new FeedWorkerHost({ dataDir: this.cfg.dataDir, host: this.cfg.host, port: this.cfg.port, heartbeatFile: this.cfg.heartbeatFile }, this.log);
+      this.port = await this.host.listen();
+      this.host.snapshot(this.hello(), { ...this.hello(), now: this.clock.now() });
+      this.log(`feed worker on :${this.port} (ws /feed), feed key ${bytesToHex(this.signer.publicKey)}, config root ${bytesToHex(this.configRoot)}`);
+    } else if (!this.overrides.noServer) {
       this.server = new FeedServer({ store: this.store, hello: () => this.hello(), status: () => ({ ...this.hello(), now: this.clock.now() }), log: this.log });
       this.server.framesSource = () => {
         const frames = this.botball?.takeFrames() ?? [];
@@ -212,10 +259,23 @@ export class HouseRunner {
           this.busy.add(c.name);
           c.advance(this.clock.now()).finally(() => {
             this.busy.delete(c.name);
+            this.host?.beat();
             if (c.fatal) onFatal(c.fatal);
           });
         }, every),
       );
+    }
+    if (this.host) {
+      // The feed lives on its own thread: hand it fresh hello/status documents, Botball frames and the heartbeat's progress marker.
+      const host = this.host;
+      this.timers.push(setInterval(() => host.snapshot(this.hello(), { ...this.hello(), now: this.clock.now() }), 500));
+      this.timers.push(
+        setInterval(() => {
+          const frames = this.botball?.takeFrames() ?? [];
+          if (frames.length) host.publish({ type: "frames", channel: "botball", frames });
+        }, 100),
+      );
+      return;
     }
     const beat = () => {
       try {
@@ -233,6 +293,7 @@ export class HouseRunner {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     await this.server?.close();
+    await this.host?.close();
     if (this.chain instanceof SolanaHouseChain) await this.chain.drain();
     if (this.ownsEngine) this.engine?.terminate();
   }
