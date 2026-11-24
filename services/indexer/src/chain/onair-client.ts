@@ -75,6 +75,13 @@ export interface VerdictAccount {
   settled_at: bigint; dispute_ends_at: bigint; bump: number; creator: string; mode: number; pot: bigint;
   models_agree: boolean; confidence_bps: number; ai_outcome: number; original_outcome: number; settled_by: string; panel_slot: bigint;
 }
+export interface DisputeAccount {
+  verdict: string; disputer: string; claimed_outcome: number; bond: bigint; mode: number; opened_at: bigint; status: number;
+  slashed: bigint; reward: bigint; bump: number;
+}
+export interface DrawSnapshotAccount {
+  verdict: string; payer: string; panel_slot: bigint; barred: string[]; entries: { wallet: string; weight: bigint }[]; bump: number;
+}
 
 export class ChainError extends Error {
   readonly program?: string;
@@ -221,6 +228,8 @@ export class OnairClient {
       resolver: (wallet: string) => this.pda("onair_proof", ["resolver", pubkeyBytes(wallet)]),
       panel: (verdict: string, kind: number) => this.pda("onair_proof", ["panel", pubkeyBytes(verdict), u8(kind)]),
       dispute: (verdict: string) => this.pda("onair_proof", ["dispute", pubkeyBytes(verdict)]),
+      /** DrawSnapshot: registry weights frozen when a panel slot is committed; closed by draw_panel or a lapse. */
+      snapshot: (verdict: string) => this.pda("onair_proof", ["snapshot", pubkeyBytes(verdict)]),
     },
     calls: {
       config: () => this.pda("onair_calls", ["calls_config"]),
@@ -279,7 +288,9 @@ export class OnairClient {
   }
 
   /**
-   * The optional accounts settle_call / void_forward need for a call: the window commitment (house),
+   * The optional accounts settle_call / void_forward need for a call: the window commitment PDA (house streams
+   * always pass it: settle_call fails WindowRequired without it, and a commitment missing at that address is read
+   * on chain as "nothing sealed"; void_forward takes no window, so drop it there),
    * the ride (rungs), core exposure accounts and pot recording, and Sentinel repay accounts when the
    * call was seeded. Read from chain, so it is right for any call.
    */
@@ -299,7 +310,6 @@ export class OnairClient {
       caller_auth: await this.pdas.calls.callerAuth(),
       treasury: await this.pdas.calls.treasury(mode),
     };
-    if (stream.is_house && !(await this.fetchRaw(out.window as string))) out.window = null;
     if (BigInt(call.seed_each) > 0n) {
       const vault = await this.pdas.vaults.vault(0, mode);
       const v = await this.account<{ treasury: string }>("quorum_vaults", vault, "Vault");
@@ -633,6 +643,12 @@ export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;
 export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
 export const COMMIT_KIND = { QUESTION: 0, CONFIG_ROOT: 1, WINDOW: 2 } as const;
 export const VERDICT_STATUS = { PENDING: 0, PROVISIONAL: 1, FINAL: 2, DISPUTED: 3, OVERTURNED: 4 } as const;
+export const DISPUTE_STATUS = { OPEN: 0, UPHELD: 1, OVERTURNED: 2, LAPSED: 3 } as const;
+export const PANEL_KIND = { REVIEW: 0, DISPUTE: 1 } as const;
+/** onair_proof params::LAPSE_SECS: a review or dispute with no panel this long after it became necessary may be lapsed. */
+export const LAPSE_SECS = 21_600;
+/** onair_calls void reasons (CallVoided.reason); BAD_VERDICT = a verdict written under the wrong mode. */
+export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
 export const CALL_PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 } as const;
 
 export { DEFAULT_PUBKEY, base58Decode, base58Encode, concat, utf8 };

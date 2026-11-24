@@ -14,11 +14,15 @@ import {
   COMMIT_KIND,
   u64le,
   GRADE,
+  NATIVE_MINT,
   OnairClient,
+  PANEL_KIND,
   TOKEN_PROGRAM,
   ed25519Instruction,
   settleMessage,
   type CallAccount,
+  type DisputeAccount,
+  type DrawSnapshotAccount,
   type StreamAccount,
   type VerdictAccount,
 } from "./onair-client.ts";
@@ -56,12 +60,14 @@ export interface SettleFeedParams {
 
 export interface AiVerdictParams {
   verdictKey: TransactionSigner;
-  /** The call (or market) the verdict is about. */
+  /** The call (or market link) the verdict is about. */
   subject: string;
   outcome: number;
   evidenceRoot: Uint8Array;
   modelsAgree: boolean;
   confidenceBps: number;
+  /** ProofConfig.min_confidence_bps; read from chain when omitted. */
+  minConfidenceBps?: number;
 }
 
 export class OnairIx {
@@ -134,6 +140,7 @@ export class OnairIx {
     return this.client.ix("onair_calls", "lock_call", {}, { stream: stream ?? (await this.call(call)).stream, call });
   }
 
+  /** House streams always carry the window Commitment PDA (WindowRequired otherwise), even when nothing was sealed. */
   async settleCall(call: string): Promise<Instruction> {
     const acc = await this.client.callFollowupAccounts(call);
     return this.client.ix("onair_calls", "settle_call", {}, { ...acc, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call) });
@@ -146,7 +153,7 @@ export class OnairIx {
   }
 
   async voidForward(call: string, signer: TransactionSigner): Promise<Instruction> {
-    const acc = await this.client.callFollowupAccounts(call);
+    const { window: _window, ...acc } = await this.client.callFollowupAccounts(call);
     // The verdict account goes last; it may not exist (void_forward refuses while one is in flight).
     return this.client.ix("onair_calls", "void_forward", {}, { signer, ...acc, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call) });
   }
@@ -185,14 +192,64 @@ export class OnairIx {
 
   /* ---------------- onair_proof: AI verdicts, panels, disputes ---------------- */
 
+  /** Mode and Creator PDA of a proof subject (a call, or a market link). */
+  async subjectInfo(subject: string): Promise<{ creator: string; mode: number }> {
+    const raw = await this.client.fetchRaw(subject);
+    if (raw?.owner === this.client.ids.onair_markets) {
+      const link = await this.client.account<{ mode: number }>("onair_markets", subject, "MarketLink");
+      return { creator: await this.client.subjectCreator(subject), mode: link!.mode };
+    }
+    const { stream } = await this.callOwner(subject);
+    return { creator: stream.creator, mode: stream.mode };
+  }
+
+  /**
+   * post_ai_verdict. A verdict that will go PENDING (models disagree, or confidence below
+   * ProofConfig.min_confidence_bps) freezes the registry into the DrawSnapshot PDA, paid by the verdict key; the
+   * fast path must not pass it (BadSnapshot either way), so the builder decides which from the config.
+   */
   async postAiVerdict(p: AiVerdictParams): Promise<Instruction> {
-    const { stream } = await this.callOwner(p.subject);
+    const { creator, mode } = await this.subjectInfo(p.subject);
+    let min = p.minConfidenceBps;
+    if (min === undefined) {
+      const cfg = await this.client.account<{ min_confidence_bps: number }>("onair_proof", await this.client.pdas.proof.config(), "ProofConfig");
+      if (!cfg) throw new Error("proof config does not exist");
+      min = cfg.min_confidence_bps;
+    }
+    const pending = !(p.modelsAgree && p.confidenceBps >= min);
+    const verdict = await this.client.pdas.proof.verdict(creator, p.subject);
     return this.client.ix(
       "onair_proof",
       "post_ai_verdict",
-      { subject: p.subject, mode: stream.mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, models_agree: p.modelsAgree, confidence_bps: p.confidenceBps },
-      { verdict_key: p.verdictKey, creator: stream.creator },
+      { subject: p.subject, mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, models_agree: p.modelsAgree, confidence_bps: p.confidenceBps },
+      { verdict_key: p.verdictKey, creator, verdict, snapshot: pending ? await this.client.pdas.proof.snapshot(verdict) : null },
     );
+  }
+
+  /** The DrawSnapshot of a verdict waiting on a panel, with the payer its rent goes back to. */
+  async snapshotAccounts(verdict: string): Promise<{ snapshot: string; snapshot_payer: string }> {
+    const snapshot = await this.client.pdas.proof.snapshot(verdict);
+    const snap = await this.client.account<DrawSnapshotAccount>("onair_proof", snapshot, "DrawSnapshot");
+    if (!snap) throw new Error(`no draw snapshot for verdict ${verdict}`);
+    return { snapshot, snapshot_payer: snap.payer };
+  }
+
+  /** open_dispute: bond from the disputer's mode token account; commits a panel slot and a DrawSnapshot (disputer pays). */
+  async openDispute(o: { disputer: TransactionSigner; subject: string; claimedOutcome: number; from?: string }): Promise<Instruction> {
+    const creator = await this.client.subjectCreator(o.subject);
+    const verdict = await this.client.pdas.proof.verdict(creator, o.subject);
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
+    if (!v) throw new Error(`no verdict for ${o.subject}`);
+    const mint = v.mode === 0 ? await this.client.pdas.core.ptsMint() : NATIVE_MINT;
+    return this.client.ix("onair_proof", "open_dispute", { claimed_outcome: o.claimedOutcome }, {
+      disputer: o.disputer,
+      verdict,
+      creator,
+      from: o.from ?? (await this.client.ata(o.disputer.address, mint)),
+      escrow: await this.client.pdas.proof.escrow(v.mode),
+      subject: o.subject,
+      snapshot: await this.client.pdas.proof.snapshot(verdict),
+    });
   }
 
   async drawPanel(o: { payer: TransactionSigner; subject: string; kind: number; verdictCreator?: string }): Promise<Instruction> {
@@ -205,6 +262,38 @@ export class OnairIx {
       creator,
       dispute: (await this.client.fetchRaw(dispute)) ? dispute : null,
       panel: await this.client.pdas.proof.panel(verdictAddr, o.kind),
+      ...(await this.snapshotAccounts(verdictAddr)),
+    });
+  }
+
+  /** lapse_review: a PENDING Grade M verdict with no review panel LAPSE_SECS after it was posted becomes FINAL VOID. */
+  async lapseReview(verdict: string): Promise<Instruction> {
+    return this.client.ix("onair_proof", "lapse_review", {}, {
+      verdict,
+      panel: await this.client.pdas.proof.panel(verdict, PANEL_KIND.REVIEW),
+      ...(await this.snapshotAccounts(verdict)),
+    });
+  }
+
+  /**
+   * lapse_dispute: a dispute with no panel LAPSE_SECS after it opened lapses; the verdict stands, the bond goes back
+   * to the disputer's mode token account (default: its ATA) and the creator's dispute hold is released.
+   */
+  async lapseDispute(verdict: string, disputerToken?: string): Promise<Instruction> {
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
+    if (!v) throw new Error(`verdict ${verdict} does not exist`);
+    const dispute = await this.client.pdas.proof.dispute(verdict);
+    const d = await this.client.account<DisputeAccount>("onair_proof", dispute, "Dispute");
+    if (!d) throw new Error(`no dispute on verdict ${verdict}`);
+    const mint = d.mode === 0 ? await this.client.pdas.core.ptsMint() : NATIVE_MINT;
+    return this.client.ix("onair_proof", "lapse_dispute", {}, {
+      verdict,
+      dispute,
+      panel: await this.client.pdas.proof.panel(verdict, PANEL_KIND.DISPUTE),
+      ...(await this.snapshotAccounts(verdict)),
+      creator: v.creator,
+      escrow: await this.client.pdas.proof.escrow(d.mode),
+      disputer_token: disputerToken ?? (await this.client.ata(d.disputer, mint)),
     });
   }
 
@@ -212,9 +301,13 @@ export class OnairIx {
     return this.client.ix("onair_proof", "finalize", {}, { verdict });
   }
 
-  /** Re-commits a panel draw slot whose slot hash aged out of SlotHashes (anyone may crank it). */
+  /** Re-commits a panel draw slot whose slot hash aged out of SlotHashes (anyone may crank it); refills the snapshot. */
   async recommitPanelSlot(verdict: string): Promise<Instruction> {
-    return this.client.ix("onair_proof", "recommit_panel_slot", {}, { verdict });
+    return this.client.ix("onair_proof", "recommit_panel_slot", {}, {
+      verdict,
+      registry: await this.client.pdas.proof.registry(),
+      snapshot: await this.client.pdas.proof.snapshot(verdict),
+    });
   }
 
   async tallyPanel(panel: string, verdict: string): Promise<Instruction> {
@@ -228,8 +321,7 @@ export class OnairIx {
     const disputeAddr = await this.client.pdas.proof.dispute(verdictAddr);
     const d = await this.client.account<{ disputer: string }>("onair_proof", disputeAddr, "Dispute");
     if (!d) throw new Error(`no dispute for ${o.subject}`);
-    const ptsMint = await this.client.pdas.core.ptsMint();
-    const mint = v.mode === 0 ? ptsMint : "So11111111111111111111111111111111111111112";
+    const mint = v.mode === 0 ? await this.client.pdas.core.ptsMint() : NATIVE_MINT;
     return this.client.ix("onair_proof", "rule_dispute", {}, {
       verdict: verdictAddr,
       dispute: disputeAddr,

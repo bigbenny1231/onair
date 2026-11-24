@@ -6,6 +6,8 @@ import { IdlCodec } from "../src/chain/idl-codec.ts";
 import { IDLS, type OnairProgram } from "../src/chain/idls.ts";
 import { decodeTransaction, parseEd25519, type RawTx } from "../src/decode.ts";
 import { ed25519Instruction, settleMessage } from "../src/chain/onair-client.ts";
+import { pubkeyBytes } from "../src/chain/idl-codec.ts";
+import { createHash } from "node:crypto";
 
 function load(name: string) {
   const f = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", `${name}.json`), "utf8")) as { programIds: Record<OnairProgram, string>; tx: RawTx };
@@ -73,5 +75,30 @@ describe("transaction decoding (recorded)", () => {
     expect([...p.signature]).toEqual([...sig]);
     expect([...p.message]).toEqual([...msg]);
     expect(parseEd25519(new Uint8Array(10))).toBeNull();
+  });
+
+  it("decodes the wave 1d proof additions: VerdictLapsed events and DrawSnapshot accounts", () => {
+    const id = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+    const codec = new IdlCodec({ ...IDLS.onair_proof, address: id });
+    const disc = (s: string) => createHash("sha256").update(s).digest().subarray(0, 8);
+    const verdict = "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM";
+    const ev = Buffer.concat([disc("event:VerdictLapsed"), pubkeyBytes(verdict), Buffer.from([1, 2])]);
+    const tx: RawTx = {
+      slot: 9, blockTime: 1, meta: { err: null, logMessages: [`Program ${id} invoke [1]`, "Program log: Instruction: LapseDispute", `Program data: ${ev.toString("base64")}`, `Program ${id} success`] },
+      transaction: { signatures: ["sig"], message: { accountKeys: ["payer", id], instructions: [{ programIdIndex: 1, accounts: [], data: "" }] } },
+    };
+    const d = decodeTransaction(tx, new Map([[id, codec]]), new Map([[id, "onair_proof" as OnairProgram]]));
+    expect(d.events).toEqual([{ seq: 0, ix_index: 0, program: "onair_proof", name: "VerdictLapsed", data: { verdict, kind: 1, outcome: 2 } }]);
+    // DrawSnapshot { verdict, payer, panel_slot, barred[3], entries: Vec<SnapEntry>, bump }
+    const payer = "SysvarRent111111111111111111111111111111111";
+    const u64 = (n: bigint) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(n); return b; };
+    const acct = Buffer.concat([disc("account:DrawSnapshot"), pubkeyBytes(verdict), pubkeyBytes(payer), u64(42n), pubkeyBytes(payer), Buffer.alloc(64),
+      Buffer.from([1, 0, 0, 0]), pubkeyBytes(verdict), u64(7n), Buffer.from([254])]);
+    expect(codec.accountName(acct)).toBe("DrawSnapshot");
+    const snap = codec.decodeAccount(acct, "DrawSnapshot")!.data as { payer: string; panel_slot: bigint; entries: { wallet: string; weight: bigint }[]; bump: number };
+    expect(snap.payer).toBe(payer);
+    expect(snap.panel_slot).toBe(42n);
+    expect(snap.entries).toEqual([{ wallet: verdict, weight: 7n }]);
+    expect(snap.bump).toBe(254);
   });
 });
