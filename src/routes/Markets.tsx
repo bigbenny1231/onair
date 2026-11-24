@@ -103,7 +103,10 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
   const [levIn, setLev] = useState(5);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   useEffect(() => setCol(mode === "play" ? 250 : 0.5), [mode]);
-  const perp = perps.find((x) => x.sym === sym)!;
+  const live = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
+  const perp = live.items.find((x) => x.sym === sym) ?? perps.find((x) => x.sym === sym)!;
+  // Wave 1h: each side's open notional is capped on chain (a share of the pool's depth); room is what is left at the mark.
+  const room = perp.room ? (side === "LONG" ? perp.room.long : perp.room.short) : undefined;
   const maxLev = maxLeverage(side === "LONG" ? mark : 100 - mark, perp.moment);
   const lev = Math.min(levIn, maxLev);
   const q = api.perps.quote({ sym, side, collateral: col, lev });
@@ -135,8 +138,10 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
         <div className="flex justify-between"><span className="text-fg-3">Max gain</span><span className="num font-semibold text-yes">+{money(q.maxGain, mode)} <span className="text-fg-3">at {q.maxGainAt.toFixed(1)}¢</span></span></div>
         <div className="flex justify-between"><span className="text-fg-3">Borrow / 1h</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.borrowPerHour, 2)} pts` : money(q.borrowPerHour, mode, 4)}</span></div>
         <div className="flex justify-between"><span className="text-fg-3">Open fee</span><span className="num font-semibold">{mode === "play" ? `${fmt(q.openFee, 2)} pts` : money(q.openFee, mode, 4)}</span></div>
+        {room !== undefined && <div data-oi-room className="flex justify-between"><span className="text-fg-3">Room on this side</span><span className={cn("num font-semibold", col * lev > room && "text-no")}>{money(room, mode)} <span className="text-fg-3">of {money(side === "LONG" ? (perp.oiCap ?? 0) * 2 * (mark / 100) : (perp.oiCap ?? 0) * 2 * (1 - mark / 100), mode)}</span></span></div>}
       </div>
-      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={col <= 0 || col + q.openFee > w.balance[mode]} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
+      {room !== undefined && col * lev > room && <p className="mt-2 text-[12px] text-no">{room > 0 ? `This side has room for ${money(room, mode)} more. Use a smaller size or less leverage.` : "This side is full for now: open positions are capped at a share of the pool's depth."}</p>}
+      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
       <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">If the mark reaches the knock-out, the position closes and the collateral is gone, never more. Gains stop at the max gain. {side === "SHORT" ? "A short tracks the NO price." : ""}</p>
     </aside>
   );

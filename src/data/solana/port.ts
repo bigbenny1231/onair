@@ -31,7 +31,7 @@ export interface VerdictView { subject: string; grade: number; status: number; o
 export interface FrameRootView { subject: string; root: string; frameCount: number; firstTs: number; lastTs: number; committedAt: number }
 export interface CreatorView { bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; feedKey: string }
 export interface ResolverView { wallet: string; stake: bigint; votesCorrect: number; votesWrong: number; votesMissed: number }
-export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number }
+export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 
 export interface ChainPort {
   /** Connected owner (wallet or burner), undefined until connected. */

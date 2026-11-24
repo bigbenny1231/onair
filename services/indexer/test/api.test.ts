@@ -31,7 +31,7 @@ const rows: AccountRow[] = [
   { address: STREAM_REAL, program: "onair_calls", name: "Stream", lamports: 1, slot: 1, data: { id: "1", mode: 1, creator: HOUSE, is_house: true, next_call: "0", coin_mint: "11111111111111111111111111111111" } },
   { address: A("U"), program: "onair_calls", name: "Stream", lamports: 1, slot: 1, data: { id: "2", mode: 0, creator: HOUSE, is_house: true, next_call: "0" } },
   { address: LINK, program: "onair_markets", name: "MarketLink", lamports: 1, slot: 1, data: { stream: STREAM_PLAY, mode: 0, status: 0, kind: 1, segment: "1", end_ts: "0" } },
-  { address: PERP, program: "onair_perps", name: "PerpMarket", lamports: 1, slot: 1, data: { sym: hexUtf8("BOTS-SWEEP"), mode: 1, last_mark: "580000", kind: 1 } },
+  { address: PERP, program: "onair_perps", name: "PerpMarket", lamports: 1, slot: 1, data: { sym: hexUtf8("BOTS-SWEEP"), mode: 1, last_mark: "500000", kind: 1, oi_cap: "2000000000", oi_long: "500000000", oi_short: "0" } },
   { address: COIN, program: "onair_coins", name: "Coin", lamports: 1, slot: 1, data: { base_mint: MINT, mode: 0, creator: HOUSE } },
   { address: VAULT, program: "quorum_vaults", name: "Vault", lamports: 1, slot: 1, data: { kind: 2, mode: 0, threshold: 2, signer_count: 3, free: "0", reserved: "0", outstanding: "0", deployed: "0", nav_adjust: "0", total_loss: "0" } },
   { address: VOID_LINK, program: "onair_markets", name: "MarketLink", lamports: 1, slot: 1, data: { stream: STREAM_PLAY, mode: 0, status: 2, outcome: 3, kind: 0, segment: "2", end_ts: "1000", void_at: "2000" } },
@@ -139,5 +139,12 @@ describe("indexer API: wave 1g markets and verdicts", () => {
     expect(body).toMatchObject({ status: "provisional", voided: true, voidProvisional: true, grade: "M" });
     const step = (body.steps as unknown as { key: string; detail: string }[]).find((x) => x.key === "verdict")!;
     expect(step.detail).toMatch(/void, provisional/);
+  });
+});
+
+describe("indexer API: wave 1h perps", () => {
+  it("shows the open interest cap and the room left on each side at the current mark", async () => {
+    const perps = (await get("/v1/perps")).body as unknown as Record<string, unknown>[];
+    expect(perps.find((p) => p.id === PERP)).toMatchObject({ mark: 50, oiCap: 2, oiLong: 0.5, oiShort: 0, sideCap: { long: 2, short: 2 }, room: { long: 1.5, short: 2 } });
   });
 });

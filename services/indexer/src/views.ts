@@ -352,6 +352,8 @@ export class Views {
         mark,
         change24h: dayAgo && dayAgo.value > 0 ? (mark - dayAgo.value) / dayAgo.value : 0,
         oi: sol(n(d.oi_long) + n(d.oi_short), n(d.mode)),
+        // Wave 1h: open notional cap per side (oi_cap at a 50% price) and the room left at the current mark.
+        ...oiView(d, mark),
         borrowPerHour: n(d.borrow_bps_hour) / 10_000,
         moment: n(d.kind) === 1,
         series,
@@ -557,6 +559,8 @@ export class Views {
         // back) carries lapsed: true and voided: true; its status is "upheld" only when the opener claimed VOID.
         status: st === 0 ? "open" : st === 2 || (st === 3 && claimed === 3) ? "upheld" : "rejected",
         ...(st === 3 ? { lapsed: true, voided: true } : {}),
+        // Wave 1h: a dispute on a market verdict (an overturn pays the whole slash to the disputer).
+        marketSubject: d.market_subject === true,
         endsAt: panel ? ms(panel.data.closes_at) : ms(v?.data.dispute_ends_at),
         votes: { uphold: votes.filter((x) => x === claimed).length, reject: votes.filter((x) => x !== 0 && x !== claimed).length },
         panel: panel ? (panel.data.members as string[]).length : 0,
@@ -757,4 +761,15 @@ function vaultText(e: EventRow): string {
     default:
       return e.name;
   }
+}
+
+/** Wave 1h open interest for the perps view: cap at 50%, per-side caps (2 x cap x that side's price) and room. */
+function oiView(d: Json, markPct: number): Json {
+  const mode = n(d.mode);
+  const cap = BigInt(String(d.oi_cap ?? 0));
+  const yes = BigInt(Math.round(Math.min(1, Math.max(0, markPct / 100)) * 1_000_000));
+  const side = (price: bigint, open: bigint) => { const c = (cap * 2n * price) / 1_000_000n; return { cap: sol(Number(c), mode), room: sol(Number(c > open ? c - open : 0n), mode) }; };
+  const long = side(yes, BigInt(String(d.oi_long ?? 0)));
+  const short = side(1_000_000n - yes, BigInt(String(d.oi_short ?? 0)));
+  return { oiCap: sol(Number(cap), mode), oiLong: sol(n(d.oi_long), mode), oiShort: sol(n(d.oi_short), mode), room: { long: long.room, short: short.room }, sideCap: { long: long.cap, short: short.cap } };
 }

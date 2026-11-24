@@ -1,8 +1,8 @@
 /** SDK unit tests that need no validator: PDAs, event round trips, unit conversion, math, the settle message, frames. */
 import { readFileSync } from "node:fs";
-import { AccountRole, address, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
+import { AccountRole, address, createNoopSigner, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient, latestCut, cutCheck, oiRoom, sideCap, perpsClient } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -414,5 +414,35 @@ describe("studio helpers (show packs, coin meta hash, DBC pool)", () => {
     const cfg = address("11111111111111111111111111111112");
     expect(await coins.dbcPool(cfg, A, B)).toBe(await coins.dbcPool(cfg, A, B));
     expect(typeof (await coins.dbcPool(cfg, B, A))).toBe("string");
+  });
+});
+
+describe("wave 1h clients", () => {
+  it("latestCut is the end minus max(300 s, a quarter of the time left)", () => {
+    expect(latestCut(1_000, 1_600)).toBe(1_300n); // 600 s left: the 300 s floor
+    expect(latestCut(0, 4_000)).toBe(3_000n); // a quarter of 4,000 s
+    expect(cutCheck({ now: 0, endTs: 4_000, cutTs: 3_000 })).toEqual({ ok: true, latest: 3_000n });
+    expect(cutCheck({ now: 0, endTs: 4_000, cutTs: 3_001 }).ok).toBe(false);
+  });
+  it("oiRoom caps each side at 2 x oi_cap x that side's price", () => {
+    expect(sideCap(1_000n, "LONG", 500_000n)).toBe(1_000n);
+    expect(sideCap(1_000n, "LONG", 250_000n)).toBe(500n);
+    expect(sideCap(1_000n, "SHORT", 250_000n)).toBe(1_500n);
+    const r = oiRoom({ oiCap: 1_000n, oiLong: 400n, oiShort: 2_000n }, 500_000n);
+    expect(r.long).toEqual({ cap: 1_000n, open: 400n, room: 600n });
+    expect(r.short).toEqual({ cap: 1_000n, open: 2_000n, room: 0n });
+  });
+  it("errors and accounts: MarkLagging, OpenInterestCap, oi_cap, optional settle_outcome verdict, Dispute.market_subject", () => {
+    expect(friendlyError("MarkLagging")).toMatch(/catching up/);
+    expect(friendlyError("OpenInterestCap")).toMatch(/side of the perp is full/);
+    expect(friendlyError("BadCut")).toMatch(/5 minutes/);
+    expect(perpsClient.ONAIR_PERPS_ERROR__MARK_LAGGING).toBe(6031);
+    expect(perpsClient.ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP).toBe(6032);
+    const pm = perpsClient.getPerpMarketDecoder();
+    expect(pm.decode(perpsClient.getPerpMarketEncoder().encode({ ...pm.decode(new Uint8Array(perpsClient.getPerpMarketSize())), oiCap: 77n })).oiCap).toBe(77n);
+    const so = perpsClient.getSettleOutcomeInstruction({ signer: createNoopSigner(B), perpMarket: B, position: B, owner: B, ownerToken: B, escrow: B, tempoVault: B, tempoTreasury: B, marketLink: B } as never);
+    expect(so.accounts.some((a) => a.address === PROGRAM_IDS.perps)).toBe(true); // the absent verdict is the program id
+    const d = proofClient.getDisputeDecoder();
+    expect(d.decode(proofClient.getDisputeEncoder().encode({ ...d.decode(new Uint8Array(proofClient.getDisputeSize())), marketSubject: true })).marketSubject).toBe(true);
   });
 });

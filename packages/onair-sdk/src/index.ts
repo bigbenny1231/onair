@@ -34,6 +34,7 @@ export * as settle from "./settle";
 export * from "./client";
 export * from "./errors";
 export * from "./bond";
+export * from "./perps";
 export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";
 export * from "./generated";

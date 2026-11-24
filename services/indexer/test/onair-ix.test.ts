@@ -2,7 +2,7 @@
 import { generateKeyPairSigner } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import { ChainError, OnairClient } from "../src/chain/onair-client.ts";
-import { OnairIx, REAL_MIN_RESOLVERS } from "../src/chain/onair-ix.ts";
+import { latestCut, oiRoom, OnairIx, REAL_MIN_RESOLVERS } from "../src/chain/onair-ix.ts";
 import { pubkeyBytes } from "../src/chain/idl-codec.ts";
 
 /** An OnairClient whose chain reads come from a map (no RPC), with a settable clock. */
@@ -99,6 +99,25 @@ describe("wave 1f: shared instruction builders", () => {
     const res = await ixs.resolveMarket({ cranker, link: link.address, market });
     expect(res.accounts![4]!.address).toBe(verdict);
     expect(res.accounts![3]!.address).toBe(pm.address);
+  });
+
+  it("wave 1h: latest cut, open interest room, and settle_outcome with no verdict account passes none", async () => {
+    expect(latestCut(1_000, 1_600)).toBe(1_300);
+    expect(latestCut(0, 4_000)).toBe(3_000);
+    expect(oiRoom({ oi_cap: 1_000n, oi_long: 400n, oi_short: 0n }, 250_000n)).toEqual({ long: { cap: 500n, room: 100n }, short: { cap: 1_500n, room: 1_500n } });
+    const [signer, owner, subject, link, escrow, mint, tempo, treasury] = (await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(() => generateKeyPairSigner()))) as S[] as [S, S, S, S, S, S, S, S];
+    const { client, ixs } = fakeChain({}, { t: 0 });
+    const perp = (await generateKeyPairSigner()).address;
+    client.account = (async (_p: string, a: string, name?: string) => {
+      if (name === "PerpMarket") return { mode: 0, mint: mint.address, escrow: escrow.address, tempo_vault: tempo.address, subject: subject.address, market_link: link.address };
+      if (name === "Vault") return { treasury: treasury.address };
+      throw new Error(`unexpected ${a}`);
+    }) as never;
+    client.subjectCreator = async () => owner.address;
+    const ix = await ixs.perpExit("settle_outcome", { signer, market: perp, position: owner.address, owner: owner.address });
+    // settle_outcome's accounts end with the optional verdict, then the market link
+    const tail = ix.accounts!.slice(-2).map((a) => a.address);
+    expect(tail).toEqual([client.ids.onair_perps, link.address]); // the absent verdict is the program id
   });
 
   it("appends the resolver registry to Real open_call only", async () => {

@@ -20,16 +20,18 @@
  *   panels    tally_panel (review) / rule_dispute (dispute) once every seat voted or the panel
  *             closed; settle_seat for every seat of a tallied panel.
  *   perps     knockout positions whose mark crossed the knock-out; settle_outcome once the perp's
- *             verdict is FINAL; settle_cut after the scheduled cut.
+ *             verdict is FINAL, or (wave 1h) with no verdict once its market voided without one;
+ *             settle_cut after the scheduled cut (retried until it takes; past CUT_GRACE_SECS the program
+ *             takes a partial-weight average).
  *   markets   resolve an OPEN market once its creator's verdict is FINAL or OVERTURNED (a VOID verdict
  *             voids it and opens the 7-day YES / NO refund); void_stale (wave 1g) for an OPEN market
  *             with no verdict account 2 days after its end.
  *   marks     (own loop, runPokes) poke_mark every open perp every 5 s until its cut_ts, so the mark
- *             window settle_cut needs stays covered with no trades. A perp poked by a trade in the
+ *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
  */
 import type { TransactionSigner } from "@solana/kit";
-import { ChainError, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
+import { ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
 
 const STALE_VOID_SECS = 15 * 60;
@@ -55,7 +57,7 @@ export interface KeeperAction {
 }
 
 interface PanelAccount { verdict: string; kind: number; members: string[]; votes: Uint8Array; closes_at: bigint; tallied: boolean; settled_mask: number }
-interface PerpMarketAccount { subject: string; pm_market: string; cut_ts: bigint; settle_kind: number; last_mark: bigint; last_mark_ts: bigint; frozen_until: bigint }
+interface PerpMarketAccount { subject: string; market_link: string; pm_market: string; cut_ts: bigint; settle_kind: number; last_mark: bigint; last_mark_ts: bigint; frozen_until: bigint }
 interface PerpPositionAccount { market: string; owner: string; side: number; ko_yes: bigint }
 
 export class Keeper {
@@ -218,6 +220,7 @@ export class Keeper {
     if (!positions.length) return out;
     const markets = new Map<string, PerpMarketAccount | null>();
     const verdicts = new Map<string, VerdictAccount | null>();
+    const voidLinks = new Map<string, boolean>();
     for (const { address: position, data: p } of positions) {
       if (!markets.has(p.market)) markets.set(p.market, await this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
       const m = markets.get(p.market);
@@ -229,8 +232,10 @@ export class Keeper {
       else {
         if (!verdicts.has(p.market)) verdicts.set(p.market, await this.ixs.verdict(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
         const v = verdicts.get(p.market);
-        // Perps latch only on a FINAL verdict (a provisional one can still be disputed).
+        // Perps latch only on a FINAL verdict (a provisional one can still be disputed). Wave 1h: a market voided
+        // with no verdict account (void_stale) settles VOID with no verdict.
         if (v && v.status === VERDICT_STATUS.FINAL && v.outcome !== 0) kind = "settle_outcome";
+        else if (!v && (await this.voidedLink(m.market_link, voidLinks))) kind = "settle_outcome";
         else if (now >= Number(m.cut_ts) && m.cut_ts > 0n) kind = "settle_cut";
         // Long (side 0) knocks out when the YES mark falls to its trigger, short when it rises to it.
         else if (p.side === 0 ? m.last_mark <= p.ko_yes : m.last_mark >= p.ko_yes) kind = "knockout";
@@ -238,6 +243,16 @@ export class Keeper {
       if (kind) out.push(await this.act(kind, position, async () => [await this.ixs.perpExit(kind!, exit)]));
     }
     return out;
+  }
+
+  /** A MarketLink that is VOID, or COLLECTED after a void (wave 1h settle_outcome with no verdict). */
+  private async voidedLink(link: string, cache: Map<string, boolean>): Promise<boolean> {
+    if (!link || link === DEFAULT_PUBKEY) return false;
+    if (!cache.has(link)) {
+      const l = await this.client.account<MarketLinkAccount>("onair_markets", link, "MarketLink").catch(() => null);
+      cache.set(link, !!l && (l.status === MARKET_STATUS.VOID || (l.status === MARKET_STATUS.COLLECTED && l.outcome === 3)));
+    }
+    return cache.get(link)!;
   }
 
   /* ---------------- markets (wave 1g) ---------------- */

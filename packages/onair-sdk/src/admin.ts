@@ -183,7 +183,11 @@ export async function voidStaleIx(i: { cranker: TransactionSigner; link: Address
 
 export const symBytes = (s: string) => { const b = new Uint8Array(16); b.set(new TextEncoder().encode(s).slice(0, 16)); return b; };
 
-/** `pmMarket` is `market_link.pm_market` (marketKeys(id).pmMarket); it seeds the first mark sample. Opens wait for the TWAP warmup. */
+/**
+ * `pmMarket` is `market_link.pm_market` (marketKeys(id).pmMarket); it seeds the first mark sample. Opens wait for the TWAP warmup.
+ * Wave 1h: `cutTs` must be at or before latestCut(now, market end) (BadCut otherwise; see cutCheck), and the program sets
+ * the perp's open interest cap (oi_cap) from the pool depth at the cut.
+ */
 export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; pmMarket: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
   const perpMarket = await pda.perps.market(i.marketLink);
   const ix = perpsIx.getCreateMarketInstruction({

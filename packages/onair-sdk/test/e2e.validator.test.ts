@@ -11,14 +11,15 @@
  *   call that is not open yet (WrongSubject); a dispute nobody can hear is refused (NotEnoughResolvers, no bond).
  *   Staked resolvers (wave 1f): Real opens refused below REAL_MIN_RESOLVERS (TooFewResolvers), then six resolvers
  *   stake; a Real call opens, and a dispute on the settled call opens, freezes a snapshot and its panel draws.
- *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp
- *   opened and closed, a market buy and sell; vault invariant free + reserved == treasury.
+ *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp (wave 1h: a cut
+ *   too close to the end is BadCut, the open interest cap is set) opened and closed, a market buy and sell; vault
+ *   invariant free + reserved == treasury.
  * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
  */
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 import { stakeResolvers } from "./resolvers";
@@ -310,8 +311,14 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect((await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) })).ok).toBe(true);
     await send([dep], adminK, 600_000);
     expect((await o.read.creator(await pda.core.creator(creator.address)))!.exposure[mode]).toBe(SOL(10));
-    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    // wave 1h: the cut sits at least max(300 s, a quarter of the time left) before the end; later is BadCut
+    expect(cutCheck({ now: await o.now(), endTs: end, cutTs: end - 30n }).ok).toBe(false);
+    const late = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    await expect(o.send([late.ix], adminK)).rejects.toMatchObject({ code: "BadCut" });
     await send([perp.ix], adminK);
+    const pm0 = (await o.read.perpMarket(perp.perpMarket))!;
+    expect(pm0.oiCap).toBeGreaterThan(0n); // 1% of the pool depth at the cut
     const t0 = BigInt(await o.now());
     await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket)], keeper);
     // opens are refused until the mark covers max(twap window, 15 s)
@@ -330,6 +337,9 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect(pos.collateral).toBe(SOL(0.5));
     expect(pos.leverage).toBe(3);
     expect(pos.reserve).toBeGreaterThan(0n);
+    const room = oiRoom((await o.read.perpMarket(perp.perpMarket))!, 500_000n);
+    expect(room.long.open).toBeGreaterThan(0n);
+    expect(room.long.room).toBe(room.long.cap - room.long.open);
 
     // a market buy then sell on the pm-AMM pool (also moves the perp mark)
     const mt = await funded(20);

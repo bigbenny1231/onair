@@ -60,7 +60,7 @@ function DisputeRow({ d }: { d: Dispute }) {
   return (
     <div className="grid gap-3 p-4 md:grid-cols-[1fr_auto] md:items-center md:px-5">
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2"><Chip className="h-5 text-[10.5px]" tone={d.status === "open" ? "tally" : d.status === "upheld" ? "warn" : "neutral"}>{d.status === "open" ? "Open" : d.status === "upheld" ? "Overturned" : "Result kept"}</Chip><span className="num text-[12px] text-fg-3">{d.callId} · bond {fmt(d.bond, 1)} SOL · opened by {d.opener}</span></div>
+        <div className="flex flex-wrap items-center gap-2"><Chip className="h-5 text-[10.5px]" tone={d.status === "open" ? "tally" : d.status === "upheld" ? "warn" : "neutral"}>{d.status === "open" ? "Open" : d.status === "upheld" ? "Overturned" : "Result kept"}</Chip>{d.marketSubject && <Chip className="h-5 text-[10.5px]" tone="neutral">Market</Chip>}<span className="num text-[12px] text-fg-3">{d.callId} · bond {fmt(d.bond, 1)} SOL · opened by {d.opener}</span></div>
         <div className="mt-1.5 text-[15px] font-semibold">{d.question}</div>
         <div className="mt-2 flex items-center gap-2"><Bar value={total ? (d.votes.reject / total) * 100 : 50} color="#23e5a1" className="w-32" /><span className="num text-[12px] text-fg-2">{d.votes.reject} keep · {d.votes.uphold} overturn · panel of {d.panel}</span></div>
       </div>

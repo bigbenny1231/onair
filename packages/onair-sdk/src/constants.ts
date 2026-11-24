@@ -79,6 +79,18 @@ export const MARKET_STALE_SECS = 2 * 24 * 3600;
 export const DEFAULT_EXPOSURE_CAP_BPS = 8000;
 /** Wave 1g: perps keepers poke the mark at least this often until the cut (a sample weighs at most 5 s). */
 export const POKE_EVERY_SECS = 5;
+/** Wave 1h: a perp's cut sits at least this long before its market ends (`latest_cut`). */
+export const MIN_CUT_GAP_SECS = 300;
+/** Wave 1h: ... or a quarter of the time left at listing, if that is longer. */
+export const CUT_GAP_DIVISOR = 4;
+/** Wave 1h: settle_cut averages the mark over this long before the cut (keepers keep poking through it). */
+export const CUT_TWAP_SECS = 120;
+/** Wave 1h: after this long past the cut, settle_cut takes a partial-weight average. */
+export const CUT_GRACE_SECS = 3_600;
+/** Wave 1h: open notional per side is capped at this share (bps) of the pool depth at the cut (PerpMarket.oi_cap). */
+export const OI_CAP_BPS = 100;
+/** pm-AMM prices and perp marks are YES ppm: 1_000_000 is 100%. */
+export const PPM = 1_000_000n;
 export const PERP_SIDE = { LONG: 0, SHORT: 1 } as const;
 /** quorum_vaults kinds. */
 export const VAULT_KIND = { SENTINEL: 0, ORACLE: 1, TEMPO: 2, HERALD: 3 } as const;

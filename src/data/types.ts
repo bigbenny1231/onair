@@ -75,6 +75,9 @@ export interface Perp {
   /** Moment markets (odds jump on one event) cap gain at 2x collateral; continuous ones at 3x. */
   moment: boolean;
   series: { time: number; value: number }[];
+  /** On chain (wave 1h): open notional cap per side at a 50% price, and the notional each side can still open at the mark (mode units). */
+  oiCap?: number;
+  room?: { long: number; short: number };
 }
 export interface PerpQuote { notional: number; openFee: number; knockOut: number; maxGain: number; maxGainAt: number; borrowPerHour: number; maxLev: number; lev: number }
 
@@ -152,7 +155,7 @@ export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: st
 export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
-export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number }
+export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean }
 
 export interface BotballTick { kind: "botball"; t: number; ball: [number, number]; cars: { team: "red" | "blue"; x: number; y: number; a: number }[]; score: { red: number; blue: number } }
 export interface ChessTick { kind: "chess"; t: number; board: string[]; lastMove?: [number, number]; evalCp: number; moveNo: number; white: string; black: string; illegal: { white: number; black: number } }

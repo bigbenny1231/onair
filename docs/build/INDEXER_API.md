@@ -88,7 +88,11 @@ indexed), 1 or 0 once resolved, 0.5 when voided. Wave 1g: `voidAt` is `MarketLin
 
 `Perp`: `{ sym, id, title, streamId, mark, change24h, oi, borrowPerHour, moment, series: [{ time,
 value }], settled }`. `mark` and `series[].value` are cents (ppm / 10 000); `series[].time` is unix
-seconds from `MarkPoked` events.
+seconds from `MarkPoked` events. Wave 1h adds `oiCap`, `oiLong`, `oiShort`, `sideCap: { long, short }`
+and `room: { long, short }`, all in the market's units like `oi`. `oiCap` is 1% of the pool depth at the
+cut; a side may carry up to 2 x oiCap x its price (YES for long, NO for short), so `room` is that cap
+minus the side's open notional at the current mark (0 when full; opens past it are refused
+`OpenInterestCap`).
 
 `Coin`: `{ sym, mint, name, creatorId, hue, pitch, supply, maxSupply, holders, change24h, perks,
 votes: [{ id, q, options, split, endsIn, spawnsMarket }], fund?: { title, raised, goal, backers },
@@ -116,7 +120,9 @@ found by its `subject` field, so the creator-seeded verdict PDA needs no derivat
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
 
 `Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", lapsed?, voided?, endsAt,
-votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verdict shows as
+votes: { uphold, reject }, panel, marketSubject }`. `marketSubject` (wave 1h) is true when the dispute is
+about a market's verdict rather than a call's; an overturned market verdict pays the whole slash to the
+disputer. On chain a dispute that OVERTURNED the verdict shows as
 `upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`. A LAPSED
 dispute (no panel drawn within 6 h; since wave 1e the verdict becomes VOID, anything unpaid refunds, and
 the bond goes back) has `lapsed: true, voided: true`; its status is `upheld` when the opener claimed VOID,

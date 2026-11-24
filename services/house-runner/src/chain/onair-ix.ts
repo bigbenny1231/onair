@@ -497,19 +497,23 @@ export class OnairIx {
 
   async perpExit(kind: "knockout" | "settle_cut" | "settle_outcome", o: { signer: TransactionSigner; market: string; position: string; owner: string }): Promise<Instruction> {
     const acc: Record<string, string | TransactionSigner> = await this.perpExitAccounts(o);
+    let verdict: string | null | undefined;
     if (kind === "settle_outcome") {
       // The verdict is the perp's subject's, seeded by the market link creator's Creator PDA (the
-      // IDL cannot express a zero-copy field seed); the market link goes after it.
+      // IDL cannot express a zero-copy field seed); the market link goes after it. Wave 1h: the verdict is
+      // optional, and a market voided with no verdict account (void_stale) settles without one.
       const m = await this.client.account<{ subject: string; market_link: string }>("onair_perps", o.market, "PerpMarket");
-      acc.verdict = await this.client.verdictAddress(m!.subject, await this.client.subjectCreator(o.market));
+      const v = await this.client.verdictAddress(m!.subject, await this.client.subjectCreator(o.market));
+      verdict = (await this.client.fetchRaw(v)) ? v : null;
       acc.market_link = m!.market_link;
     }
-    return this.client.ix("onair_perps", kind, {}, acc);
+    return this.client.ix("onair_perps", kind, {}, verdict === undefined ? acc : { ...acc, verdict });
   }
 
   /* ---------------- marks and markets (wave 1g) ---------------- */
 
-  /** poke_mark: one mark sample for a perp (a sample weighs at most 5 s; refused at or after cut_ts: PastCut). */
+  /** poke_mark: one mark sample for a perp (a sample weighs at most 5 s; refused at or after cut_ts: PastCut). Wave 1h:
+   *  settle_cut averages the CUT_TWAP_SECS before the cut, so pokes keep coming through it. */
   async pokeMark(perpMarket: string, pmMarket?: string): Promise<Instruction> {
     const pm = pmMarket ?? (await this.client.account<{ pm_market: string }>("onair_perps", perpMarket, "PerpMarket"))?.pm_market;
     if (!pm) throw new Error(`perp market ${perpMarket} does not exist`);
@@ -574,6 +578,27 @@ export const MARKET_STALE_SECS = 2 * 24 * 3600;
 export const VOID_REFUND_SECS = 7 * 24 * 3600;
 /** Perp mark pokes: a sample weighs at most this long, so the keeper pokes this often until cut_ts. */
 export const POKE_EVERY_SECS = 5;
+/** Wave 1h: a perp's cut sits at least this long before its market ends, or a quarter of the time left if longer. */
+export const MIN_CUT_GAP_SECS = 300;
+export const CUT_GAP_DIVISOR = 4;
+/** Wave 1h: settle_cut averages the 120 s before the cut, so pokes must keep coming through it. */
+export const CUT_TWAP_SECS = 120;
+/** Wave 1h: past this long after the cut, settle_cut takes a partial-weight average. */
+export const CUT_GRACE_SECS = 3_600;
+
+/** Latest cut for a perp listed at `now` on a market ending at `endTs` (onair_perps latest_cut). */
+export function latestCut(now: number, endTs: number): number {
+  return endTs - Math.max(MIN_CUT_GAP_SECS, Math.trunc((endTs - now) / CUT_GAP_DIVISOR));
+}
+
+/** Wave 1h open interest room: each side carries up to 2 x oi_cap x its price (YES ppm for longs, NO for shorts). */
+export function oiRoom(m: { oi_cap: bigint; oi_long: bigint; oi_short: bigint }, yesPpm: bigint): { long: { cap: bigint; room: bigint }; short: { cap: bigint; room: bigint } } {
+  const side = (price: bigint, open: bigint) => {
+    const cap = (m.oi_cap * 2n * (price < 0n ? 0n : price)) / 1_000_000n;
+    return { cap, room: cap > open ? cap - open : 0n };
+  };
+  return { long: side(yesPpm, m.oi_long), short: side(1_000_000n - yesPpm, m.oi_short) };
+}
 
 /** Grade codes the house and creators settle with (re-exported for callers of this module). */
 export { GRADE, DEFAULT_PUBKEY };

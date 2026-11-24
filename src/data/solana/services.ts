@@ -487,7 +487,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.id === a);
           const mark = (await readMark(p.sym)) ?? p.mark;
           const series = row?.series.length ? row.series : [{ time: Math.floor(now() / 1000), value: mark }];
-          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series };
+          // Wave 1h: the indexer serves the open interest cap and room in SOL-equivalent units; Play shows points.
+          const u = (x: number) => (md === "play" ? x * 100 : x);
+          const cap = row?.room ? { oiCap: u(row.oiCap ?? 0), room: { long: u(row.room.long), short: u(row.room.short) } } : {};
+          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series, ...cap };
         }));
         return rows;
       },
@@ -663,7 +666,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const ix = await indexer.disputes();
         const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
         if (ix) return ix.map((x) => ({ ...x, callId: [...calls.entries()].find(([, c]) => c.address === x.callId)?.[0] ?? shortAddr(x.callId) }));
-        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11 }));
+        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }));
       },
       subscribe: (cb) => resHub.on(cb),
       requirements: (md) => ({ stake: md === "play" ? 10000 : 100, tier: "Silver", yourTier: "Silver" }),

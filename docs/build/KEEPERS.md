@@ -32,6 +32,7 @@ Every decision is made from fresh chain reads in that pass, in this order:
 | panels | tallied, seat not settled | `settle_seat` per seat |
 | perps | market latched (settle_kind 1 cut, 2 or 3 outcome) | `settle_cut` / `settle_outcome` per position |
 | perps | subject's verdict FINAL with an outcome | `settle_outcome` (perps latch only on FINAL) |
+| perps | no verdict account and the market link VOID (or COLLECTED after a void) | `settle_outcome` with the verdict account absent (wave 1h) |
 | perps | cut_ts passed | `settle_cut` |
 | perps | mark crossed the position's knock-out | `knockout` |
 | markets | OPEN, the creator's verdict FINAL or OVERTURNED | `resolve` (a VOID verdict voids the market and opens the 7-day YES / NO refund) |
@@ -49,7 +50,7 @@ whether or not a commitment exists there.
 
 Once a lapse is due the keeper still tries the draw first (a panel that can be drawn is heard), and
 lapses only when the draw is refused (typically `NotEnoughResolvers`, fewer than 3 eligible resolvers in
-the snapshot). A lapse returns the snapshot's rent to whoever paid it (the verdict key for a review, the
+the snapshot). A lapse sends the snapshot's rent back to whoever paid it (the verdict key for a review, the
 disputer for a dispute) and releases the snapshot's seat locks in the registry (the lapse instructions take
 the registry, resolved from its IDL seed).
 
@@ -67,6 +68,17 @@ refunds each YES or NO token at 0.5 through `refund_void` (holders call it from 
 `max(end_ts, void_at)`; `collect_liquidity` is refused (`RefundWindowOpen`) until then. Market liquidity
 counts against the market creator's core bond (125% of it at the 80% cap): the house runner checks the
 house bond against `HOUSE_MARKET_LIQUIDITY` at start and shows any shortfall on `/status`.
+
+Wave 1h: a perp's cut must sit at or before `latest_cut = end_ts - max(300 s, a quarter of the time left)`
+when it is listed (`BadCut` otherwise; `OnairIx.latestCut` and the SDK's `latestCut` / `cutCheck` mirror it).
+`settle_cut` averages the 120 s before the cut, so the 5 s poke loop has to keep running through that whole
+stretch; once `CUT_GRACE_SECS` (3600 s) have passed after the cut, `settle_cut` takes a partial-weight
+average instead of refusing. `open` and `close` are refused `MarkLagging` while the newest spot is a full
+step from its anchor; the next poke clears it, so clients retry after a few seconds (the app retries up to
+3 times, 3 s apart). Each side's open notional is capped at 2 x `oi_cap` x its price (`OpenInterestCap`),
+where `oi_cap` is 1% of the pool depth at the cut. `settle_outcome` takes the verdict account as optional:
+with none, it latches VOID when the MarketLink is VOID (or COLLECTED after a void). After the 7-day refund
+window a void pays late holders of the losing side nothing.
 
 ## Safe to run twice
 

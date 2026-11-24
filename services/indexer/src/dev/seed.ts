@@ -16,6 +16,7 @@ import { AccountRole, address, generateKeyPairSigner, type Address, type Instruc
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { ASSOCIATED_TOKEN_PROGRAM, base58Decode, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_PROGRAM, u64le } from "../chain/onair-client.ts";
 import type { LocalChain } from "./bootstrap.ts";
+import { latestCut } from "../chain/onair-ix.ts";
 import { airdrop, claimDaily, PTS } from "./local.ts";
 
 export const SEED_PROGRAMS = {
@@ -159,9 +160,9 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   })], cu);
   log(`market ${link} with ${SEED.liquidity / PTS} PTS of liquidity`);
 
-  // ---- the BOTS-SWEEP perp on that market (cut a minute before the market ends), first mark sample.
+  // ---- the BOTS-SWEEP perp on that market (wave 1h: cut at the latest the program allows), first mark sample.
   await client.send([await client.ix("onair_perps", "create_market", {
-    args: { sym: sym16(SEED.perpSym), kind: 0, mode: 0, cut_ts: BigInt(endTs - 60), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
+    args: { sym: sym16(SEED.perpSym), kind: 0, mode: 0, cut_ts: BigInt(latestCut(await client.now(), endTs)), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
   }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket })]);
   const perp = await client.pda("onair_perps", ["perp", bytes(link)]);
   await client.send([await client.ix("onair_perps", "poke_mark", {}, { perp_market: perp, pm_market: pmMarket })], { payer: keeper });
