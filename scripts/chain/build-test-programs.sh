@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build the partner and test-only programs the coins / vaults LiteSVM tests load, into target/deploy:
+#   dynamic_bonding_curve.so  Meteora DBC built from its public source at a pinned commit
+#   mock_grantee.so           test-only grantee that CPIs quorum_vaults draw / repay
+# Run inside the toolchain image: scripts/chain/docker.sh './scripts/chain/build-test-programs.sh'
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+DBC_REPO=https://github.com/MeteoraAg/dynamic-bonding-curve.git
+DBC_COMMIT=3bde880   # main on 2026-11-24 (program v0.2.3; IDL from @meteora-ag/dynamic-bonding-curve-sdk 2.0.0 matches)
+what=${*:-dbc mock_grantee}
+mkdir -p target/deploy target/ext
+for w in $what; do
+  case $w in
+    dbc)
+      if [ ! -d target/ext/dbc/.git ]; then git clone -q "$DBC_REPO" target/ext/dbc; fi
+      (cd target/ext/dbc && git fetch -q --depth 50 origin main 2>/dev/null || true; git checkout -q "$DBC_COMMIT" && rm -f rust-toolchain.toml && git checkout -q -- . 2>/dev/null; rm -f rust-toolchain.toml)
+      echo "== dynamic_bonding_curve @ $DBC_COMMIT"
+      # "local" only relaxes the admin key check and adds extra asserts; pricing and migration logic are unchanged.
+      cargo build-sbf --manifest-path target/ext/dbc/programs/dynamic-bonding-curve/Cargo.toml --features local \
+        --sbf-out-dir target/deploy -- -j 2 2>&1 | grep -E "^error|Finished" || true
+      test -s target/deploy/dynamic_bonding_curve.so ;;
+    mock_grantee)
+      echo "== mock_grantee"
+      cargo build-sbf --manifest-path tests/litesvm/mock_grantee/Cargo.toml --sbf-out-dir target/deploy 2>&1 | grep -E "^error|Finished" || true
+      test -s target/deploy/mock_grantee.so ;;
+  esac
+done
+ls -la target/deploy/*.so
