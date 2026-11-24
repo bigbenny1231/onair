@@ -131,11 +131,12 @@ export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId
 
 export const symBytes = (s: string) => { const b = new Uint8Array(16); b.set(new TextEncoder().encode(s).slice(0, 16)); return b; };
 
-export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
+/** `pmMarket` is `market_link.pm_market` (marketKeys(id).pmMarket); it seeds the first mark sample. Opens wait for the TWAP warmup. */
+export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; pmMarket: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
   const perpMarket = await pda.perps.market(i.marketLink);
   const ix = perpsIx.getCreateMarketInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), perpMarket, marketLink: i.marketLink, mint: await modeMint(i.mode), escrow: await pda.perps.escrow(perpMarket),
-    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM,
+    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM, pmMarket: i.pmMarket,
     sym: symBytes(i.sym), kind: i.kind, mode: i.mode, cutTs: i.cutTs, keeper: i.keeper, isHouse: i.isHouse, borrowBpsHour: i.borrowBpsHour,
   }, { programAddress: ids().perps });
   return { ix, perpMarket };
@@ -178,10 +179,10 @@ export async function settleCallIx(read: Reader, call: Address): Promise<Instruc
   const s = await read.stream(c.stream);
   if (!s) throw new Error("stream not found");
   const isRung = c.ride !== DEFAULT;
-  const windowAddr = await pda.proof.commit(call, COMMIT_KIND.WINDOW);
+  const windowAddr = await pda.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
   const hasWindow = s.isHouse && (await read.ownerOf(windowAddr)) !== null;
   return callsIx.getSettleCallInstruction({
-    stream: c.stream, call, verdict: await pda.proof.verdict(call), window: hasWindow ? windowAddr : undefined, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
+    stream: c.stream, call, verdict: await pda.proof.verdict(s.creator, call), window: hasWindow ? windowAddr : undefined, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
     coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), ...(s.isHouse ? {} : { creator: s.creator, coreProgram: ids().core }),
   }, { programAddress: ids().calls });
 }

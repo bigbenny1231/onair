@@ -74,9 +74,10 @@ export const proof = {
   registry: () => pda(ids.proof, ["resolvers"]),
   stakeVault: () => pda(ids.proof, ["stake_vault"]),
   escrow: (mode: ModeCode) => pda(ids.proof, ["escrow", m(mode)]),
-  verdict: (subject: Address) => pda(ids.proof, ["verdict", subject]),
-  frames: (subject: Address) => pda(ids.proof, ["frames", subject]),
-  commit: (subject: Address, kind: number) => pda(ids.proof, ["commit", subject, { u8: kind }]),
+  /** `creator` is the subject owner's Creator PDA: stream.creator for a call, core.creator(link.creator) for a market or perp. */
+  verdict: (creator: Address, subject: Address) => pda(ids.proof, ["verdict", creator, subject]),
+  frames: (creator: Address, subject: Address) => pda(ids.proof, ["frames", creator, subject]),
+  commit: (creator: Address, subject: Address, kind: number) => pda(ids.proof, ["commit", creator, subject, { u8: kind }]),
   resolver: (wallet: Address) => pda(ids.proof, ["resolver", wallet]),
   panel: (verdict: Address, kind: number) => pda(ids.proof, ["panel", verdict, { u8: kind }]),
   dispute: (verdict: Address) => pda(ids.proof, ["dispute", verdict]),

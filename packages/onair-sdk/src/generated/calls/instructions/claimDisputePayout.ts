@@ -174,7 +174,7 @@ export type ClaimDisputePayoutAsyncInput<
   call: TAccountCall;
   position: TAccountPosition;
   wallet: TAccountWallet;
-  verdict?: TAccountVerdict;
+  verdict: TAccountVerdict;
   dispute?: TAccountDispute;
   coreConfig?: TAccountCoreConfig;
   callerAuth?: TAccountCallerAuth;
@@ -357,20 +357,6 @@ export async function getClaimDisputePayoutInstructionAsync<
   >;
 
   // Resolve default values.
-  if (!accounts.verdict.value) {
-    accounts.verdict.value = await getProgramDerivedAddress({
-      programAddress:
-        "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">,
-      seeds: [
-        getBytesEncoder().encode(
-          new Uint8Array([118, 101, 114, 100, 105, 99, 116]),
-        ),
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount("call", accounts.call.value),
-        ),
-      ],
-    });
-  }
   if (!accounts.dispute.value) {
     accounts.dispute.value = await getProgramDerivedAddress({
       programAddress:

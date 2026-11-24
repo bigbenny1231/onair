@@ -14,6 +14,7 @@ export * from "./initEscrow";
 export * from "./initialize";
 export * from "./openDispute";
 export * from "./postAiVerdict";
+export * from "./recommitPanelSlot";
 export * from "./recordPot";
 export * from "./reveal";
 export * from "./revealWindow";

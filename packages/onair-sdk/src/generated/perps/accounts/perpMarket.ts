@@ -110,6 +110,11 @@ export type PerpMarket = {
   gainCapK: number;
   bump: number;
   escrowBump: number;
+  /**
+   * Seconds of the TWAP window the last mark covered (wave 1c; carved from the old padding).
+   * Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
+   */
+  markWeightSecs: number;
   pad: ReadonlyUint8Array;
   ring: Array<MarkSample>;
   buckets: Array<MarkBucket>;
@@ -155,6 +160,11 @@ export type PerpMarketArgs = {
   gainCapK: number;
   bump: number;
   escrowBump: number;
+  /**
+   * Seconds of the TWAP window the last mark covered (wave 1c; carved from the old padding).
+   * Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
+   */
+  markWeightSecs: number;
   pad: ReadonlyUint8Array;
   ring: Array<MarkSampleArgs>;
   buckets: Array<MarkBucketArgs>;
@@ -202,7 +212,8 @@ export function getPerpMarketEncoder(): FixedSizeEncoder<PerpMarketArgs> {
       ["gainCapK", getU8Encoder()],
       ["bump", getU8Encoder()],
       ["escrowBump", getU8Encoder()],
-      ["pad", fixEncoderSize(getBytesEncoder(), 12)],
+      ["markWeightSecs", getU32Encoder()],
+      ["pad", fixEncoderSize(getBytesEncoder(), 8)],
       ["ring", getArrayEncoder(getMarkSampleEncoder(), { size: 256 })],
       ["buckets", getArrayEncoder(getMarkBucketEncoder(), { size: 32 })],
     ]),
@@ -251,7 +262,8 @@ export function getPerpMarketDecoder(): FixedSizeDecoder<PerpMarket> {
     ["gainCapK", getU8Decoder()],
     ["bump", getU8Decoder()],
     ["escrowBump", getU8Decoder()],
-    ["pad", fixDecoderSize(getBytesDecoder(), 12)],
+    ["markWeightSecs", getU32Decoder()],
+    ["pad", fixDecoderSize(getBytesDecoder(), 8)],
     ["ring", getArrayDecoder(getMarkSampleDecoder(), { size: 256 })],
     ["buckets", getArrayDecoder(getMarkBucketDecoder(), { size: 32 })],
   ]);

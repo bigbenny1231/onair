@@ -13,6 +13,7 @@ export * from "./disputeRuled";
 export * from "./escrowCreated";
 export * from "./framesCommitted";
 export * from "./panelDrawn";
+export * from "./panelSlotCommitted";
 export * from "./panelTallied";
 export * from "./paramsUpdated";
 export * from "./potRecorded";

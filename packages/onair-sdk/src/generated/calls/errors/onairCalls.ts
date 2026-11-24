@@ -97,6 +97,10 @@ export const ONAIR_CALLS_ERROR__WINDOW_MISMATCH = 0x1796; // 6038
 export const ONAIR_CALLS_ERROR__NOT_OVERTURNED = 0x1797; // 6039
 /** NothingOwed: Nothing owed to this position from the dispute pool */
 export const ONAIR_CALLS_ERROR__NOTHING_OWED = 0x1798; // 6040
+/** HouseNeedsReplay: House calls settle only on a Grade R verdict */
+export const ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY = 0x1799; // 6041
+/** VerdictInFlight: A verdict exists for this call; it cannot void as stale */
+export const ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT = 0x179a; // 6042
 
 export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__ALREADY_CLAIMED
@@ -113,6 +117,7 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__DRAND_MISMATCH
   | typeof ONAIR_CALLS_ERROR__EXCLUDED
   | typeof ONAIR_CALLS_ERROR__HOLDER_GATE
+  | typeof ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY
   | typeof ONAIR_CALLS_ERROR__INSUFFICIENT_BALANCE
   | typeof ONAIR_CALLS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_CALLS_ERROR__MISSING_CORE_ACCOUNTS
@@ -136,6 +141,7 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__SESSION_INVALID
   | typeof ONAIR_CALLS_ERROR__TOO_EARLY
   | typeof ONAIR_CALLS_ERROR__UNAUTHORIZED
+  | typeof ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_CALLS_ERROR__VERDICT_NOT_READY
   | typeof ONAIR_CALLS_ERROR__WINDOW_MISMATCH
   | typeof ONAIR_CALLS_ERROR__WRONG_PHASE
@@ -158,6 +164,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__DRAND_MISMATCH]: `Verdict drand round does not match the call`,
     [ONAIR_CALLS_ERROR__EXCLUDED]: `Wallet is excluded from trading`,
     [ONAIR_CALLS_ERROR__HOLDER_GATE]: `Holder-only call: coin balance below the threshold`,
+    [ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY]: `House calls settle only on a Grade R verdict`,
     [ONAIR_CALLS_ERROR__INSUFFICIENT_BALANCE]: `Insufficient wallet balance`,
     [ONAIR_CALLS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_CALLS_ERROR__MISSING_CORE_ACCOUNTS]: `Missing onair_core accounts for exposure`,
@@ -181,6 +188,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__SESSION_INVALID]: `Session signer not authorized`,
     [ONAIR_CALLS_ERROR__TOO_EARLY]: `Too early`,
     [ONAIR_CALLS_ERROR__UNAUTHORIZED]: `Not allowed`,
+    [ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT]: `A verdict exists for this call; it cannot void as stale`,
     [ONAIR_CALLS_ERROR__VERDICT_NOT_READY]: `Verdict not ready`,
     [ONAIR_CALLS_ERROR__WINDOW_MISMATCH]: `House Grade R verdict needs the window sealed at open`,
     [ONAIR_CALLS_ERROR__WRONG_PHASE]: `Call is not in the right phase`,

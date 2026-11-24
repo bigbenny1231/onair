@@ -28,6 +28,7 @@ export * as math from "./math";
 export * as admin from "./admin";
 export * from "./session";
 export * from "./frames";
+export * from "./subject";
 export * as settle from "./settle";
 export * from "./client";
 export { reader, lister, decode, byAddress } from "./accounts";

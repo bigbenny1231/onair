@@ -164,10 +164,13 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const end = BigInt(await o.now()) + 3600n;
     await send([await admin.createMarketIx({ creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 })], creator, 600_000);
     await send([await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10) })], adminK, 600_000);
-    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     await send([perp.ix], adminK);
+    const t0 = BigInt(await o.now());
     await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket)], keeper);
-    await new Promise((r) => setTimeout(r, 2500));
+    // opens are refused until the mark covers max(twap window, 15 s)
+    await expect(send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...(await actions.trade.openPerpIxs(o.read, { owner: keeper, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.1), leverage: 2, wrapLamports: SOL(0.2) })).ixs], keeper, 600_000)).rejects.toMatchObject({ code: "MarkWarmingUp" });
+    await waitClock(t0 + 17n);
 
     const trader = await funded(20);
     const open = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.5), leverage: 3, wrapLamports: SOL(0.6) });

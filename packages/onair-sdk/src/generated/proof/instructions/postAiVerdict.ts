@@ -42,6 +42,7 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
+  getAddressFromResolvedInstructionAccount,
   getNonNullResolvedInstructionInput,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
@@ -268,7 +269,13 @@ export async function getPostAiVerdictInstructionAsync<
   }
   if (!accounts.verdict.value) {
     accounts.verdict.value = await findVerdictPda(
-      { subject: getNonNullResolvedInstructionInput("subject", args.subject) },
+      {
+        creator: getAddressFromResolvedInstructionAccount(
+          "creator",
+          accounts.creator.value,
+        ),
+        subject: getNonNullResolvedInstructionInput("subject", args.subject),
+      },
       { programAddress },
     );
   }

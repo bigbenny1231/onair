@@ -72,6 +72,7 @@ export type SettleOutcomeInstruction<
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountVerdict extends string | AccountMeta<string> = string,
+  TAccountMarketLink extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -117,6 +118,9 @@ export type SettleOutcomeInstruction<
       TAccountVerdict extends string
         ? ReadonlyAccount<TAccountVerdict>
         : TAccountVerdict,
+      TAccountMarketLink extends string
+        ? ReadonlyAccount<TAccountMarketLink>
+        : TAccountMarketLink,
       ...TRemainingAccounts,
     ]
   >;
@@ -167,6 +171,7 @@ export type SettleOutcomeAsyncInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
+  TAccountMarketLink extends InstructionAccountInput = InstructionAccountInput,
 > = {
   signer: TAccountSigner;
   perpMarket: TAccountPerpMarket;
@@ -181,6 +186,8 @@ export type SettleOutcomeAsyncInput<
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   tokenProgram?: TAccountTokenProgram;
   verdict: TAccountVerdict;
+  /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
+  marketLink: TAccountMarketLink;
 };
 
 export async function getSettleOutcomeInstructionAsync<
@@ -197,6 +204,7 @@ export async function getSettleOutcomeInstructionAsync<
   TAccountQuorumVaultsProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
+  TAccountMarketLink extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: SettleOutcomeAsyncInput<
@@ -212,7 +220,8 @@ export async function getSettleOutcomeInstructionAsync<
     TAccountGranteeAuth,
     TAccountQuorumVaultsProgram,
     TAccountTokenProgram,
-    TAccountVerdict
+    TAccountVerdict,
+    TAccountMarketLink
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -271,6 +280,10 @@ export async function getSettleOutcomeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountMarketLink,
+      InstructionAccountInputAddress<TAccountMarketLink>
     >
   >
 > {
@@ -337,6 +350,11 @@ export async function getSettleOutcomeInstructionAsync<
     },
     verdict: {
       value: input.verdict ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    marketLink: {
+      value: input.marketLink ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -398,6 +416,7 @@ export async function getSettleOutcomeInstructionAsync<
       getAccountMeta("quorumVaultsProgram", accounts.quorumVaultsProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("verdict", accounts.verdict),
+      getAccountMeta("marketLink", accounts.marketLink),
     ],
     data: getSettleOutcomeInstructionDataEncoder().encode({}),
     programAddress,
@@ -454,6 +473,10 @@ export async function getSettleOutcomeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountMarketLink,
+      InstructionAccountInputAddress<TAccountMarketLink>
     >
   >);
 }
@@ -475,6 +498,7 @@ export type SettleOutcomeInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
+  TAccountMarketLink extends InstructionAccountInput = InstructionAccountInput,
 > = {
   signer: TAccountSigner;
   perpMarket: TAccountPerpMarket;
@@ -489,6 +513,8 @@ export type SettleOutcomeInput<
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   tokenProgram?: TAccountTokenProgram;
   verdict: TAccountVerdict;
+  /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
+  marketLink: TAccountMarketLink;
 };
 
 export function getSettleOutcomeInstruction<
@@ -505,6 +531,7 @@ export function getSettleOutcomeInstruction<
   TAccountQuorumVaultsProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
+  TAccountMarketLink extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: SettleOutcomeInput<
@@ -520,7 +547,8 @@ export function getSettleOutcomeInstruction<
     TAccountGranteeAuth,
     TAccountQuorumVaultsProgram,
     TAccountTokenProgram,
-    TAccountVerdict
+    TAccountVerdict,
+    TAccountMarketLink
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -578,6 +606,10 @@ export function getSettleOutcomeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountVerdict,
     InstructionAccountInputAddress<TAccountVerdict>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountMarketLink,
+    InstructionAccountInputAddress<TAccountMarketLink>
   >
 > {
   // Program address.
@@ -646,6 +678,11 @@ export function getSettleOutcomeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    marketLink: {
+      value: input.marketLink ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -677,6 +714,7 @@ export function getSettleOutcomeInstruction<
       getAccountMeta("quorumVaultsProgram", accounts.quorumVaultsProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("verdict", accounts.verdict),
+      getAccountMeta("marketLink", accounts.marketLink),
     ],
     data: getSettleOutcomeInstructionDataEncoder().encode({}),
     programAddress,
@@ -733,6 +771,10 @@ export function getSettleOutcomeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountMarketLink,
+      InstructionAccountInputAddress<TAccountMarketLink>
     >
   >);
 }
@@ -756,6 +798,8 @@ export type ParsedSettleOutcomeInstruction<
     quorumVaultsProgram: TAccountMetas[10];
     tokenProgram: TAccountMetas[11];
     verdict: TAccountMetas[12];
+    /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
+    marketLink: TAccountMetas[13];
   };
   data: SettleOutcomeInstructionData;
 };
@@ -768,12 +812,12 @@ export function parseSettleOutcomeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedSettleOutcomeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 13) {
+  if (instruction.accounts.length < 14) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 13,
+        expectedAccountMetas: 14,
       },
     );
   }
@@ -799,6 +843,7 @@ export function parseSettleOutcomeInstruction<
       quorumVaultsProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       verdict: getNextAccount(),
+      marketLink: getNextAccount(),
     },
     data: getSettleOutcomeInstructionDataDecoder().decode(instruction.data),
   };

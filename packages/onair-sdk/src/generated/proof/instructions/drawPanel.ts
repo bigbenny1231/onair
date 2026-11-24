@@ -64,6 +64,8 @@ export type DrawPanelInstruction<
   TAccountPanel extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountSlotHashes extends string | AccountMeta<string> =
+    "SysvarS1otHashes111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -94,6 +96,9 @@ export type DrawPanelInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountSlotHashes extends string
+        ? ReadonlyAccount<TAccountSlotHashes>
+        : TAccountSlotHashes,
       ...TRemainingAccounts,
     ]
   >;
@@ -142,6 +147,7 @@ export type DrawPanelAsyncInput<
   TAccountPanel extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
 > = {
   payer: TAccountPayer;
   proofConfig?: TAccountProofConfig;
@@ -151,6 +157,7 @@ export type DrawPanelAsyncInput<
   dispute?: TAccountDispute;
   panel: TAccountPanel;
   systemProgram?: TAccountSystemProgram;
+  slotHashes?: TAccountSlotHashes;
   kind: DrawPanelInstructionDataArgs["kind"];
 };
 
@@ -163,6 +170,7 @@ export async function getDrawPanelInstructionAsync<
   TAccountDispute extends InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: DrawPanelAsyncInput<
@@ -173,7 +181,8 @@ export async function getDrawPanelInstructionAsync<
     TAccountRegistry,
     TAccountDispute,
     TAccountPanel,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountSlotHashes
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -212,6 +221,10 @@ export async function getDrawPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSlotHashes,
+      InstructionAccountInputAddress<TAccountSlotHashes>
     >
   >
 > {
@@ -260,6 +273,11 @@ export async function getDrawPanelInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    slotHashes: {
+      value: input.slotHashes ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -291,6 +309,10 @@ export async function getDrawPanelInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.slotHashes.value) {
+    accounts.slotHashes.value =
+      "SysvarS1otHashes111111111111111111111111111" as Address<"SysvarS1otHashes111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -302,6 +324,7 @@ export async function getDrawPanelInstructionAsync<
       getAccountMeta("dispute", accounts.dispute),
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("slotHashes", accounts.slotHashes),
     ],
     data: getDrawPanelInstructionDataEncoder().encode(
       args as DrawPanelInstructionDataArgs,
@@ -340,6 +363,10 @@ export async function getDrawPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSlotHashes,
+      InstructionAccountInputAddress<TAccountSlotHashes>
     >
   >);
 }
@@ -354,6 +381,7 @@ export type DrawPanelInput<
   TAccountPanel extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
 > = {
   payer: TAccountPayer;
   proofConfig: TAccountProofConfig;
@@ -363,6 +391,7 @@ export type DrawPanelInput<
   dispute?: TAccountDispute;
   panel: TAccountPanel;
   systemProgram?: TAccountSystemProgram;
+  slotHashes?: TAccountSlotHashes;
   kind: DrawPanelInstructionDataArgs["kind"];
 };
 
@@ -375,6 +404,7 @@ export function getDrawPanelInstruction<
   TAccountDispute extends InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: DrawPanelInput<
@@ -385,7 +415,8 @@ export function getDrawPanelInstruction<
     TAccountRegistry,
     TAccountDispute,
     TAccountPanel,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountSlotHashes
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -423,6 +454,10 @@ export function getDrawPanelInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
     InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSlotHashes,
+    InstructionAccountInputAddress<TAccountSlotHashes>
   >
 > {
   // Program address.
@@ -470,6 +505,11 @@ export function getDrawPanelInstruction<
       isSigner: false,
       isWritable: false,
     },
+    slotHashes: {
+      value: input.slotHashes ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -484,6 +524,10 @@ export function getDrawPanelInstruction<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.slotHashes.value) {
+    accounts.slotHashes.value =
+      "SysvarS1otHashes111111111111111111111111111" as Address<"SysvarS1otHashes111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -495,6 +539,7 @@ export function getDrawPanelInstruction<
       getAccountMeta("dispute", accounts.dispute),
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("slotHashes", accounts.slotHashes),
     ],
     data: getDrawPanelInstructionDataEncoder().encode(
       args as DrawPanelInstructionDataArgs,
@@ -533,6 +578,10 @@ export function getDrawPanelInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSlotHashes,
+      InstructionAccountInputAddress<TAccountSlotHashes>
     >
   >);
 }
@@ -551,6 +600,7 @@ export type ParsedDrawPanelInstruction<
     dispute?: TAccountMetas[5] | undefined;
     panel: TAccountMetas[6];
     systemProgram: TAccountMetas[7];
+    slotHashes: TAccountMetas[8];
   };
   data: DrawPanelInstructionData;
 };
@@ -563,12 +613,12 @@ export function parseDrawPanelInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedDrawPanelInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 8) {
+  if (instruction.accounts.length < 9) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 8,
+        expectedAccountMetas: 9,
       },
     );
   }
@@ -595,6 +645,7 @@ export function parseDrawPanelInstruction<
       dispute: getNextOptionalAccount(),
       panel: getNextAccount(),
       systemProgram: getNextAccount(),
+      slotHashes: getNextAccount(),
     },
     data: getDrawPanelInstructionDataDecoder().decode(instruction.data),
   };

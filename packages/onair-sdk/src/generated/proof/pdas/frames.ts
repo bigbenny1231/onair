@@ -16,6 +16,7 @@ import {
 } from "@solana/kit";
 
 export type FramesSeeds = {
+  creator: Address | HasAddress;
   subject: Address | HasAddress;
 };
 
@@ -35,6 +36,7 @@ export async function findFramesPda(
     programAddress,
     seeds: [
       getBytesEncoder().encode(new Uint8Array([102, 114, 97, 109, 101, 115])),
+      getAddressEncoder().encode(seeds.creator),
       getAddressEncoder().encode(seeds.subject),
     ],
   });

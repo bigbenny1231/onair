@@ -35,8 +35,10 @@ import {
 } from "@solana/kit";
 
 /**
- * FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).
- * PDA seeds: [VERDICT, subject.as_ref()].
+ * FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a
+ * market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA
+ * that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive
+ * the PDA from the subject's real owner, so a verdict written by any other creator lands at another address.
  */
 export type Verdict = {
   subject: Address;
@@ -63,6 +65,11 @@ export type Verdict = {
   originalOutcome: number;
   /** Key whose signature (or post) settled this verdict. */
   settledBy: Address;
+  /**
+   * Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).
+   * `draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it.
+   */
+  panelSlot: bigint;
 };
 
 export type VerdictArgs = {
@@ -90,6 +97,11 @@ export type VerdictArgs = {
   originalOutcome: number;
   /** Key whose signature (or post) settled this verdict. */
   settledBy: Address | HasAddress;
+  /**
+   * Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).
+   * `draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it.
+   */
+  panelSlot: number | bigint;
 };
 
 export function getVerdictEncoder(): FixedSizeEncoder<VerdictArgs> {
@@ -111,6 +123,7 @@ export function getVerdictEncoder(): FixedSizeEncoder<VerdictArgs> {
     ["aiOutcome", getU8Encoder()],
     ["originalOutcome", getU8Encoder()],
     ["settledBy", getAddressEncoder()],
+    ["panelSlot", getU64Encoder()],
   ]);
 }
 
@@ -133,6 +146,7 @@ export function getVerdictDecoder(): FixedSizeDecoder<Verdict> {
     ["aiOutcome", getU8Decoder()],
     ["originalOutcome", getU8Decoder()],
     ["settledBy", getAddressDecoder()],
+    ["panelSlot", getU64Decoder()],
   ]);
 }
 

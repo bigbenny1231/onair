@@ -83,7 +83,7 @@ import {
   getRevokeSessionInstruction,
   getSetConfigInstructionAsync,
   getSetStreamInstruction,
-  getSettleCallInstructionAsync,
+  getSettleCallInstruction,
   getStartRideInstructionAsync,
   getSweepFeesInstructionAsync,
   getVoidForwardInstructionAsync,
@@ -155,7 +155,7 @@ import {
   type RevokeSessionInput,
   type SetConfigAsyncInput,
   type SetStreamInput,
-  type SettleCallAsyncInput,
+  type SettleCallInput,
   type StartRideAsyncInput,
   type SweepFeesAsyncInput,
   type VoidForwardAsyncInput,
@@ -1344,10 +1344,9 @@ export type OnairCallsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSetStreamInstruction> & SelfPlanAndSendFunctions;
   settleCall: (
-    input: SettleCallAsyncInput,
+    input: SettleCallInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getSettleCallInstructionAsync> &
-    SelfPlanAndSendFunctions;
+  ) => ReturnType<typeof getSettleCallInstruction> & SelfPlanAndSendFunctions;
   startRide: (
     input: StartRideAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1559,7 +1558,7 @@ export function onairCallsProgram(
           settleCall: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getSettleCallInstructionAsync(input, {
+              getSettleCallInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

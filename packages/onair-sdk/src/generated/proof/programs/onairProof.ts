@@ -70,6 +70,7 @@ import {
   getInitializeInstructionAsync,
   getOpenDisputeInstructionAsync,
   getPostAiVerdictInstructionAsync,
+  getRecommitPanelSlotInstruction,
   getRecordPotInstructionAsync,
   getRevealInstructionAsync,
   getRevealWindowInstruction,
@@ -89,6 +90,7 @@ import {
   parseInitializeInstruction,
   parseOpenDisputeInstruction,
   parsePostAiVerdictInstruction,
+  parseRecommitPanelSlotInstruction,
   parseRecordPotInstruction,
   parseRevealInstruction,
   parseRevealWindowInstruction,
@@ -115,6 +117,7 @@ import {
   type ParsedInitializeInstruction,
   type ParsedOpenDisputeInstruction,
   type ParsedPostAiVerdictInstruction,
+  type ParsedRecommitPanelSlotInstruction,
   type ParsedRecordPotInstruction,
   type ParsedRevealInstruction,
   type ParsedRevealWindowInstruction,
@@ -127,6 +130,7 @@ import {
   type ParsedUpdateParamsInstruction,
   type ParsedVoteInstruction,
   type PostAiVerdictAsyncInput,
+  type RecommitPanelSlotInput,
   type RecordPotAsyncInput,
   type RevealAsyncInput,
   type RevealWindowInput,
@@ -271,6 +275,7 @@ export enum OnairProofEvent {
   EscrowCreated,
   FramesCommitted,
   PanelDrawn,
+  PanelSlotCommitted,
   PanelTallied,
   ParamsUpdated,
   PotRecorded,
@@ -365,6 +370,17 @@ export function identifyOnairProofEvent(
     )
   ) {
     return OnairProofEvent.PanelDrawn;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([207, 133, 196, 227, 173, 5, 184, 79]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.PanelSlotCommitted;
   }
   if (
     containsBytes(
@@ -512,6 +528,7 @@ export enum OnairProofInstruction {
   Initialize,
   OpenDispute,
   PostAiVerdict,
+  RecommitPanelSlot,
   RecordPot,
   Reveal,
   RevealWindow,
@@ -616,6 +633,17 @@ export function identifyOnairProofInstruction(
     )
   ) {
     return OnairProofInstruction.PostAiVerdict;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([89, 83, 99, 190, 193, 181, 209, 196]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.RecommitPanelSlot;
   }
   if (
     containsBytes(
@@ -772,6 +800,9 @@ export type ParsedOnairProofInstruction<
       instructionType: OnairProofInstruction.PostAiVerdict;
     } & ParsedPostAiVerdictInstruction<TProgram>)
   | ({
+      instructionType: OnairProofInstruction.RecommitPanelSlot;
+    } & ParsedRecommitPanelSlotInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.RecordPot;
     } & ParsedRecordPotInstruction<TProgram>)
   | ({
@@ -864,6 +895,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.PostAiVerdict,
         ...parsePostAiVerdictInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.RecommitPanelSlot: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.RecommitPanelSlot,
+        ...parseRecommitPanelSlotInstruction(instruction),
       };
     }
     case OnairProofInstruction.RecordPot: {
@@ -1021,6 +1059,11 @@ export type OnairProofPluginInstructions = {
     input: PostAiVerdictAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getPostAiVerdictInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  recommitPanelSlot: (
+    input: RecommitPanelSlotInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRecommitPanelSlotInstruction> &
     SelfPlanAndSendFunctions;
   recordPot: (
     input: RecordPotAsyncInput,
@@ -1186,6 +1229,14 @@ export function onairProofProgram(
             addSelfPlanAndSendFunctions(
               client,
               getPostAiVerdictInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          recommitPanelSlot: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRecommitPanelSlotInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

@@ -41,6 +41,7 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
+  getAddressFromResolvedInstructionAccount,
   getNonNullResolvedInstructionInput,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
@@ -247,7 +248,13 @@ export async function getCommitFramesInstructionAsync<
   // Resolve default values.
   if (!accounts.frames.value) {
     accounts.frames.value = await findFramesPda(
-      { subject: getNonNullResolvedInstructionInput("subject", args.subject) },
+      {
+        creator: getAddressFromResolvedInstructionAccount(
+          "creator",
+          accounts.creator.value,
+        ),
+        subject: getNonNullResolvedInstructionInput("subject", args.subject),
+      },
       { programAddress },
     );
   }

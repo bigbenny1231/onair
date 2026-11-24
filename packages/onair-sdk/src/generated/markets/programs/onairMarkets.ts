@@ -43,7 +43,7 @@ import {
   getCollectLiquidityInstructionAsync,
   getCreateMarketInstructionAsync,
   getDepositLiquidityInstructionAsync,
-  getResolveInstructionAsync,
+  getResolveInstruction,
   getRouteFeesInstructionAsync,
   parseCollectLiquidityInstruction,
   parseCreateMarketInstruction,
@@ -58,7 +58,7 @@ import {
   type ParsedDepositLiquidityInstruction,
   type ParsedResolveInstruction,
   type ParsedRouteFeesInstruction,
-  type ResolveAsyncInput,
+  type ResolveInput,
   type RouteFeesAsyncInput,
 } from "../instructions";
 import {
@@ -346,9 +346,9 @@ export type OnairMarketsPluginInstructions = {
   ) => ReturnType<typeof getDepositLiquidityInstructionAsync> &
     SelfPlanAndSendFunctions;
   resolve: (
-    input: ResolveAsyncInput,
+    input: ResolveInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getResolveInstructionAsync> & SelfPlanAndSendFunctions;
+  ) => ReturnType<typeof getResolveInstruction> & SelfPlanAndSendFunctions;
   routeFees: (
     input: RouteFeesAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -412,7 +412,7 @@ export function onairMarketsProgram(
           resolve: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getResolveInstructionAsync(input, {
+              getResolveInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

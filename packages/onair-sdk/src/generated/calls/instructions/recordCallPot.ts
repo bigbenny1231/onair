@@ -10,7 +10,6 @@ import {
   combineCodec,
   fixDecoderSize,
   fixEncoderSize,
-  getAddressEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getProgramDerivedAddress,
@@ -33,7 +32,6 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type ResolvedInstructionAccount,
@@ -128,7 +126,7 @@ export type RecordCallPotAsyncInput<
 > = {
   stream: TAccountStream;
   call: TAccountCall;
-  verdict?: TAccountVerdict;
+  verdict: TAccountVerdict;
   coreConfig?: TAccountCoreConfig;
   callerAuth?: TAccountCallerAuth;
   proofProgram?: TAccountProofProgram;
@@ -225,20 +223,6 @@ export async function getRecordCallPotInstructionAsync<
   >;
 
   // Resolve default values.
-  if (!accounts.verdict.value) {
-    accounts.verdict.value = await getProgramDerivedAddress({
-      programAddress:
-        "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">,
-      seeds: [
-        getBytesEncoder().encode(
-          new Uint8Array([118, 101, 114, 100, 105, 99, 116]),
-        ),
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount("call", accounts.call.value),
-        ),
-      ],
-    });
-  }
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:

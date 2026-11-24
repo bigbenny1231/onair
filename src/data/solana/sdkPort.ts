@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, toBase, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, RIDE_STATUS, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, toBase, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { createSolanaRpcSubscriptions, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -32,6 +32,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   const send = async (ixs: Instruction[], payer: TransactionSigner = signer(), computeUnits = 400_000) => ok(await onair.send(ixs, payer, { computeUnits }));
   /** pm-AMM swaps solve the invariant numerically; 400k is not always enough (1.4M is the per-transaction cap). */
   const PM_AMM_CU = 1_000_000;
+  /** Verdict / FrameRoot are seeded by the subject owner's Creator PDA, which never changes for a subject. */
+  const creators = new Map<string, Promise<Address | undefined>>();
+  async function proofKeys(subject: string) {
+    let p = creators.get(subject);
+    if (!p) { p = subjectCreator(read, A(subject)).catch(() => undefined); creators.set(subject, p); }
+    const creator = await p;
+    if (!creator) { creators.delete(subject); return undefined; }
+    return { creator, verdict: await pda.proof.verdict(creator, A(subject)), frames: await pda.proof.frames(creator, A(subject)) };
+  }
   const A = (s: string) => s as Address;
 
   async function tokenBal(owner: string, mint: string) {
@@ -138,11 +147,13 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     tokenBalance: tokenBal,
     async verdict(subject) {
-      const v = await read.verdict(await pda.proof.verdict(A(subject)));
+      const k = await proofKeys(subject); if (!k) return undefined;
+      const v = await read.verdict(k.verdict);
       return v ? { subject, grade: v.grade, status: v.status, outcome: v.outcome, evidenceRoot: hex(v.evidenceRoot), drandRound: Number(v.drandRound), settledAt: Number(v.settledAt), disputeEndsAt: Number(v.disputeEndsAt), confidenceBps: v.confidenceBps, modelsAgree: v.modelsAgree, pot: v.pot, mode: mOf(v.mode) } : undefined;
     },
     async frameRoot(subject) {
-      const f = await read.frameRoot(await pda.proof.frames(A(subject)));
+      const k = await proofKeys(subject); if (!k) return undefined;
+      const f = await read.frameRoot(k.frames);
       return f ? { subject, root: hex(f.root), frameCount: f.frameCount, firstTs: Number(f.firstTs), lastTs: Number(f.lastTs), committedAt: Number(f.committedAt) } : undefined;
     },
     async creator(authority) {
@@ -211,13 +222,14 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const pm = await read.perpMarket(A(perp)); if (!pm) throw new Error("Perp not found");
       const fee = (collateral * BigInt(leverage) * BigInt(pm.openFeeBps)) / 10_000n;
       const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
-      return { ...(await send(ixs)), position };
+      // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
+      return { ...(await send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs])), position };
     },
     async perpClose({ position, mode: m }) {
       const owner = signer();
       const p = await read.perpPosition(A(position)); const pm = p && (await read.perpMarket(p.market));
       if (!pm) throw new Error("Position not found");
-      const { r, delta } = await withDelta(owner.address, pm.mint, async () => send([await actions.trade.closePerpIx(read, { owner, position: A(position) })]));
+      const { r, delta } = await withDelta(owner.address, pm.mint, async () => send([await actions.trade.pokeMarkIx(read, p.market), await actions.trade.closePerpIx(read, { owner, position: A(position) })]));
       await unwrapIfReal(m);
       return { ...r, out: delta };
     },
@@ -240,17 +252,19 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     async stakeResolver() { return send([await actions.proof.stakeResolverIx(signer())]); },
     async openDispute({ subject, claimedOutcome }) {
-      const v = await read.verdict(await pda.proof.verdict(A(subject)));
+      const k = await proofKeys(subject); if (!k) throw new Error("No verdict for this yet");
+      const v = await read.verdict(k.verdict);
       const unit = toBase(mOf(v?.mode ?? 0), 1);
       const bond = v ? (v.pot / 10n < 5n * unit ? 5n * unit : v.pot / 10n > 50n * unit ? 50n * unit : v.pot / 10n) : 0n;
-      return send(await actions.proof.openDisputeIxs(read, { disputer: signer(), subject: A(subject), claimedOutcome, wrapLamports: v?.mode === 1 ? bond : undefined }));
+      return send(await actions.proof.openDisputeIxs(read, { disputer: signer(), subject: A(subject), creator: k.creator, claimedOutcome, wrapLamports: v?.mode === 1 ? bond : undefined }));
     },
     async vote({ subject, uphold }) {
-      const verdict = await pda.proof.verdict(A(subject));
+      const k = await proofKeys(subject); if (!k) throw new Error("Dispute closed");
+      const verdict = k.verdict;
       const [v, d] = await Promise.all([read.verdict(verdict), read.dispute(await pda.proof.dispute(verdict))]);
       if (!v || !d) throw new Error("Dispute closed");
       const choice = uphold ? d.claimedOutcome : v.outcome || OUTCOME.VOID;
-      return send([await actions.proof.voteIx({ voter: signer(), subject: A(subject), kind: PANEL_KIND.DISPUTE, choice })]);
+      return send([await actions.proof.voteIx(read, { voter: signer(), subject: A(subject), creator: k.creator, kind: PANEL_KIND.DISPUTE, choice })]);
     },
     async postBond({ amount, mode: m }) { return send(await actions.core.postBondIxs(signer(), code(m), amount)); },
   };

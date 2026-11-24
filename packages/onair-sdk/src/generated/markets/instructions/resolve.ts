@@ -10,10 +10,8 @@ import {
   combineCodec,
   fixDecoderSize,
   fixEncoderSize,
-  getAddressEncoder,
   getBytesDecoder,
   getBytesEncoder,
-  getProgramDerivedAddress,
   getStructDecoder,
   getStructEncoder,
   SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
@@ -35,7 +33,6 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
-  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
@@ -116,177 +113,6 @@ export function getResolveInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type ResolveAsyncInput<
-  TAccountCranker extends InstructionSignerInput = InstructionSignerInput,
-  TAccountLink extends InstructionAccountInput = InstructionAccountInput,
-  TAccountAuthority extends InstructionAccountInput = InstructionAccountInput,
-  TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
-  TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
-  TAccountPmAmmProgram extends InstructionAccountInput =
-    InstructionAccountInput,
-> = {
-  cranker: TAccountCranker;
-  link: TAccountLink;
-  authority: TAccountAuthority;
-  pmMarket: TAccountPmMarket;
-  verdict?: TAccountVerdict;
-  pmAmmProgram?: TAccountPmAmmProgram;
-};
-
-export async function getResolveInstructionAsync<
-  TAccountCranker extends InstructionSignerInput,
-  TAccountLink extends InstructionAccountInput,
-  TAccountAuthority extends InstructionAccountInput,
-  TAccountPmMarket extends InstructionAccountInput,
-  TAccountVerdict extends InstructionAccountInput,
-  TAccountPmAmmProgram extends InstructionAccountInput,
-  TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
->(
-  input: ResolveAsyncInput<
-    TAccountCranker,
-    TAccountLink,
-    TAccountAuthority,
-    TAccountPmMarket,
-    TAccountVerdict,
-    TAccountPmAmmProgram
-  >,
-  config?: {
-    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
-  },
-): Promise<
-  ResolveInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountCranker,
-      InstructionAccountInputAddress<TAccountCranker>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLink,
-      InstructionAccountInputAddress<TAccountLink>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountAuthority,
-      InstructionAccountInputAddress<TAccountAuthority>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPmMarket,
-      InstructionAccountInputAddress<TAccountPmMarket>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountVerdict,
-      InstructionAccountInputAddress<TAccountVerdict>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPmAmmProgram,
-      InstructionAccountInputAddress<TAccountPmAmmProgram>
-    >
-  >
-> {
-  // Program address.
-  const programAddressInput =
-    config?.programAddress ?? ONAIR_MARKETS_PROGRAM_ADDRESS;
-  const programAddress =
-    typeof programAddressInput === "string"
-      ? programAddressInput
-      : programAddressInput.address;
-
-  // Account meta helper.
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
-
-  // Original accounts.
-  const originalAccounts = {
-    cranker: {
-      value: input.cranker ?? null,
-      isSigner: true,
-      isWritable: false,
-    },
-    link: { value: input.link ?? null, isSigner: false, isWritable: true },
-    authority: {
-      value: input.authority ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-    pmMarket: {
-      value: input.pmMarket ?? null,
-      isSigner: false,
-      isWritable: true,
-    },
-    verdict: {
-      value: input.verdict ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-    pmAmmProgram: {
-      value: input.pmAmmProgram ?? null,
-      isSigner: false,
-      isWritable: false,
-    },
-  };
-  const accounts = originalAccounts as Record<
-    keyof typeof originalAccounts,
-    ResolvedInstructionAccount
-  >;
-
-  // Resolve default values.
-  if (!accounts.verdict.value) {
-    accounts.verdict.value = await getProgramDerivedAddress({
-      programAddress:
-        "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">,
-      seeds: [
-        getBytesEncoder().encode(
-          new Uint8Array([118, 101, 114, 100, 105, 99, 116]),
-        ),
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount("link", accounts.link.value),
-        ),
-      ],
-    });
-  }
-  if (!accounts.pmAmmProgram.value) {
-    accounts.pmAmmProgram.value =
-      "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y" as Address<"GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y">;
-  }
-
-  return Object.freeze({
-    accounts: [
-      getAccountMeta("cranker", accounts.cranker),
-      getAccountMeta("link", accounts.link),
-      getAccountMeta("authority", accounts.authority),
-      getAccountMeta("pmMarket", accounts.pmMarket),
-      getAccountMeta("verdict", accounts.verdict),
-      getAccountMeta("pmAmmProgram", accounts.pmAmmProgram),
-    ],
-    data: getResolveInstructionDataEncoder().encode({}),
-    programAddress,
-  } as ResolveInstruction<
-    TProgramAddress,
-    ResolvedInstructionAccountMeta<
-      TAccountCranker,
-      InstructionAccountInputAddress<TAccountCranker>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountLink,
-      InstructionAccountInputAddress<TAccountLink>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountAuthority,
-      InstructionAccountInputAddress<TAccountAuthority>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPmMarket,
-      InstructionAccountInputAddress<TAccountPmMarket>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountVerdict,
-      InstructionAccountInputAddress<TAccountVerdict>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountPmAmmProgram,
-      InstructionAccountInputAddress<TAccountPmAmmProgram>
-    >
-  >);
-}
-
 export type ResolveInput<
   TAccountCranker extends InstructionSignerInput = InstructionSignerInput,
   TAccountLink extends InstructionAccountInput = InstructionAccountInput,
@@ -300,6 +126,10 @@ export type ResolveInput<
   link: TAccountLink;
   authority: TAccountAuthority;
   pmMarket: TAccountPmMarket;
+  /**
+   * The link's verdict under the market creator's onair_core Creator PDA (checked in the handler), so a
+   * verdict any other creator wrote for this link is never read.
+   */
   verdict: TAccountVerdict;
   pmAmmProgram?: TAccountPmAmmProgram;
 };
@@ -452,6 +282,10 @@ export type ParsedResolveInstruction<
     link: TAccountMetas[1];
     authority: TAccountMetas[2];
     pmMarket: TAccountMetas[3];
+    /**
+     * The link's verdict under the market creator's onair_core Creator PDA (checked in the handler), so a
+     * verdict any other creator wrote for this link is never read.
+     */
     verdict: TAccountMetas[4];
     pmAmmProgram: TAccountMetas[5];
   };

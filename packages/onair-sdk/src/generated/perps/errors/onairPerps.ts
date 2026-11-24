@@ -73,6 +73,10 @@ export const ONAIR_PERPS_ERROR__WRONG_TOKEN_ACCOUNT = 0x178a; // 6026
 export const ONAIR_PERPS_ERROR__WRONG_VAULT = 0x178b; // 6027
 /** Overflow: math overflow */
 export const ONAIR_PERPS_ERROR__OVERFLOW = 0x178c; // 6028
+/** WrongVerdict: verdict was not written by the market creator, or is for another mode */
+export const ONAIR_PERPS_ERROR__WRONG_VERDICT = 0x178d; // 6029
+/** MarkWarmingUp: the average mark does not cover its window yet; poke again later */
+export const ONAIR_PERPS_ERROR__MARK_WARMING_UP = 0x178e; // 6030
 
 export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__ALREADY_SETTLED
@@ -88,6 +92,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__FREEZE_TOO_LONG
   | typeof ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE
   | typeof ONAIR_PERPS_ERROR__MARK_UNAVAILABLE
+  | typeof ONAIR_PERPS_ERROR__MARK_WARMING_UP
   | typeof ONAIR_PERPS_ERROR__NOT_ADMIN
   | typeof ONAIR_PERPS_ERROR__NOT_HOUSE
   | typeof ONAIR_PERPS_ERROR__NOT_KEEPER
@@ -103,6 +108,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__WRONG_MINT
   | typeof ONAIR_PERPS_ERROR__WRONG_TOKEN_ACCOUNT
   | typeof ONAIR_PERPS_ERROR__WRONG_VAULT
+  | typeof ONAIR_PERPS_ERROR__WRONG_VERDICT
   | typeof ONAIR_PERPS_ERROR__ZERO_COLLATERAL;
 
 let onairPerpsErrorMessages: Record<OnairPerpsError, string> | undefined;
@@ -121,6 +127,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__FREEZE_TOO_LONG]: `freeze too long`,
     [ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE]: `leverage too high this close to an edge`,
     [ONAIR_PERPS_ERROR__MARK_UNAVAILABLE]: `pm-AMM market has no live price`,
+    [ONAIR_PERPS_ERROR__MARK_WARMING_UP]: `the average mark does not cover its window yet; poke again later`,
     [ONAIR_PERPS_ERROR__NOT_ADMIN]: `only the Onair admin may do this`,
     [ONAIR_PERPS_ERROR__NOT_HOUSE]: `freeze is only for house channels`,
     [ONAIR_PERPS_ERROR__NOT_KEEPER]: `only the keeper may freeze`,
@@ -136,6 +143,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__WRONG_MINT]: `mint does not match the mode or the vault`,
     [ONAIR_PERPS_ERROR__WRONG_TOKEN_ACCOUNT]: `token account does not match`,
     [ONAIR_PERPS_ERROR__WRONG_VAULT]: `vault does not match`,
+    [ONAIR_PERPS_ERROR__WRONG_VERDICT]: `verdict was not written by the market creator, or is for another mode`,
     [ONAIR_PERPS_ERROR__ZERO_COLLATERAL]: `zero collateral`,
   };
 }

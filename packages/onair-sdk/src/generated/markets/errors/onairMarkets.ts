@@ -49,6 +49,10 @@ export const ONAIR_MARKETS_ERROR__ZERO_AMOUNT = 0x177e; // 6014
 export const ONAIR_MARKETS_ERROR__NOTHING_TO_ROUTE = 0x177f; // 6015
 /** Overflow: math overflow */
 export const ONAIR_MARKETS_ERROR__OVERFLOW = 0x1780; // 6016
+/** WrongVerdict: verdict was not written by the market creator, or is for another mode */
+export const ONAIR_MARKETS_ERROR__WRONG_VERDICT = 0x1781; // 6017
+/** VoidBeforeEnd: a void market's liquidity comes back after its end time */
+export const ONAIR_MARKETS_ERROR__VOID_BEFORE_END = 0x1782; // 6018
 
 export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__BAD_KIND
@@ -63,10 +67,12 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__NOT_RESOLVED
   | typeof ONAIR_MARKETS_ERROR__OVERFLOW
   | typeof ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL
+  | typeof ONAIR_MARKETS_ERROR__VOID_BEFORE_END
   | typeof ONAIR_MARKETS_ERROR__WRONG_MINT
   | typeof ONAIR_MARKETS_ERROR__WRONG_PM_MARKET
   | typeof ONAIR_MARKETS_ERROR__WRONG_TOKEN_ACCOUNT
   | typeof ONAIR_MARKETS_ERROR__WRONG_VAULT
+  | typeof ONAIR_MARKETS_ERROR__WRONG_VERDICT
   | typeof ONAIR_MARKETS_ERROR__ZERO_AMOUNT;
 
 let onairMarketsErrorMessages: Record<OnairMarketsError, string> | undefined;
@@ -84,10 +90,12 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__NOT_RESOLVED]: `market is not resolved`,
     [ONAIR_MARKETS_ERROR__OVERFLOW]: `math overflow`,
     [ONAIR_MARKETS_ERROR__VERDICT_NOT_FINAL]: `verdict is not final`,
+    [ONAIR_MARKETS_ERROR__VOID_BEFORE_END]: `a void market's liquidity comes back after its end time`,
     [ONAIR_MARKETS_ERROR__WRONG_MINT]: `collateral mint does not match the mode`,
     [ONAIR_MARKETS_ERROR__WRONG_PM_MARKET]: `pm-AMM market address does not match the market id`,
     [ONAIR_MARKETS_ERROR__WRONG_TOKEN_ACCOUNT]: `token account does not match`,
     [ONAIR_MARKETS_ERROR__WRONG_VAULT]: `vault does not match`,
+    [ONAIR_MARKETS_ERROR__WRONG_VERDICT]: `verdict was not written by the market creator, or is for another mode`,
     [ONAIR_MARKETS_ERROR__ZERO_AMOUNT]: `zero amount`,
   };
 }

@@ -46,16 +46,18 @@ export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPair
   const msg = settleMessage({ grade, mode: i.mode, subject: i.subject, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound });
   const sig = await signBytes(i.feed.keyPair.privateKey, msg);
   const pub = new Uint8Array(addrEnc.encode(i.feed.address));
+  const creator = await pda.core.creator(i.creatorAuthority);
   return [
     ed25519Ix(pub, new Uint8Array(sig), msg),
     proofIx.getSettleFeedInstruction({
-      payer: i.payer, proofConfig: await pda.proof.config(), creator: await pda.core.creator(i.creatorAuthority), verdict: await pda.proof.verdict(i.subject),
-      window: grade === GRADE.REPLAY ? await pda.proof.commit(i.subject, COMMIT_KIND.WINDOW) : undefined, instructions: INSTRUCTIONS_SYSVAR,
+      payer: i.payer, proofConfig: await pda.proof.config(), creator, verdict: await pda.proof.verdict(creator, i.subject),
+      window: grade === GRADE.REPLAY ? await pda.proof.commit(creator, i.subject, COMMIT_KIND.WINDOW) : undefined, instructions: INSTRUCTIONS_SYSVAR,
       subject: i.subject, grade, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound,
     }, { programAddress: ids().proof }),
   ];
 }
 
-export async function finalizeIx(subject: Address): Promise<Instruction> {
-  return proofIx.getFinalizeInstruction({ verdict: await pda.proof.verdict(subject) }, { programAddress: ids().proof });
+/** `creator` is the subject owner's Creator PDA (see subjectCreator). */
+export async function finalizeIx(creator: Address, subject: Address): Promise<Instruction> {
+  return proofIx.getFinalizeInstruction({ verdict: await pda.proof.verdict(creator, subject) }, { programAddress: ids().proof });
 }

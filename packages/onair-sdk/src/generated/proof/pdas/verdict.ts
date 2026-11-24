@@ -16,6 +16,7 @@ import {
 } from "@solana/kit";
 
 export type VerdictSeeds = {
+  creator: Address | HasAddress;
   subject: Address | HasAddress;
 };
 
@@ -37,6 +38,7 @@ export async function findVerdictPda(
       getBytesEncoder().encode(
         new Uint8Array([118, 101, 114, 100, 105, 99, 116]),
       ),
+      getAddressEncoder().encode(seeds.creator),
       getAddressEncoder().encode(seeds.subject),
     ],
   });

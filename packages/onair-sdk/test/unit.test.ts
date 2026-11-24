@@ -24,7 +24,13 @@ describe("pda", () => {
   });
   it("per-mode PDAs differ by mode", async () => {
     expect(await pda.core.bondVault(0)).not.toBe(await pda.core.bondVault(1));
-    expect(await pda.proof.verdict(A)).toBe((await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.proof, seeds: ["verdict", ae.encode(A)] }))[0]);
+  });
+  it("seeds proof accounts by the subject owner's Creator PDA and the subject", async () => {
+    const raw = async (seeds: Parameters<typeof getProgramDerivedAddress>[0]["seeds"]) => (await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.proof, seeds }))[0];
+    expect(await pda.proof.verdict(B, A)).toBe(await raw(["verdict", ae.encode(B), ae.encode(A)]));
+    expect(await pda.proof.frames(B, A)).toBe(await raw(["frames", ae.encode(B), ae.encode(A)]));
+    expect(await pda.proof.commit(B, A, 2)).toBe(await raw(["commit", ae.encode(B), ae.encode(A), new Uint8Array([2])]));
+    expect(await pda.proof.verdict(A, B)).not.toBe(await pda.proof.verdict(B, A));
   });
 });
 
