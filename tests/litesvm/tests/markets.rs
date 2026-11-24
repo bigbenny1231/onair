@@ -97,7 +97,7 @@ fn create_market_with_pda_authority_and_pts_collateral() {
     let ix = create_ix(&env, &k, &env.creator.pubkey(), end, env.pts_mint);
     let c = env.creator.insecure_clone();
     // Audit PMP-1: a market is created and funded by the Oracle in one transaction.
-    let dep = env.deposit_ix(&k, 1_000);
+    let dep = env.deposit_ix(&k, FIRST_DEPOSIT);
     let a = env.admin.insecure_clone();
     let alone = env.send(&[ix.clone()], &c, &[]);
     assert!(alone.is_err() && alone.unwrap_err().meta.logs.join("\n").contains("FundingMissing"), "an unfunded create_market must be refused");
@@ -174,7 +174,7 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let (stranger, _) = env.user(0);
     let mut ix = env.deposit_ix(&k, UNIT);
     ix.accounts[0].pubkey = stranger.pubkey();
-    env.fails(&[ix], &stranger, &[], "NotAdmin");
+    env.fails(&[ix], &stranger, &[], "NotFunder");
 
     // traders swap on pm-AMM directly; the authority's 1% lands in our fee account
     let (t1, c1) = env.user(1_000 * UNIT);

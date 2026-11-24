@@ -345,7 +345,7 @@ onair_perps IDL and account changes:
   account (onair_markets `void_stale`) settles without one.
 - Errors appended: `MarkLagging` 6031, `OpenInterestCap` 6032. `BadCut` (6005) message changed.
 - Public constants (not in the IDL): `MIN_CUT_GAP_SECS` 300, `CUT_GAP_DIVISOR` 4, `CUT_TWAP_SECS` 120,
-  `CUT_GRACE_SECS` 3,600, `OI_CAP_BPS` 100; helpers `latest_cut(now, end_ts)`, `oi_cap_for`, `oi_fits`.
+  `CUT_GRACE_SECS` 300 (P2-07; was 3,600), `CUT_MIN_PARTIAL_SECS` 60, `PER_MARKET_DRAW_BPS` 2,500 (P2-05), `OI_CAP_BPS` 100; helpers `latest_cut(now, end_ts)`, `oi_cap_for`, `oi_fits`.
 
 onair_proof IDL and account changes:
 - `Dispute` appends `market_subject: bool` (+1 byte, INIT_SPACE grows). Disputes are short-lived; open ones from

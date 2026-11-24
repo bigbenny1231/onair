@@ -568,7 +568,7 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     let k = env.create_market(9_501, 1_800, 5000);
     env.deposit(&k, 1_000 * UNIT);
     let al: quorum_vaults::Allowance = env.get_anchor(&env.oracle.allowance(&onair_markets::ID));
-    assert_eq!(al.outstanding, 1_000 * UNIT + 1_000, "liquidity is a real Oracle draw");
+    assert_eq!(al.outstanding, 1_000 * UNIT + ph::FIRST_DEPOSIT, "liquidity is a real Oracle draw");
     let (t, c) = env.user(1_000 * UNIT);
     let (y, n) = env.trader_accounts(&t.pubkey(), &k);
     let ix = env.swap_ix(&k, &t.pubkey(), c, y, n, true, 200 * UNIT);
@@ -596,7 +596,7 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let ev = ph::events::<onair_markets::LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 1_000 * UNIT + 1_000);
+    assert_eq!(ev.principal, 1_000 * UNIT + ph::FIRST_DEPOSIT);
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
     let al: quorum_vaults::Allowance = env.get_anchor(&env.oracle.allowance(&onair_markets::ID));

@@ -285,7 +285,11 @@ fn p2_06_donation_cannot_tilt_the_void_winner() {
     env.ok(&[env.swap_ix(&k, &nb.pubkey(), cb, ybn, nbn, false, 300 * UNIT)], &nb, &[]);
     let (don, cd) = env.user(5_000 * UNIT);
     let (yd, nd) = env.trader_accounts(&don.pubkey(), &k);
-    env.ok(&[env.swap_ix(&k, &don.pubkey(), cd, yd, nd, true, 400 * UNIT)], &don, &[]);
+    env.ok(&[env.swap_ix(&k, &don.pubkey(), cd, yd, nd, true, 800 * UNIT)], &don, &[]);
+    // a NO holder who also skips the window (it makes the donation able to outweigh the escrow's excess)
+    let (skip, cs) = env.user(1_000 * UNIT);
+    let (ys, ns) = env.trader_accounts(&skip.pubkey(), &k);
+    env.ok(&[env.swap_ix(&k, &skip.pubkey(), cs, ys, ns, false, 300 * UNIT)], &skip, &[]);
     env.warp(1_201);
     env.set_verdict(k.link, outcome::VOID, vs::FINAL);
     let cr = env.keeper.insecure_clone();

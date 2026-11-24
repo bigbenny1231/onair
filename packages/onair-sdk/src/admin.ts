@@ -155,40 +155,44 @@ export async function createMarketIx(i: { creator: TransactionSigner; marketId: 
 
 /**
  * create_market must be followed, as the NEXT top-level instruction of the same transaction, by the Oracle
- * deposit_liquidity for the same link (else FundingMissing), signed by the Onair admin as well as the creator: send
- * both partial-signed. `admin` is the onair_core admin (it also draws the Oracle allowance).
+ * deposit_liquidity for the same link (else FundingMissing). P2-09: the creator signs both alone (no admin
+ * co-sign); the Oracle draw stays bounded by the allowance, MAX_CREATOR_SEED and the creator's bond. Pass `admin`
+ * (the onair_core admin) to fund through the admin path instead (not capped by MAX_CREATOR_SEED). P2-08: a
+ * non-house creator seeding away from 50% also passes `payerToken` (the funder's collateral token account) for the skew fee.
  */
-export async function createFundedMarketIxs(i: Parameters<typeof createMarketIx>[0] & { admin: TransactionSigner; amount: bigint }): Promise<Instruction[]> {
+export async function createFundedMarketIxs(i: Parameters<typeof createMarketIx>[0] & { admin?: TransactionSigner; amount: bigint; payerToken?: Address }): Promise<Instruction[]> {
   return [
     await createMarketIx(i),
-    await depositLiquidityIx({ admin: i.admin, marketId: i.marketId, mode: i.mode, amount: i.amount, creator: i.creator.address }),
+    await depositLiquidityIx({ admin: i.admin ?? i.creator, marketId: i.marketId, mode: i.mode, amount: i.amount, creator: i.creator.address, payerToken: i.payerToken }),
   ];
 }
 
 /**
  * Opens a funded market end to end: builds create_market + deposit_liquidity, puts their non-signer accounts in a fresh
  * lookup table (paid by the admin; the pair is about 1.8 KB without one, over the 1232-byte limit) and sends both in one
- * transaction paid by the creator, signed by the creator and the admin.
+ * transaction paid by the creator, signed by the creator (and the admin when `admin` is given).
  */
 export async function openFundedMarket(client: OnairClient, i: Parameters<typeof createFundedMarketIxs>[0], opts: { computeUnits?: number } = {}): Promise<SendResult> {
   const ixs = await createFundedMarketIxs(i);
-  const lookupTables = await ensureLookupTable(client, i.admin, lookupAddressesFor(ixs));
+  const lookupTables = await ensureLookupTable(client, i.admin ?? i.creator, lookupAddressesFor(ixs));
   return client.send(ixs, i.creator, { computeUnits: opts.computeUnits ?? 800_000, lookupTables });
 }
 
 /**
- * Admin moves Oracle vault liquidity into a market (draws through the Oracle allowance). Wave 1g: the amount is
+ * Moves Oracle vault liquidity into a market (draws through the Oracle allowance). The funder (`admin`, the account
+ * keeps that name in the IDL) is the market's creator wallet or the Onair admin (P2-09). Wave 1g: the amount is
  * added to the market creator's onair_core exposure, so `creator` (the MarketLink's creator wallet) needs a bond
- * covering it (125% at the default 80% cap; see creatorBondCheck), else ExposureCapExceeded.
+ * covering it (125% at the default 80% cap; see creatorBondCheck), else ExposureCapExceeded. A creator funder is
+ * limited to MAX_CREATOR_SEED per market (SeedOverCap); `payerToken` pays the P2-08 skew fee on a first deposit.
  */
-export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId: bigint; mode: ModeCode; amount: bigint; creator: Address }): Promise<Instruction> {
+export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId: bigint; mode: ModeCode; amount: bigint; creator: Address; payerToken?: Address }): Promise<Instruction> {
   const k = await marketKeys(i.marketId);
   const oracleVault = await pda.vaults.vault(VAULT_KIND.ORACLE, i.mode);
   return marketsIx.getDepositLiquidityInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), link: k.link, authority: k.authority, pmMarket: k.pmMarket, collateralMint: await modeMint(i.mode), pmVault: k.pmVault, stage: k.stage,
     lpPosition: k.lpPosition, oracleVault, allowance: await pda.vaults.allowance(oracleVault, ids().markets), oracleTreasury: await pda.vaults.treasury(oracleVault),
     granteeAuth: await pda.markets.granteeAuth(), quorumVaultsProgram: ids().vaults, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM,
-    coreCreator: await pda.core.creator(i.creator), callerAuth: await pda.markets.callerAuth(), onairCoreProgram: ids().core, amount: i.amount,
+    coreCreator: await pda.core.creator(i.creator), callerAuth: await pda.markets.callerAuth(), onairCoreProgram: ids().core, payerToken: i.payerToken, amount: i.amount,
   }, { programAddress: ids().markets });
 }
 

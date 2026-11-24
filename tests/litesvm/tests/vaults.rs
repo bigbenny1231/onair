@@ -452,17 +452,20 @@ fn withdraw_queue_fifo_delay_and_liquidity() {
     let alw = v.grant(4_000 * PTS, 4_000 * PTS);
     let gauth = v.grantee_auth();
     let pool = v.env.token_account(&v.mint.clone(), &gauth, 0);
-    v.draw(pool, 3_500 * PTS).unwrap();
+    v.draw(pool, 2_500 * PTS).unwrap();
     v.check(&[alw]);
     let before_a = v.env.balance(&a.tokens);
     let r = v.process(5, &[(ra, &a), (rb, &b)]).unwrap();
     println!("process_withdrawals (1 paid): {} CU", r.compute_units_consumed);
-    assert_eq!(v.env.balance(&a.tokens) - before_a, 1_000 * PTS, "paid at NAV");
+    // P2-01: the 2,500 lent out are priced at 90% for the exit (haircut 250), so 1,000 shares of 5,000 pay 950 PTS
+    let paid_a = v.env.balance(&a.tokens) - before_a;
+    assert_eq!(paid_a, (1_000 * PTS as u128 * (4_750 * PTS as u128 + 1) / (5_000 * PTS as u128 + 1)) as u64, "paid at the exit NAV");
+    assert!(paid_a < 1_000 * PTS && paid_a >= 949 * PTS);
     assert!(!v.env.exists(&ra), "request closed");
     assert_eq!(v.vault().queue_head, 1, "queue stops at the request free funds cannot cover");
     v.check(&[alw]);
     // the grantee repays, then the rest of the queue clears
-    v.repay(pool, 3_500 * PTS, 0).unwrap();
+    v.repay(pool, 2_500 * PTS, 0).unwrap();
     let before_b = v.env.balance(&b.tokens);
     v.process(5, &[(rb, &b)]).unwrap();
     assert_eq!(v.env.balance(&b.tokens) - before_b, 2_000 * PTS);
@@ -480,7 +483,7 @@ fn withdraw_rounding_never_favors_the_withdrawer() {
     v.deposit(&a, 3 * PTS).unwrap();
     // NAV up by a non-round amount
     let s0 = v.signers[0].insecure_clone();
-    let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 1_234_567);
+    let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 700_000);
     v.quorum(id);
     v.execute(&s0, id).unwrap();
     v.env.warp(2); // deposits wait out the second of a mark
@@ -490,6 +493,7 @@ fn withdraw_rounding_never_favors_the_withdrawer() {
     let shares = v.env.balance(&b.shares);
     let fair = (shares as u128 * nav as u128 / supply as u128) as u64;
     // mark back so deployed-less NAV stays payable from free
+    v.env.warp(301); // P2-02: quorum marks are spaced
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 0);
     v.quorum(id);
     v.execute(&s0, id).unwrap();
@@ -667,11 +671,13 @@ fn mark_nav_limits() {
     v.mark(&s1, 0).unwrap();
     let outsider = v.env.funded();
     expect_err(v.mark(&outsider, 0), e(VaultError::NotSigner), "outsider marks");
-    // a quorum mark has no step limit, but NAV can never go negative
+    // P2-02: a quorum mark is spaced from the last mark and moves NAV at most 25% of base NAV (so NAV cannot go negative in one step)
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, -(20_000 * PTS as i64));
     v.quorum(id);
     let s0 = v.signers[0].insecure_clone();
-    expect_err(v.execute(&s0, id), e(VaultError::NegativeNav), "mark below zero");
+    expect_err(v.execute(&s0, id), e(VaultError::MarkTooSoon), "quorum mark right after a mark");
+    v.env.warp(301);
+    expect_err(v.execute(&s0, id), e(VaultError::MarkTooLarge), "mark below zero is over the quorum step");
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 1_500 * PTS as i64);
     v.quorum(id);
     let r = v.execute(&s0, id).unwrap();
