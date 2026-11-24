@@ -110,7 +110,7 @@ export class Runner {
   readonly verdict: VerdictService;
   readonly host: HiloHost;
   /** symbol -> who holds it. Registered symbols (from chain) never expire; a pass reserves one for its attestation lifetime. */
-  private readonly taken = new Map<string, { mint: string; until: number | null }>();
+  private readonly taken = new Map<string, { mint: string; until: number | null; creator?: string }>();
   private symbolsLoadedAt = 0;
   private ticks = new Map<string, Promise<unknown>>();
   private logger: Logger;
@@ -204,7 +204,15 @@ export class Runner {
         const r = await this.swarm.screenCoin({ ...c, creatorBonded: Boolean(c.creatorBonded), creatorExcluded: Boolean(c.creatorExcluded) });
         // A pass reserves the symbol for this mint for as long as the attestation lives (a second screening of the same
         // mint stays fine; a different mint cannot take it). Only a registration makes it permanent.
-        if (r.status === "passed") this.taken.set(c.symbol, { mint: c.mint, until: this.now().getTime() + (this.deps.symbolReservationS ?? 86_400) * 1000 });
+        if (r.status === "passed") {
+          // One open reservation per wallet: a new pass releases the wallet's earlier unregistered ones, so a bonded wallet
+          // cannot hold many tickers for a rival with throwaway mints. Expired reservations are dropped on every pass.
+          const nowMs = this.now().getTime();
+          for (const [sym, t] of this.taken) {
+            if (t.until !== null && (t.until <= nowMs || (t.creator === c.creator && !(t.mint === c.mint && sym === c.symbol)))) this.taken.delete(sym);
+          }
+          this.taken.set(c.symbol, { mint: c.mint, until: nowMs + (this.deps.symbolReservationS ?? 86_400) * 1000, creator: c.creator });
+        }
         return r;
       }
       case "coin_registered":

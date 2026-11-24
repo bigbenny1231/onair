@@ -35,6 +35,30 @@ export interface ScreeningResult {
   model: { status: string; model: string | null; pass: boolean | null; reasons: string[]; riskFlags: string[] } | null;
   resultHash: string;
   tx?: string;
+  /**
+   * What the result hash (the attestation's rationale on chain) binds: the exact bytes the screener judged. The chain pins only
+   * sha256(name, symbol, uri); anyone can fetch the URI again and compare these digests (see ScreeningSwarm.recheckMetadata and
+   * GET /studio/screening/:mint?recheck=1), so a swap after the pass is detectable. `contentAddressed` is false when the URI is a
+   * mutable host: then the screening is only as good as the host's promise and clients should show it as such.
+   */
+  bound?: { description: string; uri: string | null; metadataSha256: string | null; imageSha256: string | null; links: string[]; contentAddressed: boolean };
+  /** The URI that was screened (the one the coin registers with). */
+  uri?: string;
+}
+
+/** ipfs:// and ar:// URIs, and gateway URLs whose path is a content id (an ipfs CID or a 43-character Arweave transaction id). */
+export function isContentAddressed(uri: string | undefined): boolean {
+  if (!uri) return false;
+  if (/^(ipfs|ar):\/\//i.test(uri)) return true;
+  try {
+    const u = new URL(uri);
+    if (/^\/ipfs\/(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})(\/|$)/.test(u.pathname)) return true;
+    if (/(^|\.)arweave\.net$/i.test(u.hostname) && /^\/[A-Za-z0-9_-]{43}(\/|$)/.test(u.pathname)) return true;
+    if (/^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})\.ipfs\./i.test(u.hostname)) return true;
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 /** Names that would read as Onair, Sntry, Solana or a house channel. */
@@ -163,7 +187,9 @@ export class ScreeningSwarm {
     const checks = deterministicChecks(c, this.existingSymbols(c), this.extraTerms);
     let meta: CoinMetadata | null = null;
     let metaError: string | null = null;
-    if (this.fetchMeta && c.uri) {
+    // Nothing is fetched from the network for a submission that already fails a deterministic check (an unbonded or excluded
+    // wallet, a bad or taken symbol, a reserved name): the agents' egress is never spent on those.
+    if (this.fetchMeta && c.uri && checks.every((x) => x.pass)) {
       try {
         meta = await this.fetchMeta(c.uri);
         const sameName = !meta.json.name || foldForChecks(meta.json.name) === foldForChecks(c.name);
@@ -213,8 +239,11 @@ export class ScreeningSwarm {
       links: c.links ?? [],
     };
     const hash = rationaleHash({ v: 2, kind: "coin_screening", mint: c.mint, symbol: c.symbol, name: c.name, bound, checks, model, status }).hex;
-    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash };
-    if (status !== "held") {
+    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, bound: { ...bound, contentAddressed: isContentAddressed(c.uri) }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
+    // A wallet without a bond (or an excluded one) can never register a coin: its failure is answered, not attested, so
+    // free wallets cannot make the screener key pay fees and rent for attestation accounts.
+    const attestable = c.creatorBonded && !c.creatorExcluded;
+    if (status !== "held" && attestable) {
       const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}) };
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
@@ -227,6 +256,28 @@ export class ScreeningSwarm {
     if (this.results.length > 1000) this.results.shift();
     this.logger.log("info", "coin screened", { mint: c.mint, status: result.status, resultHash: hash, failed: checks.filter((x) => !x.pass).map((x) => x.id) });
     return result;
+  }
+
+  /** The latest screening result for a mint, newest first. */
+  resultFor(mint: string): ScreeningResult | undefined {
+    for (let i = this.results.length - 1; i >= 0; i--) if (this.results[i]!.mint === mint) return this.results[i];
+    return undefined;
+  }
+
+  /**
+   * Fetches the screened URI again and compares the digests with what the attestation's result hash bound. "changed" means the
+   * host now serves other bytes than the screener judged: the coin should be treated as unscreened (and re-screened).
+   */
+  async recheckMetadata(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; detail?: string }> {
+    const r = this.resultFor(mint);
+    if (!r?.bound || !r.uri || !this.fetchMeta || r.bound.metadataSha256 === null) return { status: "unknown" };
+    try {
+      const m = await this.fetchMeta(r.uri);
+      const same = m.jsonSha256 === r.bound.metadataSha256 && (m.image?.sha256 ?? null) === r.bound.imageSha256;
+      return { status: same ? "unchanged" : "changed", metadataSha256: m.jsonSha256, imageSha256: m.image?.sha256 ?? null };
+    } catch (e) {
+      return { status: "unavailable", detail: (e instanceof Error ? e.message : String(e)).slice(0, 160) };
+    }
   }
 
   async checkQuestion(q: QuestionSubmission): Promise<QuestionResult> {

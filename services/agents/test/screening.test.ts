@@ -64,11 +64,15 @@ describe("screening swarm", () => {
     expect(r.resultHash).toBe(rationaleHash({ v: 2, kind: "coin_screening", mint: r.mint, symbol: "RALLY", name: coin().name, bound: { description: createHash("sha256").update(coin().description ?? "").digest("hex"), uri: null, metadataSha256: null, imageSha256: null, links: coin().links }, checks: r.checks, model: r.model, status: "passed" }).hex);
   });
 
-  it("fails on hard checks without asking the model, and attests the failure", async () => {
+  it("fails on hard checks without asking the model, and attests the failure (never for an unbonded wallet: RT-D-10)", async () => {
     const { chain, gw, swarm } = mk(modelPass);
     const r = await swarm.screenCoin(coin({ creatorBonded: false }));
     expect(r.status).toBe("failed");
     expect(gw.calls).toHaveLength(0);
+    // a free wallet cannot make the screener key pay for an attestation
+    expect(chain.of("attestScreening")).toHaveLength(0);
+    const r2 = await swarm.screenCoin(coin({ name: "Onair Fans", symbol: "OFAN" }));
+    expect(r2.status).toBe("failed");
     expect(chain.of("attestScreening")[0]!.args).toMatchObject({ passed: false });
   });
 

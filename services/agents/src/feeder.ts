@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { silentLogger, type Logger } from "./log.js";
 import type { FrameInclusion } from "./verdict/service.js";
@@ -72,7 +72,25 @@ export interface FeederDeps {
   chain?: ChainReader;
   logger?: Logger;
   now?: () => number;
+  /**
+   * Seed for choosing which committed frames the models see, derived from something the creator cannot know when the frames are
+   * captured (main.ts: the verdict key's signature over the call and its committed frame root). Without one a fresh random seed
+   * is used. Never derived from the frame root alone: the creator knows that before the window ends.
+   */
+  sampleSeed?: (subject: string, root: string) => Uint8Array | Promise<Uint8Array>;
   /** Bearer token for the house runner or indexer when they have one (none today: public reads). */
+}
+
+/** `m` distinct indices of `n` frames: one drawn from each of m equal strata of the window, by a hash PRNG keyed with `seed`. */
+export function sampleFrameIndices(n: number, m: number, seed: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let k = 0; k < m; k++) {
+    const lo = Math.floor((k * n) / m);
+    const hi = Math.max(lo, Math.floor(((k + 1) * n) / m) - 1);
+    const r = createHash("sha256").update(seed).update(`|${k}`).digest().readUInt32BE(0);
+    out.push(lo + (r % (hi - lo + 1)));
+  }
+  return out;
 }
 
 /** A request that must not be retried and must not reach a model (the call goes to the staked panel). */
@@ -359,10 +377,12 @@ export class EventFeeder {
     if (!view.root || view.root.hash !== root || view.frames.length !== frameCount) throw new Error("proof worker frames do not match the committed root yet");
     const want = Math.min(4, Math.max(2, this.cfg.framesPerVerdict ?? 4));
     if (view.frames.length < 2) return false;
-    // Evenly spread, always including the last frame (the end of the window).
-    const picks = new Set<number>();
-    for (let k = 0; k < Math.min(want, view.frames.length); k++) picks.add(Math.round((k * (view.frames.length - 1)) / (Math.min(want, view.frames.length) - 1)));
-    const chosen = [...picks].sort((a, b) => a - b).map((i) => view.frames[i]!);
+    // One frame from each of `want` equal parts of the window (so the models see the whole window), at a position the creator
+    // cannot predict: the seed comes from a secret (see FeederDeps.sampleSeed), not from the public frame root.
+    const seed = this.deps.sampleSeed ? await this.deps.sampleSeed(subject, root) : randomBytes(32);
+    const pickIdx = sampleFrameIndices(view.frames.length, Math.min(want, view.frames.length), seed);
+    const chosen = pickIdx.map((i) => view.frames[i]!);
+    this.logger.log("info", "verdict frames sampled", { subject, frameCount: view.frames.length, indices: pickIdx, seed: createHash("sha256").update(seed).digest("hex").slice(0, 16) });
     const frames: { mime: "image/jpeg"; data: string }[] = [];
     const inclusion: FrameInclusion[] = [];
     for (const f of chosen) {
