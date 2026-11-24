@@ -206,8 +206,6 @@ pub enum MarketsError {
     NothingToRoute,
     #[msg("math overflow")]
     Overflow,
-    #[msg("A creator's market must open at a seed price of 45% to 55% (house markets may set any price)")]
-    SeedPriceOutOfBand,
     #[msg("verdict was not written by the market creator, or is for another mode")]
     WrongVerdict,
     #[msg("a void market's liquidity comes back after its end time")]
@@ -226,6 +224,8 @@ pub enum MarketsError {
     FundingMissing,
     #[msg("the void refund window has closed; the liquidity is collected from now")]
     RefundWindowClosed,
+    #[msg("A creator's market must open at a seed price of 45% to 55% (house markets may set any price)")]
+    SeedPriceOutOfBand,
 }
 
 /// Audit PMP-1: pm-AMM lets anyone bootstrap and trade a pool the moment it exists, so a market must be funded

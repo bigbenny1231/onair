@@ -374,14 +374,14 @@ pub enum CoinsError {
     BadDeadline,
     #[msg("Milestone vote opened before the fund closed or before the last release")]
     VoteTooEarly,
+    #[msg("Not the program's upgrade authority")]
+    NotUpgradeAuthority,
     #[msg("A money vote cannot be pushed past its maximum length by a last-minute yes vote")]
     VoteTooLate,
     #[msg("The holder fund's spend limit for this period is used up")]
     SpendCap,
     #[msg("A spend to the creator or the proposer needs a larger yes vote")]
     PayeeBar,
-    #[msg("Not the program's upgrade authority")]
-    NotUpgradeAuthority,
 }
 
 fn add(a: u64, b: u64) -> Result<u64> {

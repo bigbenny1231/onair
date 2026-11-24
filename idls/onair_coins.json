@@ -2775,23 +2775,23 @@
     },
     {
       "code": 6034,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
+    },
+    {
+      "code": 6035,
       "name": "VoteTooLate",
       "msg": "A money vote cannot be pushed past its maximum length by a last-minute yes vote"
     },
     {
-      "code": 6035,
+      "code": 6036,
       "name": "SpendCap",
       "msg": "The holder fund's spend limit for this period is used up"
     },
     {
-      "code": 6036,
+      "code": 6037,
       "name": "PayeeBar",
       "msg": "A spend to the creator or the proposer needs a larger yes vote"
-    },
-    {
-      "code": 6037,
-      "name": "NotUpgradeAuthority",
-      "msg": "Not the program's upgrade authority"
     }
   ],
   "types": [
