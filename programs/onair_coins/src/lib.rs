@@ -39,6 +39,9 @@ pub const MAX_LOCKS_PER_LEVEL_CHECK: usize = 8;
 pub const MAX_FUND_SECS: i64 = 90 * 86_400;
 /// After the deadline (or the last release) a funded fund with no release for this long can be refunded.
 pub const FUND_STALL_SECS: i64 = 30 * 86_400;
+/// A failed milestone vote only starts this clock; the fund fails when it runs out without a passing release, so a
+/// failed vote cannot pre-empt a passing vote for the same milestone (longer than the longest vote the config allows).
+pub const FAIL_GRACE_SECS: i64 = 10 * 86_400;
 /// Votes that move money (fund spend, milestone release) need this share of the base mint's supply cast,
 /// on top of the config quorum. Snapshot at vote creation.
 pub const MONEY_VOTE_QUORUM_BPS: u64 = 100;
@@ -266,6 +269,10 @@ pub struct CreatorFund {
     /// Deadline at creation, then the time of the last milestone release: the next milestone's vote must
     /// start at or after it, and the stall refund clock runs from it.
     pub last_release_at: i64,
+    // ---- appended (audit r2) ----
+    /// When the first failed milestone vote since the last release was settled (0 = none). The fund fails
+    /// FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
+    pub fail_marked_at: i64,
 }
 
 #[account]
@@ -904,7 +911,7 @@ pub mod onair_coins {
     }
 
     /// Settles the next milestone with its executed holder vote. Passed: pays that milestone's share
-    /// of what was raised to the creator. Failed: the fund fails and backers can take refunds.
+    /// of what was raised to the creator. Failed: starts the failure grace clock (the fund fails after FAIL_GRACE_SECS unless a passing vote releases the milestone first; `refund` applies it).
     /// Anyone may call; the payout only goes to the creator's own token account.
     pub fn release_milestone(ctx: Context<ReleaseMilestone>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
@@ -927,10 +934,12 @@ pub mod onair_coins {
         let passed = ctx.accounts.vote.status == vote_status::PASSED;
         ctx.accounts.vote.consumed = true;
         if !passed {
+            // audit r2: do not fail the fund on the spot (anyone may settle, and a passing vote for the same
+            // milestone may exist); start the grace clock that `refund` checks
             let f = &mut ctx.accounts.fund;
-            f.status = fund_status::FAILED;
-            f.refund_base = sub(f.raised, f.released)?;
-            emit!(FundFailed { fund: fund_key, reason: 1, refund_base: f.refund_base });
+            if f.fail_marked_at == 0 {
+                f.fail_marked_at = now;
+            }
             return Ok(());
         }
         let f = &ctx.accounts.fund;
@@ -958,6 +967,7 @@ pub mod onair_coins {
         f.released = add(f.released, amount)?;
         f.next_milestone = idx + 1;
         f.last_release_at = now;
+        f.fail_marked_at = 0;
         if last {
             f.status = fund_status::DONE;
         }
@@ -983,6 +993,15 @@ pub mod onair_coins {
                 f.status = fund_status::FAILED;
                 f.refund_base = sub(f.raised, f.released)?;
                 emit!(FundFailed { fund: fund_key, reason: 0, refund_base: f.refund_base });
+            } else if f.status == fund_status::RAISING
+                && f.raised >= f.goal
+                && f.fail_marked_at > 0
+                && now >= f.fail_marked_at.saturating_add(FAIL_GRACE_SECS)
+            {
+                // a holder vote failed this milestone and no passing vote released it within the grace
+                f.status = fund_status::FAILED;
+                f.refund_base = sub(f.raised, f.released)?;
+                emit!(FundFailed { fund: fund_key, reason: 1, refund_base: f.refund_base });
             } else if f.status == fund_status::RAISING
                 && f.raised >= f.goal
                 && now >= f.last_release_at.saturating_add(FUND_STALL_SECS)
