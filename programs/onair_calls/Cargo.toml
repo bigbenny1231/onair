@@ -19,6 +19,8 @@ idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "onair-core/idl-bu
 custom-heap = []
 custom-panic = []
 anchor-debug = []
+# MagicBlock ephemeral rollup: delegate / undelegate / commit (see src/er.rs)
+er = ["dep:ephemeral-rollups-sdk"]
 
 [dependencies]
 anchor-lang.workspace = true
@@ -27,6 +29,7 @@ anchor-spl.workspace = true
 onair-core = { path = "../onair_core", features = ["cpi"] }
 onair-proof = { path = "../onair_proof", features = ["cpi"] }
 quorum-vaults = { path = "../quorum_vaults", features = ["cpi"] }
+ephemeral-rollups-sdk = { version = "=0.18.0", features = ["anchor"], optional = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

@@ -1,12 +1,760 @@
+//! onair_calls: live 30-second calls on streams, per-user mode wallets, Sentinel seeds on house
+//! streams, creator exposure, Ride (crash on calls), and native session keys.
+//!
+//! Money: every mode has one escrow token account (owned by the GRANTEE_AUTH PDA). Deposits
+//! credit a Wallet balance; calls, rides and claims move balance internally, so the hot path has
+//! no token CPIs and runs on a MagicBlock ephemeral rollup (feature `er`).
 use anchor_lang::prelude::*;
+use anchor_spl::token_interface::{transfer_checked, TransferChecked};
+use onair_math::calls as m;
 
 declare_id!("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo");
 
+pub mod contexts;
+pub mod errors;
+pub mod events;
+pub mod logic;
+pub mod state;
+#[cfg(feature = "er")]
+pub mod er;
+
+pub use contexts::*;
+#[cfg(feature = "er")]
+pub use er::*;
+use errors::CallsError;
+use events::*;
+use logic::*;
+use state::*;
+
+/// Runs the CPIs a settle or void leaves behind: Sentinel repay and exposure release.
+macro_rules! run_followups {
+    ($a:expr, $call_key:expr, $mode:expr, $f:expr) => {{
+        let f: Followups = $f;
+        if let Some((back, loss)) = f.repay {
+            let s = sentinel_accs(
+                &$a.stream, &$a.treasury, &$a.sentinel_vault, &$a.sentinel_allowance, &$a.sentinel_treasury,
+                &$a.escrow, &$a.grantee_auth, &$a.token_program, &$a.vaults_program,
+            )?;
+            sentinel_repay(&s, back, loss)?;
+            emit!(SeedRepaid { call: $call_key, returned: back, loss });
+        }
+        if f.release > 0 {
+            let core = core_accs(&$a.stream, &$a.core_config, &$a.creator, &$a.caller_auth, &$a.core_program)?;
+            exposure_cpi(&core, $call_key, $a.stream.creator, $mode, f.release, false)?;
+        }
+    }};
+}
+
+#[cfg_attr(feature = "er", ephemeral_rollups_sdk::anchor::ephemeral)]
 #[program]
 pub mod onair_calls {
     use super::*;
-    pub fn ping(_ctx: Context<Ping>) -> Result<()> { Ok(()) }
-}
 
-#[derive(Accounts)]
-pub struct Ping {}
+    // ------------------------------------------------------------ config
+
+    pub fn init_config(ctx: Context<InitConfig>, keeper: Pubkey, fee_recipients: [Pubkey; 3]) -> Result<()> {
+        let c = &mut ctx.accounts.config;
+        c.admin = ctx.accounts.admin.key();
+        c.keeper = keeper;
+        c.fee_recipients = fee_recipients;
+        c.paused = false;
+        c.bump = ctx.bumps.config;
+        emit!(ConfigSet { admin: c.admin, keeper, fee_recipients, paused: false });
+        Ok(())
+    }
+
+    pub fn set_config(ctx: Context<SetConfig>, keeper: Pubkey, fee_recipients: [Pubkey; 3], paused: bool) -> Result<()> {
+        let c = &mut ctx.accounts.config;
+        c.keeper = keeper;
+        c.fee_recipients = fee_recipients;
+        c.paused = paused;
+        emit!(ConfigSet { admin: c.admin, keeper, fee_recipients, paused });
+        Ok(())
+    }
+
+    /// One escrow per mode. Mode 0 must use core's PTS mint, mode 1 the native mint.
+    pub fn init_treasury(ctx: Context<InitTreasury>, mode: u8) -> Result<()> {
+        let mint = ctx.accounts.mint.key();
+        match mode {
+            MODE_PLAY => require_keys_eq!(mint, ctx.accounts.core_config.pts_mint, CallsError::BadMint),
+            MODE_REAL => require_keys_eq!(mint, NATIVE_MINT, CallsError::BadMint),
+            _ => return err!(CallsError::BadMode),
+        }
+        let t = &mut ctx.accounts.treasury;
+        t.mode = mode;
+        t.mint = mint;
+        t.escrow = ctx.accounts.escrow.key();
+        t.token_program = ctx.accounts.token_program.key();
+        t.decimals = ctx.accounts.mint.decimals;
+        t.bump = ctx.bumps.treasury;
+        emit!(TreasuryCreated { mode, mint, escrow: t.escrow });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ wallets
+
+    pub fn deposit(ctx: Context<Deposit>, mode: u8, amount: u64) -> Result<()> {
+        require!(amount > 0, CallsError::ZeroAmount);
+        let a = &ctx.accounts;
+        transfer_checked(
+            CpiContext::new(
+                a.token_program.key(),
+                TransferChecked {
+                    from: a.user_token.to_account_info(),
+                    mint: a.mint.to_account_info(),
+                    to: a.escrow.to_account_info(),
+                    authority: a.owner.to_account_info(),
+                },
+            ),
+            amount,
+            a.mint.decimals,
+        )?;
+        let w = &mut ctx.accounts.wallet;
+        if w.owner == Pubkey::default() {
+            w.owner = ctx.accounts.owner.key();
+            w.mode = mode;
+            w.bump = ctx.bumps.wallet;
+        }
+        w.balance = math(w.balance.checked_add(amount))?;
+        emit!(Deposited { owner: w.owner, mode, amount, balance: w.balance });
+        Ok(())
+    }
+
+    pub fn withdraw(ctx: Context<Withdraw>, mode: u8, amount: u64) -> Result<()> {
+        require!(amount > 0, CallsError::ZeroAmount);
+        let w = &mut ctx.accounts.wallet;
+        w.balance = w.balance.checked_sub(amount).ok_or_else(|| error!(CallsError::InsufficientBalance))?;
+        let balance = w.balance;
+        let a = &ctx.accounts;
+        let bump = [ctx.bumps.grantee_auth];
+        let signer: &[&[&[u8]]] = &[&[seeds::GRANTEE_AUTH, &bump]];
+        transfer_checked(
+            CpiContext::new_with_signer(
+                a.token_program.key(),
+                TransferChecked {
+                    from: a.escrow.to_account_info(),
+                    mint: a.mint.to_account_info(),
+                    to: a.user_token.to_account_info(),
+                    authority: a.grantee_auth.to_account_info(),
+                },
+                signer,
+            ),
+            amount,
+            a.mint.decimals,
+        )?;
+        emit!(Withdrawn { owner: a.owner.key(), mode, amount, balance });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ streams
+
+    pub fn create_stream(ctx: Context<CreateStream>, id: u64, mode: u8, coin_mint: Option<Pubkey>) -> Result<()> {
+        require!(!ctx.accounts.config.paused, CallsError::Paused);
+        require!(mode <= MODE_REAL, CallsError::BadMode);
+        let s = &mut ctx.accounts.stream;
+        s.authority = ctx.accounts.authority.key();
+        s.creator = ctx.accounts.creator.key();
+        s.operator = Pubkey::default();
+        s.id = id;
+        s.mode = mode;
+        s.is_house = ctx.accounts.creator.is_house;
+        s.coin_mint = coin_mint.unwrap_or_default();
+        s.bump = ctx.bumps.stream;
+        s.caller_bump = Pubkey::find_program_address(&[seeds::CALLER_AUTH], &crate::ID).1;
+        s.grantee_bump = Pubkey::find_program_address(&[seeds::GRANTEE_AUTH], &crate::ID).1;
+        emit!(StreamCreated { stream: s.key(), authority: s.authority, id, mode, is_house: s.is_house, coin_mint: s.coin_mint });
+        Ok(())
+    }
+
+    pub fn set_stream(ctx: Context<SetStream>, operator: Pubkey, coin_mint: Option<Pubkey>) -> Result<()> {
+        let s = &mut ctx.accounts.stream;
+        s.operator = operator;
+        s.coin_mint = coin_mint.unwrap_or_default();
+        emit!(StreamUpdated { stream: s.key(), operator, coin_mint: s.coin_mint });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ calls
+
+    /// Opens the next call on a stream: 12 s open, lock, 30 s watch. On house streams it stores
+    /// the sealed window secret; the keeper may seed both sides from Sentinel; as a ride rung the
+    /// riders' block joins the survive side.
+    pub fn open_call(ctx: Context<OpenCall>, args: OpenCallArgs) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(!a.config.paused, CallsError::Paused);
+        let signer = a.signer.key();
+        require!(is_runner(&signer, &a.stream, &a.config), CallsError::Unauthorized);
+        let call_key = a.call.key();
+        let stream_key = a.stream.key();
+        let mode = a.stream.mode;
+        let is_house = a.stream.is_house;
+
+        if is_house {
+            require!(args.secret_hash != [0u8; 32], CallsError::MissingSecret);
+        }
+        if args.holder_threshold > 0 {
+            require!(a.stream.coin_mint != Pubkey::default(), CallsError::NoCoin);
+            require!(!args.ride_rung, CallsError::BadRide);
+        }
+
+        let lock_at = math(now.checked_add(m::OPEN_SECS))?;
+        let watch_starts_at = if is_house {
+            // estimate until lock_call fixes the drand round
+            math(m::drand_round_time(math(m::drand_watch_round(lock_at))?))?
+        } else {
+            lock_at
+        };
+        let watch_ends_at = math(watch_starts_at.checked_add(m::WATCH_SECS))?;
+
+        let c = &mut a.call;
+        c.stream = stream_key;
+        c.index = a.stream.next_call;
+        c.question_hash = args.question_hash;
+        c.phase = phase::OPEN;
+        c.opened_at = now;
+        c.lock_at = lock_at;
+        c.watch_starts_at = watch_starts_at;
+        c.watch_ends_at = watch_ends_at;
+        c.reveal_deadline = if is_house { math(watch_ends_at.checked_add(m::REVEAL_GRACE_SECS))? } else { 0 };
+        c.secret_hash = args.secret_hash;
+        c.holder_threshold = args.holder_threshold;
+        c.bump = ctx.bumps.call;
+        a.stream.next_call = math(a.stream.next_call.checked_add(1))?;
+
+        // Sentinel seeds: equal on both sides, keeper only.
+        if args.seed_each > 0 {
+            require_keys_eq!(signer, a.config.keeper, CallsError::SeedNotAllowed);
+            let total = math(args.seed_each.checked_mul(2))?;
+            let s = sentinel_accs(
+                &a.stream, &a.treasury, &a.sentinel_vault, &a.sentinel_allowance, &a.sentinel_treasury,
+                &a.escrow, &a.grantee_auth, &a.token_program, &a.vaults_program,
+            )?;
+            sentinel_draw(&s, total)?;
+            a.call.seed_each = args.seed_each;
+            a.call.yes_pool = args.seed_each;
+            a.call.no_pool = args.seed_each;
+            emit!(SeedDrawn { call: call_key, seed_each: args.seed_each, total });
+        }
+
+        // Ride rung: the riders' block moves from the ride onto the survive side.
+        let mut rider_pool = 0u64;
+        let mut ride_key = Pubkey::default();
+        if args.ride_rung {
+            let r = a.ride.as_mut().ok_or_else(|| error!(CallsError::BadRide))?;
+            require_keys_eq!(r.key(), a.stream.active_ride, CallsError::BadRide);
+            require_keys_eq!(r.stream, stream_key, CallsError::BadRide);
+            require!(r.status == ride_status::ACTIVE, CallsError::RideNotActive);
+            require!(r.rung_call == Pubkey::default(), CallsError::RideLocked);
+            let v = math(m::ride_value(r.total_shares, r.index))?;
+            r.balance = math(r.balance.checked_sub(v))?;
+            r.rung_call = call_key;
+            ride_key = r.key();
+            rider_pool = v;
+            let survive = r.survive_side;
+            let index = r.index;
+            let c = &mut a.call;
+            c.ride = ride_key;
+            c.survive_side = survive;
+            c.rider_pool = v;
+            if survive == m::SIDE_YES {
+                c.yes_pool = math(c.yes_pool.checked_add(v))?;
+            } else {
+                c.no_pool = math(c.no_pool.checked_add(v))?;
+            }
+            emit!(RideRungOpened { ride: ride_key, call: call_key, rider_pool: v, index });
+            if !is_house && v > 0 {
+                let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+                exposure_cpi(&core, call_key, a.stream.creator, mode, v, true)?;
+                a.call.exposure = v;
+            }
+        }
+
+        let c = &a.call;
+        emit!(CallOpened {
+            stream: stream_key,
+            call: call_key,
+            index: c.index,
+            question_hash: c.question_hash,
+            opened_at: now,
+            lock_at,
+            watch_ends_at,
+            is_house,
+            secret_hash: c.secret_hash,
+            holder_threshold: c.holder_threshold,
+            seed_each: c.seed_each,
+            ride: ride_key,
+            rider_pool,
+            yes_pool: c.yes_pool,
+            no_pool: c.no_pool,
+        });
+        Ok(())
+    }
+
+    /// Moves `amount` of the wallet's balance onto a side. Signed by the owner or by a session
+    /// key. Rejected at or after lock, for excluded wallets, for the creator on their own stream,
+    /// and on holder-only calls below the coin threshold.
+    pub fn place_call(ctx: Context<PlaceCall>, side: u8, amount: u64) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(!a.config.paused, CallsError::Paused);
+        require!(side == m::SIDE_YES || side == m::SIDE_NO, CallsError::BadSide);
+        require!(amount > 0, CallsError::ZeroAmount);
+        require!(a.call.phase == phase::OPEN && now < a.call.lock_at, CallsError::CallLocked);
+        let owner = a.wallet.owner;
+        ensure_not_excluded(&a.excluded.to_account_info())?;
+        require_keys_neq!(owner, a.stream.authority, CallsError::OwnStream);
+        let via_session = authorize(&a.signer.key(), &owner, &mut a.session, amount, now)?;
+
+        if a.call.holder_threshold > 0 {
+            let t = a.holder_token.as_ref().ok_or_else(|| error!(CallsError::HolderGate))?;
+            require_keys_eq!(t.mint, a.stream.coin_mint, CallsError::HolderGate);
+            require_keys_eq!(t.owner, owner, CallsError::HolderGate);
+            require!(t.amount >= a.call.holder_threshold, CallsError::HolderGate);
+        }
+
+        a.wallet.balance = a.wallet.balance.checked_sub(amount).ok_or_else(|| error!(CallsError::InsufficientBalance))?;
+        let call_key = a.call.key();
+        let c = &mut a.call;
+        if side == m::SIDE_YES {
+            c.yes_pool = math(c.yes_pool.checked_add(amount))?;
+        } else {
+            c.no_pool = math(c.no_pool.checked_add(amount))?;
+        }
+        let p = &mut a.position;
+        if p.call == Pubkey::default() {
+            p.call = call_key;
+            p.owner = owner;
+            p.bump = ctx.bumps.position;
+        }
+        if side == m::SIDE_YES {
+            p.yes_amount = math(p.yes_amount.checked_add(amount))?;
+        } else {
+            p.no_amount = math(p.no_amount.checked_add(amount))?;
+        }
+
+        if !a.stream.is_house {
+            let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+            exposure_cpi(&core, call_key, a.stream.creator, a.stream.mode, amount, true)?;
+            a.call.exposure = math(a.call.exposure.checked_add(amount))?;
+        }
+        emit!(CallPlaced {
+            call: call_key,
+            owner,
+            side,
+            amount,
+            yes_pool: a.call.yes_pool,
+            no_pool: a.call.no_pool,
+            session: via_session,
+            balance: a.wallet.balance,
+        });
+        Ok(())
+    }
+
+    /// Permissionless once lock_at passes. On house streams it records the drand quicknet round
+    /// the watch window starts on: the first round published 2 s or more after lock.
+    pub fn lock_call(ctx: Context<LockCall>) -> Result<()> {
+        let now = now()?;
+        let is_house = ctx.accounts.stream.is_house;
+        let key = ctx.accounts.call.key();
+        let c = &mut ctx.accounts.call;
+        require!(c.phase == phase::OPEN, CallsError::WrongPhase);
+        require!(now >= c.lock_at, CallsError::TooEarly);
+        c.phase = phase::LOCKED;
+        if is_house {
+            let round = math(m::drand_watch_round(c.lock_at))?;
+            c.drand_round = round;
+            c.watch_starts_at = math(m::drand_round_time(round))?;
+            c.watch_ends_at = math(c.watch_starts_at.checked_add(m::WATCH_SECS))?;
+            c.reveal_deadline = math(c.watch_ends_at.checked_add(m::REVEAL_GRACE_SECS))?;
+        }
+        emit!(CallLocked {
+            call: key,
+            drand_round: c.drand_round,
+            watch_starts_at: c.watch_starts_at,
+            watch_ends_at: c.watch_ends_at,
+            reveal_deadline: c.reveal_deadline,
+            yes_pool: c.yes_pool,
+            no_pool: c.no_pool,
+        });
+        Ok(())
+    }
+
+    /// Permissionless. Reads the onair_proof Verdict for the call: YES/NO pays, VOID refunds.
+    /// House calls with no usable verdict by the reveal deadline void. Also steps or busts the
+    /// ride when the call is a rung, repays the Sentinel seed, and releases creator exposure.
+    pub fn settle_call(ctx: Context<SettleCall>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        let call_key = a.call.key();
+        let mode = a.stream.mode;
+        require!(a.call.phase == phase::LOCKED, CallsError::WrongPhase);
+
+        let info = a.verdict.to_account_info();
+        let verdict = if info.owner == &onair_proof::ID && !info.data_is_empty() {
+            let data = info.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            Some(onair_proof::Verdict::try_deserialize(&mut slice)?)
+        } else {
+            None
+        };
+
+        use onair_proof::{outcome as o, status as st};
+        let usable = verdict.as_ref().filter(|v| {
+            matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
+        });
+        let house_expired = a.stream.is_house && now > a.call.reveal_deadline;
+
+        let followups = match usable {
+            Some(v) => {
+                require_keys_eq!(v.subject, call_key, CallsError::BadVerdict);
+                if a.stream.is_house && v.drand_round != 0 {
+                    require!(v.drand_round == a.call.drand_round, CallsError::DrandMismatch);
+                }
+                let ride = ride_for(&a.call, &mut a.ride)?;
+                match v.outcome {
+                    o::YES | o::NO => {
+                        require!(now >= a.call.watch_ends_at, CallsError::TooEarly);
+                        apply_outcome(call_key, &mut a.call, &mut a.stream, ride, v.outcome, v.grade, v.status, now)?
+                    }
+                    o::VOID => apply_void(call_key, &mut a.call, ride, void_reason::VERDICT, now)?,
+                    _ => return err!(CallsError::BadVerdict),
+                }
+            }
+            None if house_expired => {
+                let ride = ride_for(&a.call, &mut a.ride)?;
+                apply_void(call_key, &mut a.call, ride, void_reason::NO_REVEAL, now)?
+            }
+            None => return err!(CallsError::VerdictNotReady),
+        };
+        run_followups!(a, call_key, mode, followups);
+        Ok(())
+    }
+
+    /// Credits a position's payout (or refund on a void) to the owner's wallet. Permissionless
+    /// crank: the money only ever goes to the owner's wallet.
+    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let call_key = a.call.key();
+        let c = &mut a.call;
+        let p = &mut a.position;
+        require!(!p.claimed, CallsError::AlreadyClaimed);
+        let (amount, refund) = match c.phase {
+            phase::SETTLED => {
+                let stake = if c.outcome == m::SIDE_YES { p.yes_amount } else { p.no_amount };
+                (math(m::payout(stake, c.winning_pool, c.losing_pool))?, false)
+            }
+            phase::VOIDED => (math(p.yes_amount.checked_add(p.no_amount))?, true),
+            _ => return err!(CallsError::WrongPhase),
+        };
+        p.claimed = true;
+        p.payout = amount;
+        c.paid_out = math(c.paid_out.checked_add(amount))?;
+        require!(math(c.paid_out.checked_add(c.fee_total))? <= math(c.total())?, CallsError::PoolExceeded);
+        a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
+        emit!(Claimed { call: call_key, owner: p.owner, amount, refund });
+        Ok(())
+    }
+
+    /// Voids a call so the stream can move forward: the keeper any time before settle, the
+    /// stream authority or operator while the call is still open, anyone once the call is stale.
+    pub fn void_forward(ctx: Context<VoidForward>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        let signer = a.signer.key();
+        let call_key = a.call.key();
+        let mode = a.stream.mode;
+        let stale = now > math(a.call.watch_ends_at.checked_add(m::STALE_VOID_SECS))?;
+        let reason = if signer == a.config.keeper
+            || (is_runner(&signer, &a.stream, &a.config) && a.call.phase == phase::OPEN)
+        {
+            void_reason::OPERATOR
+        } else if stale {
+            void_reason::STALE
+        } else {
+            return err!(CallsError::Unauthorized);
+        };
+        let ride = ride_for(&a.call, &mut a.ride)?;
+        let f = apply_void(call_key, &mut a.call, ride, reason, now)?;
+        run_followups!(a, call_key, mode, f);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ ride
+
+    pub fn start_ride(ctx: Context<StartRide>, question_hash: [u8; 32], survive_side: u8) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(!a.config.paused, CallsError::Paused);
+        require!(is_runner(&a.signer.key(), &a.stream, &a.config), CallsError::Unauthorized);
+        require!(survive_side == m::SIDE_YES || survive_side == m::SIDE_NO, CallsError::BadSide);
+        require!(a.stream.active_ride == Pubkey::default(), CallsError::RideAlreadyActive);
+        let ride_key = a.ride.key();
+        let r = &mut a.ride;
+        r.stream = a.stream.key();
+        r.id = a.stream.next_ride;
+        r.survive_side = survive_side;
+        r.question_hash = question_hash;
+        r.status = ride_status::ACTIVE;
+        r.index = m::INDEX_SCALE;
+        r.started_at = now;
+        r.bump = ctx.bumps.ride;
+        let (stream, id) = (r.stream, r.id);
+        a.stream.active_ride = ride_key;
+        a.stream.next_ride = math(a.stream.next_ride.checked_add(1))?;
+        emit!(RideStarted { stream, ride: ride_key, id, survive_side, question_hash });
+        Ok(())
+    }
+
+    /// Ends a ride between rungs. Riders cash out at the final index.
+    pub fn end_ride(ctx: Context<EndRide>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(is_runner(&a.signer.key(), &a.stream, &a.config), CallsError::Unauthorized);
+        let ride_key = a.ride.key();
+        let r = &mut a.ride;
+        require!(r.status == ride_status::ACTIVE, CallsError::RideNotActive);
+        require!(r.rung_call == Pubkey::default(), CallsError::RideLocked);
+        r.status = ride_status::ENDED;
+        let (index, rungs) = (r.index, r.rungs);
+        if a.stream.active_ride == ride_key {
+            a.stream.active_ride = Pubkey::default();
+        }
+        emit!(RideEnded { ride: ride_key, index, rungs });
+        Ok(())
+    }
+
+    /// Joins the survive side of the ride at the current index. Between rungs the stake waits
+    /// in the ride; while a rung is open it goes straight into that rung's survive pool.
+    pub fn join_ride(ctx: Context<JoinRide>, stake: u64) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(!a.config.paused, CallsError::Paused);
+        require!(stake > 0, CallsError::ZeroAmount);
+        require!(a.ride.status == ride_status::ACTIVE, CallsError::RideNotActive);
+        let owner = a.wallet.owner;
+        ensure_not_excluded(&a.excluded.to_account_info())?;
+        require_keys_neq!(owner, a.stream.authority, CallsError::OwnStream);
+        let via_session = authorize(&a.signer.key(), &owner, &mut a.session, stake, now)?;
+
+        let shares = math(m::ride_shares(stake, a.ride.index))?;
+        require!(shares > 0, CallsError::ZeroAmount);
+        a.wallet.balance = a.wallet.balance.checked_sub(stake).ok_or_else(|| error!(CallsError::InsufficientBalance))?;
+
+        let ride_key = a.ride.key();
+        if a.ride.rung_call != Pubkey::default() {
+            let rung = a.ride.rung_call;
+            let c = a.rung_call.as_mut().ok_or_else(|| error!(CallsError::BadRide))?;
+            require_keys_eq!(c.key(), rung, CallsError::BadRide);
+            require!(c.phase == phase::OPEN && now < c.lock_at, CallsError::RideLocked);
+            c.rider_pool = math(c.rider_pool.checked_add(stake))?;
+            if c.survive_side == m::SIDE_YES {
+                c.yes_pool = math(c.yes_pool.checked_add(stake))?;
+            } else {
+                c.no_pool = math(c.no_pool.checked_add(stake))?;
+            }
+            if !a.stream.is_house {
+                let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+                exposure_cpi(&core, rung, a.stream.creator, a.stream.mode, stake, true)?;
+                if let Some(c) = a.rung_call.as_mut() {
+                    c.exposure = math(c.exposure.checked_add(stake))?;
+                }
+            }
+        } else {
+            a.ride.balance = math(a.ride.balance.checked_add(stake))?;
+        }
+
+        let index = a.ride.index;
+        let rp = &mut a.rider;
+        let fresh = rp.ride == Pubkey::default();
+        if fresh {
+            rp.ride = ride_key;
+            rp.owner = owner;
+            rp.entry_index = index;
+            rp.bump = ctx.bumps.rider;
+        } else if rp.cashed_out || rp.shares == 0 {
+            rp.entry_index = index;
+            rp.cashed_out = false;
+        }
+        rp.shares = math(rp.shares.checked_add(shares))?;
+        rp.stake = math(rp.stake.checked_add(stake))?;
+        if fresh {
+            a.ride.riders = math(a.ride.riders.checked_add(1))?;
+        }
+        a.ride.total_shares = math(a.ride.total_shares.checked_add(shares))?;
+        emit!(RideJoined { ride: ride_key, owner, stake, shares, index, session: via_session });
+        Ok(())
+    }
+
+    /// Cashes a rider out at shares x index: between rungs, during an open rung (taken back off
+    /// the survive side), or after the ride ended. A busted ride pays zero.
+    pub fn cash_out(ctx: Context<CashOut>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        let owner = a.rider.owner;
+        // cash_out spends nothing, so a session only needs to be live
+        let mut session = a.session.take();
+        authorize(&a.signer.key(), &owner, &mut session, 0, now)?;
+        require!(a.rider.shares > 0, CallsError::NothingToCashOut);
+        let shares = a.rider.shares;
+        let index = a.ride.index;
+        let value = math(m::ride_value(shares, index))?;
+        let ride_key = a.ride.key();
+
+        if a.ride.status == ride_status::ACTIVE && a.ride.rung_call != Pubkey::default() {
+            let rung = a.ride.rung_call;
+            let c = a.rung_call.as_mut().ok_or_else(|| error!(CallsError::RideLocked))?;
+            require_keys_eq!(c.key(), rung, CallsError::BadRide);
+            require!(c.phase == phase::OPEN && now < c.lock_at, CallsError::RideLocked);
+            c.rider_pool = c.rider_pool.checked_sub(value).ok_or_else(|| error!(CallsError::PoolExceeded))?;
+            if c.survive_side == m::SIDE_YES {
+                c.yes_pool = math(c.yes_pool.checked_sub(value))?;
+            } else {
+                c.no_pool = math(c.no_pool.checked_sub(value))?;
+            }
+        } else {
+            a.ride.balance = a.ride.balance.checked_sub(value).ok_or_else(|| error!(CallsError::PoolExceeded))?;
+        }
+        a.ride.total_shares = math(a.ride.total_shares.checked_sub(shares))?;
+        a.rider.shares = 0;
+        a.rider.cashed_out = true;
+        a.rider.payout = math(a.rider.payout.checked_add(value))?;
+        a.wallet.balance = math(a.wallet.balance.checked_add(value))?;
+        // Last rider out of a finished ride: rounding dust goes to the protocol share.
+        if a.ride.total_shares == 0 && a.ride.status != ride_status::ACTIVE && a.ride.balance > 0 {
+            a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(a.ride.balance))?;
+            a.ride.balance = 0;
+        }
+        emit!(RideCashedOut { ride: ride_key, owner, shares, index, payout: value });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ sessions
+
+    /// Authorizes an ephemeral signer for place_call / join_ride / cash_out until `expires_at`,
+    /// up to `spend_cap` total stake. `lamports` funds the signer's fees and rent.
+    pub fn create_session(
+        ctx: Context<CreateSession>,
+        session_signer: Pubkey,
+        expires_at: i64,
+        spend_cap: u64,
+        lamports: u64,
+    ) -> Result<()> {
+        let now = now()?;
+        require!(expires_at > now && expires_at <= now + MAX_SESSION_SECS, CallsError::BadExpiry);
+        require_keys_neq!(session_signer, ctx.accounts.owner.key(), CallsError::SessionInvalid);
+        if lamports > 0 {
+            anchor_lang::system_program::transfer(
+                CpiContext::new(
+                    anchor_lang::system_program::ID,
+                    anchor_lang::system_program::Transfer {
+                        from: ctx.accounts.owner.to_account_info(),
+                        to: ctx.accounts.session_signer_account.to_account_info(),
+                    },
+                ),
+                lamports,
+            )?;
+        }
+        let s = &mut ctx.accounts.session;
+        s.owner = ctx.accounts.owner.key();
+        s.session_signer = session_signer;
+        s.expires_at = expires_at;
+        s.spend_cap = spend_cap;
+        s.spent = 0;
+        s.bump = ctx.bumps.session;
+        emit!(SessionCreated { owner: s.owner, session_signer, expires_at, spend_cap });
+        Ok(())
+    }
+
+    pub fn revoke_session(ctx: Context<RevokeSession>) -> Result<()> {
+        let s = &ctx.accounts.session;
+        emit!(SessionRevoked { owner: s.owner, session_signer: s.session_signer });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ fees
+
+    /// Moves the creator's 0.8% share into the creator's wallet in the stream's mode.
+    pub fn claim_creator_fees(ctx: Context<ClaimCreatorFees>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let amount = a.stream.creator_fees;
+        require!(amount > 0, CallsError::NothingToClaim);
+        a.stream.creator_fees = 0;
+        let mode = a.stream.mode;
+        let w = &mut a.wallet;
+        if w.owner == Pubkey::default() {
+            w.owner = a.authority.key();
+            w.mode = mode;
+            w.bump = ctx.bumps.wallet;
+        }
+        w.balance = math(w.balance.checked_add(amount))?;
+        emit!(CreatorFeesClaimed { stream: a.stream.key(), authority: a.authority.key(), amount });
+        Ok(())
+    }
+
+    /// Permissionless: sends the protocol, holder fund and resolver shares to the configured
+    /// recipients' token accounts.
+    pub fn sweep_fees(ctx: Context<SweepFees>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let (p, h, r) = (a.stream.protocol_fees, a.stream.holder_fees, a.stream.resolver_fees);
+        require!(p > 0 || h > 0 || r > 0, CallsError::NothingToClaim);
+        a.stream.protocol_fees = 0;
+        a.stream.holder_fees = 0;
+        a.stream.resolver_fees = 0;
+        let bump = [ctx.bumps.grantee_auth];
+        let signer: &[&[&[u8]]] = &[&[seeds::GRANTEE_AUTH, &bump]];
+        for (amount, to) in [
+            (p, a.protocol_token.to_account_info()),
+            (h, a.holder_token.to_account_info()),
+            (r, a.resolver_token.to_account_info()),
+        ] {
+            if amount == 0 {
+                continue;
+            }
+            transfer_checked(
+                CpiContext::new_with_signer(
+                    a.token_program.key(),
+                    TransferChecked {
+                        from: a.escrow.to_account_info(),
+                        mint: a.mint.to_account_info(),
+                        to,
+                        authority: a.grantee_auth.to_account_info(),
+                    },
+                    signer,
+                ),
+                amount,
+                a.mint.decimals,
+            )?;
+        }
+        emit!(FeesSwept { stream: a.stream.key(), protocol: p, holder: h, resolver: r });
+        Ok(())
+    }
+
+    /// Marks a batch boundary. On the base layer it only records the point (event); inside an
+    /// ephemeral rollup the `er` build's commit_state instruction commits accounts back.
+    pub fn commit_batch(ctx: Context<CommitBatch>) -> Result<()> {
+        let a = &ctx.accounts;
+        require!(is_runner(&a.signer.key(), &a.stream, &a.config), CallsError::Unauthorized);
+        emit!(BatchCommitted { stream: a.stream.key(), next_call: a.stream.next_call, at: now()?, ephemeral: false });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ MagicBlock ER (feature `er`)
+
+    /// Delegates a Stream / Call / RideRound (runner) or Wallet / Position / RidePosition (owner).
+    #[cfg(feature = "er")]
+    pub fn delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> Result<()> {
+        er::handle_delegate_state(ctx, account_kind)
+    }
+
+    /// Inside the ER: commit the stream and the remaining accounts to the base layer.
+    #[cfg(feature = "er")]
+    pub fn commit_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
+        er::handle_commit_state(ctx)
+    }
+
+    /// Inside the ER: commit and undelegate the remaining accounts.
+    #[cfg(feature = "er")]
+    pub fn undelegate_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
+        er::handle_undelegate_state(ctx)
+    }
+}

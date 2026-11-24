@@ -1,0 +1,79 @@
+use anchor_lang::prelude::*;
+
+#[error_code]
+pub enum CallsError {
+    #[msg("Program is paused")]
+    Paused,
+    #[msg("Not allowed")]
+    Unauthorized,
+    #[msg("Mode must be 0 (play) or 1 (real)")]
+    BadMode,
+    #[msg("Mint does not match the mode")]
+    BadMint,
+    #[msg("Amount must be above zero")]
+    ZeroAmount,
+    #[msg("Insufficient wallet balance")]
+    InsufficientBalance,
+    #[msg("Side must be 1 (yes) or 2 (no)")]
+    BadSide,
+    #[msg("Calls are locked for this window")]
+    CallLocked,
+    #[msg("Call is not in the right phase")]
+    WrongPhase,
+    #[msg("Too early")]
+    TooEarly,
+    #[msg("Wallet is excluded from trading")]
+    Excluded,
+    #[msg("A creator cannot call on their own stream")]
+    OwnStream,
+    #[msg("Holder-only call: coin balance below the threshold")]
+    HolderGate,
+    #[msg("Holder-only calls need a coin mint on the stream")]
+    NoCoin,
+    #[msg("House calls need a sealed window secret")]
+    MissingSecret,
+    #[msg("Verdict not ready")]
+    VerdictNotReady,
+    #[msg("Verdict does not match this call")]
+    BadVerdict,
+    #[msg("Verdict drand round does not match the call")]
+    DrandMismatch,
+    #[msg("Already claimed")]
+    AlreadyClaimed,
+    #[msg("Nothing to claim")]
+    NothingToClaim,
+    #[msg("Payouts would exceed the pool")]
+    PoolExceeded,
+    #[msg("Math overflow")]
+    MathOverflow,
+    #[msg("Missing onair_core accounts for exposure")]
+    MissingCoreAccounts,
+    #[msg("Missing Sentinel vault accounts")]
+    MissingSentinelAccounts,
+    #[msg("Sentinel accounts do not match")]
+    BadSentinel,
+    #[msg("Only the keeper may request Sentinel seeds")]
+    SeedNotAllowed,
+    #[msg("Ride is not active")]
+    RideNotActive,
+    #[msg("Ride already active on this stream")]
+    RideAlreadyActive,
+    #[msg("Riders are locked into the current rung")]
+    RideLocked,
+    #[msg("Ride account or rung call missing or wrong")]
+    BadRide,
+    #[msg("Nothing to cash out")]
+    NothingToCashOut,
+    #[msg("Session signer not authorized")]
+    SessionInvalid,
+    #[msg("Session expired")]
+    SessionExpired,
+    #[msg("Session spend cap reached")]
+    SessionCapExceeded,
+    #[msg("Session expiry out of range")]
+    BadExpiry,
+    #[msg("Fee recipient account does not match")]
+    BadRecipient,
+    #[msg("Escrow account does not match the treasury")]
+    BadEscrow,
+}
