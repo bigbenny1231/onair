@@ -42,7 +42,7 @@ const MAX_LEAVES = 2000;
 export const MAX_SETTLE_FRAME_BYTES = 192 * 1024;
 /** How long a settle that failed (disk error and the like) waits before the next try, ms. */
 const SETTLE_RETRY_MS = 5_000;
-/** A relay clock further than this from the local one is ignored (OFF-PROOF-BRIDGE-2). */
+/** A relay clock further than this from the local one only produces a warning: the relay's time is never used (RT-C-7). */
 export const MAX_RELAY_CLOCK_SKEW_MS = 10_000;
 /** A call may not start further ahead than this, nor end in the past. */
 export const MAX_CALL_START_AHEAD_MS = 5 * 60_000;
@@ -100,7 +100,6 @@ export class Bridge {
   private programId: Uint8Array;
   private programIdStr: string;
   private clock: () => number;
-  private offset = 0;
   private lastNow = 0;
   private seq = 0;
   private prev: Uint8Array = ZERO32;
@@ -133,9 +132,9 @@ export class Bridge {
     return this.seq;
   }
 
-  /** Bridge clock: relay-corrected and never going backwards. */
+  /** Bridge clock: this machine's clock, never going backwards. The relay never adjusts it. */
   now(): number {
-    const t = Math.max(this.lastNow, this.clock() + this.offset);
+    const t = Math.max(this.lastNow, this.clock());
     this.lastNow = t;
     return t;
   }
@@ -161,16 +160,12 @@ export class Bridge {
       sessionFrame: (nonce, nextSeq, prevDigest) => this.sessionFrame(nonce, nextSeq, prevDigest),
       onCall: (c) => this.openRelayCall(c),
       onCancel: (s) => this.cancelCall(s),
+      // The relay's clock is only a diagnostic: it is unsigned, so judging with it would let a hostile relay shift every un-dated
+      // event across a window edge (RT-C-7). Events are stamped with this machine's clock (keep it NTP-synced); the call's window
+      // is the chain's.
       onServerTime: (t) => {
         const off = t - this.clock();
-        if (!Number.isFinite(off) || Math.abs(off) > MAX_RELAY_CLOCK_SKEW_MS) {
-          this.o.log(`[clock] relay clock differs by ${off} ms; ignoring it (limit ${MAX_RELAY_CLOCK_SKEW_MS} ms)`);
-          return;
-        }
-        if (Math.abs(off - this.offset) > 250) {
-          this.offset = off;
-          this.o.log(`[clock] relay clock differs by ${off} ms; using the relay's time`);
-        }
+        if (Number.isFinite(off) && Math.abs(off) > MAX_RELAY_CLOCK_SKEW_MS) this.o.log(`[clock] the relay's clock differs from this machine's by ${off} ms; this machine's clock is used. Check that it is synced (NTP).`);
       },
       log: this.o.log,
     });

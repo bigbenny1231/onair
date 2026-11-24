@@ -36,6 +36,7 @@ export * from "./lookup";
 export * from "./errors";
 export * from "./bond";
 export * from "./perps";
+export * from "./questions";
 export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";
 export * from "./generated";

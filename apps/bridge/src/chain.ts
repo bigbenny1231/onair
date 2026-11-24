@@ -6,7 +6,8 @@
  */
 import { base58 } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { templateById, type CallSpec } from "./calls.ts";
+import type { CallSpec } from "./calls.ts";
+import { canonicalQuestionText } from "./questions.ts";
 
 export interface ChainCall {
   stream: string;
@@ -36,8 +37,7 @@ const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "
 
 /** The canonical question text of a relay call: a pure function of its template and params (never the relay's own text). */
 export function canonicalQuestion(spec: Pick<CallSpec, "template" | "params">): string | null {
-  const tpl = templateById(spec.template);
-  return tpl ? tpl.question(spec.params ?? {}) : null;
+  return canonicalQuestionText(spec.template, spec.params);
 }
 
 export type ChainVerdict = { error: string } | { call: ChainCall; question: string };
@@ -60,7 +60,7 @@ export async function verifyAgainstChain(spec: CallSpec, chain: CallChain, feedK
   if (c.feedKey !== feedKey) return { error: "the stream's creator does not use this Bridge's feed key" };
   if (c.mode !== spec.mode) return { error: `mode differs from chain (${c.mode})` };
   const question = canonicalQuestion(spec);
-  if (question === null) return { error: "unknown template" };
+  if (question === null) return { error: "unknown template or params outside the template's allowed values" };
   if (hex(sha256(new TextEncoder().encode(question))) !== c.questionHash.toLowerCase()) return { error: "the relay's template and params are not the question this call was opened with" };
   if (Math.abs(c.watchStartsAt * 1000 - spec.watchAt) > tolMs) return { error: "watch start differs from chain" };
   if (Math.abs(c.watchEndsAt * 1000 - spec.watchEndsAt) > tolMs) return { error: "watch end differs from chain" };
