@@ -35,3 +35,9 @@ export async function withdrawBondIx(authority: TransactionSigner, mode: ModeNam
   const to = await pda.ata(authority.address, await modeMint(m));
   return ix.getWithdrawBondInstruction({ authority, config: await pda.core.config(), creator: await pda.core.creator(authority.address), to, bondVault: await pda.core.bondVault(m), vaultAuth: await pda.core.vaultAuth(), mode: m, amount }, prog());
 }
+
+/** Point the creator's Grade F / R feed key at a new public key (the Onair Bridge's key on the streamer's PC). */
+export async function setFeedKeyIx(authority: TransactionSigner, newKey: Address): Promise<Instruction> {
+  const creator = await pda.core.creator(authority.address);
+  return ix.getSetFeedKeyInstruction({ authority, creator, newKeyExcluded: await pda.core.excluded(newKey), newKey }, prog());
+}

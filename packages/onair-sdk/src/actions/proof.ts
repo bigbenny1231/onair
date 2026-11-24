@@ -1,7 +1,7 @@
 /** onair_proof user actions: disputes (bond 10% of the pot, 5 to 50 units), resolver stake and votes. */
-import { type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { address, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as ix from "../generated/proof/instructions";
-import { TOKEN_PROGRAM, type ModeCode } from "../constants";
+import { COMMIT_KIND, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "../constants";
 import * as pda from "../pda";
 import { modeMint, wrapSolIxs } from "../mode";
 import type { Reader } from "../accounts";
@@ -47,4 +47,71 @@ export async function unstakeResolverIx(wallet: TransactionSigner): Promise<Inst
 export async function voteIx(read: Reader, i: { voter: TransactionSigner; subject: Address; kind: number; choice: number; creator?: Address }): Promise<Instruction> {
   const verdict = await pda.proof.verdict(i.creator ?? (await subjectCreator(read, i.subject)), i.subject);
   return ix.getVoteInstruction({ voter: i.voter, panel: await pda.proof.panel(verdict, i.kind), choice: i.choice }, prog());
+}
+
+// ------------------------------------------------------------------ show packs (Grade C)
+
+const te = new TextEncoder();
+const ae = getAddressEncoder();
+const ad = getAddressDecoder();
+const SLOT_HASHES = address("SysvarS1otHashes111111111111111111111111111");
+async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
+  const n = parts.reduce((a, p) => a + p.length, 0);
+  const buf = new Uint8Array(n); let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", buf));
+}
+/** onair_proof COMMIT_Q_DOMAIN. */
+export const COMMIT_Q_DOMAIN = te.encode("ONAIR_COMMIT_Q1\0");
+/** sha256 of the question's text, the call's question_hash. */
+export const questionHash = (text: string) => sha256(te.encode(text));
+/** What reveal re-hashes: sha256(COMMIT_Q_DOMAIN | subject | question_hash | answer | salt) (onair_proof messages::question_commitment). */
+export async function questionCommitment(subject: Address, qHash: Uint8Array, answer: number, salt: Uint8Array): Promise<Uint8Array> {
+  return sha256(COMMIT_Q_DOMAIN, new Uint8Array(ae.encode(subject)), qHash, new Uint8Array([answer]), salt);
+}
+/**
+ * A show pack's own subject before any call exists: sha256("ONAIR_PACK_V1" | creator authority | pack id) read as an
+ * address. The pack root is committed under it (kind QUESTION; CONFIG_ROOT is house only), so it is on chain before air.
+ */
+export async function packSubject(authority: Address, packId: string): Promise<Address> {
+  return ad.decode(await sha256(te.encode("ONAIR_PACK_V1"), new Uint8Array(ae.encode(authority)), te.encode(packId)));
+}
+
+/** commit_questions by the creator's authority (or feed key) for `subject`; the Commitment PDA is keyed by the creator. */
+export async function commitQuestionIx(i: { payer: TransactionSigner; signer: TransactionSigner; creatorAuthority: Address; subject: Address; hash: Uint8Array; kind?: number }): Promise<Instruction> {
+  const creator = await pda.core.creator(i.creatorAuthority);
+  const kind = i.kind ?? COMMIT_KIND.QUESTION;
+  return ix.getCommitQuestionsInstruction({ payer: i.payer, signer: i.signer, creator, commitment: await pda.proof.commit(creator, i.subject, kind), subject: i.subject, kind, hash: i.hash }, prog());
+}
+
+/** Grade C reveal: answer + salt; the program re-hashes against the commitment and writes a PROVISIONAL verdict. */
+export async function revealIx(i: { payer: TransactionSigner; signer: TransactionSigner; creatorAuthority: Address; subject: Address; mode: ModeCode; questionHash: Uint8Array; answer: number; salt: Uint8Array }): Promise<Instruction> {
+  const creator = await pda.core.creator(i.creatorAuthority);
+  return ix.getRevealInstruction({
+    payer: i.payer, signer: i.signer, proofConfig: await pda.proof.config(), creator, commitment: await pda.proof.commit(creator, i.subject, COMMIT_KIND.QUESTION),
+    verdict: await pda.proof.verdict(creator, i.subject), subject: i.subject, mode: i.mode, questionHash: i.questionHash, answer: i.answer, salt: i.salt,
+  }, prog());
+}
+
+/** Permissionless: seat the dispute panel for a disputed verdict (after its committed panel slot). */
+export async function drawDisputePanelIx(read: Reader, i: { payer: TransactionSigner; verdict: Address }): Promise<Instruction> {
+  const v = await read.verdict(i.verdict);
+  if (!v) throw new Error("verdict not found");
+  return ix.getDrawPanelInstruction({
+    payer: i.payer, proofConfig: await pda.proof.config(), verdict: i.verdict, creator: v.creator, registry: await pda.proof.registry(), dispute: await pda.proof.dispute(i.verdict),
+    panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE), slotHashes: SLOT_HASHES, kind: PANEL_KIND.DISPUTE,
+  }, prog());
+}
+
+/** Permissionless: rule on a dispute once its panel closed (all voted or past closes_at). */
+export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Instruction> {
+  const disputeAddr = await pda.proof.dispute(verdict);
+  const [v, d] = await Promise.all([read.verdict(verdict), read.dispute(disputeAddr)]);
+  if (!v || !d) throw new Error("dispute not found");
+  const mode = d.mode as ModeCode;
+  return ix.getRuleDisputeInstruction({
+    proofConfig: await pda.proof.config(), verdict, dispute: disputeAddr, panel: await pda.proof.panel(verdict, PANEL_KIND.DISPUTE), coreConfig: await pda.core.config(), creator: v.creator,
+    proofCaller: await pda.proof.callerAuth(), proofAuth: await pda.proof.auth(), coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode),
+    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM,
+  }, prog());
 }
