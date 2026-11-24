@@ -490,9 +490,11 @@ impl Stack {
             return;
         }
         let admin = self.core.admin.pubkey();
+        onair_litesvm_tests::coins_helpers::set_program_upgrade_authority(svm, &VAULTS_ID, &admin);
+        let pd = onair_litesvm_tests::coins_helpers::program_data_pda(&VAULTS_ID);
         ok(send(
             svm,
-            &[ix(VAULTS_ID, qa::InitRegistry { registry: vault_registry(), admin, system_program: SYSTEM_ID }, qi::InitRegistry {})],
+            &[ix(VAULTS_ID, qa::InitRegistry { registry: vault_registry(), admin, system_program: SYSTEM_ID, program: VAULTS_ID, program_data: pd }, qi::InitRegistry {})],
             &self.core.admin,
             &[],
         ));

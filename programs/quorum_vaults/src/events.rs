@@ -43,6 +43,13 @@ pub struct WithdrawProcessed {
     pub nav_after: u64,
 }
 #[event]
+pub struct WithdrawCancelled {
+    pub vault: Pubkey,
+    pub owner: Pubkey,
+    pub seq: u64,
+    pub shares: u64,
+}
+#[event]
 pub struct WithdrawalsCranked {
     pub vault: Pubkey,
     pub processed: u8,

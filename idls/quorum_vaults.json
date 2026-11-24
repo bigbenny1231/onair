@@ -179,6 +179,107 @@
       "args": []
     },
     {
+      "name": "cancel_withdraw",
+      "docs": [
+        "The owner takes back a request that has not been served: the escrowed shares return to the owner's",
+        "share account at once. The request stays in the queue as an empty (0 share) slot that the next",
+        "crank closes and skips, so queue order never breaks. Works while paused."
+      ],
+      "discriminator": [
+        112,
+        53,
+        226,
+        58,
+        158,
+        30,
+        37,
+        168
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "share_mint",
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "share_account",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "request",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  105,
+                  116,
+                  104,
+                  100,
+                  114,
+                  97,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "request.seq",
+                "account": "WithdrawRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "deposit",
       "docs": [
         "Deposit `amount` of the vault's mint for shares at NAV (floor)."
@@ -476,6 +577,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
+          ],
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "program_data"
         }
       ],
       "args": []
@@ -1043,7 +1154,7 @@
     {
       "name": "return_funds",
       "docs": [
-        "A signer returns deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.",
+        "A signer hands deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.",
         "nav_adjust absorbs the realized difference; the NAV change must stay within one agent's mark limit."
       ],
       "discriminator": [
@@ -1551,6 +1662,19 @@
       ]
     },
     {
+      "name": "WithdrawCancelled",
+      "discriminator": [
+        162,
+        153,
+        181,
+        47,
+        154,
+        132,
+        183,
+        117
+      ]
+    },
+    {
       "name": "WithdrawProcessed",
       "discriminator": [
         234,
@@ -1740,6 +1864,21 @@
       "code": 6029,
       "name": "OutOfOrder",
       "msg": "Withdrawals must be processed in queue order"
+    },
+    {
+      "code": 6030,
+      "name": "NavJustMarked",
+      "msg": "NAV was marked in this second; try again after it"
+    },
+    {
+      "code": 6031,
+      "name": "MarkTooSoon",
+      "msg": "Too soon after the last NAV mark"
+    },
+    {
+      "code": 6032,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
     }
   ],
   "types": [
@@ -2664,6 +2803,30 @@
             "type": {
               "vec": "pubkey"
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "WithdrawCancelled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "seq",
+            "type": "u64"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
           }
         ]
       }

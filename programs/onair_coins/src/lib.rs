@@ -35,6 +35,13 @@ pub const DBC_POOL_AUTHORITY: Pubkey = pubkey!("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnU
 pub const BPS: u64 = 10_000;
 pub const MAX_MILESTONES: usize = 4;
 pub const MAX_LOCKS_PER_LEVEL_CHECK: usize = 8;
+/// Longest a creator fund may raise.
+pub const MAX_FUND_SECS: i64 = 90 * 86_400;
+/// After the deadline (or the last release) a funded fund with no release for this long can be refunded.
+pub const FUND_STALL_SECS: i64 = 30 * 86_400;
+/// Votes that move money (fund spend, milestone release) need this share of the base mint's supply cast,
+/// on top of the config quorum. Snapshot at vote creation.
+pub const MONEY_VOTE_QUORUM_BPS: u64 = 100;
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"coins_config";
@@ -74,7 +81,9 @@ pub mod action {
     pub const HOLDER_FUND_SPEND: u8 = 3;
     /// Release milestone `param` of the creator fund `target`.
     pub const RELEASE_MILESTONE: u8 = 4;
-    pub const MAX: u8 = 4;
+    /// Spend `amount` base tokens from the holder base account to the token account `target`.
+    pub const HOLDER_BASE_SPEND: u8 = 5;
+    pub const MAX: u8 = 5;
 }
 
 pub mod vote_status {
@@ -215,6 +224,9 @@ pub struct Vote {
     pub consumed: bool,
     pub bump: u8,
     pub escrow_bump: u8,
+    // ---- appended (audit PCV-8) ----
+    /// Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest.
+    pub quorum_floor: u64,
 }
 
 #[account]
@@ -250,6 +262,10 @@ pub struct CreatorFund {
     pub refund_base: u64,
     pub bump: u8,
     pub vault_bump: u8,
+    // ---- appended (audit PCV-5) ----
+    /// Deadline at creation, then the time of the last milestone release: the next milestone's vote must
+    /// start at or after it, and the stall refund clock runs from it.
+    pub last_release_at: i64,
 }
 
 #[account]
@@ -329,6 +345,10 @@ pub enum CoinsError {
     BadDbcAccount,
     #[msg("Deadline out of range")]
     BadDeadline,
+    #[msg("Milestone vote opened before the fund closed or before the last release")]
+    VoteTooEarly,
+    #[msg("Not the program's upgrade authority")]
+    NotUpgradeAuthority,
 }
 
 fn add(a: u64, b: u64) -> Result<u64> {
@@ -354,6 +374,24 @@ fn validate_params(p: &ConfigParams) -> Result<()> {
     require_keys_neq!(p.quote_mint[0], NATIVE_MINT, CoinsError::BadMint);
     require_keys_eq!(p.quote_mint[1], NATIVE_MINT, CoinsError::BadMint);
     require_keys_neq!(p.dbc_config[0], p.dbc_config[1], CoinsError::BadConfig);
+    Ok(())
+}
+
+/// remaining_accounts must be [play config, real config]: each the DBC config the params name, owned by
+/// the DBC program, quoting the mode's mint, with this program's fee-claimer PDA as its fee claimer.
+fn check_dbc_configs(p: &ConfigParams, rem: &[AccountInfo]) -> Result<()> {
+    require!(rem.len() == 2, CoinsError::BadDbcAccount);
+    let fee_claimer = Pubkey::find_program_address(&[seeds::FEE_CLAIMER], &crate::ID).0;
+    for i in 0..2 {
+        let ai = &rem[i];
+        require_keys_eq!(*ai.key, p.dbc_config[i], CoinsError::BadDbcAccount);
+        require_keys_eq!(*ai.owner, dbc::ID, CoinsError::BadDbcAccount);
+        let d = ai.try_borrow_data()?;
+        require!(d.len() >= 72, CoinsError::BadDbcAccount);
+        require!(d[..8] == dbc::accounts::PoolConfig::DISCRIMINATOR[..], CoinsError::BadDbcAccount);
+        require!(d[8..40] == p.quote_mint[i].to_bytes()[..], CoinsError::BadDbcAccount);
+        require!(d[40..72] == fee_claimer.to_bytes()[..], CoinsError::BadDbcAccount);
+    }
     Ok(())
 }
 
@@ -406,9 +444,11 @@ fn transfer<'info>(
 pub mod onair_coins {
     use super::*;
 
-    /// One-time setup; the signer becomes admin.
-    pub fn init_config(ctx: Context<InitConfig>, params: ConfigParams) -> Result<()> {
+    /// One-time setup; the signer, who must be the program's upgrade authority, becomes admin.
+    /// remaining_accounts: [Play DBC config, Real DBC config].
+    pub fn init_config<'info>(ctx: Context<'info, InitConfig<'info>>, params: ConfigParams) -> Result<()> {
         validate_params(&params)?;
+        check_dbc_configs(&params, ctx.remaining_accounts)?;
         let c = &mut ctx.accounts.config;
         c.admin = ctx.accounts.admin.key();
         apply_params(c, &params);
@@ -419,11 +459,18 @@ pub mod onair_coins {
     }
 
     /// Admin only. Existing coins keep the ladder they were registered with.
-    pub fn set_config(ctx: Context<SetConfig>, params: ConfigParams, new_admin: Option<Pubkey>) -> Result<()> {
+    /// remaining_accounts: [Play DBC config, Real DBC config].
+    pub fn set_config<'info>(
+        ctx: Context<'info, SetConfig<'info>>,
+        params: ConfigParams,
+        new_admin: Option<Pubkey>,
+    ) -> Result<()> {
         validate_params(&params)?;
+        check_dbc_configs(&params, ctx.remaining_accounts)?;
         let c = &mut ctx.accounts.config;
         apply_params(c, &params);
         if let Some(a) = new_admin {
+            require!(a != Pubkey::default(), CoinsError::Unauthorized);
             c.admin = a;
         }
         emit_config(c);
@@ -614,7 +661,7 @@ pub mod onair_coins {
             require!(level_for(t.amount, &coin.ladder) >= cfg.proposer_level, CoinsError::LevelTooLow);
         }
         match vote_action {
-            action::HOLDER_FUND_SPEND => {
+            action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND => {
                 require!(amount > 0 && target != Pubkey::default(), CoinsError::BadAction)
             }
             action::RELEASE_MILESTONE => {
@@ -623,6 +670,7 @@ pub mod onair_coins {
             _ => {}
         }
         let now = Clock::get()?.unix_timestamp;
+        let supply = ctx.accounts.base_mint.supply;
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
         let id = ctx.accounts.coin.next_vote;
@@ -641,6 +689,12 @@ pub mod onair_coins {
         v.status = vote_status::OPEN;
         v.bump = ctx.bumps.vote;
         v.escrow_bump = ctx.bumps.escrow;
+        if matches!(
+            vote_action,
+            action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND | action::RELEASE_MILESTONE
+        ) {
+            v.quorum_floor = mul_div(supply, MONEY_VOTE_QUORUM_BPS, BPS)?;
+        }
         emit!(VoteCreated {
             coin: coin_key,
             vote: vote_key,
@@ -699,7 +753,11 @@ pub mod onair_coins {
         l.amount = add(l.amount, amount)?;
         let locked_total = l.amount;
         let v = &mut ctx.accounts.vote;
-        v.tally[option as usize] = add(v.tally[option as usize], amount)?;
+        // the proposer of a money-moving vote cannot count their own tokens toward it (they stay locked)
+        let own = voter == v.proposer && v.quorum_floor > 0;
+        if !own {
+            v.tally[option as usize] = add(v.tally[option as usize], amount)?;
+        }
         if fresh {
             v.voters = v.voters.checked_add(1).ok_or(CoinsError::MathOverflow)?;
         }
@@ -741,7 +799,7 @@ pub mod onair_coins {
         require!(v.status == vote_status::OPEN, CoinsError::VoteClosed);
         require!(now >= v.ends_at, CoinsError::VoteOpen);
         let total = add(v.tally[0], v.tally[1])?;
-        let passed = v.tally[0] > v.tally[1] && total >= quorum;
+        let passed = v.tally[0] > v.tally[1] && total >= quorum.max(v.quorum_floor);
         v.status = if passed { vote_status::PASSED } else { vote_status::FAILED };
         emit!(VoteExecuted {
             coin: v.coin,
@@ -773,7 +831,7 @@ pub mod onair_coins {
         require!(milestones_bps.iter().all(|b| *b > 0), CoinsError::BadMilestones);
         require!(milestones_bps.iter().map(|b| *b as u64).sum::<u64>() == BPS, CoinsError::BadMilestones);
         let now = Clock::get()?.unix_timestamp;
-        require!(deadline > now, CoinsError::BadDeadline);
+        require!(deadline > now && deadline <= now + MAX_FUND_SECS, CoinsError::BadDeadline);
         let mut ms = [0u16; 4];
         ms[..n].copy_from_slice(&milestones_bps);
         let coin_key = ctx.accounts.coin.key();
@@ -795,6 +853,7 @@ pub mod onair_coins {
         f.status = fund_status::RAISING;
         f.bump = ctx.bumps.fund;
         f.vault_bump = ctx.bumps.vault;
+        f.last_release_at = deadline;
         emit!(FundCreated {
             coin: coin_key,
             fund: fund_key,
@@ -862,6 +921,8 @@ pub mod onair_coins {
             require!(!v.consumed, CoinsError::VoteConsumed);
             require!(v.param == f.next_milestone as u64, CoinsError::MilestoneOrder);
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
+            // holders vote after the fund closed and after the previous release, never before
+            require!(v.starts_at >= f.last_release_at, CoinsError::VoteTooEarly);
         }
         let passed = ctx.accounts.vote.status == vote_status::PASSED;
         ctx.accounts.vote.consumed = true;
@@ -896,6 +957,7 @@ pub mod onair_coins {
         let f = &mut ctx.accounts.fund;
         f.released = add(f.released, amount)?;
         f.next_milestone = idx + 1;
+        f.last_release_at = now;
         if last {
             f.status = fund_status::DONE;
         }
@@ -921,6 +983,14 @@ pub mod onair_coins {
                 f.status = fund_status::FAILED;
                 f.refund_base = sub(f.raised, f.released)?;
                 emit!(FundFailed { fund: fund_key, reason: 0, refund_base: f.refund_base });
+            } else if f.status == fund_status::RAISING
+                && f.raised >= f.goal
+                && now >= f.last_release_at.saturating_add(FUND_STALL_SECS)
+            {
+                // funded, but no holder-approved release within the stall window: backers take back the rest
+                f.status = fund_status::FAILED;
+                f.refund_base = sub(f.raised, f.released)?;
+                emit!(FundFailed { fund: fund_key, reason: 2, refund_base: f.refund_base });
             }
             require!(f.status == fund_status::FAILED, CoinsError::NotRefundable);
         }
@@ -1008,6 +1078,94 @@ pub mod onair_coins {
         Ok(())
     }
 
+    /// Claims the pool's partner surplus quote tokens (after migration) from DBC into the holder fund.
+    /// Signed by this program's fee-claimer PDA. Anyone may call.
+    pub fn claim_partner_surplus(ctx: Context<ClaimPartnerFunds>) -> Result<()> {
+        let before = ctx.accounts.holder_fund.amount;
+        let bump = [ctx.accounts.config.fee_claimer_bump];
+        let signer: &[&[u8]] = &[seeds::FEE_CLAIMER, &bump];
+        let a = &ctx.accounts;
+        dbc::cpi::partner_withdraw_surplus(CpiContext::new_with_signer(
+            a.dbc_program.key(),
+            dbc::cpi::accounts::PartnerWithdrawSurplus {
+                pool_authority: a.pool_authority.to_account_info(),
+                config: a.dbc_config.to_account_info(),
+                virtual_pool: a.pool.to_account_info(),
+                token_quote_account: a.holder_fund.to_account_info(),
+                quote_vault: a.quote_vault.to_account_info(),
+                quote_mint: a.quote_mint.to_account_info(),
+                fee_claimer: a.fee_claimer.to_account_info(),
+                token_quote_program: a.quote_token_program.to_account_info(),
+                event_authority: a.dbc_event_authority.to_account_info(),
+                program: a.dbc_program.to_account_info(),
+            },
+            &[signer],
+        ))?;
+        book_claimed(ctx, before, 2)
+    }
+
+    /// Claims the partner's migration fee from DBC into the holder fund (withdraw_migration_fee, flag 0).
+    /// Signed by this program's fee-claimer PDA. Anyone may call.
+    pub fn claim_migration_fee(ctx: Context<ClaimPartnerFunds>) -> Result<()> {
+        let before = ctx.accounts.holder_fund.amount;
+        let bump = [ctx.accounts.config.fee_claimer_bump];
+        let signer: &[&[u8]] = &[seeds::FEE_CLAIMER, &bump];
+        let a = &ctx.accounts;
+        dbc::cpi::withdraw_migration_fee(
+            CpiContext::new_with_signer(
+                a.dbc_program.key(),
+                dbc::cpi::accounts::WithdrawMigrationFee {
+                    pool_authority: a.pool_authority.to_account_info(),
+                    config: a.dbc_config.to_account_info(),
+                    virtual_pool: a.pool.to_account_info(),
+                    token_quote_account: a.holder_fund.to_account_info(),
+                    quote_vault: a.quote_vault.to_account_info(),
+                    quote_mint: a.quote_mint.to_account_info(),
+                    sender: a.fee_claimer.to_account_info(),
+                    token_quote_program: a.quote_token_program.to_account_info(),
+                    event_authority: a.dbc_event_authority.to_account_info(),
+                    program: a.dbc_program.to_account_info(),
+                },
+                &[signer],
+            ),
+            0,
+        )?;
+        book_claimed(ctx, before, 3)
+    }
+
+    /// Pays a passed HolderBaseSpend vote: `vote.amount` base tokens (any base-side DBC fees) from the
+    /// holder base account to `vote.target`.
+    pub fn holder_base_spend(ctx: Context<HolderBaseSpend>) -> Result<()> {
+        let coin_key = ctx.accounts.coin.key();
+        let vote_key = ctx.accounts.vote.key();
+        let destination = ctx.accounts.destination.key();
+        {
+            let v = &ctx.accounts.vote;
+            require!(v.action == action::HOLDER_BASE_SPEND, CoinsError::WrongVote);
+            require_keys_eq!(v.coin, coin_key, CoinsError::WrongVote);
+            require_keys_eq!(v.target, destination, CoinsError::WrongVote);
+            require!(!v.consumed, CoinsError::VoteConsumed);
+            require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
+            require!(v.status == vote_status::PASSED, CoinsError::WrongVote);
+        }
+        let amount = ctx.accounts.vote.amount;
+        ctx.accounts.vote.consumed = true;
+        let base_mint = ctx.accounts.coin.base_mint;
+        let bump = [ctx.accounts.coin.bump];
+        let signer: &[&[u8]] = &[seeds::COIN, base_mint.as_ref(), &bump];
+        transfer(
+            ctx.accounts.base_token_program.to_account_info(),
+            ctx.accounts.holder_base.to_account_info(),
+            &ctx.accounts.base_mint,
+            ctx.accounts.destination.to_account_info(),
+            ctx.accounts.coin.to_account_info(),
+            &[signer],
+            amount,
+        )?;
+        emit!(HolderBaseSpent { coin: coin_key, vote: vote_key, destination, amount });
+        Ok(())
+    }
+
     /// Pays a passed HolderFundSpend vote: `vote.amount` from the holder fund to `vote.target`.
     pub fn fund_spend(ctx: Context<FundSpend>) -> Result<()> {
         let coin_key = ctx.accounts.coin.key();
@@ -1043,6 +1201,17 @@ pub mod onair_coins {
     }
 }
 
+fn book_claimed(ctx: Context<ClaimPartnerFunds>, before: u64, source: u8) -> Result<()> {
+    ctx.accounts.holder_fund.reload()?;
+    let got = sub(ctx.accounts.holder_fund.amount, before)?;
+    let coin_key = ctx.accounts.coin.key();
+    let from = ctx.accounts.pool.key();
+    let c = &mut ctx.accounts.coin;
+    c.holder_fund_in = add(c.holder_fund_in, got)?;
+    emit!(HolderFundDeposited { coin: coin_key, from, amount: got, source, total_in: c.holder_fund_in });
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------ accounts
 
 #[derive(Accounts)]
@@ -1052,6 +1221,12 @@ pub struct InitConfig<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
     pub system_program: Program<'info, System>,
+    /// This program; init is gated on its upgrade authority so nobody can front-run the deployer.
+    #[account(address = crate::ID)]
+    pub program: Program<'info, crate::program::OnairCoins>,
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()) @ CoinsError::NotUpgradeAuthority,
+        constraint = program_data.upgrade_authority_address == Some(admin.key()) @ CoinsError::NotUpgradeAuthority)]
+    pub program_data: Account<'info, ProgramData>,
 }
 
 #[derive(Accounts)]
@@ -1355,4 +1530,54 @@ pub struct FundSpend<'info> {
     #[account(address = coin.quote_mint @ CoinsError::BadMint, mint::token_program = quote_token_program)]
     pub quote_mint: Box<InterfaceAccount<'info, Mint>>,
     pub quote_token_program: Interface<'info, TokenInterface>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimPartnerFunds<'info> {
+    #[account(seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Box<Account<'info, CoinsConfig>>,
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    /// CHECK: this program's DBC fee claimer PDA; signs the CPI.
+    #[account(seeds = [seeds::FEE_CLAIMER], bump = config.fee_claimer_bump)]
+    pub fee_claimer: UncheckedAccount<'info>,
+    /// CHECK: DBC pool authority constant.
+    #[account(address = DBC_POOL_AUTHORITY @ CoinsError::BadDbcAccount)]
+    pub pool_authority: UncheckedAccount<'info>,
+    /// CHECK: must be the coin's DBC config.
+    #[account(address = coin.dbc_config @ CoinsError::BadDbcAccount)]
+    pub dbc_config: UncheckedAccount<'info>,
+    /// CHECK: must be the coin's pool.
+    #[account(mut, address = coin.pool @ CoinsError::BadDbcAccount)]
+    pub pool: UncheckedAccount<'info>,
+    #[account(mut, address = coin.holder_fund @ CoinsError::BadTokenAccount)]
+    pub holder_fund: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: DBC checks it against the pool.
+    #[account(mut)]
+    pub quote_vault: UncheckedAccount<'info>,
+    #[account(address = coin.quote_mint @ CoinsError::BadMint)]
+    pub quote_mint: Box<InterfaceAccount<'info, Mint>>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
+    /// CHECK: DBC's event authority PDA.
+    #[account(seeds = [seeds::DBC_EVENT_AUTHORITY], bump, seeds::program = dbc::ID)]
+    pub dbc_event_authority: UncheckedAccount<'info>,
+    /// CHECK: the DBC program.
+    #[account(address = dbc::ID @ CoinsError::BadDbcAccount)]
+    pub dbc_program: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct HolderBaseSpend<'info> {
+    #[account(seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    #[account(mut)]
+    pub vote: Box<Account<'info, Vote>>,
+    #[account(mut, seeds = [seeds::HOLDER_BASE, coin.key().as_ref()], bump)]
+    pub holder_base: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, token::mint = base_mint)]
+    pub destination: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = coin.base_mint @ CoinsError::BadMint)]
+    pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(address = TOKEN_2022_ID @ CoinsError::BadTokenProgram)]
+    pub base_token_program: Interface<'info, TokenInterface>,
 }

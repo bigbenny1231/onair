@@ -237,6 +237,23 @@ pub fn ix_with<A: ToAccountMetas, D: InstructionData>(
     Instruction { program_id, accounts: metas, data: data.data() }
 }
 
+pub const BPF_UPGRADEABLE: Pubkey = solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// The ProgramData account of an upgradeable program.
+pub fn program_data_pda(program: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[program.as_ref()], &BPF_UPGRADEABLE).0
+}
+
+/// LiteSVM loads programs as upgradeable with no upgrade authority; init instructions are gated on the
+/// upgrade authority (audit PROGRAMS-CROSS-1), so tests set it to the key that will init.
+pub fn set_program_upgrade_authority(svm: &mut LiteSVM, program: &Pubkey, authority: &Pubkey) {
+    let pd = program_data_pda(program);
+    let mut a = svm.get_account(&pd).expect("program data account (program loaded upgradeable)");
+    a.data[12] = 1;
+    a.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, a).unwrap();
+}
+
 pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(seeds, program).0
 }

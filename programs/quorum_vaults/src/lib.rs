@@ -76,6 +76,12 @@ pub mod status {
 }
 
 pub const MAX_SIGNERS: usize = 7;
+/// Floor on withdraw_delay: the pause window that lets agents stop a rogue mark before it is cashed out.
+pub const MIN_WITHDRAW_DELAY: i64 = 3_600;
+/// Minimum seconds between two NAV marks (single-signer or quorum).
+pub const MIN_MARK_INTERVAL: i64 = 300;
+/// A single signer may hold nav_adjust within +/- (deployed * this / 10_000). Larger moves need a quorum MarkNav.
+pub const MAX_SOLO_ADJUST_BPS: u128 = 5_000;
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_REAL: u8 = 1;
 /// Native mint (wrapped SOL), the only mint a Real-mode vault takes.
@@ -214,7 +220,7 @@ pub struct Policy {
 
 impl Policy {
     fn validate(&self) -> Result<()> {
-        require!((0..=30 * 86_400).contains(&self.withdraw_delay), VaultError::BadPolicy);
+        require!((MIN_WITHDRAW_DELAY..=30 * 86_400).contains(&self.withdraw_delay), VaultError::BadPolicy);
         require!((60..=30 * 86_400).contains(&self.proposal_ttl), VaultError::BadPolicy);
         require!(self.max_mark_step_bps <= 2_000, VaultError::BadPolicy);
         Ok(())
@@ -331,6 +337,7 @@ pub mod quorum_vaults {
         require!(amount > 0, VaultError::ZeroAmount);
         let v = &ctx.accounts.vault;
         require!(!v.paused, VaultError::Paused);
+        require!(Clock::get()?.unix_timestamp > v.nav_marked_at, VaultError::NavJustMarked);
         let nav = v.nav()?;
         if v.deposit_cap > 0 {
             require!(add(nav, amount)? <= v.deposit_cap, VaultError::DepositCap);
@@ -425,6 +432,7 @@ pub mod quorum_vaults {
         let now = Clock::get()?.unix_timestamp;
         let rem = ctx.remaining_accounts;
         require!(rem.len() % 3 == 0, VaultError::BadRemainingAccounts);
+        require!(now > ctx.accounts.vault.nav_marked_at, VaultError::NavJustMarked);
         let mut done: u8 = 0;
         let token_program = ctx.accounts.token_program.key();
         for chunk in rem.chunks(3) {
@@ -454,18 +462,21 @@ pub mod quorum_vaults {
                 break;
             }
             let signer: &[&[&[u8]]] = &[vault_seeds!(v)];
-            token_interface::burn(
-                CpiContext::new_with_signer(
-                    token_program,
-                    Burn {
-                        mint: ctx.accounts.share_mint.to_account_info(),
-                        from: ctx.accounts.escrow.to_account_info(),
-                        authority: ctx.accounts.vault.to_account_info(),
-                    },
-                    signer,
-                ),
-                req.shares,
-            )?;
+            // a cancelled request has shares == 0: nothing to burn or pay, it only frees the queue slot
+            if req.shares > 0 {
+                token_interface::burn(
+                    CpiContext::new_with_signer(
+                        token_program,
+                        Burn {
+                            mint: ctx.accounts.share_mint.to_account_info(),
+                            from: ctx.accounts.escrow.to_account_info(),
+                            authority: ctx.accounts.vault.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    req.shares,
+                )?;
+            }
             if assets > 0 {
                 token_interface::transfer_checked(
                     CpiContext::new_with_signer(
@@ -506,6 +517,37 @@ pub mod quorum_vaults {
         }
         let v = &ctx.accounts.vault;
         emit!(WithdrawalsCranked { vault: v.key(), processed: done, queue_head: v.queue_head });
+        Ok(())
+    }
+
+    /// The owner takes back a request that has not been served: the escrowed shares return to the owner's
+    /// share account at once. The request stays in the queue as an empty (0 share) slot that the next
+    /// crank closes and skips, so queue order never breaks. Works while paused.
+    pub fn cancel_withdraw(ctx: Context<CancelWithdraw>) -> Result<()> {
+        let r = &mut ctx.accounts.request;
+        let shares = r.shares;
+        require!(shares > 0, VaultError::ZeroAmount);
+        let v = &ctx.accounts.vault;
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                TransferChecked {
+                    from: ctx.accounts.escrow.to_account_info(),
+                    mint: ctx.accounts.share_mint.to_account_info(),
+                    to: ctx.accounts.share_account.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[vault_seeds!(v)],
+            ),
+            shares,
+            ctx.accounts.share_mint.decimals,
+        )?;
+        r.shares = 0;
+        r.ready_at = 0;
+        let (vault, owner, seq) = (r.vault, r.owner, r.seq);
+        let v = &mut ctx.accounts.vault;
+        v.queued_shares = sub(v.queued_shares, shares)?;
+        emit!(WithdrawCancelled { vault, owner, seq, shares });
         Ok(())
     }
 
@@ -599,6 +641,8 @@ pub mod quorum_vaults {
         let by = ctx.accounts.signer.key();
         require!(v.signer_index(&by).is_some(), VaultError::NotSigner);
         require!(p.status == status::APPROVED, VaultError::NotApproved);
+        require!(now < p.expires_at, VaultError::Expired);
+        require!(p.signer_epoch == v.signer_epoch, VaultError::StaleSignerSet);
         match p.action {
             action::UNPAUSE => {
                 v.paused = false;
@@ -634,6 +678,8 @@ pub mod quorum_vaults {
         require!(v.signer_index(&ctx.accounts.signer.key()).is_some(), VaultError::NotSigner);
         require!(!v.paused, VaultError::Paused);
         require!(p.status == status::APPROVED && p.action == action::TRANSFER, VaultError::NotApproved);
+        require!(now < p.expires_at, VaultError::Expired);
+        require!(p.signer_epoch == v.signer_epoch, VaultError::StaleSignerSet);
         require_keys_eq!(ctx.accounts.destination.key(), p.target, VaultError::BadTokenAccount);
         let amount = p.amount;
         token_interface::transfer_checked(
@@ -675,6 +721,8 @@ pub mod quorum_vaults {
         let p = &mut ctx.accounts.proposal;
         require!(v.signer_index(&ctx.accounts.signer.key()).is_some(), VaultError::NotSigner);
         require!(p.status == status::APPROVED && p.action == action::SET_ALLOWANCE, VaultError::NotApproved);
+        require!(now < p.expires_at, VaultError::Expired);
+        require!(p.signer_epoch == v.signer_epoch, VaultError::StaleSignerSet);
         require_keys_eq!(ctx.accounts.grantee_program.key(), p.target, VaultError::BadAction);
         let a = &mut ctx.accounts.allowance;
         if a.vault == Pubkey::default() {
@@ -710,7 +758,7 @@ pub mod quorum_vaults {
         let p = &mut ctx.accounts.proposal;
         require!(p.status == status::OPEN || p.status == status::APPROVED, VaultError::NotOpen);
         let who = ctx.accounts.signer.key();
-        require!(who == p.proposer || who == v.admin || now >= p.expires_at, VaultError::Unauthorized);
+        require!(who == p.proposer || who == v.admin || now >= p.expires_at || p.signer_epoch != v.signer_epoch, VaultError::Unauthorized);
         if p.status == status::APPROVED && p.action == action::TRANSFER {
             v.reserved = sub(v.reserved, p.amount)?;
             v.free = add(v.free, p.amount)?;
@@ -737,8 +785,15 @@ pub mod quorum_vaults {
         let by = ctx.accounts.signer.key();
         require!(!v.paused, VaultError::Paused);
         require!(v.signer_index(&by).is_some(), VaultError::NotSigner);
-        let nav = v.nav()?;
-        require!(vm::mark_within(nav, v.nav_adjust, nav_adjust, v.max_mark_step_bps), VaultError::MarkTooLarge);
+        require!(now.saturating_sub(v.nav_marked_at) >= MIN_MARK_INTERVAL, VaultError::MarkTooSoon);
+        // nothing deployed means nothing to mark; otherwise one signer stays within a fraction of deployed
+        require!(
+            (nav_adjust as i128).unsigned_abs() <= (v.deployed as u128) * MAX_SOLO_ADJUST_BPS / (vm::BPS as u128),
+            VaultError::MarkTooLarge
+        );
+        // step is measured against NAV without the mark, so repeated marks do not compound
+        let base = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, 0).ok_or(VaultError::MathOverflow)?;
+        require!(vm::mark_within(base, v.nav_adjust, nav_adjust, v.max_mark_step_bps), VaultError::MarkTooLarge);
         vm::nav(v.free, v.reserved, v.outstanding, v.deployed, nav_adjust).ok_or(VaultError::NegativeNav)?;
         v.nav_adjust = nav_adjust;
         v.nav_marked_at = now;
@@ -991,6 +1046,12 @@ pub struct InitRegistry<'info> {
     #[account(mut)]
     pub admin: Signer<'info>,
     pub system_program: Program<'info, System>,
+    /// This program; init is gated on its upgrade authority so nobody can front-run the deployer.
+    #[account(address = crate::ID)]
+    pub program: Program<'info, crate::program::QuorumVaults>,
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()) @ VaultError::NotUpgradeAuthority,
+        constraint = program_data.upgrade_authority_address == Some(admin.key()) @ VaultError::NotUpgradeAuthority)]
+    pub program_data: Account<'info, ProgramData>,
 }
 
 #[derive(Accounts)]
@@ -1051,6 +1112,22 @@ pub struct RequestWithdraw<'info> {
     pub request: Box<Account<'info, WithdrawRequest>>,
     pub token_program: Interface<'info, TokenInterface>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct CancelWithdraw<'info> {
+    #[account(mut, has_one = share_mint)]
+    pub vault: Box<Account<'info, Vault>>,
+    pub owner: Signer<'info>,
+    pub share_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut, token::mint = share_mint, token::authority = owner, token::token_program = token_program)]
+    pub share_account: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, seeds = [seeds::ESCROW, vault.key().as_ref()], bump = vault.escrow_bump)]
+    pub escrow: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, has_one = vault, has_one = owner,
+        seeds = [seeds::WITHDRAW, vault.key().as_ref(), &request.seq.to_le_bytes()], bump = request.bump)]
+    pub request: Box<Account<'info, WithdrawRequest>>,
+    pub token_program: Interface<'info, TokenInterface>,
 }
 
 #[derive(Accounts)]
@@ -1269,4 +1346,10 @@ pub enum VaultError {
     BadRemainingAccounts,
     #[msg("Withdrawals must be processed in queue order")]
     OutOfOrder,
+    #[msg("NAV was marked in this second; try again after it")]
+    NavJustMarked,
+    #[msg("Too soon after the last NAV mark")]
+    MarkTooSoon,
+    #[msg("Not the program's upgrade authority")]
+    NotUpgradeAuthority,
 }

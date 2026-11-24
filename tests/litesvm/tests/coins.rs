@@ -346,23 +346,26 @@ fn creator_fund_milestones_then_failed_vote_refunds_the_rest() {
     expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "refund while raising");
 
     let creator_token = t.quote_account(&k, &creator.pubkey(), 0);
-    let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000 * TOK, 0);
+    let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
     expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::FundNotFunded), "release before the deadline");
     t.env.set_time(deadline);
     let extra = t.quote_account(&k, &b.pubkey(), PTS);
     expect_err(t.contribute(&k, &fund, &b, extra, PTS), e(CoinsError::FundClosed), "contribute after the deadline");
 
+    // a vote opened before the fund closed cannot release (audit PCV-5); one opened after can
+    expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::VoteTooEarly), "vote opened before the deadline");
+    let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
     // milestone 0 (40%) passes
     let m = t.release(&k, &fund, &v0, creator_token).unwrap();
     println!("release_milestone: {} CU", m.compute_units_consumed);
     assert_eq!(t.env.balance(&creator_token), 480 * PTS);
     expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::VoteConsumed), "same vote twice");
     let stranger_token = t.quote_account(&k, &stranger.pubkey(), 0);
-    let v1 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 1, 30_000 * TOK, 0);
+    let v1 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 1, 30_000_000 * TOK, 0);
     expect_fail(t.release(&k, &fund, &v1, stranger_token), "payout to someone else");
-    let wrong = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 30_000 * TOK, 0);
+    let wrong = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 30_000_000 * TOK, 0);
     expect_err(t.release(&k, &fund, &wrong, creator_token), e(CoinsError::MilestoneOrder), "skip a milestone");
-    let signal = decide(&mut t, &k, action::SIGNAL, fund, 0, 1, 30_000 * TOK, 0);
+    let signal = decide(&mut t, &k, action::SIGNAL, fund, 0, 1, 30_000_000 * TOK, 0);
     expect_err(t.release(&k, &fund, &signal, creator_token), e(CoinsError::WrongVote), "signal vote");
     let open = t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 1, 600, None).unwrap();
     expect_err(t.release(&k, &fund, &open, creator_token), e(CoinsError::VoteNotExecuted), "open vote");
@@ -370,7 +373,7 @@ fn creator_fund_milestones_then_failed_vote_refunds_the_rest() {
     assert_eq!(t.env.balance(&creator_token), 480 * PTS + 420 * PTS);
 
     // milestone 2 is voted down: the fund fails and the last 300 points go back pro rata
-    let v2 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 10_000 * TOK, 25_000 * TOK);
+    let v2 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 10_000_000 * TOK, 25_000_000 * TOK);
     let m = t.release(&k, &fund, &v2, creator_token).unwrap();
     let ev = events::<onair_coins::FundFailed>(&m.logs);
     assert_eq!((ev[0].reason, ev[0].refund_base), (1, 300 * PTS));
@@ -400,7 +403,7 @@ fn fund_missing_its_goal_refunds_everything() {
     expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "before deadline");
     t.env.set_time(deadline);
     let creator_token = t.quote_account(&k, &creator.pubkey(), 0);
-    let v = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000 * TOK, 0);
+    let v = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
     expect_err(t.release(&k, &fund, &v, creator_token), e(CoinsError::FundNotFunded), "goal missed");
     let m = t.refund(&k, &fund, &a, a_src).unwrap();
     assert_eq!(events::<onair_coins::FundFailed>(&m.logs)[0].reason, 0);
@@ -425,9 +428,9 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
     xerr(t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 0, 0, 600, None), e(CoinsError::BadAction), "zero spend");
     let open = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 600, None).unwrap();
     expect_err(t.spend(&k, &open, dest), e(CoinsError::VoteNotExecuted), "open vote");
-    let failed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 12_000 * TOK, 25_000 * TOK);
+    let failed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 12_000_000 * TOK, 25_000_000 * TOK);
     expect_err(t.spend(&k, &failed, dest), e(CoinsError::WrongVote), "failed vote");
-    let passed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 30_000 * TOK, 0);
+    let passed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 30_000_000 * TOK, 0);
     expect_err(t.spend(&k, &passed, other), e(CoinsError::WrongVote), "other destination");
     let m = t.spend(&k, &passed, dest).unwrap();
     println!("fund_spend: {} CU", m.compute_units_consumed);
@@ -439,7 +442,7 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
 
     // a vote from another coin cannot spend this fund
     let (k2, _) = t.launch(0, "Nova Kettle", "NOVA");
-    let foreign = decide(&mut t, &k2, action::HOLDER_FUND_SPEND, dest, PTS, 0, 30_000 * TOK, 0);
+    let foreign = decide(&mut t, &k2, action::HOLDER_FUND_SPEND, dest, PTS, 0, 30_000_000 * TOK, 0);
     expect_err(t.spend(&k, &foreign, dest), e(CoinsError::WrongVote), "foreign vote");
 }
 
@@ -449,7 +452,7 @@ fn config_is_admin_only_and_validated() {
     let admin = t.admin.insecure_clone();
     let mut p = params(t.screener.pubkey(), t.keeper.pubkey(), t.dbc_cfg, t.pts);
     let set = |p: ConfigParams, who: &Keypair, new_admin: Option<Pubkey>| {
-        ix(COINS, ca::SetConfig { config: config_pda(), admin: who.pubkey() }, ci::SetConfig { params: p, new_admin })
+        set_config_ix(&who.pubkey(), p, new_admin)
     };
     let stranger = t.env.funded();
     expect_err(t.env.send(&[set(p, &stranger, None)], &[&stranger]), e(CoinsError::Unauthorized), "stranger");
@@ -468,7 +471,7 @@ fn config_is_admin_only_and_validated() {
     assert_eq!((c.admin, c.min_vote_quorum), (stranger.pubkey(), 1));
     expect_err(t.env.send(&[set(p, &admin, None)], &[&admin]), e(CoinsError::Unauthorized), "old admin");
     let r = t.env.send(
-        &[ix(COINS, ca::InitConfig { config: config_pda(), admin: admin.pubkey(), system_program: SYS }, ci::InitConfig { params: p })],
+        &[init_config_ix(&admin.pubkey(), p, p.dbc_config)],
         &[&admin],
     );
     expect_fail(r, "init twice");

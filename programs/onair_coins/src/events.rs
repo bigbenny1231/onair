@@ -148,3 +148,11 @@ pub struct HolderFundSpent {
     pub amount: u64,
     pub total_out: u64,
 }
+
+#[event]
+pub struct HolderBaseSpent {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+}
