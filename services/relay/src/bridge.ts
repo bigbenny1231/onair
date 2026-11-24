@@ -30,7 +30,10 @@ export interface RoomSink { publish(line: { type: "bridge" | "system" | "call" |
 
 interface Session {
   checker: FeedChecker;
+  /** The creator this session speaks for; with an ambiguous (duplicated) feed key, the first of `creators`. */
   creator: CreatorRow;
+  /** Every creator account whose on-chain feed key is this session's key (normally one; RT-C-8). */
+  creators: CreatorRow[];
   rooms: string[];
   roomsAt: number;
   sock?: BridgeSocket;
@@ -38,8 +41,8 @@ interface Session {
   lastEventAt?: number;
   /** subjects already sent to the connected Bridge as `call` frames (reset on every new connection) */
   callsSent: Set<string>;
-  /** subjects the Bridge refused for good (unknown template, bad params): never sent again */
-  callsRefused: Set<string>;
+  /** subjects the Bridge refused for good (unknown template, bad params): never sent again (bounded, counted in `bytes`) */
+  callsRefused: Map<string, number>;
   /** bytes of event messages kept in checker.messages (see trim) */
   bytes: number;
 }
@@ -57,6 +60,8 @@ export interface BridgeOptions {
   store?: SettleStore;
   /** Sessions kept for resume (authenticated ones only); live sockets are never evicted. */
   maxSessions?: number;
+  /** Sessions one feed key may hold (a key holder only evicts its own oldest session, never another creator's; RT-D-2). */
+  maxSessionsPerKey?: number;
   /** Per session: frames per second after a burst of `frameBurst`. */
   frameRatePerSec?: number;
   frameBurst?: number;
@@ -97,6 +102,8 @@ class FrameLimiter {
   }
 }
 
+/** Calls one session remembers as refused by its Bridge (oldest forgotten first). */
+const MAX_CALLS_REFUSED = 512;
 const SETTLE_RETRY_MS = 20_000;
 const CALL_POLL_MS = 3_000;
 const SETTLE_MAX_AGE_MS = 24 * 3600_000;
@@ -166,9 +173,12 @@ export class BridgeHub {
       this.refuse(sock, "feedKey (base58, 32 bytes) and sessionId (16 bytes hex) are required");
       return undefined;
     }
-    const creator = await this.o.indexer.creatorByFeedKey(feedKey);
+    // A key on several creator accounts (a duplicate registered before feed keys were unique) is not refused: each call is
+    // resolved through its own Stream -> Creator link on chain (subjectOwner), so a copied key cannot lock the owner out.
+    const creators = await this.creatorsOf(feedKey);
+    const creator = creators[0];
     if (!creator) {
-      this.refuse(sock, "this feed key is not on any creator account (or is on more than one)");
+      this.refuse(sock, "this feed key is not on any creator account");
       return undefined;
     }
     const nonce = new Uint8Array(randomBytes(32));
@@ -183,13 +193,14 @@ export class BridgeHub {
     const session: Session = {
       checker,
       creator,
+      creators,
       rooms: prev?.rooms ?? [],
       roomsAt: prev?.roomsAt ?? 0,
       sock,
       game: prev?.game,
       lastEventAt: prev?.lastEventAt,
       callsSent: new Set(),
-      callsRefused: prev?.callsRefused ?? new Set(),
+      callsRefused: prev?.callsRefused ?? new Map(),
       bytes: prev?.bytes ?? 0,
     };
     const resume = prev?.checker.sessionId ? { sessionId, nextSeq: Number(prev.checker.nextSeq) } : undefined;
@@ -219,6 +230,14 @@ export class BridgeHub {
     };
   }
 
+  /** Creator accounts on a feed key (the indexer client's list; a stub with only the single-creator lookup still works). */
+  private async creatorsOf(feedKey: string, ttl?: number): Promise<CreatorRow[]> {
+    const ix = this.o.indexer;
+    if (typeof ix.creatorsByFeedKey === "function") return ix.creatorsByFeedKey(feedKey, ttl);
+    const one = await ix.creatorByFeedKey(feedKey, ttl);
+    return one ? [one] : [];
+  }
+
   private clearAuthTimer(sock: BridgeSocket): void {
     const t = this.authTimers.get(sock);
     if (t) clearTimeout(t);
@@ -244,6 +263,26 @@ export class BridgeHub {
     }
     if (old) this.totalBytes -= old.bytes;
     this.sessions.delete(key);
+    // One feed key holds at most `maxSessionsPerKey` sessions: past that it replaces ITS OWN oldest one (closing its
+    // socket), so a single key can never occupy the table other creators need (RT-D-2).
+    const feedKey = key.split(":")[0]!;
+    const perKey = this.o.maxSessionsPerKey ?? 8;
+    let mine = 0;
+    for (const k of this.sessions.keys()) if (k.startsWith(`${feedKey}:`)) mine++;
+    while (mine >= perKey) {
+      const victim = [...this.sessions.keys()].find((k) => k.startsWith(`${feedKey}:`));
+      if (victim === undefined) break;
+      const v = this.sessions.get(victim);
+      if (v?.sock) {
+        try {
+          v.sock.close(1000, "superseded: too many sessions for this feed key");
+        } catch {
+          /* already closed */
+        }
+      }
+      this.dropSession(victim);
+      mine--;
+    }
     const max = this.o.maxSessions ?? 500;
     if (this.sessions.size >= max) {
       let victim: string | undefined;
@@ -274,7 +313,7 @@ export class BridgeHub {
 
   private async roomsOf(s: Session): Promise<string[]> {
     if (s.rooms.length && this.now() - s.roomsAt < 30_000) return s.rooms;
-    const streams = await this.o.indexer.streamsOf(s.creator.id);
+    const streams = (await Promise.all(s.creators.map((c) => this.o.indexer.streamsOf(c.id)))).flat();
     const rooms = new Set<string>();
     for (const st of streams) for (const r of (await this.o.indexer.roomsFor(st.id)).rooms) rooms.add(r);
     s.rooms = [...rooms];
@@ -295,11 +334,25 @@ export class BridgeHub {
         this.refuse(sock, "send a session frame first");
         return;
       }
-      const subject = String(frame.subject ?? "");
+      const subject = typeof frame.subject === "string" ? frame.subject : "";
       // "already open" is the Bridge telling us we sent a call twice: nothing to show anyone.
-      if (/already open/i.test(String(frame.reason ?? ""))) return;
-      if (subject) s.callsRefused.add(subject);
-      this.o.log("bridge refused a call", { creator: s.creator.id, subject, reason: String(frame.reason ?? "") });
+      if (/already open/i.test(String(frame.reason ?? "").slice(0, 200))) return;
+      // Only a refusal of a call THIS relay sent counts (so the subject is from the indexer's own list of calls); an arbitrary string (the
+      // frame is signed by nobody) is never kept, logged in full or published to rooms (RT-C-3).
+      if (!s.callsSent.has(subject)) return;
+      if (!s.callsRefused.has(subject)) {
+        s.callsRefused.set(subject, subject.length);
+        s.bytes += subject.length;
+        if (this.sessions.get(key) === s) this.totalBytes += subject.length;
+        while (s.callsRefused.size > MAX_CALLS_REFUSED) {
+          const old = s.callsRefused.keys().next().value!;
+          const len = s.callsRefused.get(old) ?? 0;
+          s.callsRefused.delete(old);
+          s.bytes -= len;
+          if (this.sessions.get(key) === s) this.totalBytes -= len;
+        }
+      }
+      this.o.log("bridge refused a call", { creator: s.creator.id, subject, reason: String(frame.reason ?? "").slice(0, 120) });
       for (const room of await this.roomsOf(s)) this.o.rooms.publish({ type: "system", room, text: "A call was not valid for this game and did not open", subject });
       return;
     }
@@ -326,11 +379,12 @@ export class BridgeHub {
     let first = false;
     if (!registered) {
       // The signature proved the key; re-read the creator fresh so a key that moved or became ambiguous is not accepted.
-      const fresh = await this.o.indexer.creatorByFeedKey(key.split(":")[0]!, 0);
-      if (!fresh || fresh.id !== s.creator.id) {
-        this.refuse(sock, "this feed key is no longer on exactly this creator account");
+      const fresh = await this.creatorsOf(key.split(":")[0]!, 0);
+      if (!fresh.length || !s.creators.every((c) => fresh.some((f) => f.id === c.id))) {
+        this.refuse(sock, "this feed key is no longer on this creator account");
         return;
       }
+      s.creators = fresh;
       if (!this.register(key, s)) {
         this.refuse(sock, "the relay is at its Bridge session limit, try again later");
         return;
@@ -355,7 +409,7 @@ export class BridgeHub {
     } else if (frame.type === "settle") {
       // The subject must be a Call on one of THIS creator's streams (chain, through the indexer): a self-signed settle
       // for someone else's call, or for a call that does not exist yet, is never stored (settle poisoning).
-      const owner = await this.subjectOwner(s, (frame as SettleFrame).subject);
+      const { owner, creator: ownerId } = await this.subjectOwner(s, (frame as SettleFrame).subject);
       if (owner === "other") {
         this.o.log("bridge settle for a call that is not this creator's", { creator: s.creator.id, subject: (frame as SettleFrame).subject });
         this.refuse(sock, "settle: this call does not belong to this feed key's creator");
@@ -367,7 +421,7 @@ export class BridgeHub {
         this.refuse(sock, "settle: the call is not known to the indexer yet, retry shortly", 1013);
         return first ? "registered" : undefined;
       }
-      this.onSettle(sock, s, key, frame as SettleFrame);
+      this.onSettle(sock, s, key, frame as SettleFrame, ownerId ?? s.creator.id);
     }
     return first ? "registered" : undefined;
   }
@@ -399,12 +453,13 @@ export class BridgeHub {
   }
 
   /** Whether `subject` is a Call on a stream of this session's creator: "own", "other" (someone else's) or "unknown". */
-  private async subjectOwner(s: Session, subject: string): Promise<"own" | "other" | "unknown"> {
+  private async subjectOwner(s: Session, subject: string): Promise<{ owner: "own" | "other" | "unknown"; creator?: string }> {
     const call = await this.o.indexer.call(subject);
-    if (!call) return "unknown";
+    if (!call) return { owner: "unknown" };
     const stream = await this.o.indexer.stream(call.streamId);
-    if (!stream) return "unknown";
-    return stream.creatorId === s.creator.id ? "own" : "other";
+    if (!stream) return { owner: "unknown" };
+    // The call's own Stream -> Creator link decides, so a key shared by several creator accounts serves each correctly.
+    return s.creators.some((c) => c.id === stream.creatorId) ? { owner: "own", creator: stream.creatorId } : { owner: "other" };
   }
 
   /**
@@ -436,7 +491,7 @@ export class BridgeHub {
 
   /* ---------------- settles ---------------- */
 
-  private onSettle(sock: BridgeSocket, s: Session, key: string, f: SettleFrame): void {
+  private onSettle(sock: BridgeSocket, s: Session, key: string, f: SettleFrame, creatorId: string): void {
     const sub = f.subject;
     const feedKey = key.split(":")[0]!;
     const sk = settleKey(feedKey, sub);
@@ -454,7 +509,7 @@ export class BridgeHub {
       return;
     }
     const leafMessages = f.leaves.map((q) => Buffer.from(s.checker.messages.get(q) ?? new Uint8Array(0)).toString("hex"));
-    const d: SettleDelivery = { creator: s.creator.id, feedKey, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages };
+    const d: SettleDelivery = { creator: creatorId, feedKey, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages };
     let added: ReturnType<SettleStore["add"]>;
     try {
       added = this.store.add(d);
@@ -465,7 +520,7 @@ export class BridgeHub {
     }
     if (added.refused) {
       // Full: refuse the NEWCOMER (nothing else is evicted or rejected). No ack: the Bridge keeps it and resends later.
-      this.o.log("settle refused: queue limit", { subject: sub, creator: s.creator.id, why: added.refused });
+      this.o.log("settle refused: queue limit", { subject: sub, creator: creatorId, why: added.refused });
       sock.send(JSON.stringify({ type: "error", message: `settle not queued (${added.refused}); it will be accepted when earlier settles have finished` }));
       return;
     }
@@ -554,7 +609,7 @@ export class BridgeHub {
     if (m.type === "rejected") {
       const creator = e.delivery.creator;
       for (const s of this.sessions.values()) {
-        if (s.creator.id !== creator) continue;
+        if (!s.creators.some((c) => c.id === creator)) continue;
         void this.roomsOf(s).then((rooms) => {
           for (const room of rooms) this.o.rooms.publish({ type: "system", room, text: "A signed result could not be recorded on chain", subject });
         }).catch(() => undefined);
@@ -575,7 +630,7 @@ export class BridgeHub {
     let sent = 0;
     for (const s of [...this.sessions.values()]) {
       if (!s.sock) continue;
-      const calls = await this.o.indexer.bridgeCalls(s.creator.id);
+      const calls = (await Promise.all(s.creators.map((c) => this.o.indexer.bridgeCalls(c.id)))).flat();
       for (const c of calls) {
         if (!c.template || s.callsSent.has(c.subject) || s.callsRefused.has(c.subject)) continue;
         if (c.mode !== 0 && c.mode !== 1) continue;

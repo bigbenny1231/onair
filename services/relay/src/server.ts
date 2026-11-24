@@ -16,6 +16,7 @@ import type { BridgeHub } from "./bridge.ts";
 import type { CallFeed } from "./calls.ts";
 import type { ChatHub } from "./chat.ts";
 import { CHANNELS, type Channel, type HouseHub } from "./house.ts";
+import { clientIp, parseTarget } from "./net.ts";
 
 export interface ServerDeps {
   house: HouseHub;
@@ -66,8 +67,21 @@ export function createRelayServer(d: ServerDeps): Server {
   };
   const wss = new Map(Object.entries(LIMITS).map(([p, max]) => [p, new WebSocketServer({ noServer: true, maxPayload: max })]));
 
-  const server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://relay");
+  const server = createServer((req, res) => {
+    // Never throws and never rejects: a malformed request target or a failing handler answers an error, it does not
+    // take the process down (RT-D-1).
+    handle(req, res).catch((e) => {
+      d.log("request failed", { error: String(e) });
+      if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+      res.end('{"error":"internal error"}');
+    });
+  });
+  async function handle(req: IncomingMessage, res: import("node:http").ServerResponse): Promise<void> {
+    const url = parseTarget(req.url);
+    if (!url) {
+      res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+      return void res.end('{"error":"bad request target"}');
+    }
     const send = (code: number, body: unknown, raw = false) => {
       const allow = corsHeader(req.headers.origin);
       res.writeHead(code, { "content-type": "application/json", ...(allow ? { "access-control-allow-origin": allow } : {}), vary: "origin", "cache-control": "no-store" });
@@ -95,18 +109,22 @@ export function createRelayServer(d: ServerDeps): Server {
       return send(r.status, r.body, true);
     }
     send(404, { error: "not found" });
-  });
+  }
 
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    const url = new URL(req.url ?? "/", "http://relay");
-    const ws = wss.get(url.pathname);
+    const url = parseTarget(req.url);
+    const ws = url ? wss.get(url.pathname) : undefined;
+    if (!url) {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      return socket.destroy();
+    }
     const origin = req.headers.origin;
     // Bridges and settlers are not browsers (no Origin header, or one we do not police); chat and house sockets are.
     if (!ws || (origin && url.pathname !== "/bridge" && url.pathname !== "/settlers" && !originAllowed(origin, req.headers.host, d.corsOrigin))) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       return socket.destroy();
     }
-    const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress ?? "").split(",")[0]!.trim();
+    const ip = clientIp(req);
     const nowMs = Date.now();
     const c = connects.get(ip);
     if (!c || nowMs - c.since > 60_000) connects.set(ip, { n: 1, since: nowMs });
@@ -127,7 +145,10 @@ export function createRelayServer(d: ServerDeps): Server {
         else perIp.set(ip, n);
       });
       client.on("error", () => client.terminate());
-      void route(url, client, ip, req);
+      route(url, client, ip, req).catch((e) => {
+        d.log("socket route failed", { error: String(e) });
+        client.terminate();
+      });
     });
   });
 

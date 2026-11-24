@@ -15,7 +15,7 @@
  * Bounded by count and by bytes: a newcomer is REFUSED when the queue (global or per feed key) is full; an unrelated
  * pending settle is never evicted or finished as rejected to make room.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, readFileSync, mkdirSync, openSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { SettleFrame } from "@onair/bridge/src/protocol.ts";
 
@@ -23,7 +23,7 @@ export interface SettleDelivery { creator: string; feedKey: string; sessionId: s
 
 export type SettleState = "pending" | "settled" | "rejected";
 export interface SettleEntry { delivery: SettleDelivery; state: SettleState; signature?: string; reason?: string; doneAt?: number; sentAt?: number }
-export type AddRefusal = "queue_full" | "feed_key_full" | "too_large";
+export type AddRefusal = "queue_full" | "feed_key_full" | "too_large" | "bytes_full";
 
 export interface StoreLimits {
   /** Unfinished settles in total / per feed key. */
@@ -34,8 +34,17 @@ export interface StoreLimits {
   maxDoneBytes: number;
   /** One settle's size (frame + published leaf messages). */
   maxEntryBytes: number;
+  /** Bytes held by unfinished settles in total / per feed key (RT-D-3: count limits alone allowed ~100 MB per key). */
+  maxPendingBytes: number;
+  maxPendingBytesPerKey: number;
+  /**
+   * Fair share (RT-C-9): once the queue is `softFraction` full, a feed key that already holds `fairShare` unfinished
+   * settles is refused, so keys that hold little can still get in. Only the hard `maxPending` ever blocks everybody.
+   */
+  fairShare: number;
+  softFraction: number;
 }
-export const DEFAULT_LIMITS: StoreLimits = { maxPending: 5000, maxPendingPerKey: 50, maxDone: 5000, maxDoneBytes: 64 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 };
+export const DEFAULT_LIMITS: StoreLimits = { maxPending: 5000, maxPendingPerKey: 50, maxDone: 5000, maxDoneBytes: 64 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024, maxPendingBytes: 64 * 1024 * 1024, maxPendingBytesPerKey: 8 * 1024 * 1024, fairShare: 5, softFraction: 0.8 };
 
 export const settleKey = (feedKey: string, subject: string): string => `${feedKey}:${subject}`;
 const sizeOf = (e: SettleEntry): number => 400 + (e.delivery.leafMessages?.reduce((n, h) => n + h.length, 0) ?? 0) + e.delivery.frame.leaves.length * 8;
@@ -50,6 +59,8 @@ export class SettleStore {
   private logRows = 0;
   private pendingCount = 0;
   private perKey = new Map<string, number>();
+  private pendingBytes = 0;
+  private perKeyBytes = new Map<string, number>();
   private doneBytes = 0;
 
   constructor(path?: string, limits: Partial<StoreLimits> = {}) {
@@ -58,24 +69,51 @@ export class SettleStore {
     if (this.path && existsSync(this.path)) this.load(this.path);
   }
 
+  /** Reads the log line by line in chunks: the file is never held as one string (it may be far larger than a string can be). */
+  private forEachLine(path: string, f: (line: string) => void): void {
+    const fd = openSync(path, "r");
+    try {
+      const buf = Buffer.allocUnsafe(1024 * 1024);
+      let carry = Buffer.alloc(0);
+      for (;;) {
+        const n = readSync(fd, buf, 0, buf.length, null);
+        if (n <= 0) break;
+        let chunk = Buffer.concat([carry, buf.subarray(0, n)]);
+        let nl: number;
+        while ((nl = chunk.indexOf(10)) >= 0) {
+          if (nl > 0) f(chunk.subarray(0, nl).toString("utf8"));
+          chunk = chunk.subarray(nl + 1);
+        }
+        carry = Buffer.from(chunk);
+        if (carry.length > 16 * 1024 * 1024) carry = Buffer.alloc(0); // one absurd line: skip it
+      }
+      if (carry.length) f(carry.toString("utf8"));
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   private load(path: string): void {
     try {
-      const text = readFileSync(path, "utf8");
-      if (text.trimStart().startsWith("[")) {
+      const fd = openSync(path, "r");
+      const head = Buffer.alloc(64);
+      const got = readSync(fd, head, 0, 64, 0);
+      closeSync(fd);
+      if (head.subarray(0, got).toString("utf8").trimStart().startsWith("[")) {
         // legacy format: one JSON array of entries (keyed by subject alone; the feed key is in the delivery)
-        for (const r of JSON.parse(text) as SettleEntry[]) if (r?.delivery?.frame?.subject && r.delivery.feedKey) this.put(r);
+        if (statSync(path).size > 64 * 1024 * 1024) throw new Error("legacy settle file too large");
+        for (const r of JSON.parse(readFileSync(path, "utf8")) as SettleEntry[]) if (r?.delivery?.frame?.subject && r.delivery.feedKey) this.put(r);
       } else {
-        for (const line of text.split("\n")) {
-          if (!line) continue;
+        this.forEachLine(path, (line) => {
           let row: LogRow;
           try {
             row = JSON.parse(line) as LogRow;
           } catch {
-            continue; // a torn last line after a crash: everything before it is intact
+            return; // a torn last line after a crash: everything before it is intact
           }
           if (row.op === "add" && row.e?.delivery?.frame?.subject && row.e.delivery.feedKey) this.put(row.e);
           else if (row.op === "fin") this.applyFinish(row.k, row.state, { signature: row.signature, reason: row.reason }, row.doneAt);
-        }
+        });
       }
     } catch {
       // A damaged file must not stop the relay; keep it aside so nothing is silently overwritten.
@@ -87,6 +125,8 @@ export class SettleStore {
       this.entries.clear();
       this.pendingCount = 0;
       this.perKey.clear();
+      this.pendingBytes = 0;
+      this.perKeyBytes.clear();
       this.doneBytes = 0;
       return;
     }
@@ -102,16 +142,23 @@ export class SettleStore {
   private put(e: SettleEntry): void {
     const k = settleKey(e.delivery.feedKey, e.delivery.frame.subject);
     if (this.entries.has(k)) return;
+    // A log written before the byte caps existed may hold more than fits in memory: what does not fit is not loaded
+    // (its Bridge still has it and resends), so a restart can never be a crash loop.
+    if (e.state === "pending" && (this.pendingBytes + sizeOf(e) > this.lim.maxPendingBytes || (this.perKeyBytes.get(e.delivery.feedKey) ?? 0) + sizeOf(e) > this.lim.maxPendingBytesPerKey)) return;
     this.entries.set(k, e);
-    if (e.state === "pending") this.countPending(e.delivery.feedKey, 1);
+    if (e.state === "pending") this.countPending(e.delivery.feedKey, 1, sizeOf(e));
     else this.doneBytes += sizeOf(e);
   }
 
-  private countPending(feedKey: string, d: number): void {
+  private countPending(feedKey: string, d: 1 | -1, bytes: number): void {
     this.pendingCount += d;
+    this.pendingBytes += d * bytes;
     const n = (this.perKey.get(feedKey) ?? 0) + d;
     if (n <= 0) this.perKey.delete(feedKey);
     else this.perKey.set(feedKey, n);
+    const b = (this.perKeyBytes.get(feedKey) ?? 0) + d * bytes;
+    if (b <= 0) this.perKeyBytes.delete(feedKey);
+    else this.perKeyBytes.set(feedKey, b);
   }
 
   get(subject: string, feedKey: string): SettleEntry | undefined {
@@ -125,15 +172,20 @@ export class SettleStore {
     if (have) return { entry: have, fresh: false };
     const entry: SettleEntry = { delivery: d, state: "pending" };
     if (sizeOf(entry) > this.lim.maxEntryBytes) return { fresh: false, refused: "too_large" };
+    const mine = this.perKey.get(d.feedKey) ?? 0;
+    const bytes = sizeOf(entry);
     if (this.pendingCount >= this.lim.maxPending) return { fresh: false, refused: "queue_full" };
-    if ((this.perKey.get(d.feedKey) ?? 0) >= this.lim.maxPendingPerKey) return { fresh: false, refused: "feed_key_full" };
+    if (mine >= this.lim.maxPendingPerKey) return { fresh: false, refused: "feed_key_full" };
+    // Fair share: a nearly full queue is for keys that hold little, not for the ones that already hold the most.
+    if (this.pendingCount >= this.lim.maxPending * this.lim.softFraction && mine >= this.lim.fairShare) return { fresh: false, refused: "queue_full" };
+    if (this.pendingBytes + bytes > this.lim.maxPendingBytes || (this.perKeyBytes.get(d.feedKey) ?? 0) + bytes > this.lim.maxPendingBytesPerKey) return { fresh: false, refused: "bytes_full" };
     this.put(entry);
     try {
       this.append({ op: "add", e: entry });
     } catch (e) {
       // not durable: undo, so the caller does not pretend
       this.entries.delete(k);
-      this.countPending(d.feedKey, -1);
+      this.countPending(d.feedKey, -1, bytes);
       throw e;
     }
     return { entry, fresh: true };
@@ -155,7 +207,7 @@ export class SettleStore {
   private applyFinish(k: string, state: "settled" | "rejected", info: { signature?: string; reason?: string }, doneAt: number): void {
     const e = this.entries.get(k);
     if (!e || e.state !== "pending") return;
-    this.countPending(e.delivery.feedKey, -1);
+    this.countPending(e.delivery.feedKey, -1, sizeOf(e));
     e.state = state;
     e.doneAt = doneAt;
     if (info.signature) e.signature = info.signature;

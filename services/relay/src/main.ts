@@ -11,6 +11,10 @@ import { createRelayServer } from "./server.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
 
+// A bug or a hostile request must cost one request, not the process (and with it every Bridge, chat and house socket).
+process.on("uncaughtException", (e) => log("uncaughtException (kept serving)", { error: String((e as Error)?.stack ?? e).slice(0, 2000) }));
+process.on("unhandledRejection", (e) => log("unhandledRejection (kept serving)", { error: String((e as Error)?.stack ?? e).slice(0, 2000) }));
+
 const cfg = loadConfig();
 const indexer = new IndexerClient(cfg.indexerUrl, cfg.indexerAdminToken);
 const moderator =
@@ -27,7 +31,7 @@ const house = new HouseHub({
   log,
   onQuestion: (hash, text) => void indexer.putQuestion(hash, text).then((ok) => ok && log("question text published", { hash: hash.slice(0, 12) })),
 });
-const bridge = new BridgeHub({ indexer, rooms: chat, proofProgramId: cfg.proofProgramId, settleUrl: cfg.settleUrl, settleToken: cfg.settleToken, store: new SettleStore(cfg.settleQueuePath, { maxPending: cfg.maxPendingSettles, maxPendingPerKey: cfg.maxPendingSettlesPerKey }), maxSessionBytes: cfg.maxSessionBytes, maxTotalBytes: cfg.maxTotalBytes, log });
+const bridge = new BridgeHub({ indexer, rooms: chat, proofProgramId: cfg.proofProgramId, settleUrl: cfg.settleUrl, settleToken: cfg.settleToken, store: new SettleStore(cfg.settleQueuePath, { maxPending: cfg.maxPendingSettles, maxPendingPerKey: cfg.maxPendingSettlesPerKey, maxPendingBytes: cfg.maxPendingSettleBytes, maxPendingBytesPerKey: cfg.maxPendingSettleBytesPerKey }), maxSessionBytes: cfg.maxSessionBytes, maxTotalBytes: cfg.maxTotalBytes, log });
 const calls = new CallFeed({ indexer, rooms: chat, log });
 const server = createRelayServer({ house, chat, bridge, calls, settleToken: cfg.settleToken, corsOrigin: cfg.corsOrigin, maxSocketsPerIp: cfg.maxSocketsPerIp, log });
 

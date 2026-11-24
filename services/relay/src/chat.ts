@@ -21,7 +21,7 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 export interface ChatSocket { send(msg: string): void; ip: string }
 export interface Line { type: "msg" | "call" | "bridge" | "system" | "retract"; room: string; [k: string]: unknown }
 
-interface Conn { sock: ChatSocket; nonce: string; wallet?: string; rooms: Set<string>; badges: Map<string, ChatBadges>; bucket?: Bucket }
+interface Conn { sock: ChatSocket; nonce: string; wallet?: string; rooms: Set<string>; badges: Map<string, ChatBadges>; bucket?: Bucket; frames: Bucket; joins: Bucket }
 export interface ChatBadges { holder: boolean; resolver: boolean; creator: boolean; coins: string[] }
 
 class Bucket {
@@ -66,6 +66,8 @@ export class ChatHub {
   /** Lines per IP across all its sockets and wallets: a bigger bucket than one wallet's, shared by whoever is behind it. */
   private ipBuckets = new Map<string, Bucket>();
   private recent = new Map<string, number>();
+  private badgeCache = new Map<string, { at: number; v: ChatBadges }>();
+  private badgeLookups = 0;
   private seq = 0;
   private now: () => number;
   private readonly o: ChatOptions;
@@ -75,7 +77,7 @@ export class ChatHub {
   }
 
   open(sock: ChatSocket): (raw: string) => Promise<void> {
-    const conn: Conn = { sock, nonce: randomBytes(32).toString("hex"), rooms: new Set(), badges: new Map() };
+    const conn: Conn = { sock, nonce: randomBytes(32).toString("hex"), rooms: new Set(), badges: new Map(), frames: new Bucket(30, 100, this.now()), joins: new Bucket(10, 6000, this.now()) };
     this.conns.add(conn);
     sock.send(JSON.stringify({ type: "hello", nonce: conn.nonce, auth: AUTH_TAG, maxLen: this.o.maxLen }));
     return (raw) => this.onMessage(conn, raw);
@@ -94,6 +96,8 @@ export class ChatHub {
   }
 
   private async onMessage(c: Conn, raw: string): Promise<void> {
+    // A frame budget per socket (RT-D-5): 30 at once, then ten a second, whatever the frames are.
+    if (!c.frames.take(this.now())) return this.err(c, "slow down", { code: "rate" });
     let m: { type?: string; room?: unknown; wallet?: unknown; sig?: unknown; text?: unknown; id?: unknown };
     try {
       m = JSON.parse(raw);
@@ -107,6 +111,7 @@ export class ChatHub {
         const room = String(m.room ?? "");
         if (!ROOM.test(room)) return this.err(c, "bad room");
         if (!c.rooms.has(room) && c.rooms.size >= (this.o.maxRoomsPerSocket ?? 8)) return this.err(c, "too many rooms on one socket");
+        if (!c.rooms.has(room) && !c.joins.take(this.now())) return this.err(c, "joining rooms too fast", { code: "rate" });
         this.join(c, room);
         const badges = c.wallet ? await this.badgesFor(c, room) : undefined;
         c.sock.send(JSON.stringify({ type: "joined", room, wallet: c.wallet ?? null, badges: badges ?? null, viewers: this.rooms.get(room)?.size ?? 0 }));
@@ -159,11 +164,28 @@ export class ChatHub {
     if (!c.wallet || !this.o.indexer?.enabled) return undefined;
     const have = c.badges.get(room);
     if (have) return have;
-    const stream = await this.o.indexer.streamFor(room).catch(() => undefined);
-    const b: Badges | undefined = await this.o.indexer.badges(c.wallet, stream).catch(() => undefined);
-    if (!b) return undefined;
-    const out = { holder: b.holder, resolver: b.resolver, creator: b.creator, coins: b.coins.map((x) => x.sym) };
+    // Shared by every socket of the wallet for a minute, and never more than a few lookups in flight at once, so
+    // chat can never be a flood of indexer queries.
+    const now = this.now();
+    const hit = this.badgeCache.get(`${c.wallet}|${room}`);
+    if (hit && now - hit.at < 60_000) {
+      c.badges.set(room, hit.v);
+      return hit.v;
+    }
+    if (this.badgeLookups >= 8) return undefined;
+    this.badgeLookups++;
+    let out: ChatBadges | undefined;
+    try {
+      const stream = await this.o.indexer.streamFor(room).catch(() => undefined);
+      const b: Badges | undefined = await this.o.indexer.badges(c.wallet, stream).catch(() => undefined);
+      if (!b) return undefined;
+      out = { holder: b.holder, resolver: b.resolver, creator: b.creator, coins: b.coins.map((x) => x.sym) };
+    } finally {
+      this.badgeLookups--;
+    }
     c.badges.set(room, out);
+    this.badgeCache.set(`${c.wallet}|${room}`, { at: now, v: out });
+    if (this.badgeCache.size > 5000) this.badgeCache.delete(this.badgeCache.keys().next().value!);
     return out;
   }
 

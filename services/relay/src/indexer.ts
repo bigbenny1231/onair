@@ -56,6 +56,14 @@ export class IndexerClient {
     return rows.length === 1 ? rows[0] : undefined;
   }
 
+  /**
+   * Every creator account carrying `feedKey` (normally one). A key on several accounts is not refused: the relay then
+   * resolves each call through its own on-chain Stream -> Creator link, so a copied key cannot lock the owner out (RT-C-8).
+   */
+  async creatorsByFeedKey(feedKey: string, ttl = 5000): Promise<CreatorRow[]> {
+    return ((await this.get<CreatorRow[]>("/v1/creators", ttl)) ?? []).filter((c) => c.feedKey === feedKey).slice(0, 8);
+  }
+
   /** Open calls on the creator's own streams with their on-chain windows (template and params when published). */
   async bridgeCalls(creatorId: string): Promise<BridgeCallRow[]> {
     return (await this.get<BridgeCallRow[]>(`/v1/creators/${creatorId}/bridge-calls`, 2000)) ?? [];
@@ -77,7 +85,9 @@ export class IndexerClient {
 
   /** The stream address behind a room (an app id resolves through the catalog, Play first). */
   async streamFor(room: string): Promise<string | undefined> {
-    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(room)) return room;
+    // An address is a stream only if the indexer knows it (one cached list, not a lookup per room): a made-up address
+    // must not turn every join into a fresh indexer query (RT-D-5).
+    if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(room)) return ((await this.get<StreamRow[]>("/v1/streams")) ?? []).some((s) => s.id === room) ? room : undefined;
     const row = (await this.catalogStreams()).find((s) => s.id === room);
     return row?.play ?? row?.real;
   }

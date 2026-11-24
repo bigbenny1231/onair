@@ -39,6 +39,9 @@ export interface RelayConfig {
   /** Unfinished settles allowed in total and per feed key (a full queue refuses the newcomer). */
   maxPendingSettles: number;
   maxPendingSettlesPerKey: number;
+  /** Bytes of unfinished settles (leaf messages) in total and per feed key. */
+  maxPendingSettleBytes: number;
+  maxPendingSettleBytesPerKey: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -71,6 +74,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     maxTotalBytes: Number(env.RELAY_MAX_TOTAL_BYTES ?? 96 * 1024 * 1024),
     maxPendingSettles: Number(env.RELAY_MAX_PENDING_SETTLES ?? 5000),
     maxPendingSettlesPerKey: Number(env.RELAY_MAX_PENDING_SETTLES_PER_KEY ?? 50),
+    maxPendingSettleBytes: Number(env.RELAY_MAX_PENDING_SETTLE_BYTES ?? 64 * 1024 * 1024),
+    maxPendingSettleBytesPerKey: Number(env.RELAY_MAX_PENDING_SETTLE_BYTES_PER_KEY ?? 8 * 1024 * 1024),
   };
 }
 
