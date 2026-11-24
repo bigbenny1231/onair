@@ -111,7 +111,7 @@ describe("OFF-PROOF-BRIDGE-4", () => {
       return { type: "session", feedKey: key.publicKeyBase58, sessionId: bytesToHex(sid), game: "lichess", msg: bytesToHex(m), sig: bytesToHex(key.sign(m)), bridgeVersion: "t" } as BridgeFrame;
     };
     const ev = (seq: number, prev: Uint8Array, payload: unknown) => {
-      const m = eventMessage({ sessionId: sid, seq: BigInt(seq), atMs: BigInt(1000 + seq), game: 0, kind: KINDS.ply ?? 1, prevDigest: prev, payload: canonicalJson(payload) });
+      const m = eventMessage({ sessionId: sid, seq: BigInt(seq), atMs: BigInt(1000 + seq), game: 0, kind: (KINDS as Record<string, number>).ply ?? 1, prevDigest: prev, payload: canonicalJson(payload) });
       return { frame: { type: "event", seq, msg: bytesToHex(m), sig: bytesToHex(key.sign(m)), event: { kind: "ply", atMs: 1000 + seq, payload } } as unknown as BridgeFrame, m };
     };
     checker.accept(sess(nonce1, 1n, ZERO), now);

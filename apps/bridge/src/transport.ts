@@ -18,7 +18,7 @@ export type OutFrame = EventFrame | SettleFrame;
 export interface TransportHooks {
   /** sign a session frame for this relay nonce and resume point */
   sessionFrame(nonce: Uint8Array, nextSeq: number, prevDigest: Uint8Array): SessionFrame;
-  onCall(c: CallSpec): { ok: boolean; error?: string };
+  onCall(c: CallSpec): { ok: boolean; error?: string } | Promise<{ ok: boolean; error?: string }>;
   onCancel(subject: string): void;
   onServerTime(serverTimeMs: number): void;
   log: Log;
@@ -250,8 +250,12 @@ export class RelayClient implements Transport {
         this.wake();
         break;
       case "call": {
-        const r = h.onCall(m.call);
-        if (!r.ok) ws.send(JSON.stringify({ type: "call_rejected", subject: m.call?.subject, reason: r.error }));
+        void Promise.resolve()
+          .then(() => h.onCall(m.call))
+          .catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
+          .then((r) => {
+            if (!r.ok && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "call_rejected", subject: m.call?.subject, reason: r.error }));
+          });
         break;
       }
       case "cancel":

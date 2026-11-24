@@ -2,7 +2,9 @@
  * The Bridge: source -> mapper -> signed event chain -> relay, with calls judged from the chain and settled
  * with the exact on-chain settle message. One Bridge runs one game source and one session at a time.
  */
-import { bytesToHex, canonicalJson, pubkeyBytes, randomBytes } from "./bytes.ts";
+import { bytesToHex, canonicalJson, pubkeyBytes, randomBytes, toBase58 } from "./bytes.ts";
+import { checkAgainstChain, type CallChain } from "./chain.ts";
+import { MemoryLedger, type SubjectLedger } from "./ledger.ts";
 import { templateById, validateCall, type CallSpec, type SeqEvent } from "./calls.ts";
 import type { FeedKey } from "./keystore.ts";
 import type { Log } from "./log.ts";
@@ -32,6 +34,12 @@ import type { Transport } from "./transport.ts";
 
 export const BRIDGE_VERSION = "0.1.0";
 const MAX_LEAVES = 2000;
+/** A relay clock further than this from the local one is ignored (OFF-PROOF-BRIDGE-2). */
+export const MAX_RELAY_CLOCK_SKEW_MS = 10_000;
+/** A call may not start further ahead than this, nor end in the past. */
+export const MAX_CALL_START_AHEAD_MS = 5 * 60_000;
+/** One subject spelling for every map and ledger: base58 of the 32 bytes. */
+const canon = (subject: string): string => toBase58(pubkeyBytes(subject));
 
 export interface BridgeOptions {
   key: FeedKey;
@@ -47,6 +55,12 @@ export interface BridgeOptions {
   maxLagMs?: number;
   tickMs?: number;
   sessionId?: Uint8Array;
+  /** Subjects already signed, kept across restarts (default: in memory only). */
+  ledger?: SubjectLedger;
+  /** Reads the Call account for relay calls. Without it relay calls are refused unless trustRelayCalls. */
+  chain?: CallChain;
+  /** Accept relay calls without a chain check (local development only). */
+  trustRelayCalls?: boolean;
 }
 
 interface OpenCall {
@@ -82,6 +96,8 @@ export class Bridge {
   private timer: NodeJS.Timeout | null = null;
   readonly settles: SettleRecord[] = [];
   readonly recent: { seq: number; kind: Kind; atMs: number; payload: Record<string, unknown> }[] = [];
+  private readonly ledger: SubjectLedger;
+  private readonly pendingRelay = new Set<string>();
   private onSettleCbs: ((s: SettleRecord) => void)[] = [];
 
   constructor(o: BridgeOptions) {
@@ -92,6 +108,7 @@ export class Bridge {
     this.clock = o.clock ?? Date.now;
     this.sessionId = o.sessionId ?? randomBytes(16);
     this.startedAtMs = this.clock();
+    this.ledger = o.ledger ?? new MemoryLedger();
     if (o.mapper.game !== o.game || o.source.game !== o.game) throw new Error("source, mapper and game must match");
   }
 
@@ -128,10 +145,14 @@ export class Bridge {
     });
     this.o.transport.start({
       sessionFrame: (nonce, nextSeq, prevDigest) => this.sessionFrame(nonce, nextSeq, prevDigest),
-      onCall: (c) => this.openCall(c, "relay"),
+      onCall: (c) => this.openRelayCall(c),
       onCancel: (s) => this.cancelCall(s),
       onServerTime: (t) => {
         const off = t - this.clock();
+        if (!Number.isFinite(off) || Math.abs(off) > MAX_RELAY_CLOCK_SKEW_MS) {
+          this.o.log(`[clock] relay clock differs by ${off} ms; ignoring it (limit ${MAX_RELAY_CLOCK_SKEW_MS} ms)`);
+          return;
+        }
         if (Math.abs(off - this.offset) > 250) {
           this.offset = off;
           this.o.log(`[clock] relay clock differs by ${off} ms; using the relay's time`);
@@ -195,17 +216,54 @@ export class Bridge {
     return { seq, msg };
   }
 
-  /** Accept a call to settle. Gives an error for calls this Bridge cannot settle. */
-  openCall(spec: CallSpec, origin: "relay" | "local"): { ok: boolean; error?: string } {
+  /** Shape, window and duplicate checks shared by every origin. Gives an error string or null. */
+  private precheck(spec: CallSpec): string | null {
     const err = validateCall(spec, this.game, pubkeyBytes);
+    if (err) return err;
+    const key = canon(spec.subject);
+    if (this.calls.has(key) || this.ledger.has(key)) return "call already open or settled";
+    const now = this.now();
+    if (spec.watchEndsAt <= now) return "watch window already ended";
+    if (spec.watchAt > now + MAX_CALL_START_AHEAD_MS) return "watch window starts too far ahead";
+    return null;
+  }
+
+  /**
+   * A call from the relay: read the Call account on chain and compare it with what the relay said before
+   * anything is signed. Without a chain reader this refuses (unless trustRelayCalls is set for local runs).
+   */
+  async openRelayCall(spec: CallSpec): Promise<{ ok: boolean; error?: string }> {
+    const refuse = (error: string) => {
+      this.o.log(`[calls] refused ${spec?.subject ?? "?"}: ${error}`);
+      return { ok: false, error };
+    };
+    const err = this.precheck(spec);
+    if (err) return refuse(err);
+    const key = canon(spec.subject);
+    if (this.pendingRelay.has(key)) return refuse("call already open or settled");
+    this.pendingRelay.add(key);
+    try {
+      if (this.o.chain) {
+        const e = await checkAgainstChain(spec, this.o.chain, this.o.key.publicKeyBase58, this.now());
+        if (e) return refuse(e);
+      } else if (!this.o.trustRelayCalls) return refuse("no chain reader configured (set ONAIR_RPC_URL); relay calls are not signed unchecked");
+      return this.openCall(spec, "relay");
+    } finally {
+      this.pendingRelay.delete(key);
+    }
+  }
+
+  /** Accept a call to settle (already trusted: local, or checked by openRelayCall). */
+  openCall(spec: CallSpec, origin: "relay" | "local"): { ok: boolean; error?: string } {
+    const err = this.precheck(spec);
     if (err) {
       this.o.log(`[calls] refused ${spec?.subject ?? "?"}: ${err}`);
       return { ok: false, error: err };
     }
-    if (this.calls.has(spec.subject)) return { ok: false, error: "call already open or settled" };
+    const key = canon(spec.subject);
     const tpl = templateById(spec.template)!;
     const clean: CallSpec = {
-      subject: spec.subject,
+      subject: key,
       mode: spec.mode,
       template: spec.template,
       params: spec.params ?? {},
@@ -214,17 +272,23 @@ export class Bridge {
       watchEndsAt: spec.watchEndsAt,
     };
     const { seq } = this.emit("call", { ...clean, origin });
-    this.calls.set(spec.subject, { spec: clean, seq, origin });
-    this.o.log(`[calls] ${origin} call ${spec.subject.slice(0, 8)}… ${clean.question} (${spec.template})`);
+    this.calls.set(key, { spec: clean, seq, origin });
+    this.o.log(`[calls] ${origin} call ${key.slice(0, 8)}… ${clean.question} (${spec.template})`);
     return { ok: true };
   }
 
   cancelCall(subject: string): void {
-    const c = this.calls.get(subject);
+    let key: string;
+    try {
+      key = canon(subject);
+    } catch {
+      return;
+    }
+    const c = this.calls.get(key);
     if (!c || c.settled) return;
-    this.calls.delete(subject);
-    this.emit("cancel", { subject });
-    this.o.log(`[calls] cancelled ${subject.slice(0, 8)}…`);
+    this.calls.delete(key);
+    this.emit("cancel", { subject: key });
+    this.o.log(`[calls] cancelled ${key.slice(0, 8)}…`);
   }
 
   openCalls(): CallSpec[] {
@@ -249,6 +313,8 @@ export class Bridge {
     let leaves = [c.seq, ...[...new Set(decided)].filter((s) => s !== c.seq).sort((a, b) => a - b)];
     if (leaves.length > MAX_LEAVES) leaves = [c.seq, ...leaves.slice(-(MAX_LEAVES - 1))];
     const root = evidenceRoot(leaves.map((s) => this.messages.get(s)!));
+    // Durable first: once the ledger holds the subject, no restart or other spelling can get a second signature.
+    this.ledger.add(c.spec.subject, { outcome, sessionId: this.sessionHex, atMs: j.now });
     const sm = settleMessage({ programId: this.programId, grade: GRADE.F, mode: c.spec.mode, subject: pubkeyBytes(c.spec.subject), outcome, evidenceRoot: root, drandRound: 0n });
     const sig = this.o.key.sign(sm);
     const rootHex = bytesToHex(root);
@@ -278,6 +344,7 @@ export class Bridge {
       settleMsg: smHex,
       settleSig: bytesToHex(sig),
       ed25519Ix: bytesToHex(ed25519InstructionData(this.o.key.publicKey, sig, sm)),
+      leafMessages: leaves.map((q) => bytesToHex(this.messages.get(q)!)),
     };
     this.o.recorder?.write({ t: "settle", seq, subject: c.spec.subject, settleMsg: smHex, settleSig: frame.settleSig, ed25519Ix: frame.ed25519Ix, leaves });
     this.o.transport.send(frame);

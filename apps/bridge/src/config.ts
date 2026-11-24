@@ -14,6 +14,10 @@ export interface BridgeConfig {
   uiPort: number;
   ui: boolean;
   maxLagMs: number;
+  /** Solana RPC the Bridge reads Call accounts from before it accepts a relay call */
+  rpcUrl: string;
+  /** accept relay calls without the chain check (local development only) */
+  trustRelayCalls: boolean;
   lichess: { username?: string; delayPlies: number; baseUrl: string };
   rocketLeague: { url: string; playerName?: string; maxGapMs: number };
   cs2: { enabled: boolean; port: number; authToken?: string; maxGapMs: number };
@@ -27,6 +31,8 @@ export const DEFAULTS: BridgeConfig = {
   uiPort: 47800,
   ui: true,
   maxLagMs: 120_000,
+  rpcUrl: "",
+  trustRelayCalls: false,
   lichess: { delayPlies: 3, baseUrl: "https://lichess.org" },
   rocketLeague: { url: "ws://127.0.0.1:49124", maxGapMs: 3000 },
   cs2: { enabled: false, port: 3000, maxGapMs: 15_000 },
@@ -52,6 +58,8 @@ export function loadConfig(dir: string, env: NodeJS.ProcessEnv = process.env): B
   };
   if (env.ONAIR_RELAY_URL !== undefined) c.relayUrl = env.ONAIR_RELAY_URL;
   if (env.ONAIR_BRIDGE_GAME) c.game = env.ONAIR_BRIDGE_GAME as GameId;
+  if (env.ONAIR_RPC_URL !== undefined) c.rpcUrl = env.ONAIR_RPC_URL;
+  if (env.ONAIR_TRUST_RELAY_CALLS === "1") c.trustRelayCalls = true;
   if (env.ONAIR_PROOF_PROGRAM_ID) c.programId = env.ONAIR_PROOF_PROGRAM_ID;
   return c;
 }
