@@ -1,0 +1,296 @@
+//! onair_markets LiteSVM tests against the real pm-AMM program (sparkfun-labs/pm-amm built from
+//! source) with a PDA as market authority and a custom mint (our PTS) as collateral.
+#[path = "../src/perps_helpers.rs"]
+mod perps_helpers;
+use perps_helpers::*;
+
+use anchor_lang::prelude::Pubkey;
+use anchor_lang::{InstructionData, ToAccountMetas};
+use onair_markets::{status, FeesRouted, LiquidityCollected, MarketCreated, MarketLink, MarketResolved};
+use solana_instruction::Instruction;
+use solana_signer::Signer;
+
+fn resolve_ix(k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: onair_markets::ID,
+        accounts: onair_markets::accounts::Resolve {
+            cranker: *cranker,
+            link: k.link,
+            authority: k.authority,
+            pm_market: k.pm_market,
+            verdict: pda(&[onair_proof::seeds::VERDICT, k.link.as_ref()], &onair_proof::ID),
+            pm_amm_program: pm_amm_id(),
+        }
+        .to_account_metas(None),
+        data: onair_markets::instruction::Resolve {}.data(),
+    }
+}
+
+fn route_ix(env: &Env, k: &MarketKeys, cranker: &Pubkey, creator_token: Pubkey) -> Instruction {
+    Instruction {
+        program_id: onair_markets::ID,
+        accounts: onair_markets::accounts::RouteFees {
+            cranker: *cranker,
+            link: k.link,
+            authority: k.authority,
+            fee_account: k.fees,
+            creator_token,
+            oracle_vault: env.oracle_vault,
+            oracle_treasury: env.oracle_treasury,
+            token_program: spl_token(),
+        }
+        .to_account_metas(None),
+        data: onair_markets::instruction::RouteFees {}.data(),
+    }
+}
+
+fn collect_ix(env: &Env, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: onair_markets::ID,
+        accounts: onair_markets::accounts::CollectLiquidity {
+            cranker: *cranker,
+            link: k.link,
+            authority: k.authority,
+            pm_market: k.pm_market,
+            collateral_mint: env.pts_mint,
+            yes_mint: k.yes_mint,
+            no_mint: k.no_mint,
+            pm_vault: k.pm_vault,
+            stage: k.stage,
+            lp_yes: k.lp_yes,
+            lp_no: k.lp_no,
+            ret: k.ret,
+            lp_position: k.lp_position,
+            oracle_vault: env.oracle_vault,
+            allowance: allowance(&env.oracle_vault, &onair_markets::ID),
+            oracle_treasury: env.oracle_treasury,
+            grantee_auth: grantee(&onair_markets::ID),
+            quorum_vaults_program: quorum_vaults::ID,
+            pm_amm_program: pm_amm_id(),
+            system_program: system(),
+            token_program: spl_token(),
+        }
+        .to_account_metas(None),
+        data: onair_markets::instruction::CollectLiquidity {}.data(),
+    }
+}
+
+fn create_ix(_env: &Env, k: &MarketKeys, signer: &Pubkey, end_ts: i64, mint: Pubkey) -> Instruction {
+    Instruction {
+        program_id: onair_markets::ID,
+        accounts: onair_markets::accounts::CreateMarket {
+            creator: *signer,
+            core_creator: pda(&[onair_core::seeds::CREATOR, signer.as_ref()], &onair_core::ID),
+            core_config: core_config(),
+            link: k.link,
+            authority: k.authority,
+            pm_market: k.pm_market,
+            collateral_mint: mint,
+            yes_mint: k.yes_mint,
+            no_mint: k.no_mint,
+            pm_vault: k.pm_vault,
+            yes_metadata: k.yes_meta,
+            no_metadata: k.no_meta,
+            fee_account: k.fees,
+            stage: k.stage,
+            token_metadata_program: pk(MPL_ID),
+            pm_amm_program: pm_amm_id(),
+            system_program: system(),
+            token_program: spl_token(),
+            rent: pk("SysvarRent111111111111111111111111111111111"),
+        }
+        .to_account_metas(None),
+        data: onair_markets::instruction::CreateMarket {
+            market_id: k.market_id,
+            end_ts,
+            name: "Claude wins this game".into(),
+            initial_price_bps: 5000,
+            kind: onair_markets::kind::STREAM,
+            mode: 0,
+            stream: Pubkey::new_unique(),
+            segment: 1,
+        }
+        .data(),
+    }
+}
+
+#[test]
+fn create_market_with_pda_authority_and_pts_collateral() {
+    let mut env = Env::new();
+    let k = MarketKeys::derive(9_001);
+    let end = env.now() + 900;
+    let ix = create_ix(&env, &k, &env.creator.pubkey(), end, env.pts_mint);
+    let c = env.creator.insecure_clone();
+    let meta = env.ok(&[ix], &c, &[]);
+    println!("create_market CU {}", meta.compute_units_consumed);
+    let ev = events::<MarketCreated>(&meta.logs).pop().unwrap();
+    assert_eq!((ev.pm_market, ev.end_ts, ev.kind), (k.pm_market, end, onair_markets::kind::STREAM));
+    // pm-AMM accepted our PDA as authority and our PTS mint as collateral
+    let m = env.pm_market(&k);
+    assert_eq!(m.authority, k.authority);
+    assert_eq!(m.collateral_mint, env.pts_mint);
+    assert_eq!(m.end_ts, end);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!((link.pm_market, link.creator, link.status, link.mode), (k.pm_market, env.creator.pubkey(), status::OPEN, 0));
+    assert_eq!(link.fee_account, k.fees);
+    // the authority PDA is a bare system account that stays rent-exempt
+    let auth = env.svm.get_account(&k.authority).unwrap();
+    assert_eq!(auth.owner, system());
+    assert!(auth.data.is_empty() && auth.lamports > 0);
+}
+
+#[test]
+fn create_market_guards() {
+    let mut env = Env::new();
+    let now = env.now();
+    let c = env.creator.insecure_clone();
+    // end must be more than 300 s out
+    let k = MarketKeys::derive(9_002);
+    let ix = create_ix(&env, &k, &c.pubkey(), now + 300, env.pts_mint);
+    env.fails(&[ix], &c, &[], "EndTooSoon");
+    // wrong mint for Play mode
+    let other = Pubkey::new_unique();
+    let ma = env.mint_auth.pubkey();
+    env.set_mint(other, &ma, 6);
+    let ix = create_ix(&env, &k, &c.pubkey(), now + 900, other);
+    env.fails(&[ix], &c, &[], "WrongMint");
+    // pm market address must match the id
+    let mut k2 = MarketKeys::derive(9_003);
+    k2.pm_market = MarketKeys::derive(9_004).pm_market;
+    let k2 = MarketKeys { link: pda(&[onair_markets::seeds::LINK, k2.pm_market.as_ref()], &onair_markets::ID), ..k2 };
+    let mut ix = create_ix(&env, &k2, &c.pubkey(), now + 900, env.pts_mint);
+    // keep the instruction's market_id at 9_003 while the account is 9_004's
+    ix.data = onair_markets::instruction::CreateMarket {
+        market_id: 9_003,
+        end_ts: now + 900,
+        name: "x".into(),
+        initial_price_bps: 5000,
+        kind: 0,
+        mode: 0,
+        stream: Pubkey::new_unique(),
+        segment: 0,
+    }
+    .data();
+    env.fails(&[ix], &c, &[], "");
+    // a wallet without a Creator account cannot create
+    let (stranger, _) = env.user(0);
+    let k3 = MarketKeys::derive(9_005);
+    let ix = create_ix(&env, &k3, &stranger.pubkey(), now + 900, env.pts_mint);
+    env.fails(&[ix], &stranger, &[], "AccountNotInitialized");
+}
+
+#[test]
+fn oracle_liquidity_swaps_fees_resolve_and_collect() {
+    let mut env = Env::new();
+    let k = env.create_market(9_010, 600, 5000);
+    // Oracle vault liquidity through the grantee draw, deposited by the market authority
+    let meta = env.deposit(&k, 1_000 * UNIT);
+    println!("deposit_liquidity CU {}", meta.compute_units_consumed);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!(link.lp_deposited, 1_000 * UNIT);
+    assert_eq!(env.balance(&k.pm_vault), 1_000 * UNIT);
+    assert!(env.exists(&k.lp_position), "LP position belongs to the market authority");
+    // only the admin may pull Oracle liquidity
+    let (stranger, _) = env.user(0);
+    let mut ix = env.deposit_ix(&k, UNIT);
+    ix.accounts[0].pubkey = stranger.pubkey();
+    env.fails(&[ix], &stranger, &[], "NotAdmin");
+
+    // traders swap on pm-AMM directly; the authority's 1% lands in our fee account
+    let (t1, c1) = env.user(1_000 * UNIT);
+    let (y1, n1) = env.trader_accounts(&t1.pubkey(), &k);
+    let ix = env.swap_ix(&k, &t1.pubkey(), c1, y1, n1, true, 300 * UNIT);
+    env.ok(&[ix], &t1, &[]);
+    let (t2, c2) = env.user(1_000 * UNIT);
+    let (y2, n2) = env.trader_accounts(&t2.pubkey(), &k);
+    let ix = env.swap_ix(&k, &t2.pubkey(), c2, y2, n2, false, 100 * UNIT);
+    env.ok(&[ix], &t2, &[]);
+    assert_eq!(env.balance(&k.fees), 4 * UNIT, "1% of 400 volume");
+    assert_eq!(env.balance(&env.dao_token.clone()), 4 * UNIT, "pm-AMM DAO keeps its half");
+
+    // route: 0.5% creator, 0.5% Oracle vault
+    let creator_token = env.token_account(&env.creator.pubkey(), 0);
+    let ot0 = env.balance(&env.oracle_treasury.clone());
+    let cr = env.keeper.insecure_clone();
+    let meta = env.ok(&[route_ix(&env, &k, &cr.pubkey(), creator_token)], &cr, &[]);
+    let ev = events::<FeesRouted>(&meta.logs).pop().unwrap();
+    assert_eq!((ev.to_creator, ev.to_oracle), (2 * UNIT, 2 * UNIT));
+    assert_eq!(env.balance(&creator_token), 2 * UNIT);
+    assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + 2 * UNIT);
+    // creator share only to the creator's own token account
+    let ix = env.swap_ix(&k, &t1.pubkey(), c1, y1, n1, true, 100 * UNIT);
+    env.ok(&[ix], &t1, &[]);
+    let wrong = env.token_account(&t1.pubkey(), 0);
+    env.fails(&[route_ix(&env, &k, &cr.pubkey(), wrong)], &cr, &[], "WrongTokenAccount");
+
+    // resolve needs a final verdict and the pm-AMM end time
+    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "AccountNotInitialized");
+    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
+    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
+    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "NotEnded");
+    env.warp(601);
+    let meta = env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    println!("resolve CU {}", meta.compute_units_consumed);
+    let ev = events::<MarketResolved>(&meta.logs).pop().unwrap();
+    assert_eq!(ev.outcome, onair_proof::outcome::YES);
+    let m = env.pm_market(&k);
+    assert!(m.resolved);
+    assert_eq!(m.winning_side, 1);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!(link.status, status::RESOLVED);
+    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "NotOpen");
+
+    // a YES holder claims on pm-AMM directly
+    let yes_bal = env.balance(&y1);
+    assert!(yes_bal > 0);
+
+    // collect the Oracle LP position back: residuals + winnings, then repay the vault
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    println!("collect_liquidity CU {}", meta.compute_units_consumed);
+    let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+    assert_eq!(ev.principal, 1_000 * UNIT);
+    assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
+    assert!(ev.returned > 0);
+    // principal-part sits in the grantee-owned return account for the vault to pull; any gain
+    // went straight to the treasury
+    assert_eq!(env.balance(&k.ret), ev.principal - ev.loss);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!(link.status, status::COLLECTED);
+    // the pm-AMM vault still covers every outstanding winning token
+    assert!(env.balance(&k.pm_vault) >= yes_bal);
+}
+
+#[test]
+fn void_verdict_leaves_pm_amm_unresolved() {
+    let mut env = Env::new();
+    let k = env.create_market(9_020, 400, 5000);
+    env.deposit(&k, 500 * UNIT);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+    let cr = env.keeper.insecure_clone();
+    // void needs no end time: holders redeem pairs on pm-AMM
+    env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    let link: MarketLink = env.get_anchor(&k.link);
+    assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
+    assert!(!env.pm_market(&k).resolved);
+    env.fails(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotResolved");
+}
+
+#[test]
+fn no_verdict_resolves_no_side() {
+    let mut env = Env::new();
+    let k = env.create_market(9_030, 400, 3000);
+    env.deposit(&k, 500 * UNIT);
+    env.set_verdict(k.link, onair_proof::outcome::NO, onair_proof::status::FINAL);
+    env.warp(401);
+    let cr = env.keeper.insecure_clone();
+    env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    let m = env.pm_market(&k);
+    assert!(m.resolved);
+    assert_eq!(m.winning_side, 2);
+    // nothing traded, so the LP gets its full principal back
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
+    assert_eq!(ev.principal, 500 * UNIT);
+    assert!(ev.loss <= 1, "rounding dust at most: {:?}", (ev.returned, ev.loss));
+}

@@ -9,7 +9,10 @@ use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 
 declare_id!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
 
-declare_program!(pm_amm);
+// Generated from idls/pm_amm_cpi.json, the subset of the upstream IDL we call (see
+// scripts/chain/trim_pm_amm_idl.py); idls/pm_amm.json is the full upstream IDL.
+declare_program!(pm_amm_cpi);
+pub use pm_amm_cpi as pm_amm;
 use pm_amm::accounts::Market as PmMarket;
 use pm_amm::program::PmAmm;
 

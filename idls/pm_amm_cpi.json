@@ -1,0 +1,1349 @@
+{
+  "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y",
+  "metadata": {
+    "name": "pm_amm",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Paradigm dynamic pm-AMM on Solana"
+  },
+  "instructions": [
+    {
+      "name": "accrue",
+      "docs": [
+        "Permissionless dC_t accrual. Anyone can trigger to release tokens",
+        "from the pool as L_eff decreases over time."
+      ],
+      "discriminator": [
+        23,
+        76,
+        128,
+        149,
+        229,
+        247,
+        72,
+        228
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_lp_residuals",
+      "docs": [
+        "Claim pending YES+NO residuals accrued to an LP position.",
+        "Allowed at any time, including after resolution."
+      ],
+      "discriminator": [
+        245,
+        137,
+        197,
+        230,
+        204,
+        93,
+        183,
+        28
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_yes",
+          "writable": true
+        },
+        {
+          "name": "user_no",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_winnings",
+      "docs": [
+        "Burn all user tokens (winning + losing), pay winning side at 1 USDC each.",
+        "Only callable post-resolution. Burns both sides atomically."
+      ],
+      "discriminator": [
+        161,
+        215,
+        24,
+        59,
+        14,
+        236,
+        242,
+        221
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market"
+        },
+        {
+          "name": "collateral_mint",
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "user_yes",
+          "docs": [
+            "User's YES token account."
+          ],
+          "writable": true
+        },
+        {
+          "name": "user_no",
+          "docs": [
+            "User's NO token account."
+          ],
+          "writable": true
+        },
+        {
+          "name": "user_collateral",
+          "docs": [
+            "User's USDC token account."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "deposit_liquidity",
+      "docs": [
+        "Deposit USDC as liquidity. First deposit bootstraps L_0 at 50/50 price.",
+        "Subsequent deposits scale L_0 proportionally to preserve the current price."
+      ],
+      "discriminator": [
+        245,
+        99,
+        59,
+        25,
+        151,
+        71,
+        233,
+        249
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true
+        },
+        {
+          "name": "collateral_mint",
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "user_collateral",
+          "writable": true
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_market",
+      "docs": [
+        "Create a new prediction market with YES/NO mints, a USDC vault,",
+        "and Metaplex token metadata for wallet display.",
+        "",
+        "`initial_price_bps` seeds the YES price at first deposit. Pass `0` for",
+        "the legacy 50/50 default. For multi-outcome groups, pass `10_000 / N`."
+      ],
+      "discriminator": [
+        35,
+        35,
+        189,
+        193,
+        155,
+        48,
+        170,
+        203
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "market_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "collateral_mint",
+          "docs": [
+            "The collateral mint \u2014 ANY SPL mint. The YES/NO mints below are created",
+            "with the SAME decimals, so \"1 collateral unit = 1 winning token\" holds",
+            "and the reserves/solvency math stays scale-invariant."
+          ]
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  121,
+                  101,
+                  115,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  110,
+                  111,
+                  95,
+                  109,
+                  105,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "yes_metadata",
+          "writable": true
+        },
+        {
+          "name": "no_metadata",
+          "writable": true
+        },
+        {
+          "name": "token_metadata_program",
+          "address": "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "market_id",
+          "type": "u64"
+        },
+        {
+          "name": "end_ts",
+          "type": "i64"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "initial_price_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "redeem_pair",
+      "docs": [
+        "Burn 1 YES + 1 NO to receive 1 USDC. Always valid, pre- or post-resolution."
+      ],
+      "discriminator": [
+        157,
+        102,
+        125,
+        192,
+        31,
+        48,
+        165,
+        114
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market"
+        },
+        {
+          "name": "collateral_mint",
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "user_yes",
+          "writable": true
+        },
+        {
+          "name": "user_no",
+          "writable": true
+        },
+        {
+          "name": "user_collateral",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "resolve_market",
+      "docs": [
+        "Resolve the market after expiration. Authority-only.",
+        "Triggers final accrual and sets the winning side."
+      ],
+      "discriminator": [
+        155,
+        23,
+        80,
+        173,
+        46,
+        74,
+        23,
+        239
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "winning_side",
+          "type": {
+            "defined": {
+              "name": "Side"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "suggest_l_zero",
+      "docs": [
+        "View-only: compute the optimal L_0 for a given USDC budget.",
+        "Emits a `LZeroSuggestion` event. Composable via CPI for auto-LP vaults."
+      ],
+      "discriminator": [
+        145,
+        111,
+        214,
+        80,
+        83,
+        92,
+        179,
+        105
+      ],
+      "accounts": [
+        {
+          "name": "market"
+        }
+      ],
+      "args": [
+        {
+          "name": "budget_usdc",
+          "type": "u64"
+        },
+        {
+          "name": "sigma_bps",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "swap",
+      "docs": [
+        "Swap between USDC, YES, and NO tokens (6 directions).",
+        "Updates reserves and enforces the pm-AMM invariant."
+      ],
+      "discriminator": [
+        248,
+        198,
+        158,
+        145,
+        225,
+        117,
+        135,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true
+        },
+        {
+          "name": "collateral_mint",
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "user_collateral",
+          "writable": true
+        },
+        {
+          "name": "user_yes",
+          "writable": true
+        },
+        {
+          "name": "user_no",
+          "writable": true
+        },
+        {
+          "name": "dao_usdc",
+          "docs": [
+            "Protocol DAO's USDC ATA \u2014 receives 50% of the swap fee."
+          ],
+          "writable": true
+        },
+        {
+          "name": "creator_usdc",
+          "docs": [
+            "Market creator's USDC ATA \u2014 receives 50% of the swap fee. OPTIONAL: pass",
+            "`None` when the swapper IS the creator (they keep their fee share), which",
+            "also avoids a duplicate-mutable-account error with `user_collateral`.",
+            "Validated in the handler when present (owner == market.authority)."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "direction",
+          "type": {
+            "defined": {
+              "name": "SwapDirection"
+            }
+          }
+        },
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_output",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "withdraw_liquidity",
+      "docs": [
+        "Withdraw LP shares: auto-claims pending residuals, then mints",
+        "proportional YES+NO tokens from the pool reserves."
+      ],
+      "discriminator": [
+        149,
+        158,
+        33,
+        185,
+        47,
+        243,
+        253,
+        31
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true
+        },
+        {
+          "name": "collateral_mint",
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "yes_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "no_mint",
+          "writable": true,
+          "relations": [
+            "market"
+          ]
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market"
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "user_yes",
+          "writable": true
+        },
+        {
+          "name": "user_no",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "shares_to_burn",
+          "type": "u128"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "LpPosition",
+      "discriminator": [
+        105,
+        241,
+        37,
+        200,
+        224,
+        2,
+        252,
+        90
+      ]
+    },
+    {
+      "name": "Market",
+      "discriminator": [
+        219,
+        190,
+        213,
+        55,
+        0,
+        227,
+        198,
+        154
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "LZeroSuggestion",
+      "discriminator": [
+        177,
+        83,
+        48,
+        170,
+        82,
+        64,
+        221,
+        54
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "MarketAlreadyResolved",
+      "msg": "Market already resolved"
+    },
+    {
+      "code": 6001,
+      "name": "MarketNotResolved",
+      "msg": "Market not yet resolved"
+    },
+    {
+      "code": 6002,
+      "name": "MarketExpired",
+      "msg": "Market has expired"
+    },
+    {
+      "code": 6003,
+      "name": "MarketNotExpired",
+      "msg": "Market has not expired yet"
+    },
+    {
+      "code": 6004,
+      "name": "InsufficientLiquidity",
+      "msg": "Insufficient liquidity or balance"
+    },
+    {
+      "code": 6005,
+      "name": "InsufficientOutput",
+      "msg": "Swap output below minimum"
+    },
+    {
+      "code": 6006,
+      "name": "InsufficientBalance",
+      "msg": "Insufficient user token balance"
+    },
+    {
+      "code": 6007,
+      "name": "SlippageExceeded",
+      "msg": "Slippage tolerance exceeded"
+    },
+    {
+      "code": 6008,
+      "name": "Unauthorized",
+      "msg": "Unauthorized"
+    },
+    {
+      "code": 6009,
+      "name": "InvalidPrice",
+      "msg": "Invalid price: must be in (0, 1)"
+    },
+    {
+      "code": 6010,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6011,
+      "name": "NoResidualsToClaim",
+      "msg": "No residuals to claim"
+    },
+    {
+      "code": 6012,
+      "name": "InvalidDuration",
+      "msg": "Invalid duration"
+    },
+    {
+      "code": 6013,
+      "name": "InvalidBudget",
+      "msg": "Invalid budget or amount"
+    },
+    {
+      "code": 6014,
+      "name": "InvalidWinningMint",
+      "msg": "Invalid winning mint: does not match resolved side"
+    },
+    {
+      "code": 6015,
+      "name": "InsufficientVault",
+      "msg": "Insufficient vault balance"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidName",
+      "msg": "Invalid name: must be 1-64 bytes"
+    },
+    {
+      "code": 6017,
+      "name": "InvalidLegCount",
+      "msg": "Invalid leg count: must be between 2 and MAX_LEGS"
+    },
+    {
+      "code": 6018,
+      "name": "InvalidLegIndex",
+      "msg": "Invalid leg index: out of bounds for this group"
+    },
+    {
+      "code": 6019,
+      "name": "LegAlreadyAttached",
+      "msg": "Leg slot already attached"
+    },
+    {
+      "code": 6020,
+      "name": "LegMismatch",
+      "msg": "Leg market does not match the slot stored on the group"
+    },
+    {
+      "code": 6021,
+      "name": "GroupAlreadyResolved",
+      "msg": "Group market already resolved"
+    },
+    {
+      "code": 6022,
+      "name": "GroupNotResolved",
+      "msg": "Group market not yet resolved"
+    },
+    {
+      "code": 6023,
+      "name": "GroupNotExpired",
+      "msg": "Group market not yet expired"
+    },
+    {
+      "code": 6024,
+      "name": "GroupIncomplete",
+      "msg": "Group market has missing legs (must attach all N legs first)"
+    },
+    {
+      "code": 6025,
+      "name": "LegEndTsMismatch",
+      "msg": "Leg market end_ts does not match group end_ts"
+    },
+    {
+      "code": 6026,
+      "name": "LegMustCascadeResolve",
+      "msg": "Leg attached to a group must resolve via resolve_group_leg"
+    },
+    {
+      "code": 6027,
+      "name": "GroupCancelTooEarly",
+      "msg": "Group can only be cancelled after expiration"
+    },
+    {
+      "code": 6028,
+      "name": "VaultAlreadyLaunched",
+      "msg": "Vault is already launched"
+    },
+    {
+      "code": 6029,
+      "name": "VaultNotLaunched",
+      "msg": "Vault is not yet launched"
+    },
+    {
+      "code": 6030,
+      "name": "CommitPhaseClosed",
+      "msg": "Vault commit phase has not started or already ended"
+    },
+    {
+      "code": 6031,
+      "name": "CommitPhaseNotEnded",
+      "msg": "Vault commit phase has not yet ended"
+    },
+    {
+      "code": 6032,
+      "name": "CommitTooSmall",
+      "msg": "Commit amount below MIN_COMMIT_USDC"
+    },
+    {
+      "code": 6033,
+      "name": "VaultBelowMinTotal",
+      "msg": "Vault total below min_total threshold"
+    },
+    {
+      "code": 6034,
+      "name": "InvalidCommitDuration",
+      "msg": "Invalid commit duration: must be 1 min \u2264 d \u2264 7 days"
+    },
+    {
+      "code": 6035,
+      "name": "InvalidMarketDuration",
+      "msg": "Invalid market duration: must be 5 min \u2264 d \u2264 30 days"
+    },
+    {
+      "code": 6036,
+      "name": "AlreadyClaimed",
+      "msg": "Commit position already claimed"
+    },
+    {
+      "code": 6037,
+      "name": "RefundNotAvailable",
+      "msg": "Refund only available if vault is unlaunched and either commit ended below threshold OR commit ended without launch"
+    },
+    {
+      "code": 6038,
+      "name": "NoCommitFunds",
+      "msg": "Commit position has no funds to claim or refund"
+    },
+    {
+      "code": 6039,
+      "name": "VaultGroupLegOutOfBounds",
+      "msg": "Vault group leg index out of bounds (>= leg_count)"
+    },
+    {
+      "code": 6040,
+      "name": "VaultGroupLegAlreadyLaunched",
+      "msg": "Vault group leg already launched"
+    },
+    {
+      "code": 6041,
+      "name": "VaultGroupNotAllLegsLaunched",
+      "msg": "Vault group: not all legs launched yet"
+    },
+    {
+      "code": 6042,
+      "name": "VaultGroupInsufficientLegShare",
+      "msg": "Vault group leg has insufficient share (< 100 bps after rounding)"
+    },
+    {
+      "code": 6043,
+      "name": "VaultGroupNotInitialized",
+      "msg": "Vault group: group market not yet created"
+    },
+    {
+      "code": 6044,
+      "name": "InvalidLegName",
+      "msg": "Invalid leg name: must be 1-32 bytes"
+    },
+    {
+      "code": 6045,
+      "name": "InvalidMarket",
+      "msg": "Market account does not match the one stored on the vault"
+    },
+    {
+      "code": 6046,
+      "name": "InvalidVault",
+      "msg": "Market vault token account does not match market.vault"
+    },
+    {
+      "code": 6047,
+      "name": "BetVaultInvalidOdds",
+      "msg": "Bet vault needs stakes on both sides with odds in [1%, 99%]"
+    },
+    {
+      "code": 6048,
+      "name": "NotOnAllowlist",
+      "msg": "Signer is not on this bet vault's allowlist"
+    },
+    {
+      "code": 6049,
+      "name": "AllowlistTooLong",
+      "msg": "Allowlist longer than MAX_BET_ALLOWLIST"
+    },
+    {
+      "code": 6050,
+      "name": "InvalidLpBps",
+      "msg": "lp_bps must be between 0 and 10_000"
+    },
+    {
+      "code": 6051,
+      "name": "BetVaultNotSettled",
+      "msg": "Bet vault not settled yet"
+    },
+    {
+      "code": 6052,
+      "name": "BetVaultAlreadySettled",
+      "msg": "Bet vault already settled"
+    },
+    {
+      "code": 6053,
+      "name": "InvalidVoidGrace",
+      "msg": "void_grace_secs must be between 5 min and 30 days"
+    },
+    {
+      "code": 6054,
+      "name": "VoidTooEarly",
+      "msg": "Void grace period has not elapsed yet"
+    }
+  ],
+  "types": [
+    {
+      "name": "LZeroSuggestion",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "suggested_l_zero",
+            "type": "u128"
+          },
+          {
+            "name": "estimated_pool_value",
+            "type": "u64"
+          },
+          {
+            "name": "estimated_daily_lvr",
+            "type": "u64"
+          },
+          {
+            "name": "warning_high_sigma",
+            "type": "bool"
+          },
+          {
+            "name": "warning_short_duration",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LpPosition",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "market",
+            "type": "pubkey"
+          },
+          {
+            "name": "shares",
+            "type": "u128"
+          },
+          {
+            "name": "collateral_deposited",
+            "type": "u64"
+          },
+          {
+            "name": "yes_per_share_checkpoint",
+            "type": "u128"
+          },
+          {
+            "name": "no_per_share_checkpoint",
+            "type": "u128"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "excess_yes",
+            "docs": [
+              "Entry-side surplus owed to this LP (see `Market::unclaimed_excess_*`).",
+              "Fits in the former 16-byte tail padding, so LEN is unchanged and",
+              "pre-existing positions read as 0."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "excess_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Market",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "collateral_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "no_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "l_zero",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_yes",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_no",
+            "type": "u128"
+          },
+          {
+            "name": "last_accrual_ts",
+            "type": "i64"
+          },
+          {
+            "name": "cum_yes_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "cum_no_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "total_yes_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_no_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_lp_shares",
+            "type": "u128"
+          },
+          {
+            "name": "resolved",
+            "type": "bool"
+          },
+          {
+            "name": "winning_side",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "name",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "initial_price_bps",
+            "type": "u16"
+          },
+          {
+            "name": "group",
+            "type": "pubkey"
+          },
+          {
+            "name": "unclaimed_excess_yes",
+            "type": "u64"
+          },
+          {
+            "name": "unclaimed_excess_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Side",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Yes"
+          },
+          {
+            "name": "No"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SwapDirection",
+      "docs": [
+        "Direction of a swap. Six combinations covering all USDC/YES/NO pairs."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "UsdcToYes"
+          },
+          {
+            "name": "UsdcToNo"
+          },
+          {
+            "name": "YesToUsdc"
+          },
+          {
+            "name": "NoToUsdc"
+          },
+          {
+            "name": "YesToNo"
+          },
+          {
+            "name": "NoToYes"
+          }
+        ]
+      }
+    }
+  ]
+}

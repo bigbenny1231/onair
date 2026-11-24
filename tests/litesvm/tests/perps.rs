@@ -40,6 +40,7 @@ use anchor_lang::prelude::Pubkey;
 fn open_user(env: &mut Env, k: &PerpKeys, side: u8, c: u64, lev: u8) -> (Opened, PositionOpened) {
     let (user, token) = env.user(10_000 * UNIT);
     let (pos, meta) = env.open(k, &user, token, side, c, lev);
+    println!("open CU {}", meta.compute_units_consumed);
     let ev = events::<PositionOpened>(&meta.logs).pop().unwrap();
     (Opened { pos, user, token }, ev)
 }

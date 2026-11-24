@@ -7,7 +7,7 @@
 //!   grantee PDA, so the vault never owes more than it reserved and nobody loses more than
 //!   collateral. The 0.10% open fee goes to the Tempo treasury.
 //! * Every exit (`close`, `knockout`, `settle_cut`, `settle_outcome`) pays the trader from escrow,
-//!   then returns the reserve: `repay(amount, loss)` with `amount + loss == reserve` (the vault
+//!   then gives back the reserve: `repay(amount, loss)` with `amount + loss == reserve` (the vault
 //!   pulls `amount` from the escrow, which the grantee PDA owns), and any collateral the trader
 //!   lost plus borrow fees go to the Tempo treasury as a plain transfer.
 use anchor_lang::prelude::*;

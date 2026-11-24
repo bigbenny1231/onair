@@ -339,7 +339,7 @@ impl Env {
 
     // ------------------------------------------------------------------ markets
 
-    /// Create a pm-AMM market through onair_markets. Returns the market handles.
+    /// Create a pm-AMM market through onair_markets and hand back its keys.
     pub fn create_market(&mut self, market_id: u64, secs: i64, price_bps: u16) -> MarketKeys {
         let k = MarketKeys::derive(market_id);
         let now = self.now();
@@ -745,7 +745,7 @@ impl Env {
         (ix, position)
     }
 
-    /// Open with the reserve draw simulated (stub vault). Returns (position, tx meta).
+    /// Open with the reserve draw simulated (stub vault); gives (position, tx meta).
     pub fn open(&mut self, k: &PerpKeys, user: &Keypair, token: Pubkey, side: u8, collateral: u64, leverage: u8) -> (Pubkey, TransactionMetadata) {
         let mark = self.perp(k).last_mark;
         let m = self.perp(k);
