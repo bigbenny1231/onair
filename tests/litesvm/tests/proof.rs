@@ -817,8 +817,15 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
     let xf = token_account(&mut env.svm, &p::pts_mint(), &x.pubkey(), params::RESOLVER_STAKE);
     expect_code(send(&mut env.svm, &[stake_ix(&x.pubkey(), &xf)], &x, &[]), pe(ProofError::WalletExcluded));
 
-    // Unstake hands back the stake and leaves the registry.
+    // Unstake hands back the stake and leaves the registry (RT-A-4: it needs a prior exit announcement).
     let to = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), 0);
+    expect_code(
+        send(&mut env.svm, &[unstake_ix(&w.pubkey(), &to)], &w, &[]),
+        pe(ProofError::ExitNotRequested),
+    );
+    ok(send(&mut env.svm, &[request_unstake_ix(&w.pubkey())], &w, &[]));
+    expect_code(send(&mut env.svm, &[unstake_ix(&w.pubkey(), &to)], &w, &[]), pe(ProofError::ExitTooEarly));
+    warp(&mut env.svm, params::EXIT_DELAY_SECS);
     ok(send(
         &mut env.svm,
         &[ix(
@@ -928,6 +935,8 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
         i::UnstakeResolver {},
     );
     expect_code(send(&mut env.svm, &[unstake.clone()], kp(&mem[0]), &[]), pe(ProofError::SeatOpen));
+    // the exit may be announced while seated; the stake is only released once the seat settles
+    ok(send(&mut env.svm, &[request_unstake_ix(&mem[0])], kp(&mem[0]), &[]));
 
     warp(&mut env.svm, 60);
     expect_code(send(&mut env.svm, &[vote_ix(&mem[4], &panel_key, outcome::YES)], kp(&mem[4]), &[]), pe(ProofError::PanelClosed));
@@ -962,7 +971,8 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     let e3 = reg.entries.iter().find(|e| e.wallet == mem[3]).unwrap();
     assert_eq!(e3.weight, 9_500 * 580);
 
-    // Now the seat is settled, the resolver may leave (with what is left of the stake).
+    // Now the seat is settled, the resolver may leave (with what is left of the stake) once the exit delay passed.
+    warp(&mut env.svm, params::EXIT_DELAY_SECS);
     ok(send(&mut env.svm, &[unstake], kp(&mem[0]), &[]));
     assert_eq!(token_balance(&env.svm, &to), params::RESOLVER_STAKE);
 }
@@ -1466,14 +1476,23 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     // newcomer stakes, and the creator points its feed key at a drawn resolver to have it barred. Snapshot
     // members are locked: an unpicked one cannot leave before the draw (wave 1e).
     let ato = token_account(&mut env.svm, &p::pts_mint(), &auth.pubkey(), 0);
+    announce_exit(&mut env.svm, &env.auth.insecure_clone());
     ok(send(&mut env.svm, &[unstake_ix(&auth.pubkey(), &ato)], &auth, &[]));
     let out = rs.iter().find(|k| !expected.contains(&k.pubkey())).unwrap();
     let to = token_account(&mut env.svm, &p::pts_mint(), &out.pubkey(), 0);
     expect_code(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]), pe(ProofError::SeatOpen));
     make_resolver(&mut env);
+    let old_feed = fetch::<Creator>(&env.svm, &creator).feed_key;
     let fk = ix(
         CORE_ID,
-        onair_core::accounts::SetFeedKey { authority: auth.pubkey(), creator, new_key_excluded: p::excluded(&expected[0]) },
+        onair_core::accounts::SetFeedKey {
+            authority: auth.pubkey(),
+            creator,
+            new_key_excluded: p::excluded(&expected[0]),
+            new_feed_key_claim: p::feed_key_claim(&expected[0]),
+            old_feed_key_claim: p::feed_key_claim(&old_feed),
+            system_program: SYSTEM_ID,
+        },
         onair_core::instruction::SetFeedKey { new_key: expected[0] },
     );
     ok(send(&mut env.svm, &[fk], &auth, &[]));
@@ -1490,6 +1509,7 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     assert!(!exists(&env.svm, &p::snapshot(&vkey)));
     assert!(env.svm.get_account(&vk.pubkey()).unwrap().lamports > lamports_before);
     // The draw released the snapshot's locks: the unpicked resolver may leave now, a seated one may not.
+    announce_exit(&mut env.svm, out);
     ok(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]));
     let seated = rs.iter().find(|k| expected.contains(&k.pubkey())).unwrap();
     let sto = token_account(&mut env.svm, &p::pts_mint(), &seated.pubkey(), 0);
@@ -1537,6 +1557,7 @@ fn pending_review_lapses_to_void() {
     let vk = env.verdict_key.insecure_clone();
     let r = make_resolver(&mut env);
     let r2 = make_resolver(&mut env);
+    announce_exit(&mut env.svm, &r);
     let s = subject(&mut env.svm);
     ok(send(&mut env.svm, &[ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
     // Wave 1f item 3: a snapshot nobody can draw a panel from (fewer than MIN_PANEL) takes no locks, so its
@@ -1657,6 +1678,7 @@ fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     assert_eq!(fetch::<Creator>(&env.svm, &creator).disputes_open, 0);
     expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk, &dk, &payer.pubkey())], &payer, &[]));
     // The lapse released the snapshot lock.
+    announce_exit(&mut env.svm, &r0);
     ok(send(&mut env.svm, &[unstake_ix(&r0.pubkey(), &r0to)], &r0, &[]));
     assert_eq!(token_balance(&env.svm, &r0to), params::RESOLVER_STAKE);
 

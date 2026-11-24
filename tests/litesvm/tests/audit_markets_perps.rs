@@ -420,3 +420,46 @@ fn r2_funded_market_rejects_a_dust_seed() {
     let ok = env.deposit_ix(&k, onair_markets::MIN_SEED);
     env.ok(&[create, ok], &c, &[&a]);
 }
+
+/// RT-B-5: a non-house creator may only open a market at a seed price of 45%..55%: the creator-chosen 1% that made
+/// the Oracle's seed a giveaway is refused on chain. (House markets set any price: see rt_b_perps.)
+#[test]
+fn rtb6_creator_seed_price_is_bounded() {
+    let mut env = Env::new();
+    let (auth, _feed) = {
+        let auth = env.user(0).0;
+        let feed = solana_keypair::Keypair::new();
+        let i = Instruction {
+            program_id: onair_core::ID,
+            accounts: onair_core::accounts::RegisterCreator {
+                authority: auth.pubkey(),
+                config: core_config(),
+                creator: pda(&[onair_core::seeds::CREATOR, auth.pubkey().as_ref()], &onair_core::ID),
+                feed_key_claim: pda(&[b"feed_key", feed.pubkey().as_ref()], &onair_core::ID),
+                system_program: system(),
+            }
+            .to_account_metas(None),
+            data: onair_core::instruction::RegisterCreator { feed_key: feed.pubkey() }.data(),
+        };
+        env.ok(&[i], &auth, &[]);
+        (auth, feed)
+    };
+    for (id, bps) in [(20_001u64, 100u16), (20_002, 4_499), (20_003, 5_501), (20_004, 9_900)] {
+        let k = MarketKeys::derive(id);
+        let mut create = env.create_market_ix(&k, id, 3_600, bps);
+        // sign as the plain creator: swap the house creator for this wallet in the first two accounts
+        create.accounts[0].pubkey = auth.pubkey();
+        create.accounts[1].pubkey = pda(&[onair_core::seeds::CREATOR, auth.pubkey().as_ref()], &onair_core::ID);
+        let r = env.svm.send_transaction(solana_transaction::Transaction::new(
+            &[&auth],
+            solana_message::Message::new(&[create], Some(&auth.pubkey())),
+            env.svm.latest_blockhash(),
+        ));
+        let err = r.err().expect("out-of-band seed price must be refused");
+        assert!(
+            err.meta.logs.iter().any(|l| l.contains("SeedPriceOutOfBand")),
+            "{bps} bps: {:?}",
+            err.meta.logs.last()
+        );
+    }
+}

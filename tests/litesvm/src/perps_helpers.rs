@@ -823,6 +823,7 @@ impl Env {
                 system_program: system(),
                 token_program: spl_token(),
                 pm_market: m.pm_market,
+                oracle_lp: m.lp_position,
             }
             .to_account_metas(None),
             data: onair_perps::instruction::CreateMarket {

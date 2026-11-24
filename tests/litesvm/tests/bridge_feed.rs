@@ -119,6 +119,7 @@ fn setup(feed_key: Pubkey) -> (LiteSVM, Keypair) {
                 authority: auth.pubkey(),
                 config: p::config(),
                 creator: p::creator(&auth.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed_key),
                 system_program: SYSTEM_ID,
             },
             onair_core::instruction::RegisterCreator { feed_key },

@@ -189,7 +189,7 @@ fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
     let signal = t.create_vote(&k, &creator, action::SIGNAL, Pubkey::default(), 0, 0, 600, None).unwrap();
     assert_eq!(t.env.fetch::<Vote>(&signal).quorum_floor, 0);
     let spend = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 5, 0, 600, None).unwrap();
-    assert_eq!(t.env.fetch::<Vote>(&spend).quorum_floor, supply / 100);
+    assert_eq!(t.env.fetch::<Vote>(&spend).quorum_floor, supply / 10);
     // the creator holds tokens and votes yes with them: locked, but not counted
     let (acct, _) = t.buy(&k, &creator, PTS / 100);
     t.set_base_balance(&acct, 50_000_000 * TOK);
@@ -198,11 +198,11 @@ fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
     // an outside holder under the floor (but over the config quorum) cannot pass it
     let v = t.env.funded();
     let (acct, _) = t.buy(&k, &v, PTS / 100);
-    t.set_base_balance(&acct, supply / 200);
-    t.cast(&k, &spend, &v, 0, supply / 200).unwrap();
+    t.set_base_balance(&acct, supply / 20);
+    t.cast(&k, &spend, &v, 0, supply / 20).unwrap();
     t.env.warp(600);
     t.execute(&spend).unwrap();
-    assert_eq!(t.env.fetch::<Vote>(&spend).status, vote_status::FAILED, "0.5% of supply is under the 1% floor");
+    assert_eq!(t.env.fetch::<Vote>(&spend).status, vote_status::FAILED, "5% of supply is under the 10% floor");
 }
 
 /// PCV-9 / CROSS-7: base-side fees in holder_base leave only through a passed HolderBaseSpend vote.
