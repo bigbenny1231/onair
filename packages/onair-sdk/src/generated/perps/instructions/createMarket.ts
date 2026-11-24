@@ -80,6 +80,7 @@ export type CreateMarketInstruction<
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountPmMarket extends string | AccountMeta<string> = string,
+  TAccountOracleLp extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -119,6 +120,9 @@ export type CreateMarketInstruction<
       TAccountPmMarket extends string
         ? ReadonlyAccount<TAccountPmMarket>
         : TAccountPmMarket,
+      TAccountOracleLp extends string
+        ? ReadonlyAccount<TAccountOracleLp>
+        : TAccountOracleLp,
       ...TRemainingAccounts,
     ]
   >;
@@ -201,6 +205,7 @@ export type CreateMarketAsyncInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
@@ -214,6 +219,8 @@ export type CreateMarketAsyncInput<
   tokenProgram?: TAccountTokenProgram;
   /** The link's pm-AMM market: seeds the mark at creation. */
   pmMarket: TAccountPmMarket;
+  /** the depth only (RT-B-3). */
+  oracleLp: TAccountOracleLp;
   sym: CreateMarketInstructionDataArgs["sym"];
   kind: CreateMarketInstructionDataArgs["kind"];
   mode: CreateMarketInstructionDataArgs["mode"];
@@ -235,6 +242,7 @@ export async function getCreateMarketInstructionAsync<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketAsyncInput<
@@ -248,7 +256,8 @@ export async function getCreateMarketInstructionAsync<
     TAccountGranteeAuth,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountPmMarket
+    TAccountPmMarket,
+    TAccountOracleLp
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -299,6 +308,10 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
     >
   >
 > {
@@ -355,6 +368,11 @@ export async function getCreateMarketInstructionAsync<
     },
     pmMarket: {
       value: input.pmMarket ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    oracleLp: {
+      value: input.oracleLp ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -424,6 +442,7 @@ export async function getCreateMarketInstructionAsync<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("pmMarket", accounts.pmMarket),
+      getAccountMeta("oracleLp", accounts.oracleLp),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -474,6 +493,10 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
     >
   >);
 }
@@ -492,6 +515,7 @@ export type CreateMarketInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
@@ -505,6 +529,8 @@ export type CreateMarketInput<
   tokenProgram?: TAccountTokenProgram;
   /** The link's pm-AMM market: seeds the mark at creation. */
   pmMarket: TAccountPmMarket;
+  /** the depth only (RT-B-3). */
+  oracleLp: TAccountOracleLp;
   sym: CreateMarketInstructionDataArgs["sym"];
   kind: CreateMarketInstructionDataArgs["kind"];
   mode: CreateMarketInstructionDataArgs["mode"];
@@ -526,6 +552,7 @@ export function getCreateMarketInstruction<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketInput<
@@ -539,7 +566,8 @@ export function getCreateMarketInstruction<
     TAccountGranteeAuth,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountPmMarket
+    TAccountPmMarket,
+    TAccountOracleLp
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -589,6 +617,10 @@ export function getCreateMarketInstruction<
   ResolvedInstructionAccountMeta<
     TAccountPmMarket,
     InstructionAccountInputAddress<TAccountPmMarket>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountOracleLp,
+    InstructionAccountInputAddress<TAccountOracleLp>
   >
 > {
   // Program address.
@@ -647,6 +679,11 @@ export function getCreateMarketInstruction<
       isSigner: false,
       isWritable: false,
     },
+    oracleLp: {
+      value: input.oracleLp ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -679,6 +716,7 @@ export function getCreateMarketInstruction<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("pmMarket", accounts.pmMarket),
+      getAccountMeta("oracleLp", accounts.oracleLp),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -729,6 +767,10 @@ export function getCreateMarketInstruction<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
     >
   >);
 }
@@ -751,6 +793,8 @@ export type ParsedCreateMarketInstruction<
     tokenProgram: TAccountMetas[9];
     /** The link's pm-AMM market: seeds the mark at creation. */
     pmMarket: TAccountMetas[10];
+    /** the depth only (RT-B-3). */
+    oracleLp: TAccountMetas[11];
   };
   data: CreateMarketInstructionData;
 };
@@ -763,12 +807,12 @@ export function parseCreateMarketInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCreateMarketInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 11) {
+  if (instruction.accounts.length < 12) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 11,
+        expectedAccountMetas: 12,
       },
     );
   }
@@ -792,6 +836,7 @@ export function parseCreateMarketInstruction<
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       pmMarket: getNextAccount(),
+      oracleLp: getNextAccount(),
     },
     data: getCreateMarketInstructionDataDecoder().decode(instruction.data),
   };

@@ -43,6 +43,8 @@ export const core = {
   config: () => pda(ids.core, ["config"]),
   creator: (authority: Address) => pda(ids.core, ["creator", authority]),
   excluded: (wallet: Address) => pda(ids.core, ["excluded", wallet]),
+  /** One creator per feed key (RT-C-8): created by register_creator / set_feed_key, closed when the key is rotated away. */
+  feedKeyClaim: (feedKey: Address) => pda(ids.core, ["feed_key", feedKey]),
   profile: (wallet: Address) => pda(ids.core, ["profile", wallet]),
   mintAuth: () => pda(ids.core, ["mint_auth"]),
   vaultAuth: () => pda(ids.core, ["vault_auth"]),

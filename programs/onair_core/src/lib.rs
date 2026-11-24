@@ -27,6 +27,8 @@ pub mod seeds {
     pub const PASS_MINT: &[u8] = b"pass_mint";
     pub const BOND_VAULT: &[u8] = b"bond_vault";
     pub const DISPUTE_POOL: &[u8] = b"dispute_pool";
+    /// FeedKeyClaim: [b"feed_key", key], one creator per feed key (RT-C-8).
+    pub const FEED_KEY: &[u8] = b"feed_key";
 }
 
 pub mod constants {
@@ -132,6 +134,16 @@ pub struct Creator {
     pub last_exposure_at: i64,
     /// Open disputes against this creator's verdicts (set by onair_proof). Withdrawals blocked while > 0.
     pub disputes_open: u16,
+}
+
+/// Claims a creator feed key for exactly one Creator: the relay maps a signing key to its creator and refuses an
+/// ambiguous key, so a second registration of the same public key must not exist (RT-C-8). Created by
+/// register_creator / register_house_creator / set_feed_key, closed when the key is rotated away.
+#[account]
+#[derive(InitSpace)]
+pub struct FeedKeyClaim {
+    pub creator: Pubkey,
+    pub bump: u8,
 }
 
 /// FROZEN INTERFACE (wave 0). Existence of this PDA means the wallet may not trade.
@@ -368,6 +380,9 @@ pub mod onair_core {
         c.is_house = false;
         c.bump = ctx.bumps.creator;
         c.last_exposure_at = 0;
+        let claim = &mut ctx.accounts.feed_key_claim;
+        claim.creator = c.key();
+        claim.bump = ctx.bumps.feed_key_claim;
         emit!(CreatorRegistered { creator: c.key(), authority: c.authority, feed_key, is_house: false });
         Ok(())
     }
@@ -383,6 +398,9 @@ pub mod onair_core {
         c.is_house = true;
         c.bump = ctx.bumps.creator;
         let creator_key = c.key();
+        let claim = &mut ctx.accounts.feed_key_claim;
+        claim.creator = creator_key;
+        claim.bump = ctx.bumps.feed_key_claim;
         let wallet = c.authority;
 
         let a = &mut ctx.accounts.authority_excluded;
@@ -413,6 +431,26 @@ pub mod onair_core {
         }
         let c = &mut ctx.accounts.creator;
         let old = c.feed_key;
+        require_keys_neq!(new_key, old, CoreError::BadFeedKey);
+        let claim = &mut ctx.accounts.new_feed_key_claim;
+        claim.creator = c.key();
+        claim.bump = ctx.bumps.new_feed_key_claim;
+        // Release the old key: close its claim when it is ours.
+        let old_claim = ctx.accounts.old_feed_key_claim.to_account_info();
+        if !old_claim.data_is_empty() && *old_claim.owner == crate::ID {
+            let held = {
+                let d = old_claim.try_borrow_data()?;
+                FeedKeyClaim::try_deserialize(&mut &d[..])?.creator
+            };
+            if held == c.key() {
+                let auth = ctx.accounts.authority.to_account_info();
+                let lamports = old_claim.lamports();
+                **old_claim.try_borrow_mut_lamports()? = 0;
+                **auth.try_borrow_mut_lamports()? = auth.lamports().checked_add(lamports).ok_or(CoreError::MathOverflow)?;
+                old_claim.assign(&anchor_lang::system_program::ID);
+                old_claim.resize(0)?;
+            }
+        }
         c.feed_key = new_key;
         emit!(FeedKeySet { creator: c.key(), old_key: old, new_key });
         Ok(())
@@ -829,6 +867,7 @@ pub struct ClaimDaily<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(feed_key: Pubkey)]
 pub struct RegisterCreator<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
@@ -839,6 +878,12 @@ pub struct RegisterCreator<'info> {
         seeds = [seeds::CREATOR, authority.key().as_ref()], bump,
     )]
     pub creator: Account<'info, Creator>,
+    /// One creator per feed key: a second registration with the same key fails here (RT-C-8).
+    #[account(
+        init, payer = authority, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, feed_key.as_ref()], bump,
+    )]
+    pub feed_key_claim: Account<'info, FeedKeyClaim>,
     pub system_program: Program<'info, System>,
 }
 
@@ -865,12 +910,18 @@ pub struct RegisterHouseCreator<'info> {
         seeds = [seeds::EXCLUDED, feed_key.as_ref()], bump,
     )]
     pub feed_excluded: Account<'info, Excluded>,
+    #[account(
+        init, payer = admin, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, feed_key.as_ref()], bump,
+    )]
+    pub feed_key_claim: Account<'info, FeedKeyClaim>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 #[instruction(new_key: Pubkey)]
 pub struct SetFeedKey<'info> {
+    #[account(mut)]
     pub authority: Signer<'info>,
     #[account(
         mut, seeds = [seeds::CREATOR, authority.key().as_ref()], bump = creator.bump,
@@ -880,6 +931,17 @@ pub struct SetFeedKey<'info> {
     /// CHECK: the new key's Excluded PDA; must exist for a house creator.
     #[account(seeds = [seeds::EXCLUDED, new_key.as_ref()], bump)]
     pub new_key_excluded: UncheckedAccount<'info>,
+    /// Claims the new key for this creator; fails when another creator already holds it (RT-C-8).
+    #[account(
+        init, payer = authority, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, new_key.as_ref()], bump,
+    )]
+    pub new_feed_key_claim: Account<'info, FeedKeyClaim>,
+    /// CHECK: the claim on the key being rotated away (closed to the authority); absent for a creator registered
+    /// before claims existed.
+    #[account(mut, seeds = [seeds::FEED_KEY, creator.feed_key.as_ref()], bump)]
+    pub old_feed_key_claim: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

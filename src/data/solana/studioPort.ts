@@ -115,7 +115,13 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return { authority: c.authority, feedKey: c.feedKey, bond: pair(c.bond), exposure: pair(c.exposure), slashed: pair(c.slashed), lastExposureAt: Number(c.lastExposureAt), disputesOpen: c.disputesOpen };
     },
     async registerCreator(feedKey) { return send([await actions.core.registerCreatorIx(signer(), A(feedKey))]); },
-    async setFeedKey(feedKey) { return send([await actions.core.setFeedKeyIx(signer(), A(feedKey))]); },
+    async setFeedKey(feedKey) {
+      // the creator's present key: its claim is closed by the rotation (a feed key belongs to one creator)
+      const s = signer();
+      const c = await read.creator(await creatorPda(s.address));
+      if (!c) throw new Error("register as a creator first");
+      return send([await actions.core.setFeedKeyIx(s, A(feedKey), c.feedKey)]);
+    },
     async postBond({ amount, mode }) { return send(await actions.core.postBondIxs(signer(), code(mode), amount)); },
     async withdrawBond({ amount, mode }) {
       const s = signer();

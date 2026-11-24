@@ -9,6 +9,7 @@
 export * from "./aiVerdictPosted";
 export * from "./commitmentPosted";
 export * from "./disputeOpened";
+export * from "./disputeRefundClaimed";
 export * from "./disputeRuled";
 export * from "./escrowCreated";
 export * from "./framesCommitted";
@@ -19,6 +20,7 @@ export * from "./paramsUpdated";
 export * from "./penaltyPoolSwept";
 export * from "./potRecorded";
 export * from "./proofInitialized";
+export * from "./resolverExitRequested";
 export * from "./resolverStaked";
 export * from "./resolverUnstaked";
 export * from "./revealed";

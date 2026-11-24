@@ -45,6 +45,7 @@ pub mod p {
     pub fn dispute_pool(mode: u8) -> Pubkey { pda(&[b"dispute_pool", &[mode]], &CORE_ID) }
     pub fn creator(auth: &Pubkey) -> Pubkey { pda(&[b"creator", auth.as_ref()], &CORE_ID) }
     pub fn excluded(w: &Pubkey) -> Pubkey { pda(&[b"excluded", w.as_ref()], &CORE_ID) }
+    pub fn feed_key_claim(k: &Pubkey) -> Pubkey { pda(&[b"feed_key", k.as_ref()], &CORE_ID) }
     pub fn profile(w: &Pubkey) -> Pubkey { pda(&[b"profile", w.as_ref()], &CORE_ID) }
     pub fn calls_caller() -> Pubkey { pda(&[b"onair_caller"], &CALLS_ID) }
     pub fn proof_caller() -> Pubkey { pda(&[b"onair_caller"], &PROOF_ID) }
@@ -382,6 +383,7 @@ pub fn register_creator(svm: &mut LiteSVM) -> (Keypair, Keypair) {
                 authority: auth.pubkey(),
                 config: p::config(),
                 creator: p::creator(&auth.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed.pubkey()),
                 system_program: SYSTEM_ID,
             },
             i::RegisterCreator { feed_key: feed.pubkey() },
@@ -407,6 +409,7 @@ pub fn register_house(svm: &mut LiteSVM, core: &Core) -> (Keypair, Keypair) {
                 creator: p::creator(&house.pubkey()),
                 authority_excluded: p::excluded(&house.pubkey()),
                 feed_excluded: p::excluded(&feed.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed.pubkey()),
                 system_program: SYSTEM_ID,
             },
             i::RegisterHouseCreator { feed_key: feed.pubkey() },
@@ -598,4 +601,19 @@ pub fn ready_panel_slot(svm: &mut LiteSVM, verdict: &Pubkey) {
         svm.set_sysvar(&clock);
     }
     set_slot_hashes(svm, &[(v.panel_slot, fake_slot_hash(v.panel_slot)), (clock.slot, fake_slot_hash(clock.slot))]);
+}
+
+/// RT-A-4: a resolver announces its exit; the stake can be taken back `params::EXIT_DELAY_SECS` later.
+pub fn request_unstake_ix(w: &Pubkey) -> Instruction {
+    ix(
+        PROOF_ID,
+        onair_proof::accounts::RequestUnstakeResolver { wallet: *w, resolver: p::resolver(w) },
+        onair_proof::instruction::RequestUnstakeResolver {},
+    )
+}
+
+/// Announces the exit of `w` and lets the delay pass, ready for an `unstake_resolver`.
+pub fn announce_exit(svm: &mut LiteSVM, w: &Keypair) {
+    ok(send(svm, &[request_unstake_ix(&w.pubkey())], w, &[]));
+    warp(svm, onair_proof::params::EXIT_DELAY_SECS + 1);
 }

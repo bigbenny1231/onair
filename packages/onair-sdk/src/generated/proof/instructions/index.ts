@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./claimDisputeRefund";
 export * from "./commitFrames";
 export * from "./commitQuestions";
 export * from "./drawPanel";
@@ -18,6 +19,7 @@ export * from "./openDispute";
 export * from "./postAiVerdict";
 export * from "./recommitPanelSlot";
 export * from "./recordPot";
+export * from "./requestUnstakeResolver";
 export * from "./reveal";
 export * from "./revealWindow";
 export * from "./ruleDispute";

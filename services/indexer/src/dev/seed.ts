@@ -170,7 +170,9 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   // ---- the BOTS-SWEEP perp on that market (wave 1h: cut at the latest the program allows), first mark sample.
   await client.send([await client.ix("onair_perps", "create_market", {
     args: { sym: sym16(SEED.perpSym), kind: 0, mode: 0, cut_ts: BigInt(latestCut(await client.now(), endTs)), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
-  }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket })]);
+  }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket,
+    // RT-B-3: the perp's cap is sized from the Oracle's own LP position (owner = the market authority)
+    oracle_lp: await client.pda(SEED_PROGRAMS.pmAmm, ["lp", bytes(pmMarket), bytes(await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]))]) })]);
   const perp = await client.pda("onair_perps", ["perp", bytes(link)]);
   await client.send([await client.ix("onair_perps", "poke_mark", {}, { perp_market: perp, pm_market: pmMarket })], { payer: keeper });
   log(`perp ${SEED.perpSym} ${perp}`);

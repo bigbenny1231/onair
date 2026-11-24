@@ -102,6 +102,25 @@ pub fn oi_cap_for(l_zero_bits: u128, end_ts: i64, cut_ts: i64) -> u64 {
     (depth.saturating_mul(OI_CAP_BPS as u128) / 10_000).min(u64::MAX as u128) as u64
 }
 
+/// RT-B-3: the part of the pool depth that is the Oracle's own: `l_zero` x (Oracle LP shares / all LP shares), read
+/// from the market authority's pm-AMM LpPosition. Anyone can add liquidity to a pm-AMM before a perp is listed and
+/// take it out after positions opened, so the cap is sized from the Oracle's share alone. Rounds down.
+pub fn oracle_l_zero(pmk: &PmMarket, oracle_lp_shares: u128) -> u128 {
+    let total = pmk.total_lp_shares;
+    if total == 0 || oracle_lp_shares == 0 {
+        return 0;
+    }
+    let share = oracle_lp_shares.min(total);
+    // ratio in ppm without overflowing u128: scale both down until the total fits 64 bits
+    let (mut s, mut t) = (share, total);
+    while t > u64::MAX as u128 {
+        s >>= 1;
+        t >>= 1;
+    }
+    let ppm = s * 1_000_000 / t.max(1);
+    (pmk.l_zero / 1_000_000).saturating_mul(ppm)
+}
+
 /// Wave 1h: a side's open notional fits the cap at the current entry. The gain from a mark move is the move over
 /// the entry price of the side (YES price for longs, NO price for shorts), so the cap shrinks with it and a 50%
 /// price is the most a side may carry.
@@ -168,34 +187,39 @@ pub struct Extreme {
 }
 
 /// Insert `(ts, mark)` into a monotone staircase: `low` keeps rising marks (the running minimum since each entry's
-/// time), else falling marks (the running maximum). Dominated entries are dropped. When full, the pair of entries
-/// closest in TIME is merged: the more extreme (earlier) mark is kept and takes the later timestamp, so the merge can
-/// only widen the window an extreme is credited for (a possible false knock-out for a position opened inside that
-/// tiny gap), never hide one, and repeated merges do not drift.
-fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32, low: bool) {
+/// time), else falling marks (the running maximum). Dominated entries are dropped. When full, the entry whose loss
+/// costs the least evidence is dropped: the one whose mark is closest to its successor's (the new mark counts as the
+/// last successor). Timestamps are NEVER moved (RT-B-2: the old merge re-stamped the surviving extreme with its
+/// successor's time, so an old dip drifted forward and knocked out positions opened after it). Dropping entry `i`
+/// only changes the answer for positions opened in (ts[i-1], ts[i]], and only by the gap between the two marks, in
+/// the trader's favour (never a false knock-out). Returns that gap (0 when nothing was dropped for room).
+fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32, low: bool) -> u32 {
     let mut n = *len as usize;
     while n > 0 && (if low { arr[n - 1].mark >= mark } else { arr[n - 1].mark <= mark }) {
         n -= 1;
     }
+    let mut cost = 0u32;
     if n == EXTREMES {
+        let gap = |a: u32, b: u32| if low { b.saturating_sub(a) } else { a.saturating_sub(b) };
         let mut best = 0usize;
-        let mut gap = i64::MAX;
-        for i in 0..n - 1 {
-            let g = arr[i + 1].ts.saturating_sub(arr[i].ts);
-            if g < gap {
-                gap = g;
+        let mut best_gap = u32::MAX;
+        for i in 0..n {
+            let next = if i + 1 < n { arr[i + 1].mark } else { mark };
+            let g = gap(arr[i].mark, next);
+            if g < best_gap {
+                best_gap = g;
                 best = i;
             }
         }
-        // Entry `best` is the more extreme of the pair (staircases are monotone); it absorbs its successor's time.
-        arr[best].ts = arr[best + 1].ts;
-        for i in best + 1..n - 1 {
+        for i in best..n - 1 {
             arr[i] = arr[i + 1];
         }
         n -= 1;
+        cost = best_gap;
     }
     arr[n] = Extreme { ts, mark, _pad: 0 };
     *len = (n + 1) as u32;
+    cost
 }
 
 /// The extreme mark recorded at or after `since` (the first staircase entry that old), if any.
@@ -352,8 +376,8 @@ impl PerpMarket {
             b.min = b.min.min(mark);
             b.max = b.max.max(mark);
         }
-        push_extreme(&mut self.lows, &mut self.lows_len, now, mark, true);
-        push_extreme(&mut self.highs, &mut self.highs_len, now, mark, false);
+        let _ = push_extreme(&mut self.lows, &mut self.lows_len, now, mark, true);
+        let _ = push_extreme(&mut self.highs, &mut self.highs_len, now, mark, false);
         self.last_mark = mark as u64;
         self.last_mark_ts = now;
     }
@@ -732,7 +756,15 @@ pub mod onair_perps {
         require!(link.mode == args.mode, PerpsError::WrongLink);
         require!(args.cut_ts > now && args.cut_ts <= latest_cut(now, link.end_ts), PerpsError::BadCut);
         // Wave 1h: open interest is sized from the pool's depth at the cut; none means no price to trade on.
-        let oi_cap = oi_cap_for(ctx.accounts.pm_market.l_zero, ctx.accounts.pm_market.end_ts, args.cut_ts);
+        let oracle_shares = {
+            let lp = &ctx.accounts.oracle_lp;
+            require!(lp.owner == &onair_markets::pm_amm::ID && !lp.data_is_empty(), PerpsError::WrongLink);
+            let data = lp.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            onair_markets::pm_amm::accounts::LpPosition::try_deserialize(&mut slice)?.shares
+        };
+        let oracle_l0 = oracle_l_zero(&ctx.accounts.pm_market, oracle_shares);
+        let oi_cap = oi_cap_for(oracle_l0, ctx.accounts.pm_market.end_ts, args.cut_ts);
         require!(oi_cap > 0, PerpsError::MarkUnavailable);
         let (max_lev, k) = match args.kind {
             kind::CONTINUOUS => (pm::MAX_LEVERAGE, pm::K_CONTINUOUS),
@@ -1107,6 +1139,10 @@ pub struct CreatePerpMarket<'info> {
     /// The link's pm-AMM market: seeds the mark at creation.
     #[account(address = market_link.pm_market @ PerpsError::WrongLink)]
     pub pm_market: Box<Account<'info, PmMarket>>,
+    /// CHECK: the Oracle's pm-AMM LP position [lp, pm_market, market authority]: the cap is sized from its share of
+    /// the depth only (RT-B-3).
+    #[account(seeds = [b"lp", pm_market.key().as_ref(), market_link.authority.as_ref()], bump, seeds::program = onair_markets::pm_amm::ID)]
+    pub oracle_lp: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1233,16 +1269,19 @@ mod staircase_tests {
         *state >> 33
     }
 
-    /// Property: against the full history, the staircase never reports a less extreme value than the truth
-    /// (no lost breach), for random walks far longer than its 32 entries, for both directions.
+    /// Property (RT-B-2, replaces the round-2 "never lose a breach"): against the full history the staircase never
+    /// reports a MORE extreme value than the truth (no false knock-out: a dip before a position opened never
+    /// reaches it) and never a LESS extreme one by more than the total gap of the entries it had to drop. Random
+    /// walks far longer than its 32 entries, both directions.
     #[test]
-    fn random_walks_never_lose_a_breach() {
+    fn random_walks_never_invent_a_breach_and_lose_at_most_the_dropped_gaps() {
         for seed in 1..200u64 {
             for low in [true, false] {
                 let mut st = seed * 7919;
                 let mut arr = [Extreme::default(); EXTREMES];
                 let mut len = 0u32;
                 let mut hist: Vec<(i64, u32)> = vec![];
+                let mut lost = 0u64;
                 let mut m: i64 = 500_000;
                 let mut t: i64 = 1000;
                 let steps = 100 + (rng(&mut st) % 700) as i64;
@@ -1256,7 +1295,7 @@ mod staircase_tests {
                     if rng(&mut st) % 9 == 0 {
                         m = if low { 400_001 } else { 600_001 };
                     }
-                    push_extreme(&mut arr, &mut len, t, m as u32, low);
+                    lost += push_extreme(&mut arr, &mut len, t, m as u32, low) as u64;
                     hist.push((t, m as u32));
                 }
                 for &since in hist.iter().map(|(ts, _)| ts).step_by(7) {
@@ -1264,59 +1303,99 @@ mod staircase_tests {
                     let truth = if low { truth.min() } else { truth.max() }.unwrap();
                     let got = extreme_since(&arr, len, since).unwrap();
                     if low {
-                        assert!(got <= truth, "lost low breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!(got >= truth, "false low breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!((got - truth) as u64 <= lost, "lost too much seed {seed} since {since}: got {got} truth {truth} lost {lost}");
                     } else {
-                        assert!(got >= truth, "lost high breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!(got <= truth, "false high breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!((truth - got) as u64 <= lost, "lost too much seed {seed} since {since}: got {got} truth {truth} lost {lost}");
                     }
                 }
             }
         }
     }
 
-    /// Adversarial walks: a dip, a hover just above it, then a long monotone ladder of distinct marks that
-    /// forces many evictions. The dip must stay visible to every query that could see it.
+    /// Adversarial walks: a dip, a hover just above it, then a long monotone ladder of distinct marks that forces
+    /// many evictions. The dip stays visible up to the dropped gaps (a 2 ppm gap here), and never grows.
     #[test]
-    fn ladder_after_dip_never_loses_the_dip() {
+    fn ladder_after_dip_keeps_the_dip_up_to_the_dropped_gap() {
         for seed in 1..300u64 {
             for low in [true, false] {
                 let mut st = seed * 104729;
                 let mut arr = [Extreme::default(); EXTREMES];
                 let mut len = 0u32;
+                let mut lost = 0u64;
                 let (base, dip, hover): (i64, i64, i64) = if low { (500_000, 399_999, 400_001) } else { (500_000, 600_001, 599_999) };
                 let mut t = 100i64;
-                push_extreme(&mut arr, &mut len, t, base as u32, low);
+                lost += push_extreme(&mut arr, &mut len, t, base as u32, low) as u64;
                 t += 1 + (rng(&mut st) % 30) as i64;
                 let dip_t = t;
-                push_extreme(&mut arr, &mut len, t, dip as u32, low);
+                lost += push_extreme(&mut arr, &mut len, t, dip as u32, low) as u64;
                 t += 1 + (rng(&mut st) % 30) as i64;
-                push_extreme(&mut arr, &mut len, t, hover as u32, low);
+                lost += push_extreme(&mut arr, &mut len, t, hover as u32, low) as u64;
                 let mut m = hover;
                 for _ in 0..(40 + rng(&mut st) % 200) {
                     t += 1 + (rng(&mut st) % 60) as i64;
                     let step = 1 + (rng(&mut st) % 4000) as i64;
                     m = if low { (m + step).min(999_000) } else { (m - step).max(1_000) };
-                    push_extreme(&mut arr, &mut len, t, m as u32, low);
+                    lost += push_extreme(&mut arr, &mut len, t, m as u32, low) as u64;
                 }
-                let got = extreme_since(&arr, len, dip_t).unwrap();
+                let got = extreme_since(&arr, len, dip_t).unwrap() as i64;
                 if low {
-                    assert!(got <= dip as u32, "lost dip seed {seed}: {got}");
+                    assert!(got >= dip && got - dip <= lost as i64, "dip seed {seed}: {got} lost {lost}");
                 } else {
-                    assert!(got >= dip as u32, "lost spike seed {seed}: {got}");
+                    assert!(got <= dip && dip - got <= lost as i64, "spike seed {seed}: {got} lost {lost}");
                 }
             }
         }
     }
 
     #[test]
-    fn judge_repro_keeps_the_breach() {
+    fn judge_repro_keeps_the_breach_up_to_the_dropped_gap() {
         let mut arr = [Extreme::default(); EXTREMES];
         let mut len = 0u32;
-        push_extreme(&mut arr, &mut len, 1, 500_000, true);
-        push_extreme(&mut arr, &mut len, 10, 399_999, true);
-        push_extreme(&mut arr, &mut len, 11, 400_001, true);
+        let mut lost = 0u64;
+        lost += push_extreme(&mut arr, &mut len, 1, 500_000, true) as u64;
+        lost += push_extreme(&mut arr, &mut len, 10, 399_999, true) as u64;
+        lost += push_extreme(&mut arr, &mut len, 11, 400_001, true) as u64;
         for i in 0..40u32 {
-            push_extreme(&mut arr, &mut len, 20 + i as i64 * 30, 420_000 + i * 20_000 / 2, true);
+            lost += push_extreme(&mut arr, &mut len, 20 + i as i64 * 30, 420_000 + i * 20_000 / 2, true) as u64;
         }
-        assert!(extreme_since(&arr, len, 5).unwrap() <= 399_999);
+        assert!(extreme_since(&arr, len, 5).unwrap() as u64 <= 399_999 + lost);
+    }
+
+    /// RT-B-2 (attacker unit test from the red team): a long opened after a dip is never knocked out by it, however
+    /// long keepers keep poking a recovering market.
+    #[test]
+    fn merge_does_not_walk_an_old_dip_into_the_future() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        let dip_t = 1_000i64;
+        let dip = 480_000u32;
+        push_extreme(&mut arr, &mut len, dip_t, dip, true);
+        let open_t = dip_t + 45;
+        let entry = 507_000u64;
+        let ko = pm::knockout_yes(Side::Long, entry, 20).unwrap(); // 481_650
+        for i in 1..400u32 {
+            let t = dip_t + 5 * i as i64;
+            push_extreme(&mut arr, &mut len, t, dip + 3_000 * i, true);
+            if t >= open_t {
+                if let Some(e) = extreme_since(&arr, len, open_t) {
+                    assert!(e as u64 > ko, "position opened after the dip is reported knocked by the dip: t {t} evidence {e}");
+                }
+            }
+        }
+    }
+
+    /// RT-B-2: a position opened BEFORE the dip still sees it while the dip is in the staircase.
+    #[test]
+    fn a_dip_after_open_is_still_seen() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        push_extreme(&mut arr, &mut len, 100, 505_000, true);
+        push_extreme(&mut arr, &mut len, 150, 480_000, true);
+        for i in 1..20u32 {
+            push_extreme(&mut arr, &mut len, 150 + 5 * i as i64, 480_000 + 3_000 * i, true);
+        }
+        assert_eq!(extreme_since(&arr, len, 120), Some(480_000));
     }
 }

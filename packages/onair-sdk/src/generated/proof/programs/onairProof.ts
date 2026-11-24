@@ -68,6 +68,7 @@ import {
   type VerdictArgs,
 } from "../accounts";
 import {
+  getClaimDisputeRefundInstructionAsync,
   getCommitFramesInstructionAsync,
   getCommitQuestionsInstruction,
   getDrawPanelInstructionAsync,
@@ -80,6 +81,7 @@ import {
   getPostAiVerdictInstructionAsync,
   getRecommitPanelSlotInstructionAsync,
   getRecordPotInstructionAsync,
+  getRequestUnstakeResolverInstructionAsync,
   getRevealInstructionAsync,
   getRevealWindowInstruction,
   getRuleDisputeInstructionAsync,
@@ -91,6 +93,7 @@ import {
   getUnstakeResolverInstructionAsync,
   getUpdateParamsInstructionAsync,
   getVoteInstruction,
+  parseClaimDisputeRefundInstruction,
   parseCommitFramesInstruction,
   parseCommitQuestionsInstruction,
   parseDrawPanelInstruction,
@@ -103,6 +106,7 @@ import {
   parsePostAiVerdictInstruction,
   parseRecommitPanelSlotInstruction,
   parseRecordPotInstruction,
+  parseRequestUnstakeResolverInstruction,
   parseRevealInstruction,
   parseRevealWindowInstruction,
   parseRuleDisputeInstruction,
@@ -114,6 +118,7 @@ import {
   parseUnstakeResolverInstruction,
   parseUpdateParamsInstruction,
   parseVoteInstruction,
+  type ClaimDisputeRefundAsyncInput,
   type CommitFramesAsyncInput,
   type CommitQuestionsInput,
   type DrawPanelAsyncInput,
@@ -123,6 +128,7 @@ import {
   type LapseDisputeAsyncInput,
   type LapseReviewAsyncInput,
   type OpenDisputeAsyncInput,
+  type ParsedClaimDisputeRefundInstruction,
   type ParsedCommitFramesInstruction,
   type ParsedCommitQuestionsInstruction,
   type ParsedDrawPanelInstruction,
@@ -135,6 +141,7 @@ import {
   type ParsedPostAiVerdictInstruction,
   type ParsedRecommitPanelSlotInstruction,
   type ParsedRecordPotInstruction,
+  type ParsedRequestUnstakeResolverInstruction,
   type ParsedRevealInstruction,
   type ParsedRevealWindowInstruction,
   type ParsedRuleDisputeInstruction,
@@ -149,6 +156,7 @@ import {
   type PostAiVerdictAsyncInput,
   type RecommitPanelSlotAsyncInput,
   type RecordPotAsyncInput,
+  type RequestUnstakeResolverAsyncInput,
   type RevealAsyncInput,
   type RevealWindowInput,
   type RuleDisputeAsyncInput,
@@ -315,6 +323,7 @@ export enum OnairProofEvent {
   AiVerdictPosted,
   CommitmentPosted,
   DisputeOpened,
+  DisputeRefundClaimed,
   DisputeRuled,
   EscrowCreated,
   FramesCommitted,
@@ -325,6 +334,7 @@ export enum OnairProofEvent {
   PenaltyPoolSwept,
   PotRecorded,
   ProofInitialized,
+  ResolverExitRequested,
   ResolverStaked,
   ResolverUnstaked,
   Revealed,
@@ -372,6 +382,17 @@ export function identifyOnairProofEvent(
     )
   ) {
     return OnairProofEvent.DisputeOpened;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([201, 208, 7, 47, 220, 24, 217, 112]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.DisputeRefundClaimed;
   }
   if (
     containsBytes(
@@ -487,6 +508,17 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([188, 18, 173, 200, 149, 254, 109, 158]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.ResolverExitRequested;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([172, 209, 193, 244, 229, 86, 112, 128]),
       ),
       0,
@@ -588,6 +620,7 @@ export function identifyOnairProofEvent(
 }
 
 export enum OnairProofInstruction {
+  ClaimDisputeRefund,
   CommitFrames,
   CommitQuestions,
   DrawPanel,
@@ -600,6 +633,7 @@ export enum OnairProofInstruction {
   PostAiVerdict,
   RecommitPanelSlot,
   RecordPot,
+  RequestUnstakeResolver,
   Reveal,
   RevealWindow,
   RuleDispute,
@@ -617,6 +651,17 @@ export function identifyOnairProofInstruction(
   instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
 ): OnairProofInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([22, 202, 39, 12, 42, 145, 135, 68]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.ClaimDisputeRefund;
+  }
   if (
     containsBytes(
       data,
@@ -753,6 +798,17 @@ export function identifyOnairProofInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 243, 64, 101, 197, 138, 149, 140]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.RequestUnstakeResolver;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([9, 35, 59, 190, 167, 249, 76, 115]),
       ),
       0,
@@ -880,6 +936,9 @@ export type ParsedOnairProofInstruction<
   TProgram extends string = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
 > =
   | ({
+      instructionType: OnairProofInstruction.ClaimDisputeRefund;
+    } & ParsedClaimDisputeRefundInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.CommitFrames;
     } & ParsedCommitFramesInstruction<TProgram>)
   | ({
@@ -915,6 +974,9 @@ export type ParsedOnairProofInstruction<
   | ({
       instructionType: OnairProofInstruction.RecordPot;
     } & ParsedRecordPotInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.RequestUnstakeResolver;
+    } & ParsedRequestUnstakeResolverInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.Reveal;
     } & ParsedRevealInstruction<TProgram>)
@@ -954,6 +1016,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
 ): ParsedOnairProofInstruction<TProgram> {
   const instructionType = identifyOnairProofInstruction(instruction);
   switch (instructionType) {
+    case OnairProofInstruction.ClaimDisputeRefund: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.ClaimDisputeRefund,
+        ...parseClaimDisputeRefundInstruction(instruction),
+      };
+    }
     case OnairProofInstruction.CommitFrames: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1036,6 +1105,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.RecordPot,
         ...parseRecordPotInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.RequestUnstakeResolver: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.RequestUnstakeResolver,
+        ...parseRequestUnstakeResolverInstruction(instruction),
       };
     }
     case OnairProofInstruction.Reveal: {
@@ -1159,6 +1235,11 @@ export type OnairProofPluginAccounts = {
 };
 
 export type OnairProofPluginInstructions = {
+  claimDisputeRefund: (
+    input: ClaimDisputeRefundAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimDisputeRefundInstructionAsync> &
+    SelfPlanAndSendFunctions;
   commitFrames: (
     input: MakeOptional<CommitFramesAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
@@ -1218,6 +1299,11 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRecordPotInstructionAsync> &
     SelfPlanAndSendFunctions;
+  requestUnstakeResolver: (
+    input: RequestUnstakeResolverAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRequestUnstakeResolverInstructionAsync> &
+    SelfPlanAndSendFunctions;
   reveal: (
     input: MakeOptional<RevealAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
@@ -1273,12 +1359,12 @@ export type OnairProofPluginInstructions = {
 };
 
 export type OnairProofPluginPdas = {
-  frames: typeof findFramesPda;
   proofConfig: typeof findProofConfigPda;
+  proofAuth: typeof findProofAuthPda;
+  frames: typeof findFramesPda;
   registry: typeof findRegistryPda;
   dispute: typeof findDisputePda;
   snapshot: typeof findSnapshotPda;
-  proofAuth: typeof findProofAuthPda;
   stakeVault: typeof findStakeVaultPda;
   proofCaller: typeof findProofCallerPda;
   disputerLock: typeof findDisputerLockPda;
@@ -1317,6 +1403,14 @@ export function onairProofProgram(
           verdict: addSelfFetchFunctions(client, getVerdictCodec()),
         },
         instructions: {
+          claimDisputeRefund: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimDisputeRefundInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           commitFrames: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1425,6 +1519,14 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          requestUnstakeResolver: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRequestUnstakeResolverInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           reveal: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1524,13 +1626,18 @@ export function onairProofProgram(
             ),
         },
         pdas: {
-          frames: (seeds, pdaConfig) =>
-            findFramesPda(seeds, {
+          proofConfig: (pdaConfig) =>
+            findProofConfigPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          proofConfig: (pdaConfig) =>
-            findProofConfigPda({
+          proofAuth: (pdaConfig) =>
+            findProofAuthPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          frames: (seeds, pdaConfig) =>
+            findFramesPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
@@ -1546,11 +1653,6 @@ export function onairProofProgram(
             }),
           snapshot: (seeds, pdaConfig) =>
             findSnapshotPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          proofAuth: (pdaConfig) =>
-            findProofAuthPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

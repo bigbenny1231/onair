@@ -38,6 +38,14 @@ fn call_with_f_verdict(env: &mut CallsEnv, out: u8) -> (Keypair, Pubkey) {
     (creator, call)
 }
 
+/// RT-A-4: every resolver announces its exit and the delay passes (before the verdict under test exists).
+fn announce_all(env: &mut CallsEnv, rs: &[Keypair]) {
+    for r in rs {
+        h::ok(send(&mut env.svm, &[request_unstake_ix(&r.pubkey())], r, &[]));
+    }
+    warp(&mut env.svm, onair_proof::params::EXIT_DELAY_SECS + 1);
+}
+
 fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
     ix(
         PROOF_ID,
@@ -137,6 +145,7 @@ fn proofcore2_commit_after_lock_cannot_become_grade_c() {
 fn proofcore3_verdict_stays_disputable_after_resolvers_unstake() {
     let mut env = CallsEnv::new();
     let resolvers: Vec<Keypair> = (0..6).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    announce_all(&mut env, &resolvers);
     let (creator, call) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
     let mut unstaked = 0;
@@ -338,12 +347,15 @@ fn proofcore7_bond_cannot_leave_while_verdict_is_still_disputable() {
     let _rs: Vec<Keypair> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let (creator, call) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
-    ok(env.settle(&call)); // settles on the PROVISIONAL verdict, releases exposure
+    ok(env.settle(&call)); // settles on the PROVISIONAL verdict; its exposure stays until the verdict is final (RT-A-2)
     let v: onair_proof::Verdict = fetch(&env.svm, &p::verdict_of(&auth, &call));
+    assert!(env.release_exposure(&call).is_err(), "exposure is held while the verdict is disputable");
     warp(&mut env.svm, 905); // cooldown (900) elapsed, dispute window (3600) still open
     let v_now = now(&env.svm);
     // The only configurations reachable now have cooldown >= dispute window, so the window is over by then.
     assert!(v_now >= v.dispute_ends_at, "the bond cooldown outlasts the dispute window");
+    ok(env.release_exposure(&call)); // permissionless once the dispute window is over
+    warp(&mut env.svm, 905); // the release restarts the bond cooldown
     let cr: onair_core::Creator = fetch(&env.svm, &p::creator(&auth));
     let to = token_account(&mut env.svm, &mode_mint(0), &auth, 0);
     let w = ix(
@@ -457,6 +469,7 @@ fn proofcore2_commit_at_lock_time_is_refused_with_commit_too_late() {
 fn proofcore3_unstake_floor_holds_only_while_a_verdict_is_disputable() {
     let mut env = CallsEnv::new();
     let resolvers: Vec<Keypair> = (0..7).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    announce_all(&mut env, &resolvers);
     let (creator, call) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
     // 7 staked: one may leave (6 others remain), the next may not (5 would remain).
@@ -474,6 +487,7 @@ fn proofcore3_unstake_floor_holds_only_while_a_verdict_is_disputable() {
     // nothing is disputable and no seat is open. Use a fresh env for the idle case.
     let mut env2 = CallsEnv::new();
     let rs2: Vec<Keypair> = (0..6).map(|_| env2.stack.resolver(&mut env2.svm)).collect();
+    announce_all(&mut env2, &rs2);
     let (_c2, _call2) = call_with_f_verdict(&mut env2, YES);
     warp(&mut env2.svm, 601);
     for r in &rs2 {

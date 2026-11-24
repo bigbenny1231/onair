@@ -144,6 +144,20 @@ export async function closePositionIx(read: Reader, i: { call: Address; owner: A
   return ix.getClosePositionInstruction({ stream: call.stream, call: i.call, position, rentReceiver: p.rentPayer, verdict: await verdictFor(call.stream, stream.creator, i.call) }, { programAddress: pda.programIds().calls });
 }
 
+/**
+ * Permissionless (RT-A-2): releases the creator exposure that settle_call kept on a settled call while its verdict was
+ * disputable, once the verdict is FINAL / OVERTURNED or its dispute window is over. The bond cannot be withdrawn before.
+ */
+export async function releaseCallExposureIx(read: Reader, call: Address): Promise<Instruction> {
+  const c = await read.call(call);
+  const stream = c && (await read.stream(c.stream));
+  if (!c || !stream) throw new Error("call not found");
+  return ix.getReleaseCallExposureInstruction({
+    stream: c.stream, call, verdict: await verdictFor(c.stream, stream.creator, call), coreConfig: await pda.core.config(), creator: stream.creator,
+    callerAuth: await pda.calls.callerAuth(), coreProgram: pda.programIds().core,
+  }, { programAddress: pda.programIds().calls });
+}
+
 /** Closes a finished call once its positions are closed; rent goes to `call.rentPayer`. Permissionless. */
 export async function closeCallIx(read: Reader, call: Address): Promise<Instruction> {
   const c = await read.call(call);

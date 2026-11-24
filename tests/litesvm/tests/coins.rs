@@ -430,19 +430,26 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
     let other = t.quote_account(&k, &payer.pubkey(), 0);
     let creator = t.creator.insecure_clone();
     xerr(t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 0, 0, 600, None), e(CoinsError::BadAction), "zero spend");
-    let open = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 600, None).unwrap();
+    let open = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 600, None).unwrap();
     expect_err(t.spend(&k, &open, dest), e(CoinsError::VoteNotExecuted), "open vote");
-    let failed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 12_000_000 * TOK, 25_000_000 * TOK);
+    let failed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 12_000_000 * TOK, 25_000_000 * TOK);
     expect_err(t.spend(&k, &failed, dest), e(CoinsError::WrongVote), "failed vote");
-    let passed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 200 * PTS, 0, 30_000_000 * TOK, 0);
+    let passed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 30_000_000 * TOK, 0);
     expect_err(t.spend(&k, &passed, other), e(CoinsError::WrongVote), "other destination");
     let m = t.spend(&k, &passed, dest).unwrap();
     println!("fund_spend: {} CU", m.compute_units_consumed);
-    assert_eq!(t.env.balance(&dest), 200 * PTS);
-    assert_eq!(t.env.balance(&k.holder_fund), 300 * PTS);
+    assert_eq!(t.env.balance(&dest), 100 * PTS);
+    assert_eq!(t.env.balance(&k.holder_fund), 400 * PTS);
     let c: Coin = t.env.fetch(&k.coin);
-    assert_eq!((c.holder_fund_in, c.holder_fund_out), (500 * PTS, 200 * PTS));
+    assert_eq!((c.holder_fund_in, c.holder_fund_out), (500 * PTS, 100 * PTS));
     expect_err(t.spend(&k, &passed, dest), e(CoinsError::VoteConsumed), "spend twice");
+
+    // RT-B-4: the fund pays at most 25% of its lifetime inflow (125 of 500) per 7 days
+    let second = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 30_000_000 * TOK, 0);
+    expect_err(t.spend(&k, &second, dest), e(CoinsError::SpendCap), "over the period cap");
+    t.env.warp(7 * DAY);
+    t.spend(&k, &second, dest).unwrap();
+    assert_eq!(t.env.balance(&dest), 200 * PTS);
 
     // a vote from another coin cannot spend this fund
     let (k2, _) = t.launch(0, "Nova Kettle", "NOVA");

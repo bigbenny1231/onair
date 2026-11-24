@@ -2096,6 +2096,11 @@
       "code": 6025,
       "name": "RefundWindowClosed",
       "msg": "the void refund window has closed; the liquidity is collected from now"
+    },
+    {
+      "code": 6026,
+      "name": "SeedPriceOutOfBand",
+      "msg": "A creator's market must open at a seed price of 45% to 55% (house markets may set any price)"
     }
   ],
   "types": [
@@ -2867,6 +2872,17 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
           }
         ]
       }

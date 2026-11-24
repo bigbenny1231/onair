@@ -270,6 +270,7 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
         )],
         &[admin],
     );
+    let feed = Keypair::new().pubkey();
     env.ok(
         &[ix(
             core,
@@ -277,9 +278,10 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
                 authority: creator.pubkey(),
                 config,
                 creator: pda(&[b"creator", creator.pubkey().as_ref()], &core),
+                feed_key_claim: pda(&[b"feed_key", feed.as_ref()], &core),
                 system_program: SYS,
             },
-            oi::RegisterCreator { feed_key: Keypair::new().pubkey() },
+            oi::RegisterCreator { feed_key: feed },
         )],
         &[creator],
     );

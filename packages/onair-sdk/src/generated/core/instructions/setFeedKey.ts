@@ -30,9 +30,9 @@ import {
   type InstructionWithAccounts,
   type InstructionWithData,
   type ReadonlyAccount,
-  type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
+  type WritableSignerAccount,
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
@@ -44,7 +44,11 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findCreatorPda, findNewKeyExcludedPda } from "../pdas";
+import {
+  findCreatorPda,
+  findNewFeedKeyClaimPda,
+  findNewKeyExcludedPda,
+} from "../pdas";
 import { ONAIR_CORE_PROGRAM_ADDRESS } from "../programs";
 
 export const SET_FEED_KEY_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -62,13 +66,17 @@ export type SetFeedKeyInstruction<
   TAccountAuthority extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountNewKeyExcluded extends string | AccountMeta<string> = string,
+  TAccountNewFeedKeyClaim extends string | AccountMeta<string> = string,
+  TAccountOldFeedKeyClaim extends string | AccountMeta<string> = string,
+  TAccountSystemProgram extends string | AccountMeta<string> =
+    "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
   InstructionWithAccounts<
     [
       TAccountAuthority extends string
-        ? ReadonlySignerAccount<TAccountAuthority> &
+        ? WritableSignerAccount<TAccountAuthority> &
             AccountSignerMeta<TAccountAuthority>
         : TAccountAuthority,
       TAccountCreator extends string
@@ -77,6 +85,15 @@ export type SetFeedKeyInstruction<
       TAccountNewKeyExcluded extends string
         ? ReadonlyAccount<TAccountNewKeyExcluded>
         : TAccountNewKeyExcluded,
+      TAccountNewFeedKeyClaim extends string
+        ? WritableAccount<TAccountNewFeedKeyClaim>
+        : TAccountNewFeedKeyClaim,
+      TAccountOldFeedKeyClaim extends string
+        ? WritableAccount<TAccountOldFeedKeyClaim>
+        : TAccountOldFeedKeyClaim,
+      TAccountSystemProgram extends string
+        ? ReadonlyAccount<TAccountSystemProgram>
+        : TAccountSystemProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -120,10 +137,21 @@ export type SetFeedKeyAsyncInput<
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountNewKeyExcluded extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountNewFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountOldFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   authority: TAccountAuthority;
   creator?: TAccountCreator;
   newKeyExcluded?: TAccountNewKeyExcluded;
+  /** Claims the new key for this creator; fails when another creator already holds it (RT-C-8). */
+  newFeedKeyClaim?: TAccountNewFeedKeyClaim;
+  /** before claims existed. */
+  oldFeedKeyClaim: TAccountOldFeedKeyClaim;
+  systemProgram?: TAccountSystemProgram;
   newKey: SetFeedKeyInstructionDataArgs["newKey"];
 };
 
@@ -131,12 +159,18 @@ export async function getSetFeedKeyInstructionAsync<
   TAccountAuthority extends InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountNewKeyExcluded extends InstructionAccountInput,
+  TAccountNewFeedKeyClaim extends InstructionAccountInput,
+  TAccountOldFeedKeyClaim extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
   input: SetFeedKeyAsyncInput<
     TAccountAuthority,
     TAccountCreator,
-    TAccountNewKeyExcluded
+    TAccountNewKeyExcluded,
+    TAccountNewFeedKeyClaim,
+    TAccountOldFeedKeyClaim,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -155,6 +189,18 @@ export async function getSetFeedKeyInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountNewKeyExcluded,
       InstructionAccountInputAddress<TAccountNewKeyExcluded>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountNewFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountNewFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOldFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountOldFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >
 > {
@@ -174,7 +220,7 @@ export async function getSetFeedKeyInstructionAsync<
     authority: {
       value: input.authority ?? null,
       isSigner: true,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -183,6 +229,21 @@ export async function getSetFeedKeyInstructionAsync<
     },
     newKeyExcluded: {
       value: input.newKeyExcluded ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    newFeedKeyClaim: {
+      value: input.newFeedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    oldFeedKeyClaim: {
+      value: input.oldFeedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -213,12 +274,25 @@ export async function getSetFeedKeyInstructionAsync<
       { programAddress },
     );
   }
+  if (!accounts.newFeedKeyClaim.value) {
+    accounts.newFeedKeyClaim.value = await findNewFeedKeyClaimPda(
+      { newKey: getNonNullResolvedInstructionInput("newKey", args.newKey) },
+      { programAddress },
+    );
+  }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("authority", accounts.authority),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("newKeyExcluded", accounts.newKeyExcluded),
+      getAccountMeta("newFeedKeyClaim", accounts.newFeedKeyClaim),
+      getAccountMeta("oldFeedKeyClaim", accounts.oldFeedKeyClaim),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getSetFeedKeyInstructionDataEncoder().encode(
       args as SetFeedKeyInstructionDataArgs,
@@ -237,6 +311,18 @@ export async function getSetFeedKeyInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountNewKeyExcluded,
       InstructionAccountInputAddress<TAccountNewKeyExcluded>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountNewFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountNewFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOldFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountOldFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -246,10 +332,21 @@ export type SetFeedKeyInput<
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountNewKeyExcluded extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountNewFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountOldFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   authority: TAccountAuthority;
   creator: TAccountCreator;
   newKeyExcluded: TAccountNewKeyExcluded;
+  /** Claims the new key for this creator; fails when another creator already holds it (RT-C-8). */
+  newFeedKeyClaim: TAccountNewFeedKeyClaim;
+  /** before claims existed. */
+  oldFeedKeyClaim: TAccountOldFeedKeyClaim;
+  systemProgram?: TAccountSystemProgram;
   newKey: SetFeedKeyInstructionDataArgs["newKey"];
 };
 
@@ -257,12 +354,18 @@ export function getSetFeedKeyInstruction<
   TAccountAuthority extends InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountNewKeyExcluded extends InstructionAccountInput,
+  TAccountNewFeedKeyClaim extends InstructionAccountInput,
+  TAccountOldFeedKeyClaim extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
   input: SetFeedKeyInput<
     TAccountAuthority,
     TAccountCreator,
-    TAccountNewKeyExcluded
+    TAccountNewKeyExcluded,
+    TAccountNewFeedKeyClaim,
+    TAccountOldFeedKeyClaim,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -280,6 +383,18 @@ export function getSetFeedKeyInstruction<
   ResolvedInstructionAccountMeta<
     TAccountNewKeyExcluded,
     InstructionAccountInputAddress<TAccountNewKeyExcluded>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountNewFeedKeyClaim,
+    InstructionAccountInputAddress<TAccountNewFeedKeyClaim>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountOldFeedKeyClaim,
+    InstructionAccountInputAddress<TAccountOldFeedKeyClaim>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
   >
 > {
   // Program address.
@@ -298,7 +413,7 @@ export function getSetFeedKeyInstruction<
     authority: {
       value: input.authority ?? null,
       isSigner: true,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -307,6 +422,21 @@ export function getSetFeedKeyInstruction<
     },
     newKeyExcluded: {
       value: input.newKeyExcluded ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    newFeedKeyClaim: {
+      value: input.newFeedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    oldFeedKeyClaim: {
+      value: input.oldFeedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -319,11 +449,20 @@ export function getSetFeedKeyInstruction<
   // Original args.
   const args = { ...input };
 
+  // Resolve default values.
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
+
   return Object.freeze({
     accounts: [
       getAccountMeta("authority", accounts.authority),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("newKeyExcluded", accounts.newKeyExcluded),
+      getAccountMeta("newFeedKeyClaim", accounts.newFeedKeyClaim),
+      getAccountMeta("oldFeedKeyClaim", accounts.oldFeedKeyClaim),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getSetFeedKeyInstructionDataEncoder().encode(
       args as SetFeedKeyInstructionDataArgs,
@@ -342,6 +481,18 @@ export function getSetFeedKeyInstruction<
     ResolvedInstructionAccountMeta<
       TAccountNewKeyExcluded,
       InstructionAccountInputAddress<TAccountNewKeyExcluded>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountNewFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountNewFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOldFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountOldFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -355,6 +506,11 @@ export type ParsedSetFeedKeyInstruction<
     authority: TAccountMetas[0];
     creator: TAccountMetas[1];
     newKeyExcluded: TAccountMetas[2];
+    /** Claims the new key for this creator; fails when another creator already holds it (RT-C-8). */
+    newFeedKeyClaim: TAccountMetas[3];
+    /** before claims existed. */
+    oldFeedKeyClaim: TAccountMetas[4];
+    systemProgram: TAccountMetas[5];
   };
   data: SetFeedKeyInstructionData;
 };
@@ -367,12 +523,12 @@ export function parseSetFeedKeyInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedSetFeedKeyInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 3) {
+  if (instruction.accounts.length < 6) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 3,
+        expectedAccountMetas: 6,
       },
     );
   }
@@ -388,6 +544,9 @@ export function parseSetFeedKeyInstruction<
       authority: getNextAccount(),
       creator: getNextAccount(),
       newKeyExcluded: getNextAccount(),
+      newFeedKeyClaim: getNextAccount(),
+      oldFeedKeyClaim: getNextAccount(),
+      systemProgram: getNextAccount(),
     },
     data: getSetFeedKeyInstructionDataDecoder().decode(instruction.data),
   };

@@ -10,7 +10,6 @@ import {
   combineCodec,
   fixDecoderSize,
   fixEncoderSize,
-  getAddressEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getProgramDerivedAddress,
@@ -231,8 +230,10 @@ export type RuleDisputeAsyncInput<
   /**
    * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
    * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+   * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+   * cannot be frozen by the disputer (RT-A-1).
    */
-  disputerToken?: TAccountDisputerToken;
+  disputerToken: TAccountDisputerToken;
   mint: TAccountMint;
   disputer: TAccountDisputer;
   /** Whoever cranks; pays the disputer's token account rent when it has to be created. */
@@ -532,33 +533,6 @@ export async function getRuleDisputeInstructionAsync<
       ],
     });
   }
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
-  if (!accounts.disputerToken.value) {
-    accounts.disputerToken.value = await getProgramDerivedAddress({
-      programAddress:
-        "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address<"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL">,
-      seeds: [
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount(
-            "disputer",
-            accounts.disputer.value,
-          ),
-        ),
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount(
-            "tokenProgram",
-            accounts.tokenProgram.value,
-          ),
-        ),
-        getAddressEncoder().encode(
-          getAddressFromResolvedInstructionAccount("mint", accounts.mint.value),
-        ),
-      ],
-    });
-  }
   if (!accounts.associatedTokenProgram.value) {
     accounts.associatedTokenProgram.value =
       "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address<"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL">;
@@ -570,6 +544,10 @@ export async function getRuleDisputeInstructionAsync<
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
       "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  }
+  if (!accounts.tokenProgram.value) {
+    accounts.tokenProgram.value =
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
 
   return Object.freeze({
@@ -731,6 +709,8 @@ export type RuleDisputeInput<
   /**
    * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
    * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+   * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+   * cannot be frozen by the disputer (RT-A-1).
    */
   disputerToken: TAccountDisputerToken;
   mint: TAccountMint;
@@ -990,10 +970,6 @@ export function getRuleDisputeInstruction<
   >;
 
   // Resolve default values.
-  if (!accounts.tokenProgram.value) {
-    accounts.tokenProgram.value =
-      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
-  }
   if (!accounts.associatedTokenProgram.value) {
     accounts.associatedTokenProgram.value =
       "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address<"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL">;
@@ -1005,6 +981,10 @@ export function getRuleDisputeInstruction<
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
       "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  }
+  if (!accounts.tokenProgram.value) {
+    accounts.tokenProgram.value =
+      "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
 
   return Object.freeze({
@@ -1143,6 +1123,8 @@ export type ParsedRuleDisputeInstruction<
     /**
      * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
      * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+     * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+     * cannot be frozen by the disputer (RT-A-1).
      */
     disputerToken: TAccountMetas[12];
     mint: TAccountMetas[13];

@@ -46,7 +46,7 @@ export async function bootstrapIxs(i: { admin: TransactionSigner; verdictKey: Ad
 }
 
 export async function registerHouseCreatorIx(admin: TransactionSigner, house: TransactionSigner, feedKey: Address): Promise<Instruction> {
-  return coreIx.getRegisterHouseCreatorInstruction({ admin, config: await pda.core.config(), houseAuthority: house, creator: await pda.core.creator(house.address), authorityExcluded: await pda.core.excluded(house.address), feedExcluded: await pda.core.excluded(feedKey), feedKey }, { programAddress: ids().core });
+  return coreIx.getRegisterHouseCreatorInstruction({ admin, config: await pda.core.config(), houseAuthority: house, creator: await pda.core.creator(house.address), authorityExcluded: await pda.core.excluded(house.address), feedExcluded: await pda.core.excluded(feedKey), feedKeyClaim: await pda.core.feedKeyClaim(feedKey), feedKey }, { programAddress: ids().core });
 }
 
 export async function issuePassIx(admin: TransactionSigner, wallet: Address): Promise<Instruction> {
@@ -231,11 +231,11 @@ export const symBytes = (s: string) => { const b = new Uint8Array(16); b.set(new
  * Wave 1h: `cutTs` must be at or before latestCut(now, market end) (BadCut otherwise; see cutCheck), and the program sets
  * the perp's open interest cap (oi_cap) from the pool depth at the cut.
  */
-export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; pmMarket: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
+export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; pmMarket: Address; /** the market's authority PDA (marketKeys(id).authority): the Oracle's pm-AMM LP owner, whose share sizes the cap (RT-B-3) */ marketAuthority: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
   const perpMarket = await pda.perps.market(i.marketLink);
   const ix = perpsIx.getCreateMarketInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), perpMarket, marketLink: i.marketLink, mint: await modeMint(i.mode), escrow: await pda.perps.escrow(perpMarket),
-    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM, pmMarket: i.pmMarket,
+    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM, pmMarket: i.pmMarket, oracleLp: await pda.pmAmm.lp(i.pmMarket, i.marketAuthority),
     sym: symBytes(i.sym), kind: i.kind, mode: i.mode, cutTs: i.cutTs, keeper: i.keeper, isHouse: i.isHouse, borrowBpsHour: i.borrowBpsHour,
   }, { programAddress: ids().perps });
   return { ix, perpMarket };

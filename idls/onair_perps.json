@@ -359,6 +359,69 @@
           "docs": [
             "The link's pm-AMM market: seeds the mark at creation."
           ]
+        },
+        {
+          "name": "oracle_lp",
+          "docs": [
+            "the depth only (RT-B-3)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              },
+              {
+                "kind": "account",
+                "path": "market_link.authority",
+                "account": "MarketLink"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                230,
+                11,
+                216,
+                166,
+                97,
+                199,
+                123,
+                207,
+                167,
+                171,
+                211,
+                156,
+                233,
+                61,
+                237,
+                53,
+                57,
+                36,
+                9,
+                216,
+                222,
+                103,
+                112,
+                255,
+                94,
+                34,
+                20,
+                176,
+                230,
+                154,
+                132,
+                194
+              ]
+            }
+          }
         }
       ],
       "args": [
@@ -2965,6 +3028,17 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
           }
         ]
       }

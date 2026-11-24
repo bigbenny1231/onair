@@ -81,6 +81,8 @@ export type Vote = {
   escrowBump: number;
   /** Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest. */
   quorumFloor: bigint;
+  /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
+  payeeFloor: bigint;
 };
 
 export type VoteArgs = {
@@ -104,6 +106,8 @@ export type VoteArgs = {
   escrowBump: number;
   /** Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest. */
   quorumFloor: number | bigint;
+  /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
+  payeeFloor: number | bigint;
 };
 
 /** Gets the encoder for {@link VoteArgs} account data. */
@@ -128,6 +132,7 @@ export function getVoteEncoder(): FixedSizeEncoder<VoteArgs> {
       ["bump", getU8Encoder()],
       ["escrowBump", getU8Encoder()],
       ["quorumFloor", getU64Encoder()],
+      ["payeeFloor", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VOTE_DISCRIMINATOR }),
   );
@@ -154,6 +159,7 @@ export function getVoteDecoder(): FixedSizeDecoder<Vote> {
     ["bump", getU8Decoder()],
     ["escrowBump", getU8Decoder()],
     ["quorumFloor", getU64Decoder()],
+    ["payeeFloor", getU64Decoder()],
   ]);
 }
 
@@ -232,5 +238,5 @@ export async function fetchAllMaybeVote(
 }
 
 export function getVoteSize(): number {
-  return 209;
+  return 217;
 }

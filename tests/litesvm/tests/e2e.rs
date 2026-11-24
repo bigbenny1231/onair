@@ -169,7 +169,8 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     ok(env.settle(&call));
     let call_s = env.call(&call);
     assert_eq!((call_s.phase, call_s.outcome), (phase::SETTLED, YES));
-    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 0, "exposure released");
+    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 1_200 * UNIT, "exposure held while the verdict is disputable (RT-A-2)");
+    ch::assert_err(env.release_exposure(&call), E::VerdictNotReady);
     let pot = call_s.yes_pool + call_s.no_pool;
     assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).pot, pot);
     for u in [&a, &b, &c_, &d] {
@@ -193,6 +194,8 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     ch::stack::h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.status, v.outcome, v.original_outcome), (status::OVERTURNED, outcome::NO, outcome::YES));
+    ok(env.release_exposure(&call));
+    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 0, "exposure released once the ruling is in");
     let disp: onair_proof::Dispute = env.get(&ch::stack::h::p::dispute(&env.vpda(&call)));
     let slash = pot.max(dbond).min(bond0);
     assert_eq!((disp.slashed, disp.reward), (slash, dbond.min(slash)));

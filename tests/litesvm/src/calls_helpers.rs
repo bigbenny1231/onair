@@ -675,6 +675,31 @@ impl Env {
         r
     }
 
+    /// RT-A-2: permissionless release of the exposure `settle_call` kept on a call while its verdict was disputable.
+    pub fn ix_release_exposure(&self, call: &Pubkey) -> Instruction {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let core = self.core_group(&s);
+        calls_ix(
+            onair_calls::accounts::ReleaseCallExposure {
+                stream: c.stream,
+                call: *call,
+                verdict: self.vpda(call),
+                core_config: core.0.unwrap(),
+                creator: core.1.unwrap(),
+                caller_auth: core.2.unwrap(),
+                core_program: core.3.unwrap(),
+            },
+            onair_calls::instruction::ReleaseCallExposure {},
+        )
+    }
+
+    pub fn release_exposure(&mut self, call: &Pubkey) -> TxResult {
+        let ix = self.ix_release_exposure(call);
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
     pub fn void_forward(&mut self, signer: &Keypair, call: &Pubkey) -> TxResult {
         let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
         let ix = calls_ix(

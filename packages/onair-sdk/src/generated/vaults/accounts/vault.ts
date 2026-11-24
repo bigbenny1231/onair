@@ -103,6 +103,9 @@ export type Vault = {
   escrowBump: number;
   totalGain: bigint;
   totalLoss: bigint;
+  /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
+  soloAnchorAdjust: bigint;
+  soloAnchorAt: bigint;
 };
 
 export type VaultArgs = {
@@ -146,6 +149,9 @@ export type VaultArgs = {
   escrowBump: number;
   totalGain: number | bigint;
   totalLoss: number | bigint;
+  /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
+  soloAnchorAdjust: number | bigint;
+  soloAnchorAt: number | bigint;
 };
 
 /** Gets the encoder for {@link VaultArgs} account data. */
@@ -184,6 +190,8 @@ export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
       ["escrowBump", getU8Encoder()],
       ["totalGain", getU64Encoder()],
       ["totalLoss", getU64Encoder()],
+      ["soloAnchorAdjust", getI64Encoder()],
+      ["soloAnchorAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VAULT_DISCRIMINATOR }),
   );
@@ -224,6 +232,8 @@ export function getVaultDecoder(): FixedSizeDecoder<Vault> {
     ["escrowBump", getU8Decoder()],
     ["totalGain", getU64Decoder()],
     ["totalLoss", getU64Decoder()],
+    ["soloAnchorAdjust", getI64Decoder()],
+    ["soloAnchorAt", getI64Decoder()],
   ]);
 }
 
@@ -302,5 +312,5 @@ export async function fetchAllMaybeVault(
 }
 
 export function getVaultSize(): number {
-  return 495;
+  return 511;
 }
