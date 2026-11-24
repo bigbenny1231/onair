@@ -413,9 +413,12 @@ pub mod onair_calls {
         // backstop) occupies the call's only verdict PDA and can never settle it. It stays disputable like any
         // other; once it is FINAL (or overturned) the call voids and everyone is refunded. Until then it waits.
         // Wave 1f: so is a verdict written before the call locked (onair_proof refuses one when the Call is
-        // passed; a verdict for a call that did not exist yet, or one still open, is never accepted).
-        let lock_at = a.call.lock_at;
-        let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode || v.settled_at < lock_at);
+        // passed; a verdict for a call that did not exist yet, or one still open, is never accepted). Wave 1g: on a
+        // creator stream, before its watch window ended.
+        // Wave 1g: a creator call is not decided before its watch window ends (house calls: lock_at, their
+        // verdict must also match the drand round sealed for the window).
+        let not_before = if is_house { a.call.lock_at } else { a.call.watch_ends_at };
+        let bad_mode = verdict.as_ref().is_some_and(|v| v.mode != mode || v.settled_at < not_before);
         let bad_mode_final = verdict
             .as_ref()
             .is_some_and(|v| bad_mode && matches!(v.status, onair_proof::status::FINAL | onair_proof::status::OVERTURNED));

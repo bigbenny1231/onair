@@ -63,11 +63,16 @@ fn phases_and_timing() {
     assert_eq!(env.call(&call).phase, phase::LOCKED);
     assert_err(env.place(&u, &call, YES, UNIT), E::CallLocked);
     assert_err(env.lock(&call), E::WrongPhase);
-    // verdict lands but the watch window is still running
+    // wave 1g: no verdict lands on a creator call while its watch window is still running (not just after lock)
+    let auth = env.creator_authority(&env.stream(&stream));
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::SubjectNotReady));
+    env.warp(29);
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::SubjectNotReady));
+    assert_err(env.settle(&call), E::VerdictNotReady);
+    env.warp(1); // watch_ends_at
     env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
-    env.warp(10);
-    assert_err(env.settle(&call), E::TooEarly);
-    env.warp(20); // watch_ends_at
     ok(env.settle(&call));
     assert_eq!(env.call(&call).phase, phase::SETTLED);
     assert_err(env.settle(&call), E::WrongPhase);
@@ -301,6 +306,7 @@ fn void_paths() {
     env.warp(12);
     ok(env.lock(&call));
     assert_err(env.settle(&call), E::VerdictNotReady);
+    env.set_time(env.call(&call).watch_ends_at); // wave 1g: creator-call verdicts wait for the watch end
     env.set_verdict(&call, outcome::NONE, status::PENDING, 0);
     assert_err(env.settle(&call), E::VerdictNotReady);
     env.set_verdict(&call, outcome::VOID, status::PROVISIONAL, 0);
@@ -576,6 +582,7 @@ fn ride_end_void_rung_and_dust() {
     let c = env.call(&c1);
     env.set_time(c.lock_at);
     ok(env.lock(&c1));
+    env.set_time(c.watch_ends_at);
     env.set_verdict(&c1, outcome::VOID, status::PROVISIONAL, 0);
     ok(env.settle(&c1));
     let rd = env.ride(&ride);
@@ -952,7 +959,7 @@ fn kp_clone(k: &solana_keypair::Keypair) -> solana_keypair::Keypair {
 
 /// Finding 2 (reviewer test b): a dispute opened on a house call before settle keeps the call from
 /// voiding through the reveal deadline and the stale window; it settles once the dispute is ruled.
-/// The dispute needs the pot recorded first (so the bond is sized on it).
+/// The bond is sized on the call's pot (read from its pools, wave 1g).
 #[test]
 fn house_call_disputed_before_settle_never_voids() {
     use onair_proof::panel_kind;
@@ -976,10 +983,8 @@ fn house_call_disputed_before_settle_never_voids() {
     env.set_verdict(&call, outcome::YES, status::PROVISIONAL, c.drand_round);
     let hauth = kp(&house);
 
-    // No pot recorded yet: a dispute on a calls subject is refused (the bond would be the 5-point floor).
-    let (_, _, r) = env.stack.open_dispute(&mut env.svm, &call, &hauth, 0, outcome::NO, 100 * UNIT);
-    assert_eq!(err_code(&r), Some(u32::from(onair_proof::ProofError::PotNotRecorded)));
-    ok(env.record_pot(&call));
+    // Wave 1g: no record_pot needed: onair_proof sizes the bond from the call's own pools (so a call delegated
+    // to the ER, where record_call_pot cannot run, stays disputable), never the 5-point floor.
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &call, &hauth, 0, outcome::NO, 100 * UNIT);
     h::ok(r);
     let disp: onair_proof::Dispute = env.get(&h::p::dispute(&env.vpda(&call)));
@@ -1307,4 +1312,41 @@ fn real_call_opens_only_with_enough_staked_resolvers() {
     env.stack.resolver(&mut env.svm);
     ok(open(&mut env, Some(h::p::registry())));
     // Play is not gated (no resolvers needed, no registry passed): covered by every other test here.
+}
+
+/// Wave 1g item 4: a call still delegated to the ER (owned by the delegation program, data kept) cannot have its
+/// pot recorded (record_call_pot runs on the base layer against an onair_calls-owned call), so a PROVISIONAL
+/// verdict on it used to go FINAL unchallenged (PotNotRecorded). onair_proof now reads the pot straight from the
+/// Call's pools, so the dispute opens with the bond sized on the real pot.
+#[test]
+fn delegated_call_stays_disputable() {
+    let mut env = Env::new();
+    let (creator, stream) = creator_setup(&mut env);
+    for _ in 0..5 {
+        let r = env.stack.resolver(&mut env.svm);
+        env.resolvers.push(r);
+    }
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call, YES, 150 * UNIT));
+    ok(env.place(&n, &call, NO, 150 * UNIT));
+    let c = env.call(&call);
+    env.set_time(c.lock_at);
+    ok(env.lock(&call));
+    env.set_time(c.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    let pot = env.call(&call).total().unwrap();
+    // simulate the delegation: the call account is owned by the delegation program, data unchanged
+    let mut acc = env.svm.get_account(&call).unwrap();
+    acc.owner = onair_proof::DELEGATION_PROGRAM_ID;
+    env.svm.set_account(call, acc).unwrap();
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).pot, 0, "nothing recorded");
+    let auth = env.creator_authority(&env.stream(&stream));
+    let (_d, _t, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    let disp: onair_proof::Dispute = env.get(&h::p::dispute(&env.vpda(&call)));
+    assert_eq!(disp.bond, onair_proof::dispute_bond(pot, UNIT).unwrap(), "bond sized on the call's pools");
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
+    assert_eq!((v.status, v.pot), (onair_proof::status::DISPUTED, pot));
 }
