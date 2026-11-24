@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, VERDICT_STATUS, toBase, toHex } from "@onair/sdk";
 import { getAddressDecoder } from "@solana/kit";
 import { services as mock } from "../mock";
+import type { LaunchInput, LaunchTemplate } from "../services/contracts";
 import type { Mode } from "../types";
 import type { TxResult } from "./port";
 import { createSolanaStudio, packLeaf, packRoot, QUESTION_META_DOMAIN, STUDIO_DOMAIN } from "./studio";
@@ -82,6 +83,12 @@ function fakePort() {
     registerCoin: vi.fn(async (i) => { st.coins.push({ mint: i.mint.address, symbol: i.symbol }); return { ...tx(), coin: "Coin1", pool: "Pool1" }; }),
     coinOf: async () => st.coins[0],
     onAccount: () => () => {},
+    // Launch tab (P6-01): exercised in launch.test.ts
+    openCall: vi.fn(async () => { throw new Error("not used here"); }),
+    launchMarket: vi.fn(async () => { throw new Error("not used here"); }),
+    createFund: vi.fn(async () => { throw new Error("not used here"); }),
+    createVote: vi.fn(async () => { throw new Error("not used here"); }),
+    voteLimits: async () => undefined,
   };
   return port;
 }
@@ -388,5 +395,95 @@ describe("mock mode stays a labelled sample", () => {
     await mock.studio.connectGame({ game: "Lichess", key: BRIDGE_KEY });
     expect(mock.studio.state()).toMatchObject({ feedKey: BRIDGE_KEY, bridgeStatus: { via: "sample" } });
     await expect(mock.studio.withdrawBond!({ amount: 1, mode: "play" })).rejects.toThrow();
+  });
+});
+
+describe("P6-01 Launch a market: every template opens something real on chain", () => {
+  const input = (template: LaunchTemplate, extra: Partial<LaunchInput> = {}): LaunchInput => ({ template, question: "Does Nova finish the noodles?", dur: "5m", exposure: 1.5, mode: "play", ...extra });
+  it("30-second call: open_call alone, the question published to the indexer and the call registered with the worker", async () => {
+    const seen: any[] = [];
+    const { port, http, studio, shows } = setup({ indexer: (b) => { seen.push(b); return { body: { ok: true } }; } });
+    await studio.goLive();
+    const call = "CallAddr1111111111111111111111111111111111111";
+    port.openCall = vi.fn(async () => ({ ...tx(), call }));
+    port.call = async () => ({ address: call, index: 1, phase: CALL_PHASE.OPEN, outcome: 0, questionHash: "", openedAt: T0, lockAt: T0 + 12, watchEndsAt: T0 + 42, yesPool: 0n, noPool: 0n });
+    const r = await shows.launch!(input("call"));
+    expect(r).toMatchObject({ kind: "call", id: call });
+    expect(port.openCall).toHaveBeenCalledWith({ stream: STREAM_PLAY, questionHash: await actions.proof.questionHash("Does Nova finish the noodles?") });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(seen).toHaveLength(1);
+    expect(http.calls.some((c) => c.url.endsWith("/studio/calls") && JSON.parse(c.body.message).payload.callId === call)).toBe(true);
+  });
+  it.each([["seg", 0], ["ou", 0], ["h2h", 0]] as const)("%s: a funded market sized by the max exposure (points in Play), 50%% seed, 10-minute duration at 30s", async (t, kind) => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => ({ ...tx(), market: "MarketLink111", marketId: "1" }));
+    const r = await shows.launch!(input(t, { dur: "30s" }));
+    expect(r).toMatchObject({ kind: "market", id: "MarketLink111", title: "Market is on air" });
+    const a = (port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(a).toMatchObject({ stream: STREAM_PLAY, mode: "play", kind, initialPriceBps: 5000, liquidity: toBase("play", 150), name: "Does Nova finish the noodles?".slice(0, 32) });
+    expect(a.endTs - Math.floor(port.nowSecs())).toBe(600);
+    expect(a.perp).toBeUndefined();
+  });
+  it("season perp: a SEASON-kind market and its perp, the perp's address is what is reported", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => ({ ...tx(), market: "ML", marketId: "9", perp: "PerpMkt1", perpTx: "perpsig" }));
+    const r = await shows.launch!(input("perp", { question: "Nova season wins" }));
+    expect(r).toMatchObject({ kind: "perp", id: "PerpMkt1", tx: "perpsig" });
+    expect((port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ kind: 2, perp: { sym: "NOVASEASON", borrowBpsHour: 2 } });
+  });
+  it("a refused market (bond short, no co-signer) is an error, never a success", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => { throw new Error("Your bond covers 0 pts more market liquidity"); });
+    await expect(shows.launch!(input("seg"))).rejects.toThrow(/bond/);
+  });
+  it("game show: opens the next unopened question of the committed pack, and refuses without a pack", async () => {
+    const { studio, shows } = setup();
+    await studio.goLive();
+    await expect(shows.launch!(input("show"))).rejects.toThrow(/Commit a pack/);
+    await shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }, { q: "Does the cook win?", answer: "NO" }] });
+    const a = await shows.launch!(input("show"));
+    const b = await shows.launch!(input("show"));
+    expect(a.title).toBe("Game show is on air"); expect(a.body).toMatch(/Question 1 of 2/); expect(b.body).toMatch(/Question 2 of 2/);
+    await expect(shows.launch!(input("show"))).rejects.toThrow(/already open/);
+  });
+  it("viewer challenge: a one-milestone fund on the creator's coin, the goal from the exposure, 24 h to raise", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    await expect(shows.launch!(input("chal"))).rejects.toThrow(/Show Coin first/);
+    port.st.coins.push({ mint: "Mint1", symbol: "KETTLE" });
+    port.coinOf = async () => ({ mint: "Mint1", symbol: "KETTLE", mode: "play" as const });
+    port.createFund = vi.fn(async () => ({ ...tx(), fund: "Fund1" }));
+    const r = await shows.launch!(input("chal"));
+    expect(r).toMatchObject({ kind: "fund", id: "Fund1" });
+    const a = (port.createFund as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(a).toMatchObject({ mint: "Mint1", goal: toBase("play", 150) });
+    expect(a.deadline - Math.floor(port.nowSecs())).toBe(86_400);
+    expect(Buffer.from(a.titleHash).toString("hex")).toBe(toHex(await actions.proof.questionHash("Does Nova finish the noodles?")));
+    port.coinOf = async () => ({ mint: "Mint1", mode: "real" as const });
+    await expect(shows.launch!(input("chal"))).rejects.toThrow(/Real mode/);
+  });
+  it("holder vote: a SIGNAL vote on the coin, its length clamped to the program's limits", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.coinOf = async () => ({ mint: "Mint1", mode: "play" as const });
+    port.voteLimits = async () => ({ min: 120, max: 3600 });
+    port.createVote = vi.fn(async () => ({ ...tx(), vote: "Vote1" }));
+    expect(await shows.launch!(input("vote", { dur: "30s" }))).toMatchObject({ kind: "vote", id: "Vote1" });
+    expect(await shows.launch!(input("vote", { dur: "Stream" }))).toMatchObject({ kind: "vote" });
+    const calls = (port.createVote as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
+    expect(calls.map((c) => c.durationSecs)).toEqual([120, 3600]);
+    expect(calls[0]).toMatchObject({ mint: "Mint1", action: 0 });
+  });
+  it("needs a registered creator, a stream and a written question", async () => {
+    const { studio, shows } = setup();
+    await expect(shows.launch!(input("call"))).rejects.toThrow(/register as a creator|registers you as a creator/);
+    await studio.goLive();
+    await expect(shows.launch!(input("call", { question: "x" }))).rejects.toThrow(/Write the question/);
+  });
+  it("mock mode has no launch (the tab keeps its sample toast)", () => {
+    expect((mock.shows as { launch?: unknown }).launch).toBeUndefined();
   });
 });

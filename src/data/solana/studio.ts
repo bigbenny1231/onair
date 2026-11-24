@@ -11,7 +11,7 @@
  */
 import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
-import type { CreatorDispute, HostCall, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
+import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Mode, ShowPack, Side } from "../types";
 import type { StudioPort } from "./studioPort";
 
@@ -108,6 +108,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const post = <T>(url: string, body: unknown) => json<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
+
+  /** Tell the proof worker about a call on the creator's session so its frames are hashed and rooted (best effort: the call itself is already on chain). */
+  async function registerWithWorker(callId: string) {
+    if (!streamKey) return;
+    const c = await port.call(callId);
+    if (c) await post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
+  }
 
   /**
    * Publish a call's question text (and a Bridge template and params when the question has them) to the indexer, signed by the
@@ -328,7 +335,74 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     watching.set(i, port.onAccount(callId, () => void refreshCall(i).then(showEmit).catch(() => undefined)));
   };
 
+  /** How long a market or a vote runs for each length the Launch tab offers (a market needs at least 5 minutes on chain). */
+  const MARKET_SECS = { "30s": 600, "5m": 900, Segment: 1800, Stream: 4 * 3600 } as const;
+  const VOTE_SECS = { "30s": 60, "5m": 300, Segment: 3600, Stream: 24 * 3600 } as const;
+  /** A viewer challenge raises for a day (create_fund needs a deadline in the future, at most 90 days). */
+  const CHALLENGE_SECS = 24 * 3600;
+  const marketKindOf = (t: LaunchInput["template"], dur: LaunchInput["dur"]) => (t === "perp" ? 2 : dur === "Stream" ? 1 : 0);
+
+  async function launch(input: LaunchInput): Promise<LaunchResult> {
+    const md = input.mode;
+    const text = input.question.trim();
+    const owner = await ensureOwner();
+    if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
+    const stream = st.streamAddress ?? (await port.stream(owner, md))?.address;
+    if (!stream) throw new Error("Go live first: your stream is not on chain yet");
+    const needText = (min = 8) => { if (text.length < min) throw new Error("Write the question first (a clear yes or no that a camera can see)"); };
+    switch (input.template) {
+      case "call": {
+        needText();
+        const r = await port.openCall({ stream, questionHash: await actions.proof.questionHash(text) });
+        void publishQuestion(stream, { q: text }).catch(() => undefined);
+        await registerWithWorker(r.call);
+        quietRefresh();
+        return { kind: "call", id: r.call, tx: r.signature, title: "Call is on air", body: "Two vision models judge it from your stream; a panel hears any dispute" };
+      }
+      case "seg": case "ou": case "h2h": case "perp": {
+        needText();
+        const dur = MARKET_SECS[input.dur];
+        const s = await port.stream(owner, md);
+        const liquidity = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
+        const r = await port.launchMarket({
+          stream, mode: md, name: text.slice(0, 32), endTs: Math.floor(now() / 1000) + dur, kind: marketKindOf(input.template, input.dur), segment: s?.nextCall ?? 0, initialPriceBps: 5000, liquidity,
+          ...(input.template === "perp" ? { perp: { sym: text.replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toUpperCase() || "SEASON", borrowBpsHour: 2 } } : {}),
+        });
+        quietRefresh();
+        return input.template === "perp" && r.perp
+          ? { kind: "perp", id: r.perp, tx: r.perpTx ?? r.signature, title: "Season perp is on air", body: "Opened with liquidity from the Oracle vault; holders can long or short it" }
+          : { kind: "market", id: r.market, tx: r.signature, title: "Market is on air", body: "Opened with liquidity from the Oracle vault" };
+      }
+      case "show": {
+        loadPack();
+        if (!pack) throw new Error("Commit a pack first (Show pack): a game show opens its sealed questions one by one");
+        const i = pack.questions.findIndex((_, k) => !pack!.calls[k]);
+        if (i < 0) throw new Error("Every question of this pack is already open");
+        const r = await shows.open(i);
+        return { kind: "show", id: r.callId, tx: pack.calls[i]?.tx ?? "", title: "Game show is on air", body: `Question ${i + 1} of ${pack.questions.length} is open` };
+      }
+      case "chal": case "vote": {
+        needText();
+        const coin = await port.coinOf(owner);
+        if (!coin) throw new Error("Launch your Show Coin first: challenges and holder votes belong to it");
+        if (coin.mode && coin.mode !== md) throw new Error(`Your Show Coin lives in ${coin.mode === "real" ? "Real" : "Play"} mode: switch mode to open this`);
+        const qh = await actions.proof.questionHash(text);
+        if (input.template === "chal") {
+          const goal = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
+          const r = await port.createFund({ mint: coin.mint, goal, deadline: Math.floor(now() / 1000) + CHALLENGE_SECS, titleHash: qh });
+          return { kind: "fund", id: r.fund, tx: r.signature, title: "Challenge is open", body: "Viewers can back it for 24 hours; holders vote to release it" };
+        }
+        const lim = await port.voteLimits();
+        const want = VOTE_SECS[input.dur];
+        const secs = lim ? Math.min(Math.max(want, lim.min), lim.max) : want;
+        const r = await port.createVote({ mint: coin.mint, action: 0, questionHash: qh, durationSecs: secs });
+        return { kind: "vote", id: r.vote, tx: r.signature, title: "Holder vote is open", body: "Holders lock their tokens on a side until it ends" };
+      }
+    }
+  }
+
   const shows: ShowService = {
+    launch,
     async commitPack({ title, questions }) {
       const owner = await ensureOwner();
       if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");

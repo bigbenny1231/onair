@@ -193,7 +193,34 @@ export interface CreatorDispute {
   /** What the console can crank: seat the panel, rule once it closed, or lapse it once no panel came in time. */
   next?: "draw" | "rule" | "lapse";
 }
+/** What the Studio's Launch tab puts on air (P6-01). */
+export type LaunchTemplate = "call" | "seg" | "ou" | "h2h" | "show" | "perp" | "chal" | "vote";
+export interface LaunchInput {
+  template: LaunchTemplate;
+  /** The question or title typed in step 2. */
+  question: string;
+  /** The Settings step's length. */
+  dur: "30s" | "5m" | "Segment" | "Stream";
+  /** The Settings step's max exposure, SOL-equivalent. */
+  exposure: number;
+  mode: Mode;
+}
+export interface LaunchResult {
+  /** What was opened on chain. */
+  kind: "call" | "market" | "perp" | "show" | "fund" | "vote";
+  /** Its address (call, market link, perp market, fund or vote). */
+  id: string;
+  tx: string;
+  /** Toast title and body. */
+  title: string; body: string;
+}
 export interface ShowService {
+  /**
+   * Solana mode: really open what the Launch tab's template names, on chain (call: open_call + proof worker; segment, over/under, head to head: a funded
+   * market; season perp: a funded market and its perp; game show: the next question of the committed pack; viewer challenge: a one-milestone creator
+   * fund on the creator's coin; holder vote: a coin vote). Absent in mock mode, where the tab only shows its sample toast.
+   */
+  launch?(input: LaunchInput): Promise<LaunchResult>;
   /** Salts and hashes every answer, then posts the pack's root before air. */
   commitPack(input: { title: string; questions: { q: string; answer: Side; /** Bridge-judged question: the game template and params published with the text. */ template?: string; params?: Record<string, unknown> }[] }): Promise<ShowPack>;
   pack(): ShowPack | undefined;

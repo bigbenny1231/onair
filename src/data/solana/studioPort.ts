@@ -11,7 +11,7 @@
  *   Host console       open_call (Real: + resolver registry), lock_call, reveal (Grade C, only once the call
  *                      has locked), settle_call, finalize, disputes
  */
-import { actions, admin, CALL_PHASE, COMMIT_KIND, ensureAtaIx, ERROR_COPY, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
+import { actions, admin, bondShortMessage, CALL_PHASE, COMMIT_KIND, creatorBondCheck, ensureAtaIx, ERROR_COPY, httpCosigner, latestCut, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
 import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -72,8 +72,25 @@ export interface StudioPort {
   /** A fresh base mint for a coin (its address goes to the screening swarm, the key signs register_coin). */
   newMint(): Promise<{ address: string; signer: unknown }>;
   registerCoin(i: { mint: { address: string; signer: unknown }; mode: Mode; name: string; symbol: string; uri: string }): Promise<TxResult & { coin: string; pool: string }>;
-  /** The connected creator's registered coin, if any. */
-  coinOf(authority: string): Promise<{ mint: string; symbol?: string } | undefined>;
+  /** The connected creator's registered coin, if any (its mode and quote mint are what a fund or a vote on it uses). */
+  coinOf(authority: string): Promise<{ mint: string; symbol?: string; coin?: string; mode?: Mode; quoteMint?: string } | undefined>;
+
+  // ---- Launch a market (P6-01): one method per kind of thing the Studio's launch tab opens on chain
+  /** open_call alone (no sealed answer): a call judged from the frames (two vision models + panel), the Bridge, or a panel. Real mode checks the resolver registry first. */
+  openCall(i: { stream: string; questionHash: Uint8Array }): Promise<TxResult & { call: string }>;
+  /**
+   * A creator's funded market (create_market + the Oracle's deposit_liquidity, one transaction through an address lookup table the creator
+   * pays) and, with `perp`, the season perp on it. Checks the creator's bond and the resolver registry first. Until creators can open markets
+   * without the Onair admin (P2-09) the admin's signature comes from the market co-signer (VITE_MARKET_COSIGN_URL); with none configured it
+   * refuses with a plain message instead of failing on chain.
+   */
+  launchMarket(i: { stream: string; mode: Mode; name: string; endTs: number; kind: number; segment: number; initialPriceBps: number; liquidity: bigint; perp?: { sym: string; borrowBpsHour: number } }): Promise<TxResult & { market: string; marketId: string; perp?: string; perpTx?: string }>;
+  /** A viewer challenge: a creator fund on the creator's coin with one milestone. */
+  createFund(i: { mint: string; goal: bigint; deadline: number; titleHash: Uint8Array }): Promise<TxResult & { fund: string }>;
+  /** A holder vote on the creator's coin (the coin's creator may open any action). */
+  createVote(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number }): Promise<TxResult & { vote: string }>;
+  /** onair_coins' allowed vote lengths in seconds. */
+  voteLimits(): Promise<{ min: number; max: number } | undefined>;
   onAccount(address: string, cb: () => void): Unsub;
 }
 
@@ -217,7 +234,57 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     async coinOf(authority) {
       const all = await list.coins();
       const mine = all.find((c) => c.data.creator === authority);
-      return mine ? { mint: mine.data.baseMint } : undefined;
+      return mine ? { mint: mine.data.baseMint, coin: mine.address, mode: modeName(mine.data.mode as 0 | 1), quoteMint: mine.data.quoteMint } : undefined;
+    },
+
+    async openCall({ stream, questionHash }) {
+      const s = signer();
+      const st = await read.stream(A(stream));
+      if (!st) throw new Error("Go live first: your stream is not on chain yet");
+      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
+      const opened = await admin.openCallIx(read, { signer: s, stream: A(stream), questionHash });
+      return { ...(await send([opened.ix])), call: opened.call };
+    },
+    async launchMarket(i) {
+      const s = signer();
+      const m = code(i.mode);
+      if (m === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
+      const bond = await creatorBondCheck(read, { creator: s.address, mode: m, amount: i.liquidity });
+      if (!bond.ok) throw new Error(bondShortMessage(bond, "Your bond"));
+      // P2-09: until creators open funded markets alone, the Oracle deposit carries the Onair admin as a second signer, supplied by the market co-signer.
+      if (!cfg.marketCosignUrl) throw new Error("Opening a funded market needs the Oracle's co-signature until creator markets ship, and this deployment has no market co-signer (VITE_MARKET_COSIGN_URL). Nothing was opened.");
+      const cosigner = await httpCosigner(cfg.marketCosignUrl);
+      const marketId = BigInt(Math.floor(Date.now() / 1000)) * 1_000_000n + BigInt(Math.floor(Math.random() * 1_000_000));
+      const keys = await admin.marketKeys(marketId);
+      const r = await admin.openFundedMarket(onair.client, {
+        creator: s, admin: cosigner, marketId, endTs: BigInt(i.endTs), name: i.name, initialPriceBps: i.initialPriceBps, kind: i.kind, mode: m, stream: A(i.stream), segment: i.segment, amount: i.liquidity,
+      }, { lookupAuthority: s }); // P2-09: drop `admin: cosigner` here (and the co-signer) once deposit_liquidity needs no admin
+      const out = { signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })), market: keys.link, marketId: marketId.toString() };
+      if (!i.perp) return out;
+      const keeper = (await read.callsConfig(await pda.calls.config()))?.keeper;
+      if (!keeper) throw new Error("onair_calls is not configured on this cluster");
+      const perp = await admin.createPerpMarketIx({
+        admin: cosigner, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode: m, sym: i.perp.sym, kind: 0,
+        cutTs: latestCut(await onair.now(), BigInt(i.endTs)), keeper, isHouse: false, borrowBpsHour: i.perp.borrowBpsHour, // P2-09: no admin signer for a creator's perp
+      });
+      const pr = await send([perp.ix]);
+      return { ...out, perp: perp.perpMarket, perpTx: pr.signature };
+    },
+    async createFund({ mint, goal, deadline, titleHash }) {
+      const s = signer();
+      const coin = await pda.coins.coin(A(mint));
+      const f = await actions.coins.createFundIx(read, { creator: s, coin, goal, deadline: BigInt(deadline), milestonesBps: [10_000], titleHash });
+      return { ...(await send([f.ix])), fund: f.fund };
+    },
+    async createVote({ mint, action, questionHash, durationSecs }) {
+      const s = signer();
+      const coin = await pda.coins.coin(A(mint));
+      const v = await actions.coins.createVoteIx(read, { proposer: s, coin, action, questionHash, durationSecs });
+      return { ...(await send([v.ix])), vote: v.vote };
+    },
+    async voteLimits() {
+      const c = await read.coinsConfig(await pda.coins.config());
+      return c ? { min: Number(c.minVoteSecs), max: Number(c.maxVoteSecs) } : undefined;
     },
     onAccount: (a, cb) => viewer.onAccount(a, cb),
   };

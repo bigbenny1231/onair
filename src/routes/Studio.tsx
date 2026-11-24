@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import { api, coins, copy, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
 import type { Side } from "@/data/types";
+import type { LaunchTemplate } from "@/data/services/contracts";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -356,6 +357,16 @@ function Launch() {
       setBusy(true);
       try { const r = await api.shows.openBridgeCall!({ template: tpl, params }); setLive(true); toast({ title: "Call is on air", body: `Your Bridge judges: ${r.question}`, tone: "tally" }); setTimeout(() => setLive(false), 3500); }
       catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+      setBusy(false);
+      return;
+    }
+    if (api.shows.launch) {
+      // On chain every template really opens something (a call, a funded market, a perp, a show question, a challenge fund or a holder vote); a failure is shown, never a success toast.
+      setBusy(true);
+      try {
+        const r = await api.shows.launch({ template: t as LaunchTemplate, question: q, dur, exposure: exp, mode: useUI.getState().mode });
+        setLive(true); toast({ title: r.title, body: r.body, tone: "tally" }); setTimeout(() => setLive(false), 3500);
+      } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
       setBusy(false);
       return;
     }
