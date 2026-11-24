@@ -1,4 +1,5 @@
 import { InputError } from "./worker.js";
+import { parseCidrList, type Cidr } from "./sources/cidr.js";
 
 export interface Config {
   port: number;
@@ -25,7 +26,7 @@ export interface Config {
   proofProgramId: string | null;
   commitment: "confirmed" | "finalized";
   /** LiveKit: egress pushes RTMP to an ffmpeg listener here; {port}, {streamId} and {streamKey} (a per-stream secret the listener demands from the publisher) are filled per stream; the push URL must carry {streamKey}. */
-  livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number } | null;
+  livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number; allowCidrs: Cidr[] } | null;
   /**
    * Studio ingest (PROOF_STUDIO=on). With LiveKit configured, each session gets a LiveKit Ingress
    * (PROOF_STUDIO_LIVEKIT_INPUT rtmp or whip). Otherwise the worker listens for RTMP itself:
@@ -97,6 +98,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           pushUrl: s(env.PROOF_RTMP_PUSH_URL) ?? "",
           portBase: num(env.PROOF_RTMP_PORT_BASE, 1935, "PROOF_RTMP_PORT_BASE", 1),
           ports: num(env.PROOF_RTMP_PORTS, 16, "PROOF_RTMP_PORTS", 1),
+          // the LiveKit egress range that may push to the listeners (empty: any address)
+          allowCidrs: parseCidrList(env.PROOF_RTMP_ALLOW_CIDRS),
         }
       : null,
     trustProxy: env.PROOF_TRUST_PROXY === "true",

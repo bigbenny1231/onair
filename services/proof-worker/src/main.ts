@@ -63,7 +63,7 @@ export function sourceFactory(cfg: Config) {
       egress: lk.egress,
       listenUrl: fill(cfg.livekit.listenUrl),
       pushUrl: fill(cfg.livekit.pushUrl),
-      makeListener: (listenUrl) => ffmpeg(listenUrl, segmentsDir, { listen: true }),
+      makeListener: (listenUrl) => ffmpeg(listenUrl, segmentsDir, { listen: true, allowCidrs: cfg.livekit!.allowCidrs }),
     });
   };
 }
