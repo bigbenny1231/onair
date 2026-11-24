@@ -2,8 +2,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  BEACON_MIN_DELAY_MS,
   bytesToHex,
   hexToBytes,
+  OPEN_MS,
   LocalTestBeacon,
   QUICKNET,
   randomBytes,
@@ -70,6 +72,19 @@ export class ChainClock implements Clock {
       await new Promise((r) => setTimeout(r, everyMs));
     }
   }
+}
+
+/**
+ * With HOUSE_CLOCK=chain: the earliest open time at or after `at` whose lock target (lock + BEACON_MIN_DELAY)
+ * falls 60% into a beacon period. open_call takes lock_at from the validator's whole-second clock when the
+ * transaction lands, which runs up to about a second behind the runner's lockAtMs; with the target that far
+ * into the period both still fix the same round. Waits at most one period.
+ */
+export function alignOpenToRound(chain: DrandChain, at: number): number {
+  const periodMs = chain.period * 1000;
+  const want = Math.round(periodMs * 0.6);
+  const phase = (((Math.round(at) + OPEN_MS + BEACON_MIN_DELAY_MS - chain.genesis * 1000) % periodMs) + periodMs) % periodMs;
+  return Math.round(at) + ((want - phase + periodMs) % periodMs);
 }
 
 export class ManualClock implements Clock {

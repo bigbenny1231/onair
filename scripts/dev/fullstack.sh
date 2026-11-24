@@ -31,7 +31,7 @@ RPC_PORT=$((B + 899)); PG_PORT=$((B + 432))
 GW_PORT=$((B + 787)); HOUSE_PORT=$((B + 788)); AGENTS_PORT=$((B + 789)); IDX_PORT=$((B + 790)); PROOF_PORT=$((B + 791)); RELAY_PORT=$((B + 795)); WEB_PORT=$((B + 173))
 RPC="http://127.0.0.1:$RPC_PORT"; RPC_WS="ws://127.0.0.1:$((RPC_PORT + 1))"
 RUN="$ROOT/target/fullstack"; LOGS="$RUN/logs"; KEYS="$RUN/chain"
-VAL="onair-fs-validator-$B"; PG="onair-fs-pg-$B"
+VAL="onair-fs-validator-$B"; PG="onair-fs-pg-$B"; SMOKE="onair-fs-smoke-$B"
 rm -rf "$RUN"; mkdir -p "$LOGS" "$KEYS" "$RUN/house" "$RUN/proof" "$RUN/gateway" "$RUN/agents"
 ADMIN_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
 SETTLE_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
@@ -42,7 +42,7 @@ cleanup() {
   log "stopping"
   # each service runs in its own process group (setsid), so npx and its children stop too
   for p in "${PIDS[@]}"; do kill -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null || true; done
-  docker rm -f "$VAL" "$PG" >/dev/null 2>&1 || true
+  docker rm -f "$SMOKE" "$VAL" "$PG" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -140,9 +140,14 @@ log "app at http://127.0.0.1:$WEB_PORT (indexer :$IDX_PORT, relay :$RELAY_PORT, 
 
 if [ "$MODE" = smoke ]; then
   # Playwright from the pinned image (browsers inside it); the root node_modules provides the playwright package.
-  docker run --rm --network host --ipc=host -v "$ROOT":/w -w /w -e FS_ENV=/w/target/fullstack/env.json -e FS_OUT=/w/target/fullstack/smoke \
-    mcr.microsoft.com/playwright:v1.65.1-noble node scripts/dev/fullstack-smoke.mjs 2>&1 | tee "$LOGS/smoke.log"
-  exit "${PIPESTATUS[0]}"
+  # Run in the background and wait, so a TERM or Ctrl-C reaches the cleanup trap at once.
+  docker run --rm --name "$SMOKE" --network host --ipc=host -v "$ROOT":/w -w /w -e FS_ENV=/w/target/fullstack/env.json -e FS_OUT=/w/target/fullstack/smoke \
+    mcr.microsoft.com/playwright:v1.65.1-noble node scripts/dev/fullstack-smoke.mjs >"$LOGS/smoke.log" 2>&1 &
+  SPID=$!
+  tail -n +1 -f "$LOGS/smoke.log" --pid=$SPID &
+  wait $SPID; rc=$?
+  sleep 0.5
+  exit "$rc"
 fi
 log "running; Ctrl-C to stop"
 wait

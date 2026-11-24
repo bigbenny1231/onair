@@ -51,6 +51,8 @@ export interface ChannelDeps {
   emit: (e: FeedEvent) => void;
   log: (m: string) => void;
   publicBaseUrl: string;
+  /** HOUSE_CLOCK=chain only: delay a window's open to this time (see alignOpenToRound). */
+  alignOpen?: (at: number) => number;
 }
 
 export interface CurrentWindow {
@@ -192,7 +194,11 @@ export abstract class HouseChannel<S> {
   }
 
   private async handleEvent(at: number): Promise<void> {
-    if (this.phase === "verdict") return this.open(at);
+    if (this.phase === "verdict") {
+      const t = this.deps.alignOpen?.(at) ?? at;
+      if (t > at) { this.phaseEndsAt = t; return; }
+      return this.open(at);
+    }
     if (this.phase === "open") return this.lock(at);
     if (this.phase === "beacon") {
       const cur = this.cur!;

@@ -33,7 +33,7 @@ import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
 import type { RunnerConfig } from "./config.ts";
 import { FeedServer } from "./feed-server.ts";
 import { SolanaHouseChain, solanaHouseOptionsFromEnv } from "./solana-chain.ts";
-import { DiskStore, HttpBeaconSource, LocalBeaconSource, LoggingChainAdapter, loadFeedSigner, systemClock, type BeaconSource, type ChainAdapter, type Clock } from "./infra.ts";
+import { alignOpenToRound, DiskStore, HttpBeaconSource, LocalBeaconSource, LoggingChainAdapter, loadFeedSigner, systemClock, type BeaconSource, type ChainAdapter, type Clock } from "./infra.ts";
 
 export interface RunnerOverrides {
   clock?: Clock;
@@ -148,7 +148,7 @@ export class HouseRunner {
 
   /** Build channels, resume from the last committed windows, commit the config, start the feed. */
   async init(): Promise<void> {
-    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl };
+    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
     if (this.cfg.channels.includes("botball")) {
       await initPhysics();
       const coaches: [Coach, Coach] = this.gateway ? [new AiCoach(0, this.gateway, this.cfg.coachModel), new AiCoach(1, this.gateway, this.cfg.coachModel)] : [new ScriptedCoach(0), new ScriptedCoach(1)];
