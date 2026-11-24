@@ -452,9 +452,13 @@ pub mod quorum_vaults {
                 break;
             }
             require_keys_eq!(*owner_ai.key, req.owner, VaultError::BadRemainingAccounts);
-            let dest = read_token_account(dest_ai, &token_program)?;
-            require_keys_eq!(dest.mint, v.mint, VaultError::BadTokenAccount);
-            require_keys_eq!(dest.owner, req.owner, VaultError::BadTokenAccount);
+            // a cancelled slot (shares == 0) pays nothing, so it needs no destination: it must not be
+            // clogged by an owner who never created a collateral token account
+            if req.shares > 0 {
+                let dest = read_token_account(dest_ai, &token_program)?;
+                require_keys_eq!(dest.mint, v.mint, VaultError::BadTokenAccount);
+                require_keys_eq!(dest.owner, req.owner, VaultError::BadTokenAccount);
+            }
             let supply = ctx.accounts.share_mint.supply;
             let nav = v.nav()?;
             let assets = vm::assets_for_shares(req.shares, supply, nav).ok_or(VaultError::MathOverflow)?;
