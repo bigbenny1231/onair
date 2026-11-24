@@ -225,8 +225,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   // ------------------------------------------------------------------ show pack + host console
   const packKey = () => `onair.studio.pack.${port.owner() ?? ""}`;
   let pack: StoredPack | undefined;
+  let packOwner: string | undefined;
   const loadPack = () => {
-    if (pack || !storage || !port.owner()) return;
+    const owner = port.owner();
+    if (owner === packOwner) return;
+    packOwner = owner; pack = undefined;
+    Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
+    if (!storage || !owner) return;
     try { const raw = storage.getItem(packKey()); if (raw) pack = JSON.parse(raw) as StoredPack; } catch { /* storage blocked */ }
   };
   const savePack = () => { if (!storage || !pack) return; try { storage.setItem(packKey(), JSON.stringify(pack)); } catch { /* storage blocked */ } };
@@ -292,6 +297,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const subject = await actions.proof.packSubject(owner as Address, id);
       const tx = await port.commitPack({ subject, root });
       pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: tx.signature, calls: {} };
+      packOwner = owner;
       Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
       savePack(); showEmit();
       return pack;
