@@ -381,10 +381,12 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     env.warp(1_201);
     env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
     let auth = env.creator.pubkey();
+    let pool0 = env.balance(&h::p::dispute_pool(0));
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
     h::ok(r);
     let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
     assert_eq!(disp.bond, 20 * UNIT, "10% of 200 liquidity");
+    assert!(disp.market_subject);
     h::ok(env.stack.draw_panel(&mut env.svm, &k.link, &auth, panel_kind::DISPUTE));
     env.stack.vote_all(&mut env.svm, &k.link, panel_kind::DISPUTE, &rs, |_| outcome::NO);
     h::ok(env.stack.rule_dispute(&mut env.svm, &k.link, &auth, 0, &dtoken));
@@ -395,6 +397,11 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
     assert_eq!(disp.slashed, 200 * UNIT);
     assert_eq!(env.core_creator().slashed[0], 200 * UNIT, "taken from the creator bond");
+    // Wave 1h item 4: nothing pays a market's wronged side from the dispute pool, so the whole slash goes to the
+    // disputer (bond back plus 200) and none of it is stranded in the pool.
+    assert_eq!(disp.reward, 200 * UNIT);
+    assert_eq!(env.balance(&dtoken), 100 * UNIT - 20 * UNIT + 20 * UNIT + 200 * UNIT);
+    assert_eq!(env.balance(&h::p::dispute_pool(0)), pool0, "nothing left in the dispute pool");
     let cr = env.keeper.insecure_clone();
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let m = env.pm_market(&k);

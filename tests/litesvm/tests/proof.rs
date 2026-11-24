@@ -1534,11 +1534,16 @@ fn pending_review_lapses_to_void() {
     // A Grade F verdict has nothing to lapse (and no snapshot).
     let sf = settle_f(&mut env, outcome::YES);
     expect_fail(send(&mut env.svm, &[lapse_review_ix(&sf, &vk.pubkey())], &payer, &[]));
+    // Wave 1h item 5: the snapshot closes to whoever paid for it (the verdict key here), rent and all.
+    let snap_rent = env.svm.get_account(&p::snapshot(&vp(&s))).unwrap().lamports;
+    assert!(snap_rent > 0);
+    let vk0 = env.svm.get_account(&vk.pubkey()).unwrap().lamports;
     let m = ok(send(&mut env.svm, &[lapse_review_ix(&s, &vk.pubkey())], &payer, &[]));
     println!("lapse_review CU: {}", m.compute_units_consumed);
     let v: Verdict = fetch(&env.svm, &vp(&s));
     assert_eq!((v.status, v.outcome), (status::FINAL, outcome::VOID));
     assert!(!exists(&env.svm, &p::snapshot(&vp(&s))));
+    assert_eq!(env.svm.get_account(&vk.pubkey()).unwrap().lamports, vk0 + snap_rent, "rent back to the snapshot payer");
     expect_fail(send(&mut env.svm, &[lapse_review_ix(&s, &vk.pubkey())], &payer, &[]));
 }
 
