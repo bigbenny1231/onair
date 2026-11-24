@@ -13,7 +13,7 @@ describe("canonical JSON and rationale hashing", () => {
     expect(rationaleHash(a).hex).toBe(rationaleHash(b).hex);
   });
 
-  it("is sha256 of the canonical UTF-8 bytes and returns the 32 bytes for the approve call", () => {
+  it("is sha256 of the canonical UTF-8 bytes and gives the 32 bytes for the approve call", () => {
     const r = { v: 1, agent: "oracle", move: { action: "deposit_liquidity", amount: 250_000_000n } };
     const h = rationaleHash(r);
     expect(h.canonical).toBe('{"agent":"oracle","move":{"action":"deposit_liquidity","amount":"250000000"},"v":1}');

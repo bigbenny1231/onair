@@ -223,7 +223,7 @@ export function toWireSchema(schema: Schema): Schema {
 
 /**
  * Checks a JSON schema cannot express: the output must refer to the input's own options.
- * Returns an error message, or null when the output is acceptable.
+ * Gives an error message, or null when the output is acceptable.
  */
 export function semanticCheck(job: JobName, input: any, output: any): string | null {
   if (job === "coach_pick" && !input.cards.includes(output.card)) return `card ${output.card} is not one of the offered cards`;

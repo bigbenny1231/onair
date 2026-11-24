@@ -82,7 +82,7 @@ describe("dry-run gateway over HTTP (no API keys)", () => {
     expect(f1.models["haiku-5-5"]).toBe("claude-haiku-5-5");
   });
 
-  it("returns 400 for bad input and 404 for unknown jobs", async () => {
+  it("answers 400 for bad input and 404 for unknown jobs", async () => {
     expect((await run("coach_pick", { matchId: 3 })).status).toBe(400);
     expect((await run("nope", {})).status).toBe(404);
   });

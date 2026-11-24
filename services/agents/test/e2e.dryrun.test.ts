@@ -73,7 +73,7 @@ describe("dry run end to end: agents -> gateway (stub providers) -> logging chai
     expect(rec.rationale.review).toMatchObject({ approve: true, model: "sonnet-5-5" });
     const approve = chain.of("approveMove").at(-1)!;
     expect((approve.args as any).rationaleHash).toBe(rec.rationaleHash);
-    // The service returns the rationale as canonical JSON; hashing it again reproduces the on-chain hash.
+    // The service sends the rationale as canonical JSON; hashing it again reproduces the on-chain hash.
     expect(rationaleHash(rec.rationale).hex).toBe(rec.rationaleHash);
     expect(verifyIntent(approve.intent, "approveMove", approve.args)).toBe(true);
     const signers = await get("/signers");

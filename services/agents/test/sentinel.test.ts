@@ -68,7 +68,7 @@ describe("Sentinel seeds", () => {
     const hanging = new FakeGateway({ vault_review: { never: true }, coin_screening: { never: true } });
     const chain = new LoggingChainAdapter();
     const runner = new Runner({ gateway: hanging, chain, keys: loadKeys(undefined, true), policies: defaultPolicies(), now: () => NOW });
-    // A Sentinel snapshot with high utilisation starts a discretionary review that never returns...
+    // A Sentinel snapshot with high utilisation starts a discretionary review that never finishes...
     void runner.handle({ type: "vault_snapshot", snapshot: { kind: "sentinel", mode: "play", slot: 1, takenAt: NOW.toISOString(), free: "30000000000", reserved: "0", outstanding: "70000000000", paused: false, drawdownBps: 0, disputesOpen: 0 } });
     await new Promise((r) => setTimeout(r, 5));
     expect(hanging.jobs()).toContain("vault_review");

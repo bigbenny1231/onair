@@ -3,7 +3,7 @@ import { bps, mulBps, totalOf, type StrategyContext, type VaultMove, type VaultP
 
 /**
  * Deterministic vault strategies. Same snapshot, context and policy give the same moves, so any
- * proposal can be re-derived from the public feed. Each returns the moves it wants to make; the
+ * proposal can be re-derived from the public feed. Each gives back the moves it wants to make; the
  * hard policy check and the review come after.
  */
 export type Strategy = (s: VaultSnapshot, ctx: StrategyContext, p: VaultPolicy) => VaultMove[];

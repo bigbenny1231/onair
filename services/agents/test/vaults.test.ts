@@ -89,7 +89,7 @@ describe("deterministic strategies", () => {
     expect(m[0]).toMatchObject({ action: "set_seed_size", params: { seedPerSide: "37500000" }, effect: "reduces_risk" });
   });
 
-  it("returns the same moves for the same inputs", () => {
+  it("gives the same moves for the same inputs", () => {
     const c = ctx({ markets: [thinMarket] });
     expect(oracle(snap(), c, P.oracle)).toEqual(oracle(snap(), c, P.oracle));
   });

@@ -57,7 +57,7 @@ export class HiloHost {
     private readonly maxPacks = 50,
   ) {}
 
-  /** Starts generation and returns its completion; calling twice for one pack reuses the first run. */
+  /** Starts generation and gives back its completion; calling twice for one pack reuses the first run. */
   onPackCommitted(pack: CommittedPack): Promise<{ generated: number; templated: number }> {
     const existing = this.pending.get(pack.packId);
     if (existing) return existing;

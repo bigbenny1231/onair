@@ -28,7 +28,7 @@ function pick<T>(seed: string, list: readonly T[]): T {
 }
 
 /**
- * What a job returns when the cap is reached or every model failed. Deterministic, so a replay of
+ * What a job answers when the cap is reached or every model failed. Deterministic, so a replay of
  * the same window produces the same scripted coach card.
  */
 export function policyFallback(job: JobName, policy: CapPolicy, input: any): { status: RunStatus; output: unknown } {

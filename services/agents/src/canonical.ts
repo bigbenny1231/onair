@@ -52,7 +52,7 @@ export function sha256Bytes(data: string | Uint8Array): Uint8Array {
 
 /**
  * Hash of a rationale for the on-chain approve call: sha256 over the canonical JSON bytes.
- * Returns the 32 bytes the program stores and the hex form the logs and the vault log feed show.
+ * Gives the 32 bytes the program stores and the hex form the logs and the vault log feed show.
  */
 export function rationaleHash(rationale: unknown): { hex: string; bytes: Uint8Array; canonical: string } {
   const canonical = canonicalJson(rationale);
