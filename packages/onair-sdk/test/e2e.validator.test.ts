@@ -1,0 +1,204 @@
+/**
+ * SDK end to end on a real solana-test-validator: bootstrap the protocol with the SDK's admin builders, then
+ * drive every user path the app uses through the SDK actions and check balances against the programs' math.
+ *   Play (PTS from claim_daily): creator + bond + stream, a Ride, two wallets on opposite sides of a call
+ *   (one through a session key), settle by a Grade F feed signature, claims with the 2% fee from the losing
+ *   pool, Ride cash out at the stepped index, a call refused after lock.
+ *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp
+ *   opened and closed, a market buy and sell; vault invariant free + reserved == treasury.
+ * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
+ */
+import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError } from "../src/index";
+import { wrapSolIxs, ensureAtaIx } from "../src/mode";
+import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
+
+const ENABLED = process.env.ONAIR_SDK_E2E === "1";
+const PTS = (n: number) => toBase("play", n);
+const SOL = (n: number) => toBase("real", n);
+const sha32 = async (s: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+
+describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
+  let o: Onair;
+  let adminK: KeyPairSigner, keeper: KeyPairSigner, verdictKey: KeyPairSigner;
+  let creator: KeyPairSigner, feed: KeyPairSigner, stream: Address;
+  const send = (ixs: Parameters<Onair["send"]>[0], payer: KeyPairSigner, cu = 400_000) => o.send(ixs, payer, { computeUnits: cu });
+  const waitClock = async (ts: bigint) => until(async () => BigInt(await o.now()) >= ts, 90_000, 500);
+
+  beforeAll(async () => {
+    startValidator();
+    await waitHealthy();
+    o = new Onair({ rpcUrl: RPC, pollMs: 250 });
+    [adminK, keeper] = await Promise.all([funded(500), funded(10)]);
+    verdictKey = await generateKeyPairSigner();
+    const recipients = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
+    for (const batch of await admin.bootstrapIxs({ admin: adminK, verdictKey: verdictKey.address, keeper: keeper.address, feeRecipients: recipients.map((r) => r.address) as [Address, Address, Address] })) await send(batch, adminK);
+  }, 300_000);
+  afterAll(() => { if (ENABLED) stopValidator(); });
+
+  it("bootstraps core, proof and calls with the cross-program caller PDAs", async () => {
+    const cfg = (await o.read.coreConfig(await pda.core.config()))!;
+    expect(cfg.ptsMint).toBe(await pda.core.ptsMint());
+    expect(cfg.callsCaller).toBe(await pda.calls.callerAuth());
+    expect(cfg.proofCaller).toBe(await pda.proof.callerAuth());
+    for (const mode of [0, 1] as const) expect((await o.read.treasury(await pda.calls.treasury(mode)))!.escrow).toBe(await pda.calls.escrow(mode));
+  });
+
+  it("Play: claim_daily, creator registration, bond and a stream", async () => {
+    creator = await funded(10);
+    feed = await generateKeyPairSigner();
+    await send([await actions.core.claimDailyIx(creator)], creator);
+    expect(await o.client.tokenBalance(await pda.ata(creator.address, await pda.core.ptsMint()))).toBe(PTS(1000));
+    await send([await actions.core.registerCreatorIx(creator, feed.address), ...(await actions.core.postBondIxs(creator, "play", PTS(1000)))], creator);
+    const c = (await o.read.creator(await pda.core.creator(creator.address)))!;
+    expect(c.bond[0]).toBe(PTS(1000));
+    const s = await admin.createStreamIx({ authority: creator, id: 1n, mode: 0 });
+    await send([s.ix], creator);
+    stream = s.stream;
+    expect((await o.read.stream(stream))!.mode).toBe(0);
+  });
+
+  it("Play: a Ride and a call, opposite sides (one via a session key), Grade F settle, claims, cash out", async () => {
+    const [a, b, r] = await Promise.all([funded(5), funded(5), funded(5)]);
+    for (const w of [a, b, r]) await send([await actions.core.claimDailyIx(w), ...(await actions.calls.depositIxs({ owner: w, mode: "play", amount: PTS(500) }))], w);
+    expect((await o.read.wallet(await pda.calls.wallet(a.address, 0)))!.balance).toBe(PTS(500));
+
+    // Ride: survive side NO; rider boards between rungs at index 1.0
+    const ride = await admin.startRideIx(o.read, { signer: creator, stream, questionHash: await sha32("Blue concedes in the next 30 s?"), surviveSide: SIDE.NO });
+    await send([ride.ix], creator);
+    await send([await actions.calls.joinRideIx(o.read, { owner: r.address, signer: r, ride: ride.ride, stake: PTS(50) })], r);
+
+    // b approves one session key; every call after that is signed locally
+    const { plan, ixs } = await planSession({ owner: b, nowSecs: await o.now(), ttlSecs: 600, spendCap: PTS(200), feeLamports: 50_000_000n });
+    await send(ixs, b);
+
+    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the chef plate first?"), rideRung: true });
+    const ot = await send([opened.ix], creator);
+    const call = opened.call;
+    expect(findEvent<{ riderPool: bigint }>(ot.events, "CallOpened")!.riderPool).toBe(PTS(50));
+
+    const ta = await send([await actions.calls.placeCallIx(o.read, { owner: a.address, signer: a, stream, call, side: "YES", amount: PTS(100) })], a);
+    expect(findEvent<{ session: boolean }>(ta.events, "CallPlaced")!.session).toBe(false);
+    const tb = await o.send([await actions.calls.placeCallIx(o.read, { owner: b.address, signer: plan.signer, stream, call, side: "NO", amount: PTS(150) })], plan.signer, { computeUnits: 400_000 });
+    expect(findEvent<{ session: boolean }>(tb.events, "CallPlaced")!.session).toBe(true);
+    const sess = (await o.read.session(await pda.calls.session(b.address, plan.signer.address)))!;
+    expect(sess.spent).toBe(PTS(150));
+    // over the session's cap is refused by the program
+    await expect(o.send([await actions.calls.placeCallIx(o.read, { owner: b.address, signer: plan.signer, stream, call, side: "NO", amount: PTS(60) })], plan.signer)).rejects.toBeInstanceOf(OnairTxError);
+
+    let c = (await o.read.call(call))!;
+    expect(c.yesPool).toBe(PTS(100));
+    expect(c.noPool).toBe(PTS(200)); // 150 + riders' 50
+
+    await waitClock(c.lockAt);
+    const late = o.send([await actions.calls.placeCallIx(o.read, { owner: a.address, signer: a, stream, call, side: "YES", amount: PTS(1) })], a);
+    await expect(late).rejects.toMatchObject({ code: "CallLocked" });
+    await send([await admin.lockCallIx(o.read, call)], keeper);
+    await waitClock(c.watchEndsAt);
+
+    const root = await sha32(`evidence:${call}`);
+    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: root }), keeper);
+    const st = await send([await admin.settleCallIx(o.read, call)], keeper);
+    expect(st.events.map((e) => e.name)).toEqual(expect.arrayContaining(["CallSettled", "RideStepped"]));
+    c = (await o.read.call(call))!;
+    expect(c.phase).toBe(CALL_PHASE.SETTLED);
+    expect(c.feeTotal).toBe(math.feeSplit(PTS(100)).total); // 2% of the losing pool only
+    expect(c.feeTotal).toBe(PTS(2));
+
+    const before = (await o.read.wallet(await pda.calls.wallet(b.address, 0)))!.balance;
+    await send([await actions.calls.claimIx(o.read, { call, owner: b.address })], keeper);
+    await send([await actions.calls.claimIx(o.read, { call, owner: a.address })], keeper);
+    const after = (await o.read.wallet(await pda.calls.wallet(b.address, 0)))!.balance;
+    const expected = math.payout(PTS(150), PTS(200), PTS(100));
+    expect(after - before).toBe(expected);
+    expect(expected).toBe(PTS(150) + (PTS(150) * PTS(98)) / PTS(200)); // 150 + 73.5
+    expect((await o.read.position(await pda.calls.position(call, a.address)))!.payout).toBe(0n);
+
+    // Ride: index stepped by (S + 0.98 L) / S; cash out pays shares x index
+    const rr = (await o.read.ride(ride.ride))!;
+    expect(rr.index).toBe(math.applyStep(1_000_000_000n, PTS(200), PTS(100)));
+    const rBefore = (await o.read.wallet(await pda.calls.wallet(r.address, 0)))!.balance;
+    const co = await send([await actions.calls.cashOutIx(o.read, { owner: r.address, signer: r, ride: ride.ride })], r);
+    const paid = findEvent<{ payout: bigint }>(co.events, "RideCashedOut")!.payout;
+    expect(paid).toBe(math.rideValue(PTS(50), rr.index));
+    expect(paid).toBeGreaterThan(PTS(50));
+    expect((await o.read.wallet(await pda.calls.wallet(r.address, 0)))!.balance - rBefore).toBe(paid);
+    // payouts never exceed the pool
+    c = (await o.read.call(call))!;
+    expect(c.paidOut + c.feeTotal).toBeLessThanOrEqual(c.yesPool + c.noPool);
+
+    // withdraw back to the token account
+    await send([await actions.calls.withdrawIx({ owner: b, mode: "play", amount: PTS(100) })], b);
+  }, 240_000);
+
+  it("Real: quorum vaults, a pm-AMM market, a capped perp open and close, a market buy and sell", async () => {
+    const mode = 1 as const;
+    // Tempo (3 of 4) backs perps, Oracle (4 of 7) backs market liquidity
+    await send([await admin.initVaultRegistryIx(adminK)], adminK);
+    for (const kind of [VAULT_KIND.TEMPO, VAULT_KIND.ORACLE]) {
+      const [t, n] = admin.VAULT_QUORUM[kind]!;
+      const signers = await Promise.all(Array.from({ length: n }, () => funded(2)));
+      await send([await admin.initializeVaultIx({ admin: adminK, kind, mode, signers: signers.map((s) => s.address) })], adminK);
+      const vault = await pda.vaults.vault(kind, mode);
+      const shares = await ensureAtaIx(adminK, adminK.address, await pda.vaults.shares(vault));
+      await send([...(await wrapSolIxs(adminK, SOL(60))), shares.ix, await admin.vaultDepositIx({ owner: adminK, kind, mode, amount: SOL(60) })], adminK);
+      const grantee = kind === VAULT_KIND.TEMPO ? pda.programIds().perps : pda.programIds().markets;
+      // signer 0 pays; each approver signs through the signer embedded in its instruction
+      for (const step of await admin.allowanceIxs(o.read, { kind, mode, signers, threshold: t, grantee, maxPerDraw: SOL(50), maxOutstanding: SOL(50) })) await send(step, signers[0]!);
+    }
+
+    const marketId = 7001n;
+    const keys = await admin.marketKeys(marketId);
+    const end = BigInt(await o.now()) + 3600n;
+    await send([await admin.createMarketIx({ creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 })], creator, 600_000);
+    await send([await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10) })], adminK, 600_000);
+    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    await send([perp.ix], adminK);
+    await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket)], keeper);
+    await new Promise((r) => setTimeout(r, 2500));
+
+    const trader = await funded(20);
+    const open = await actions.trade.openPerpIxs(o.read, { owner: trader, perpMarket: perp.perpMarket, side: "LONG", collateral: SOL(0.5), leverage: 3, wrapLamports: SOL(0.6) });
+    const ot = await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...open.ixs], trader, 600_000);
+    expect(ot.events.map((e) => e.name)).toContain("PositionOpened");
+    const pos = (await o.read.perpPosition(open.position))!;
+    expect(pos.collateral).toBe(SOL(0.5));
+    expect(pos.leverage).toBe(3);
+    expect(pos.reserve).toBeGreaterThan(0n);
+
+    // a market buy then sell on the pm-AMM pool (also moves the perp mark)
+    const mt = await funded(20);
+    await send(await actions.trade.marketBuyIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: SOL(1), wrapLamports: SOL(1) }), mt, 600_000);
+    const yes = await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint));
+    expect(yes).toBeGreaterThan(0n);
+    const collBefore = await o.client.tokenBalance(await pda.ata(mt.address, NATIVE_MINT));
+    await send(await actions.trade.marketSellIxs(o.read, { trader: mt, link: keys.link, side: "YES", amount: yes }), mt, 600_000);
+    expect(await o.client.tokenBalance(await pda.ata(mt.address, keys.yesMint))).toBe(0n);
+    const back = (await o.client.tokenBalance(await pda.ata(mt.address, NATIVE_MINT))) - collBefore;
+    expect(back).toBeGreaterThan(SOL(0.9)); // sold back early, minus pool fees and slippage
+    expect(back).toBeLessThan(SOL(1));
+
+    await new Promise((r) => setTimeout(r, 1500));
+    const tokBefore = await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT));
+    const ct = await send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000);
+    const closed = findEvent<{ payout?: bigint; pnl?: bigint }>(ct.events, "PositionClosed")!;
+    expect(closed).toBeTruthy();
+    const got = (await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT))) - tokBefore;
+    expect(got).toBeGreaterThanOrEqual(0n);
+    expect(got).toBeLessThanOrEqual(SOL(0.5) + pos.reserve); // loss floored at collateral, gain capped at the reserve
+    expect(await o.exists(open.position)).toBe(false);
+
+    // vault invariant: free + reserved == treasury balance
+    for (const kind of [VAULT_KIND.TEMPO, VAULT_KIND.ORACLE]) {
+      const vault = await pda.vaults.vault(kind, mode);
+      const v = (await o.read.vault(vault))!;
+      expect(v.free + v.reserved).toBe(await o.client.tokenBalance(await pda.vaults.treasury(vault)));
+    }
+    // unwrap gives the wSOL back as SOL
+    const lam = await o.client.lamports(trader.address);
+    await send(await (await import("../src/mode")).unwrapSolIxs(trader), trader);
+    expect(await o.client.lamports(trader.address)).toBeGreaterThan(lam);
+    void parseEvents;
+  }, 240_000);
+});
