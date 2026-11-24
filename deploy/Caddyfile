@@ -1,8 +1,16 @@
 # Public entry point. Caddy gets and renews TLS certificates for ONAIR_DOMAIN by itself
 # (ports 80 and 443 must reach the box and the DNS A record must point at it).
 # The AI gateway is internal only and never proxied here. The agents expose only /studio/screen-coin.
+#
+# Rate limits (P5-05): per client address, per route family, from the caddy-ratelimit module (this file needs the image built by
+# deploy/caddy/Dockerfile; stock Caddy has no rate_limit directive). Events per minute, defaults (override in .env):
+#   RL_API_EVENTS 600 (/api), RL_LIVE_EVENTS 600 (/live), RL_RELAY_EVENTS 120 (/relay: one socket upgrade or poll each),
+#   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs), RL_PROOF_EVENTS 600 (/proof reads), RL_STUDIO_EVENTS 20 (/studio/screen-coin).
+# These are a first, cheap layer: the services keep their own per-address, per-wallet and global caps. Over the limit: 429.
 {
 	email {$ACME_EMAIL}
+	# Per-address rate limits come from the caddy-ratelimit module (deploy/caddy/Dockerfile builds Caddy with it).
+	order rate_limit before basic_auth
 }
 
 {$ONAIR_DOMAIN} {
@@ -17,6 +25,34 @@
 		respond "Not found" 404
 	}
 
+	# Agent scan routes of the indexer are internal only (bearer token INDEXER_INTERNAL_TOKEN, P5-10): never proxied. Their
+	# public siblings (/v1/perps, /v1/markets, /v1/events) stay public, so the internal variants are told apart by their query.
+	@internalpath path /api/v1/vault-state /api/v1/internal /api/v1/internal/*
+	@internalcompact {
+		path /api/v1/perps
+		query compact=*
+	}
+	@internalopen {
+		path /api/v1/markets
+		query open=*
+	}
+	@internalkind {
+		path /api/v1/events
+		query kind=*
+	}
+	handle @internalpath {
+		respond "Not found" 404
+	}
+	handle @internalcompact {
+		respond "Not found" 404
+	}
+	handle @internalopen {
+		respond "Not found" 404
+	}
+	handle @internalkind {
+		respond "Not found" 404
+	}
+
 	# Request targets that are not a plain path ("///", "//[", "//host:99999") are not forwarded to any service. The
 	# services answer them with 400 themselves (RT-D-1); this keeps them off the internal network as well.
 	@oddtarget {
@@ -27,26 +63,42 @@
 	}
 
 	# Indexer read API (wave 2). Caddy sets X-Forwarded-For to the real client address (it overwrites any value the
-	# client sent: no trusted_proxies is configured), and the indexer's per-address limits use that header.
+	# client sent: no trusted_proxies is configured, which scripts/ci/caddy-smoke.sh checks), and the services' per-address limits
+	# use that header.
 	handle_path /api/* {
-		reverse_proxy indexer:8080 {
-			header_up X-Forwarded-For {remote_host}
+		rate_limit {
+			zone api {
+				key {client_ip}
+				events {$RL_API_EVENTS:600}
+				window 1m
+			}
 		}
+		reverse_proxy indexer:8080
 	}
 
 	# House runner live feed (wave 2): Botball, Engine Room, Higher or Lower.
 	# handle_path strips /live: the runner serves /feed, /status and /bundles at its root.
 	handle_path /live/* {
-		reverse_proxy house-runner:8090 {
-			header_up X-Forwarded-For {remote_host}
+		rate_limit {
+			zone live {
+				key {client_ip}
+				events {$RL_LIVE_EVENTS:600}
+				window 1m
+			}
 		}
+		reverse_proxy house-runner:8090
 	}
 
 	# Relay (wave 2): house feed fan-out, room chat, Onair Bridge feeds. /relay/settlers is blocked above (internal only).
 	handle_path /relay/* {
-		reverse_proxy relay:8795 {
-			header_up X-Forwarded-For {remote_host}
+		rate_limit {
+			zone relay {
+				key {client_ip}
+				events {$RL_RELAY_EVENTS:120}
+				window 1m
+			}
 		}
+		reverse_proxy relay:8795
 	}
 
 	# Proof worker public reads (wave 2): frame lists, frame JPEGs, inclusion proofs, Verify clips.
@@ -58,23 +110,33 @@
 		method POST OPTIONS
 	}
 	handle @proofstudio {
+		rate_limit {
+			zone proofstudio {
+				key {client_ip}
+				events {$RL_PROOF_STUDIO_EVENTS:30}
+				window 1m
+			}
+		}
 		request_body {
 			max_size 8KB
 		}
 		uri strip_prefix /proof
-		reverse_proxy proof-worker:8791 {
-			header_up X-Forwarded-For {remote_host}
-		}
+		reverse_proxy proof-worker:8791
 	}
 	@proofread {
 		path /proof/*
 		method GET HEAD OPTIONS
 	}
 	handle @proofread {
-		uri strip_prefix /proof
-		reverse_proxy proof-worker:8791 {
-			header_up X-Forwarded-For {remote_host}
+		rate_limit {
+			zone proofread {
+				key {client_ip}
+				events {$RL_PROOF_EVENTS:600}
+				window 1m
+			}
 		}
+		uri strip_prefix /proof
+		reverse_proxy proof-worker:8791
 	}
 
 	# Studio coin screening (agents, wallet-signed, public). Only this one route is proxied: the agents' other
@@ -85,12 +147,17 @@
 		method POST OPTIONS
 	}
 	handle @studio {
+		rate_limit {
+			zone studio {
+				key {client_ip}
+				events {$RL_STUDIO_EVENTS:20}
+				window 1m
+			}
+		}
 		request_body {
 			max_size 16KB
 		}
-		reverse_proxy agents:8788 {
-			header_up X-Forwarded-For {remote_host}
-		}
+		reverse_proxy agents:8788
 	}
 
 	handle /healthz {

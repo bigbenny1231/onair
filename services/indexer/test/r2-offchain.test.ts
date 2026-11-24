@@ -33,7 +33,10 @@ describe("RT-D-7 (R2): cache hits are not charged, and the routes do not share o
 
   it("real abuse stays limited: uncached events queries and cache-missing markets scans are capped per address, other addresses unaffected", async () => {
     let queries = 0;
-    const db = { q: async () => (queries++, []), events: async () => (queries++, []) } as unknown as Db;
+    // 200 real streams: a request for each is a distinct cache key, so each is real work. (P5-19: a key that is NOT an indexed
+    // stream is no longer work at all, see zr-indexer.test.ts.)
+    const streams = Array.from({ length: 200 }, (_, i) => `${"1".repeat(31)}${String.fromCharCode(97 + (i % 26))}${i}`.slice(0, 44));
+    const db = { q: async () => (queries++, []), events: async () => (queries++, []), accountsByName: async (name: string) => (name === "Stream" ? streams.map((address) => ({ address, name: "Stream", data: {} })) : (queries++, [])), meta: async () => new Map() } as unknown as Db;
     const a = await listen({ db, log: () => {} });
     const get = (path: string, ip: string) => fetch(`http://127.0.0.1:${a.port}${path}`, { headers: { "x-forwarded-for": ip } }).then((r) => r.status);
     try {
@@ -42,7 +45,6 @@ describe("RT-D-7 (R2): cache hits are not charged, and the routes do not share o
       expect(ev.filter((s) => s === 429).length).toBeGreaterThan(0);
       expect(ev.filter((s) => s !== 429).length).toBeLessThanOrEqual(60);
       // distinct markets keys defeat the cache: each is real work, so they are capped too
-      const streams = Array.from({ length: 200 }, (_, i) => `${"1".repeat(31)}${String.fromCharCode(97 + (i % 26))}${i}`.slice(0, 44));
       const mk: number[] = [];
       for (const s of streams) mk.push(await get(`/v1/markets?stream=${s}`, "6.6.6.6"));
       expect(mk.filter((s) => s === 429).length).toBeGreaterThan(0);

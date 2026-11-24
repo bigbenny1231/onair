@@ -189,8 +189,13 @@ prefix), the UTF-8 text
 ONAIR/CHAT/AUTH/v1
 wallet: <base58 address>
 nonce: <nonce hex>
+relay: <relay origin>
 ```
 
-with `\n` line ends and no trailing newline. The relay checks the signature against the address, then rotates
+with `\n` line ends and no trailing newline. `<relay origin>` is the WebSocket origin of the relay the browser dialled,
+exactly `new URL(VITE_RELAY_URL).origin` (for example `wss://onair.example.com`; no path, no trailing slash). The relay
+announces the same value as `origin` in its `hello`, the browser signs only when that equals the origin it dialled, and the
+relay accepts only its own (`RELAY_PUBLIC_ORIGIN`), so a signature collected by a look-alike relay signs in nowhere
+(RT-E-10). The relay checks the signature against the address, then rotates
 the nonce, so one signature signs in one socket once. It carries no amount, no instruction and nothing a
 program accepts; it only names the wallet that speaks in chat.

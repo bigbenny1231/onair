@@ -8,6 +8,8 @@ export interface IndexerConfig {
   port: number;
   host: string;
   adminToken: string | null;
+  /** Bearer token of the internal routes (agents' scans, admin); null = those routes answer 401 to everyone. */
+  internalToken: string | null;
   corsOrigin: string;
   programIds?: ProgramIds;
   backfillLimit: number;
@@ -34,6 +36,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
   const adminToken = env.INDEXER_ADMIN_TOKEN?.trim() || null;
   // The token guards POST /v1/admin/meta (labels, question text, Bridge call templates): a short one is guessable.
   if (adminToken && adminToken.length < 24) throw new Error("INDEXER_ADMIN_TOKEN must be at least 24 characters (openssl rand -hex 32)");
+  const internalToken = env.INDEXER_INTERNAL_TOKEN?.trim() || null;
+  if (internalToken && internalToken.length < 24) throw new Error("INDEXER_INTERNAL_TOKEN must be at least 24 characters (openssl rand -hex 32)");
   return {
     databaseUrl: need("DATABASE_URL"),
     rpcUrl,
@@ -41,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     port: Number(env.PORT ?? 8790),
     host: env.HOST ?? "0.0.0.0",
     adminToken,
+    internalToken,
     corsOrigin: env.INDEXER_CORS_ORIGIN ?? "*",
     programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
     backfillLimit: Number(env.INDEXER_BACKFILL_LIMIT ?? 20000),

@@ -93,7 +93,9 @@ export class ChainError extends Error {
   readonly logs: string[];
   /** The program refused: retrying the same transaction cannot help. */
   readonly permanent: boolean;
-  constructor(message: string, o: { program?: string; code?: number; errorName?: string; logs?: string[]; permanent?: boolean } = {}) {
+  /** Set when the blockhash expired before this transaction confirmed (it may still have landed: check before retrying). */
+  readonly expiredSignature?: string;
+  constructor(message: string, o: { program?: string; code?: number; errorName?: string; logs?: string[]; permanent?: boolean; expiredSignature?: string } = {}) {
     super(message);
     this.name = "ChainError";
     this.program = o.program;
@@ -101,6 +103,7 @@ export class ChainError extends Error {
     this.errorName = o.errorName;
     this.logs = o.logs ?? [];
     this.permanent = o.permanent ?? o.code !== undefined;
+    this.expiredSignature = o.expiredSignature;
   }
 }
 
@@ -114,6 +117,13 @@ export interface SendOptions {
   lookupTables?: Record<string, readonly string[]>;
   /** micro-lamports per CU */
   priorityFee?: number;
+  /**
+   * Re-send the SAME signed transaction (same blockhash, so it can land at most once) every this many ms until it
+   * confirms or its blockhash expires (P5-02). 0 / unset: send once.
+   */
+  rebroadcastMs?: number;
+  /** After the blockhash expired without the transaction landing: build, sign and send ONE fresh-blockhash retry. */
+  freshRetry?: boolean;
   /** Fetch the confirmed transaction and decode its events (one more RPC round trip). */
   events?: boolean;
 }
@@ -552,7 +562,32 @@ export class OnairClient {
       for (const ix of ixs) for (const m of (ix.accounts ?? []) as readonly { signer?: TransactionSigner }[]) if (!payer && m.signer) payer = m.signer;
     }
     if (!payer) throw new Error("no fee payer");
+    const feePayer = payer;
     const extra = o.signers ?? [];
+    let signature: string;
+    let slot: number;
+    try {
+      ({ signature, slot } = await this.sendAttempt(all, feePayer, extra, o));
+    } catch (e) {
+      // P5-02: the blockhash expired without the transaction landing. Look once more (it may have landed in the
+      // last blocks), then retry exactly once on a fresh blockhash.
+      if (!(o.freshRetry && e instanceof ChainError && !e.permanent && e.expiredSignature)) throw e;
+      const st = (await this.rpc.getSignatureStatuses([e.expiredSignature as never], { searchTransactionHistory: true }).send()).value[0];
+      if (st && !st.err && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+        signature = e.expiredSignature;
+        slot = Number(st.slot);
+      } else {
+        ({ signature, slot } = await this.sendAttempt(all, feePayer, extra, { ...o, freshRetry: false }));
+      }
+    }
+    let events: LogEvent[] = [];
+    let logs: string[] = [];
+    if (o.events) ({ events, logs } = await this.transactionEvents(signature));
+    return { signature, slot, events, logs };
+  }
+
+  /** One build, sign, send and confirm round on the latest blockhash (re-sent with that blockhash while rebroadcastMs is set). */
+  private async sendAttempt(all: Instruction[], payer: TransactionSigner, extra: TransactionSigner[], o: SendOptions): Promise<{ signature: string; slot: number }> {
     const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
     const message = pipe(
       createTransactionMessage({ version: 0 }),
@@ -563,20 +598,22 @@ export class OnairClient {
     const compressed = o.lookupTables ? compressTransactionMessageUsingAddressLookupTables(message, o.lookupTables as Record<Address, Address[]>) : message;
     const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, compressed) : compressed);
     const signature = getSignatureFromTransaction(tx);
+    const wire = getBase64EncodedWireTransaction(tx);
     try {
-      await this.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", preflightCommitment: this.commitment }).send();
+      await this.rpc.sendTransaction(wire, { encoding: "base64", preflightCommitment: this.commitment }).send();
     } catch (err) {
       throw this.toChainError(err);
     }
-    const slot = await this.confirm(signature, blockhash.lastValidBlockHeight);
-    let events: LogEvent[] = [];
-    let logs: string[] = [];
-    if (o.events) ({ events, logs } = await this.transactionEvents(signature));
-    return { signature, slot, events, logs };
+    const resend = o.rebroadcastMs && o.rebroadcastMs > 0
+      ? { everyMs: o.rebroadcastMs, send: () => this.rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send().then(() => undefined) }
+      : undefined;
+    const slot = await this.confirm(signature, blockhash.lastValidBlockHeight, resend);
+    return { signature, slot };
   }
 
   /** Waits for `confirmed` (or the client's commitment); throws ChainError if the transaction failed. */
-  async confirm(signature: string, lastValidBlockHeight: bigint): Promise<number> {
+  async confirm(signature: string, lastValidBlockHeight: bigint, rebroadcast?: { everyMs: number; send: () => Promise<void> }): Promise<number> {
+    let lastSent = Date.now();
     for (;;) {
       const { value } = await this.rpc.getSignatureStatuses([signature as never]).send();
       const st = value[0];
@@ -586,7 +623,11 @@ export class OnairClient {
       }
       if (st && (st.confirmationStatus === "finalized" || (st.confirmationStatus === "confirmed" && this.commitment !== "finalized"))) return Number(st.slot);
       const height = await this.rpc.getBlockHeight({ commitment: this.commitment }).send();
-      if (height > lastValidBlockHeight) throw new ChainError(`blockhash expired before ${signature} confirmed`, { permanent: false });
+      if (height > lastValidBlockHeight) throw new ChainError(`blockhash expired before ${signature} confirmed`, { permanent: false, expiredSignature: signature });
+      if (rebroadcast && Date.now() - lastSent >= rebroadcast.everyMs) {
+        lastSent = Date.now();
+        await rebroadcast.send().catch(() => undefined); // a node that already has it, or a transient RPC error: keep polling
+      }
       await new Promise((r) => setTimeout(r, this.pollMs));
     }
   }

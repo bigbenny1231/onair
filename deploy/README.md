@@ -201,3 +201,34 @@ connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the tran
   `ALERT:` and fund the payer. Mainnet guidance: keep the payer a dedicated hot key funded for a few days only (top it up from a cold wallet),
   lower the daily budget to what real creators need, alert on the low-balance line, and prefer having the creator's authority co-sign as rent payer
   (a program change) before opening settles to anonymous creators.
+
+## Rate limits, internal routes and RTMP ports (zero-residual round)
+
+- **Rate limits at the edge (P5-05).** Stock Caddy has no `rate_limit`; `deploy/caddy/Dockerfile` builds Caddy 2.11.9 with
+  `caddy-ratelimit` v0.1.0 (`docker compose build caddy`, pinned by digest). Per address and minute: `/api` 600, `/live` 600,
+  `/relay` 120, `/proof` reads 600, `/proof/studio` POSTs 30, `/studio/screen-coin` 20 (`RL_*_EVENTS` in `.env`). Over the limit: 429.
+  The services keep their own caps. `scripts/ci/caddy-smoke.sh` runs the real Caddyfile and shows the 429s.
+- **Internal indexer routes (P5-10).** Admin meta and the agents' compact views (`/v1/vault-state`, `?compact=1`, `?open=1`, `?kind=`) need
+  `INDEXER_INTERNAL_TOKEN` (24+ characters) and are 404 at Caddy. The relay and the agents send it. They share the private `internal`
+  Docker network, which has no route out and publishes no port, so the traffic never leaves the box; TLS on that hop would only
+  protect against a host already compromised. Put the services on separate hosts only behind a private tunnel.
+- **Validate before deploying (P5-04).** `scripts/ci/validate-deploy.sh` runs `caddy validate` (with the rate-limit build) and
+  `docker compose config` on `.env.example`; CI runs it on every push.
+- **RTMP ingest ports (P5-14).** The proof worker's listeners are published only on `PROOF_RTMP_BIND` (LiveKit egress range 1935-1950)
+  and `PROOF_STUDIO_RTMP_BIND` (Studio range 1955-1962), both `127.0.0.1` by default, so nothing is open until you choose. Docker
+  publishes ports around `ufw`, so restrict them in the `DOCKER-USER` chain, for the LiveKit egress addresses (`$EGRESS` = their CIDRs):
+
+  ```
+  iptables -I DOCKER-USER -p tcp --dport 1935:1950 ! -s $EGRESS -j DROP      # LiveKit egress range: egress addresses only
+  iptables -I DOCKER-USER -p tcp --dport 1955:1962 -m connlimit --connlimit-above 8 --connlimit-mask 24 -j DROP   # Studio: per /24 cap (Studio is public)
+  ```
+
+  Set `PROOF_RTMP_ALLOW_CIDRS` to the same `$EGRESS` list for the worker's own accept check. Persist the rules (`iptables-persistent`).
+- **Local models are pinned by digest (P5-17).** `OLLAMA_GUARD_DIGEST` / `OLLAMA_HOST_DIGEST` are the sha256 of each model's GGUF
+  layer. A different model is removed and not served, an unpinned one is refused unless `OLLAMA_ALLOW_UNPINNED=true`. First time:
+  set it true, run the `ollama-pull` job, run `./ollama/pin.sh`, copy the two lines into `.env`, set it back to false.
+  `ollama/test-entrypoint.sh` tests the guard against a fake `ollama`.
+- **Keeper and settler state.** The keeper also closes finished accounts (`close_*`, rent back to whoever paid it) and pays out the vault
+  withdrawal queues; see the `KEEPER_*` variables. The settler keeps its per-creator daily counters in `budget.json` on the `settler_data` volume.
+- **Chat sign-in origin (P5-06).** `RELAY_PUBLIC_ORIGIN` must equal `new URL(VITE_RELAY_URL).origin` of the web build (for example
+  `wss://onair.example.com`), or no chat sign-in verifies.

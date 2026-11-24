@@ -237,6 +237,9 @@ where `bindStateHash` is the sim state hash at `bindTick` (the same hash the liv
   address of the on-chain call for that window, so a browser can match a live window to its call and the relay
   can serve `/house/bundle/<call>`. Absent with the logging adapter.
 - Client to server: `{ "type": "sub", "channels": ["botball"] }` filters the batches (default: all channels).
+- The relay also keeps every window's signed events for disputers: `GET <relay>/house/archive/<channel>/<windowId>.json` returns
+  `{channel, windowId, live, events, settled, truncated}` (`live`: the signed live checkpoints before the open; `events`: the window's
+  phase, checkpoint, input, hilo and verdict events in arrival order). Bounded, and dropped 2 h after the verdict (`RELAY_ARCHIVE_*`).
 - HTTP on the same port: `/health`, `/status`, `/feed-key`, `/bundles/<channel>/<id>.json`, `/voids`, `/voids/<channel>[/<id>.json]`,
   `/packs/<packId>.json` (public pack without answers; it also lists the seed round and the dataset root).
 

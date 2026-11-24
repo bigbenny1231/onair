@@ -1,0 +1,56 @@
+# Continuous integration (P5-04): typecheck and unit tests of every package, the shared chain code in sync with the IDLs, and the
+# deploy files (Caddyfile with the rate-limit build, docker compose config, the Ollama pin guard, a Caddy smoke test). No secrets,
+# nothing is deployed, nothing talks to a cluster. The program build and test-all run in devnet-deploy.yml before a deploy.
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - name: Install every package (dependency order)
+        run: scripts/dev/install-all.sh
+      - name: Shared chain code matches idls/*.json
+        run: node scripts/sync-chain-codec.mjs --check
+      - name: Typecheck and unit tests
+        run: |
+          set -euo pipefail
+          for dir in packages/house-sim packages/onair-sdk . services/ai-gateway services/agents services/house-runner services/indexer services/proof-worker services/relay apps/bridge; do
+            echo "::group::$dir"
+            (cd "$dir" && npm run typecheck && npm test)
+            echo "::endgroup::"
+          done
+      - name: Web build
+        run: npm run build
+  scripts-chain:
+    # The pure address and authority checks of scripts/chain (set-authority.sh, check-ids.sh helpers): no validator needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/chain/*.test.mjs
+  deploy-files:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Caddyfile, docker compose and the Ollama pin guard
+        run: scripts/ci/validate-deploy.sh
+      - name: Caddy smoke test (429 past the limit, internal routes 404, X-Forwarded-For replaced)
+        run: scripts/ci/caddy-smoke.sh

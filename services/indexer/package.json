@@ -14,7 +14,7 @@
     "test": "vitest run",
     "test:e2e": "INDEXER_E2E=1 vitest run test/e2e.validator.test.ts",
     "test:e2e:devnet": "INDEXER_E2E=1 vitest run test/devnet-bootstrap.validator.test.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.e2e.json",
     "sync-codec": "node ../../scripts/sync-chain-codec.mjs"
   },
   "dependencies": {

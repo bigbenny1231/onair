@@ -50,8 +50,17 @@ interface Session {
 /** What Studio shows for a feed key: GET /bridges/:feedKey. */
 export interface BridgeLive { connected: boolean; game?: string; lastEventAt?: number }
 
+/**
+ * Feed keys whose private half is public (derived from a published test string): the Bridge test vectors'
+ * (apps/bridge/scripts/vectors.ts, tests/litesvm/fixtures/bridge_vectors.json). Anyone can sign as them, so a real
+ * relay refuses them even if a creator account registered one (OFF-PROOF-BRIDGE-16). RELAY_ALLOW_FIXTURE_KEY=true lifts it.
+ */
+export const FIXTURE_FEED_KEYS: ReadonlySet<string> = new Set(["38Ve9X1zGgD2G2Dz2sED4sf3qEkuraGfytFJ2T5LcUp9"]);
+
 export interface BridgeOptions {
   indexer: IndexerClient;
+  /** Accept the published test fixture feed key (development only; default false). */
+  allowFixtureKey?: boolean;
   rooms: RoomSink;
   proofProgramId: string;
   settleUrl?: string;
@@ -171,6 +180,10 @@ export class BridgeHub {
       if (keyBytes.length !== 32 || !/^[0-9a-f]{32}$/.test(sessionId)) throw new Error();
     } catch {
       this.refuse(sock, "feedKey (base58, 32 bytes) and sessionId (16 bytes hex) are required");
+      return undefined;
+    }
+    if (FIXTURE_FEED_KEYS.has(feedKey) && !this.o.allowFixtureKey) {
+      this.refuse(sock, "this feed key is the published test fixture key: anyone can sign with it. Generate your own key.");
       return undefined;
     }
     // A key on several creator accounts (a duplicate registered before feed keys were unique) is not refused: each call is

@@ -33,6 +33,27 @@ interface ChannelState {
   verdicts: FeedEvent[];
 }
 
+/** Event types kept in the dispute archive: everything the operator signed that a disputer may need (P5-08). */
+const ARCHIVED = new Set(["phase", "checkpoint", "input", "verdict", "hilo"]);
+
+/** One window's signed events, as the house runner emitted them, plus the live checkpoints before its open. */
+export interface WindowArchive {
+  channel: Channel;
+  windowId: number;
+  /** Signed live checkpoints that preceded the window's open (oldest first): the chain its anchor hangs off. */
+  live: FeedEvent[];
+  /** The window's own phase / checkpoint / input / hilo / verdict events in arrival order. */
+  events: FeedEvent[];
+  /** True once the verdict (or a VOID) was seen. */
+  settled: boolean;
+  /** Set when the per window caps stopped it recording (the archive is then a prefix, flagged so nobody trusts it as complete). */
+  truncated: boolean;
+  firstAt: number;
+  lastAt: number;
+}
+
+interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number }
+
 export interface VerdictRef { channel: Channel; windowId: number; call: string; outcome: string; at: number }
 
 export interface HouseOptions {
@@ -41,6 +62,13 @@ export interface HouseOptions {
     log: (m: string, extra?: Record<string, unknown>) => void;
     onQuestion?: (hashHex: string, text: string) => void;
     WebSocketImpl?: typeof WebSocket;
+    /** Dispute archive bounds (P5-08). Windows kept, events and bytes per window, bytes in all, and how long after the verdict. */
+    archiveMaxWindows?: number;
+    archiveMaxEventsPerWindow?: number;
+    archiveMaxBytesPerWindow?: number;
+    archiveMaxTotalBytes?: number;
+    archiveRetentionMs?: number;
+    now?: () => number;
   }
 
 export class HouseHub {
@@ -50,6 +78,11 @@ export class HouseHub {
   private state = new Map<Channel, ChannelState>(CHANNELS.map((c) => [c, { phases: [], verdicts: [] }]));
   private byCall = new Map<string, VerdictRef>();
   private published = new Set<string>();
+  /** `${channel}:${windowId}` -> that window's signed events (P5-08), oldest first. */
+  private archive = new Map<string, ArchiveEntry>();
+  private archiveBytes = 0;
+  /** Recent out-of-window signed checkpoints per channel: copied into a window's archive when it opens. */
+  private liveTail = new Map<Channel, FeedEvent[]>(CHANNELS.map((c) => [c, []]));
   private stopped = false;
   private backoff = 500;
   connected = false;
@@ -116,6 +149,7 @@ export class HouseHub {
   private track(e: FeedEvent): void {
     const st = this.state.get(e.channel);
     if (!st) return;
+    this.record(e);
     switch (e.type) {
       case "phase":
         if (e.phase === "open") {
@@ -152,6 +186,92 @@ export class HouseHub {
         break;
       }
     }
+  }
+
+  /* ---------------- dispute archive (P5-08) ---------------- */
+
+  private nowMs(): number {
+    return (this.o.now ?? Date.now)();
+  }
+
+  /**
+   * Keeps the signed phase / checkpoint / input / hilo / verdict events of every window, so a disputer who did not record
+   * the live feed can still show the operator's own signatures (equivocation in the open message or the live anchor).
+   * Bounded per window (events, bytes), in all (windows, bytes) and in time (dropped after the dispute window).
+   */
+  private record(e: FeedEvent): void {
+    if (!ARCHIVED.has(e.type)) return;
+    const ch = e.channel;
+    const wid = Number(e.windowId);
+    const t = this.nowMs();
+    const text = JSON.stringify(e);
+    // An out-of-window checkpoint: it joins the channel's live tail (the chain the next window's anchor hangs off) and the
+    // window it is stamped with, if that window is archived.
+    if (e.type === "checkpoint" && e.inWindow !== true) {
+      const tail = this.liveTail.get(ch)!;
+      tail.push(e);
+      if (tail.length > 32) tail.shift();
+    }
+    if (!Number.isSafeInteger(wid) || wid < 0) return;
+    const key = `${ch}:${wid}`;
+    let a = this.archive.get(key);
+    if (!a) {
+      // Only a window's open opens its archive; events of a window nobody saw open are not guessed at.
+      if (!(e.type === "phase" && e.phase === "open") && e.type !== "hilo") return;
+      a = { channel: ch, windowId: wid, live: [...(this.liveTail.get(ch) ?? [])], events: [], settled: false, truncated: false, firstAt: t, lastAt: t, bytes: 0 };
+      a.bytes = a.live.reduce((n, x) => n + JSON.stringify(x).length, 0);
+      this.archive.set(key, a);
+      this.archiveBytes += a.bytes;
+    }
+    a.lastAt = t;
+    if (a.events.length >= (this.o.archiveMaxEventsPerWindow ?? 600) || a.bytes + text.length > (this.o.archiveMaxBytesPerWindow ?? 1_000_000)) {
+      // The verdict is always kept (it is one event and settles the window); anything else past the caps is dropped.
+      if (e.type !== "verdict") {
+        a.truncated = true;
+        this.gcArchive();
+        return;
+      }
+    }
+    a.events.push(e);
+    a.bytes += text.length;
+    this.archiveBytes += text.length;
+    if (e.type === "verdict" && !a.settled) {
+      a.settled = true;
+      a.settledAt = t;
+    }
+    this.gcArchive();
+  }
+
+  /** Drops windows past the retention, then the oldest while a window or byte cap is exceeded. */
+  private gcArchive(): void {
+    const t = this.nowMs();
+    const keep = this.o.archiveRetentionMs ?? 2 * 3600_000;
+    const maxWindows = this.o.archiveMaxWindows ?? 120;
+    const maxBytes = this.o.archiveMaxTotalBytes ?? 64 * 1024 * 1024;
+    const drop = (k: string) => {
+      const a = this.archive.get(k);
+      if (a) this.archiveBytes -= a.bytes;
+      this.archive.delete(k);
+    };
+    for (const [k, a] of this.archive) if (t - (a.settledAt ?? a.lastAt) > keep) drop(k);
+    while (this.archive.size > maxWindows || this.archiveBytes > maxBytes) {
+      const oldest = this.archive.keys().next().value;
+      if (oldest === undefined) break;
+      drop(oldest);
+    }
+  }
+
+  /** The archived events of one window, or undefined (never archived, dropped after the retention, or evicted). */
+  archiveOf(channel: Channel, windowId: number): WindowArchive | undefined {
+    this.gcArchive();
+    const a = this.archive.get(`${channel}:${windowId}`);
+    if (!a) return undefined;
+    const { bytes: _b, settledAt: _s, ...pub } = a;
+    return pub;
+  }
+
+  get archiveStats(): { windows: number; bytes: number } {
+    return { windows: this.archive.size, bytes: this.archiveBytes };
   }
 
   private publishQuestion(text: string): void {
@@ -237,6 +357,6 @@ export class HouseHub {
   }
 
   status(): Record<string, unknown> {
-    return { upstream: this.connected, clients: this.clients.size, events: this.received, settledCalls: this.byCall.size };
+    return { upstream: this.connected, clients: this.clients.size, events: this.received, settledCalls: this.byCall.size, archive: this.archiveStats };
   }
 }

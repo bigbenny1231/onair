@@ -9,6 +9,7 @@
  *   ONAIR_PROGRAM_IDS     JSON program id overrides, as everywhere
  *   SETTLER_INTERVAL_MS   pass period (default 1000)
  *   SETTLER_DAILY_PER_CREATOR     verdicts one creator may have landed per UTC day (default 200; 0 = unlimited)
+ *   SETTLER_DATA_DIR      directory for budget.json, the per-creator daily counters (default /data; they survive a restart)
  *   SETTLER_MIN_BALANCE_LAMPORTS  payer floor: below it settles WAIT (never rejected) and an ALERT is logged (default 20000000)
  */
 import { address } from "@solana/kit";
@@ -39,6 +40,7 @@ const settler = new Settler({
   report: send,
   log,
   dailyPerCreator: Number(env.SETTLER_DAILY_PER_CREATOR ?? 200),
+  dataDir: env.SETTLER_DATA_DIR ?? "/data",
   minBalanceLamports: BigInt(env.SETTLER_MIN_BALANCE_LAMPORTS ?? 20_000_000),
 });
 const ac = new AbortController();

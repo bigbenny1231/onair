@@ -1,3 +1,5 @@
+import { normalizeRelayOrigin } from "./chat.ts";
+
 /** Relay settings from the environment. Every value has a local default so `npm start` works offline. */
 export interface RelayConfig {
   port: number;
@@ -9,6 +11,8 @@ export interface RelayConfig {
   indexerUrl: string;
   /** Bearer token for POST /v1/admin/meta: the relay publishes house question text it has hashed itself. */
   indexerAdminToken: string;
+  /** INDEXER_INTERNAL_TOKEN: the indexer's internal bearer token (P5-10), sent on every indexer request. */
+  indexerInternalToken: string;
   /** "gateway" (services/ai-gateway chat_moderation, local model first) or "logging" (log every line, show it). */
   moderation: "gateway" | "logging";
   gatewayUrl: string;
@@ -20,6 +24,12 @@ export interface RelayConfig {
   chatBurst: number;
   chatRefillMs: number;
   chatMaxLen: number;
+  /**
+   * This relay's public WebSocket origin, e.g. wss://onair.example.com (RELAY_PUBLIC_ORIGIN; http(s) accepted, path dropped).
+   * The chat sign-in message names it (`relay: <origin>`); the web build signs the origin of VITE_RELAY_URL. Empty:
+   * main.ts falls back to ws://localhost:<port> and warns (development only).
+   */
+  publicOrigin: string;
   /** onair_proof program id the Bridge binds its sessions to. */
   proofProgramId: string;
   /** Who settles Bridge settles: WebSocket subscribers on /settlers with this token, and/or an HTTP POST target. */
@@ -32,6 +42,12 @@ export interface RelayConfig {
   corsOrigin: string;
   /** Durable settle queue file (JSON); empty = memory only (lost on restart). */
   settleQueuePath: string;
+  /** Accept the published test fixture feed key (RELAY_ALLOW_FIXTURE_KEY=true; development only). */
+  allowFixtureKey: boolean;
+  /** House dispute archive (P5-08): windows kept, bytes in all, ms kept after the verdict. */
+  archiveMaxWindows: number;
+  archiveMaxTotalBytes: number;
+  archiveRetentionMs: number;
   maxSocketsPerIp: number;
   /** Bridge memory bounds (bytes kept per session / in all), see BridgeHub. */
   maxSessionBytes: number;
@@ -56,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     houseHttpUrl: houseHttp,
     indexerUrl: env.INDEXER_URL ?? "",
     indexerAdminToken: env.INDEXER_ADMIN_TOKEN ?? "",
+    indexerInternalToken: env.INDEXER_INTERNAL_TOKEN ?? "",
     moderation,
     gatewayUrl: env.GATEWAY_URL ?? "",
     gatewayToken: env.GATEWAY_TOKEN ?? "",
@@ -64,11 +81,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     chatBurst: Number(env.RELAY_CHAT_BURST ?? 5),
     chatRefillMs: Number(env.RELAY_CHAT_REFILL_MS ?? 2000),
     chatMaxLen: Number(env.RELAY_CHAT_MAX_LEN ?? 280),
+    publicOrigin: normalizeRelayOrigin(env.RELAY_PUBLIC_ORIGIN),
     proofProgramId: env.ONAIR_PROOF_PROGRAM_ID ?? programIdFrom(env.ONAIR_PROGRAM_IDS) ?? "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
     settleToken: env.RELAY_SETTLE_TOKEN ?? "",
     settleUrl: env.RELAY_SETTLE_URL ?? "",
     corsOrigin: env.RELAY_CORS_ORIGIN ?? "",
     settleQueuePath: env.RELAY_SETTLE_QUEUE ?? "",
+    allowFixtureKey: env.RELAY_ALLOW_FIXTURE_KEY === "true",
+    archiveMaxWindows: Number(env.RELAY_ARCHIVE_MAX_WINDOWS ?? 120),
+    archiveMaxTotalBytes: Number(env.RELAY_ARCHIVE_MAX_BYTES ?? 64 * 1024 * 1024),
+    archiveRetentionMs: Number(env.RELAY_ARCHIVE_RETENTION_MS ?? 2 * 3600_000),
     maxSocketsPerIp: Number(env.RELAY_MAX_SOCKETS_PER_IP ?? 24),
     maxSessionBytes: Number(env.RELAY_MAX_SESSION_BYTES ?? 8 * 1024 * 1024),
     maxTotalBytes: Number(env.RELAY_MAX_TOTAL_BYTES ?? 96 * 1024 * 1024),

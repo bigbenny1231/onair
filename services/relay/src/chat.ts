@@ -12,7 +12,27 @@ import type { Badges, IndexerClient } from "./indexer.ts";
 import type { Moderator } from "./moderation.ts";
 
 export const AUTH_TAG = "ONAIR/CHAT/AUTH/v1";
-export const authMessage = (wallet: string, nonceHex: string): string => `${AUTH_TAG}\nwallet: ${wallet}\nnonce: ${nonceHex}`;
+/**
+ * The four line sign-in message (SIGNED_MESSAGES.md section 8). `origin` is this relay's public WebSocket origin
+ * (normalizeRelayOrigin), so a signature collected by a look-alike relay is useless on the real one (RT-E-10): the
+ * browser signs the origin of the relay URL it dialled, the real relay only accepts its own.
+ */
+export const authMessage = (wallet: string, nonceHex: string, origin: string): string => `${AUTH_TAG}\nwallet: ${wallet}\nnonce: ${nonceHex}\nrelay: ${origin}`;
+
+/**
+ * Canonical relay origin: the WebSocket origin of the public address (`new URL(VITE_RELAY_URL).origin` in the browser).
+ * http(s) is accepted for convenience and mapped to ws(s); a path, query or trailing slash is dropped. "" when unusable.
+ */
+export function normalizeRelayOrigin(v: string | undefined): string {
+  if (!v) return "";
+  try {
+    const u = new URL(v.trim());
+    const scheme = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : u.protocol === "http:" || u.protocol === "ws:" ? "ws:" : "";
+    return scheme ? `${scheme}//${u.host}` : "";
+  } catch {
+    return "";
+  }
+}
 
 const ROOM = /^[A-Za-z0-9_.:-]{1,64}$/;
 const WALLET = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -50,6 +70,8 @@ class Bucket {
 
 export interface ChatOptions {
   moderator: Moderator;
+  /** This relay's public WebSocket origin (RELAY_PUBLIC_ORIGIN, normalized): the `relay:` line every sign-in must carry. */
+  origin: string;
   indexer?: IndexerClient;
   burst: number;
   refillMs: number;
@@ -79,7 +101,7 @@ export class ChatHub {
   open(sock: ChatSocket): (raw: string) => Promise<void> {
     const conn: Conn = { sock, nonce: randomBytes(32).toString("hex"), rooms: new Set(), badges: new Map(), frames: new Bucket(30, 100, this.now()), joins: new Bucket(10, 6000, this.now()) };
     this.conns.add(conn);
-    sock.send(JSON.stringify({ type: "hello", nonce: conn.nonce, auth: AUTH_TAG, maxLen: this.o.maxLen }));
+    sock.send(JSON.stringify({ type: "hello", nonce: conn.nonce, auth: AUTH_TAG, origin: this.o.origin, maxLen: this.o.maxLen }));
     return (raw) => this.onMessage(conn, raw);
   }
 
@@ -133,7 +155,7 @@ export class ChatHub {
     let ok = false;
     try {
       const pk = fromBase58(wallet);
-      ok = pk.length === 32 && verifySig(pk, new TextEncoder().encode(authMessage(wallet, c.nonce)), hexToBytes(sigHex));
+      ok = pk.length === 32 && verifySig(pk, new TextEncoder().encode(authMessage(wallet, c.nonce, this.o.origin)), hexToBytes(sigHex));
     } catch {
       ok = false;
     }

@@ -195,6 +195,33 @@ export class Db {
     );
   }
 
+  /* ---------------- follows (P5-15) ---------------- */
+
+  /** Adds a follow unless the wallet already follows `max` streams; true when it follows afterwards (a repeat is fine). */
+  async addFollow(wallet: string, stream: string, max: number): Promise<boolean> {
+    return this.tx(async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [wallet]);
+      const have = await c.query("SELECT 1 FROM follows WHERE wallet = $1 AND stream = $2", [wallet, stream]);
+      if (have.rowCount) return true;
+      const n = (await c.query<{ n: number }>("SELECT count(*)::int AS n FROM follows WHERE wallet = $1", [wallet])).rows[0]!.n;
+      if (n >= max) return false;
+      await c.query("INSERT INTO follows (wallet, stream) VALUES ($1, $2)", [wallet, stream]);
+      return true;
+    });
+  }
+
+  async removeFollow(wallet: string, stream: string): Promise<boolean> {
+    return (await this.pool.query("DELETE FROM follows WHERE wallet = $1 AND stream = $2", [wallet, stream])).rowCount! > 0;
+  }
+
+  async followsOf(wallet: string): Promise<{ stream: string; since: number }[]> {
+    return this.q<{ stream: string; since: number }>("SELECT stream, extract(epoch FROM created_at)::bigint AS since FROM follows WHERE wallet = $1 ORDER BY created_at, stream", [wallet]);
+  }
+
+  async followersOf(stream: string, limit = 5000): Promise<string[]> {
+    return (await this.q<{ wallet: string }>("SELECT wallet FROM follows WHERE stream = $1 LIMIT $2", [stream, limit])).map((r) => r.wallet);
+  }
+
   async meta(kind: string, ids?: string[]): Promise<Map<string, Json>> {
     const rows = ids
       ? await this.q<{ id: string; data: Json }>("SELECT id, data FROM offchain_meta WHERE kind = $1 AND id = ANY($2)", [kind, ids])

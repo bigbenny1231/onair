@@ -17,11 +17,14 @@ export class IndexerClient {
   private cache = new Map<string, { at: number; v: unknown }>();
   readonly base: string;
   private readonly adminToken: string;
+  /** INDEXER_INTERNAL_TOKEN (P5-10): sent on every request to the indexer, and used for the admin write when set. */
+  private readonly internalToken: string;
   private readonly f: Fetch;
   private readonly ttlMs: number;
-  constructor(base: string, adminToken = "", f: Fetch = fetch, ttlMs = 15_000) {
+  constructor(base: string, adminToken = "", f: Fetch = fetch, ttlMs = 15_000, internalToken = "") {
     this.base = base;
     this.adminToken = adminToken;
+    this.internalToken = internalToken;
     this.f = f;
     this.ttlMs = ttlMs;
   }
@@ -35,7 +38,7 @@ export class IndexerClient {
     const hit = this.cache.get(path);
     if (hit && Date.now() - hit.at < ttl) return hit.v as T;
     try {
-      const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`, { signal: AbortSignal.timeout(5000) });
+      const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`, { signal: AbortSignal.timeout(5000), ...(this.internalToken ? { headers: { authorization: `Bearer ${this.internalToken}` } } : {}) });
       if (!r.ok) return undefined;
       const v = (await r.json()) as T;
       this.cache.set(path, { at: Date.now(), v });
@@ -107,11 +110,11 @@ export class IndexerClient {
 
   /** Publishes question text keyed by its sha256 (the caller hashed it, so the label cannot be wrong). */
   async putQuestion(hashHex: string, text: string): Promise<boolean> {
-    if (!this.base || !this.adminToken) return false;
+    if (!this.base || !(this.internalToken || this.adminToken)) return false;
     try {
       const r = await this.f(`${this.base.replace(/\/$/, "")}/v1/admin/meta`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${this.adminToken}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.internalToken || this.adminToken}` },
         body: JSON.stringify({ kind: "question", id: hashHex, data: { text } }),
         signal: AbortSignal.timeout(5000),
       });

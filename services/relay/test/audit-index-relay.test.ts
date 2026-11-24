@@ -10,6 +10,7 @@ import { keyFromSeed } from "@onair/bridge/src/keystore.ts";
 import { eventMessage, programIdBytes, sessionMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
 import { BridgeHub } from "../src/bridge.ts";
 import { authMessage, ChatHub } from "../src/chat.ts";
+const TEST_ORIGIN = "wss://relay.test";
 import { loadConfig } from "../src/config.ts";
 import { IndexerClient } from "../src/indexer.ts";
 import { LoggingModerator } from "../src/moderation.ts";
@@ -80,7 +81,7 @@ describe("OFF-INDEX-RELAY-1: nothing submits Bridge (Grade F) settles", () => {
 
 describe("OFF-INDEX-RELAY-2: chat rate limit is per fresh wallet", () => {
   it("one socket cannot get unlimited lines by signing in with new throwaway keypairs", async () => {
-    const hub = new ChatHub({ moderator: new LoggingModerator(log), indexer: { enabled: false } as any, burst: 2, refillMs: 60_000, maxLen: 50, log, now: () => 1000 });
+    const hub = new ChatHub({ origin: TEST_ORIGIN, moderator: new LoggingModerator(log), indexer: { enabled: false } as any, burst: 2, refillMs: 60_000, maxLen: 50, log, now: () => 1000 });
     const s = new Sock();
     const on = hub.open(s);
     await on(JSON.stringify({ type: "join", room: "botball" }));
@@ -89,7 +90,7 @@ describe("OFF-INDEX-RELAY-2: chat rate limit is per fresh wallet", () => {
       const k = key(`spam${i}`);
       const wallet = toBase58(k.publicKey);
       const nonce = [...s.out].reverse().find((m) => m.nonce)!.nonce as string;
-      await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce)))) }));
+      await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce, TEST_ORIGIN)))) }));
       for (let j = 0; j < 3; j++) await on(JSON.stringify({ type: "msg", room: "botball", text: `spam ${i} ${j}` }));
     }
     accepted = s.out.filter((m) => m.type === "msg").length;

@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "erasableSyntaxOnly": false, "noUnusedLocals": false },
+  "include": ["test/e2e.validator.test.ts", "test/harness.ts"],
+  "exclude": []
+}
