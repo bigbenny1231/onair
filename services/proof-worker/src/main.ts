@@ -138,6 +138,8 @@ async function main() {
   sweeper.unref();
   const server = createProofServer(worker, store, cfg.token, logger, {
     studio,
+    trustProxy: cfg.trustProxy,
+    studioIpLimit: cfg.studio?.ipLimit,
     publicBase: cfg.publicBase,
     allowedSources: (src) => {
       const s = src as { kind: string; url?: string };

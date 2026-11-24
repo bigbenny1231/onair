@@ -32,7 +32,10 @@ export interface Config {
    * PROOF_STUDIO_RTMP_LISTEN (where ffmpeg binds) and PROOF_STUDIO_RTMP_PUBLIC (what OBS dials),
    * with {port} and {streamKey} filled per session from PROOF_STUDIO_RTMP_PORT_BASE / _PORTS.
    */
+  /** Read X-Forwarded-For (last element) from private peers only; set when the port is reachable through the proxy alone. */
+  trustProxy: boolean;
   studio: {
+    ipLimit: { burst: number; refillS: number };
     ingest: "livekit" | "rtmp";
     livekitInput: "rtmp" | "whip";
     rtmp: { listenUrl: string; publicUrl: string; portBase: number; ports: number };
@@ -96,8 +99,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           ports: num(env.PROOF_RTMP_PORTS, 16, "PROOF_RTMP_PORTS", 1),
         }
       : null,
+    trustProxy: env.PROOF_TRUST_PROXY === "true",
     studio: env.PROOF_STUDIO === "on"
       ? {
+          ipLimit: { burst: num(env.PROOF_STUDIO_IP_BURST, 30, "PROOF_STUDIO_IP_BURST", 1), refillS: num(env.PROOF_STUDIO_IP_REFILL_S, 2, "PROOF_STUDIO_IP_REFILL_S", 1) },
           ingest: lkUrl ? "livekit" : "rtmp",
           livekitInput: env.PROOF_STUDIO_LIVEKIT_INPUT === "whip" ? "whip" : "rtmp",
           rtmp: {
