@@ -6,10 +6,20 @@
 //!   `scripts/chain/build_pm_amm.sh` into target/deploy/pm_amm.so.
 //! * Metaplex Token Metadata: a no-op stand-in (target/deploy/mpl_noop.so) at the Metaplex
 //!   address; pm-AMM only creates display metadata through it and never reads it back.
-//! * onair_core, onair_proof, quorum_vaults: their accounts (Config, Creator, Excluded, Verdict,
-//!   Vault, Allowance) are written directly. quorum_vaults `draw`/`repay` are CPI'd for real; while
-//!   their bodies are stubs, tests move the drawn tokens with `simulate_draw`.
+//! * onair_core, onair_proof, quorum_vaults: the real programs, set up through their own
+//!   instructions (stack.rs): core initialize + house creator registration + set_excluded +
+//!   update_config, proof verdicts (settle_feed with an Ed25519 signature by the house feed key,
+//!   post_ai_verdict, review panels, finalize), and real Tempo / Oracle vaults whose allowances for
+//!   onair_perps / onair_markets were approved by their quorums. Draw, repay and book_gain move real
+//!   tokens.
+//! * Fixtures still written directly: SPL token balances of test wallets, and `set_pm_z`, which
+//!   rewrites a pm-AMM pool's reserves to an exact z so perps math can be checked to the unit
+//!   (tests/e2e.rs moves the mark with real pm-AMM swaps instead).
 #![allow(dead_code)]
+
+#[path = "stack.rs"]
+pub mod stack;
+use stack::{h, Stack, VaultH};
 
 use anchor_lang::prelude::{Clock, Pubkey};
 use anchor_lang::{Space, AccountDeserialize, AccountSerialize, Discriminator, InstructionData, ToAccountMetas};
@@ -63,35 +73,37 @@ pub struct Env {
     pub oracle_vault: Pubkey,
     pub oracle_treasury: Pubkey,
     pub dao_token: Pubkey,
+    pub stack: Stack,
+    pub tempo: VaultH,
+    pub oracle: VaultH,
+    pub resolvers: Vec<Keypair>,
 }
 
 impl Env {
     pub fn new() -> Env {
-        let mut svm = LiteSVM::new();
-        for (name, id) in [
-            ("onair_core", onair_core::ID),
-            ("onair_proof", onair_proof::ID),
+        let mut svm = stack::svm_with(&[
             ("quorum_vaults", quorum_vaults::ID),
             ("onair_markets", onair_markets::ID),
             ("onair_perps", onair_perps::ID),
             ("pm_amm", pm_amm_id()),
             ("mpl_noop", pk(MPL_ID)),
-        ] {
-            svm.add_program_from_file(id, deploy_path(name))
-                .unwrap_or_else(|e| panic!("load {name}: {e:?} (build it first; pm_amm and mpl_noop come from scripts/chain/build_pm_amm.sh)"));
-        }
-        let mut clock: Clock = svm.get_sysvar();
-        clock.unix_timestamp = START_TS;
-        svm.set_sysvar(&clock);
-
-        let admin = Keypair::new();
+        ]);
+        h::set_time(&mut svm, START_TS);
+        let mut st = stack::init_core_proof(&mut svm);
+        let admin = st.core.admin.insecure_clone();
         let mint_auth = Keypair::new();
-        let creator = Keypair::new();
         let keeper = Keypair::new();
-        for k in [&admin, &mint_auth, &creator, &keeper] {
+        for k in [&mint_auth, &keeper] {
             svm.airdrop(&k.pubkey(), 100_000_000_000).unwrap();
         }
-        let pts_mint = Pubkey::new_unique();
+        // The house creator, registered by the core admin (register_house_creator).
+        let creator = st.creator(&mut svm, true, 0);
+        let pts_mint = h::p::pts_mint();
+        // Tempo backs perps, Oracle backs market liquidity; each grants its program through its quorum.
+        let tempo = st.vault(&mut svm, quorum_vaults::kind::TEMPO, 0, pts_mint, 1_000_000 * UNIT);
+        tempo.allow(&mut svm, &onair_perps::ID, 1_000_000 * UNIT, 1_000_000 * UNIT);
+        let oracle = st.vault(&mut svm, quorum_vaults::kind::ORACLE, 0, pts_mint, 1_000_000 * UNIT);
+        oracle.allow(&mut svm, &onair_markets::ID, 1_000_000 * UNIT, 1_000_000 * UNIT);
         let mut env = Env {
             svm,
             admin,
@@ -99,60 +111,37 @@ impl Env {
             pts_mint,
             creator,
             keeper,
-            tempo_vault: Pubkey::default(),
-            tempo_treasury: Pubkey::default(),
-            oracle_vault: Pubkey::default(),
-            oracle_treasury: Pubkey::default(),
+            tempo_vault: tempo.vault,
+            tempo_treasury: tempo.treasury,
+            oracle_vault: oracle.vault,
+            oracle_treasury: oracle.treasury,
             dao_token: Pubkey::default(),
+            stack: st,
+            tempo,
+            oracle,
+            resolvers: vec![],
         };
-        let ma = env.mint_auth.pubkey();
-        env.set_mint(pts_mint, &ma, 6);
-
-        // onair_core Config + the creator's Creator account
-        let config = onair_core::Config {
-            admin: env.admin.pubkey(),
-            pts_mint,
-            house_creator: env.creator.pubkey(),
-            calls_program: Pubkey::default(),
-            proof_program: onair_proof::ID,
-            exposure_cap_bps: 8000,
-            paused: false,
-            bump: Pubkey::find_program_address(&[onair_core::seeds::CONFIG], &onair_core::ID).1,
-                pass_mint: Pubkey::default(),
-                calls_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_calls::ID).0,
-                proof_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_proof::ID).0,
-                bond_cooldown: 900,
-                mint_auth_bump: 0,
-                vault_auth_bump: 0,
-        };
-        env.set_anchor(core_config(), onair_core::ID, &config, 8 + onair_core::Config::INIT_SPACE);
-        let creator_pk = env.creator.pubkey();
-        let (creator_pda, cb) = Pubkey::find_program_address(&[onair_core::seeds::CREATOR, creator_pk.as_ref()], &onair_core::ID);
-        let creator = onair_core::Creator {
-            authority: creator_pk,
-            feed_key: creator_pk,
-            is_house: true,
-            bond: [0; 2],
-            exposure: [0; 2],
-            slashed: [0; 2],
-            rep: 0,
-            bump: cb,
-                last_exposure_at: 0,
-                disputes_open: 0,
-        };
-        env.set_anchor(creator_pda, onair_core::ID, &creator, 8 + onair_core::Creator::INIT_SPACE);
-
-        // Tempo and Oracle vaults (Play mode) with treasuries
-        let (tv, tt) = env.make_vault(quorum_vaults::kind::TEMPO, 0, 1_000_000 * UNIT);
-        let (ov, ot) = env.make_vault(quorum_vaults::kind::ORACLE, 0, 1_000_000 * UNIT);
-        env.tempo_vault = tv;
-        env.tempo_treasury = tt;
-        env.oracle_vault = ov;
-        env.oracle_treasury = ot;
-        env.make_allowance(tv, onair_perps::ID);
-        env.make_allowance(ov, onair_markets::ID);
         env.dao_token = env.token_account(&pk(PROTOCOL_DAO), 0);
         env
+    }
+
+    /// Both vaults' accounting invariants (free + reserved == treasury, outstanding == allowance).
+    pub fn check_vaults(&self) {
+        self.tempo.check(&self.svm, &[self.tempo.allowance(&onair_perps::ID)]);
+        self.oracle.check(&self.svm, &[self.oracle.allowance(&onair_markets::ID)]);
+    }
+
+    /// onair_core update_config by the admin (pause / unpause the protocol).
+    pub fn set_paused(&mut self, paused: bool) {
+        use onair_core::{accounts as oa, instruction as oi};
+        let cfg: onair_core::Config = self.get_anchor(&core_config());
+        let ix = h::ix(
+            onair_core::ID,
+            oa::AdminConfig { admin: self.admin.pubkey(), config: core_config() },
+            oi::UpdateConfig { exposure_cap_bps: cfg.exposure_cap_bps, bond_cooldown: cfg.bond_cooldown, paused },
+        );
+        let a = self.admin.insecure_clone();
+        self.ok(&[ix], &a, &[]);
     }
 
     // ------------------------------------------------------------------ raw accounts
@@ -222,80 +211,19 @@ impl Env {
         self.svm.set_account(*token, a).unwrap();
     }
 
-    /// Stand-in for quorum_vaults draw while its body is a stub: move `amount` from a vault
-    /// treasury into the grantee's destination before the instruction that draws.
-    pub fn simulate_draw(&mut self, treasury: &Pubkey, dest: &Pubkey, amount: u64) {
-        let t = self.balance(treasury);
-        let d = self.balance(dest);
-        self.set_balance(treasury, t - amount);
-        self.set_balance(dest, d + amount);
-    }
-
-    pub fn make_vault(&mut self, kind: u8, mode: u8, funds: u64) -> (Pubkey, Pubkey) {
-        let (v, bump) = Pubkey::find_program_address(&[quorum_vaults::seeds::VAULT, &[kind], &[mode]], &quorum_vaults::ID);
-        let treasury = Pubkey::new_unique();
-        let m = self.pts_mint;
-        self.set_token(treasury, &m, &v, funds);
-        let vault = quorum_vaults::Vault {
-            kind,
-            mode,
-            mint: self.pts_mint,
-            treasury,
-            share_mint: Pubkey::new_unique(),
-            free: funds,
-            reserved: 0,
-            outstanding: 0,
-            paused: false,
-            bump,
-        };
-        self.set_anchor(v, quorum_vaults::ID, &vault, 8 + quorum_vaults::Vault::INIT_SPACE);
-        (v, treasury)
-    }
-
-    pub fn make_allowance(&mut self, vault: Pubkey, grantee: Pubkey) -> Pubkey {
-        let (a, bump) = Pubkey::find_program_address(&[quorum_vaults::seeds::ALLOWANCE, vault.as_ref(), grantee.as_ref()], &quorum_vaults::ID);
-        let al = quorum_vaults::Allowance {
-            vault,
-            grantee_program: grantee,
-            max_per_draw: u64::MAX,
-            max_outstanding: u64::MAX,
-            outstanding: 0,
-            bump,
-        };
-        self.set_anchor(a, quorum_vaults::ID, &al, 8 + quorum_vaults::Allowance::INIT_SPACE);
-        a
-    }
-
+    /// A real onair_proof verdict on `subject` (a market link) in `status`, from the house creator
+    /// (see Stack::make_verdict).
     pub fn set_verdict(&mut self, subject: Pubkey, outcome: u8, status: u8) -> Pubkey {
-        let (v, bump) = Pubkey::find_program_address(&[onair_proof::seeds::VERDICT, subject.as_ref()], &onair_proof::ID);
-        let now = self.now();
-        let verdict = onair_proof::Verdict {
-            subject,
-            grade: onair_proof::grade::REPLAY,
-            outcome,
-            status,
-            evidence_root: [7; 32],
-            drand_round: 1,
-            settled_at: now,
-            dispute_ends_at: now + 600,
-            bump,
-                creator: Pubkey::default(),
-                mode: 0,
-                pot: 0,
-                models_agree: false,
-                confidence_bps: 0,
-                ai_outcome: 0,
-                original_outcome: 0,
-                settled_by: Pubkey::default(),
-        };
-        self.set_anchor(v, onair_proof::ID, &verdict, 8 + onair_proof::Verdict::INIT_SPACE);
+        let auth = self.creator.pubkey();
+        let mut rs = std::mem::take(&mut self.resolvers);
+        let v = self.stack.make_verdict(&mut self.svm, &mut rs, &auth, &subject, 0, outcome, status);
+        self.resolvers = rs;
         v
     }
 
+    /// onair_core set_excluded by the admin.
     pub fn exclude(&mut self, wallet: &Pubkey) {
-        let (e, bump) = Pubkey::find_program_address(&[onair_core::seeds::EXCLUDED, wallet.as_ref()], &onair_core::ID);
-        let ex = onair_core::Excluded { wallet: *wallet, reason: 4, bump };
-        self.set_anchor(e, onair_core::ID, &ex, 8 + onair_core::Excluded::INIT_SPACE);
+        self.stack.exclude(&mut self.svm, wallet, 4);
     }
 
     pub fn user(&mut self, amount: u64) -> (Keypair, Pubkey) {
@@ -427,10 +355,8 @@ impl Env {
         }
     }
 
-    /// Oracle liquidity into a market (simulating the vault draw's token move).
+    /// Oracle liquidity into a market (onair_markets draws it from the Oracle vault).
     pub fn deposit(&mut self, k: &MarketKeys, amount: u64) -> TransactionMetadata {
-        let (ot, st) = (self.oracle_treasury, k.stage);
-        self.simulate_draw(&ot, &st, amount);
         let ix = self.deposit_ix(k, amount);
         let a = self.admin.insecure_clone();
         self.ok(&[ix], &a, &[])
@@ -761,15 +687,14 @@ impl Env {
         (ix, position)
     }
 
-    /// Open with the reserve draw simulated (stub vault); gives (position, tx meta).
+    /// Open (onair_perps draws the reserve from Tempo); gives (position, tx meta).
     pub fn open(&mut self, k: &PerpKeys, user: &Keypair, token: Pubkey, side: u8, collateral: u64, leverage: u8) -> (Pubkey, TransactionMetadata) {
         let mark = self.perp(k).last_mark;
         let m = self.perp(k);
         let s = onair_math::perps::Side::from_u8(side).unwrap();
         let q = onair_math::perps::quote_open(s, mark, collateral, leverage, m.gain_cap_k, m.open_fee_bps, m.max_leverage)
             .expect("quote");
-        let (tt, esc) = (self.tempo_treasury, k.escrow);
-        self.simulate_draw(&tt, &esc, q.reserve);
+        let _ = q;
         let limit = if side == 0 { 1_000_000 } else { 0 };
         let (ix, pos) = self.open_ix(k, &user.pubkey(), token, side, collateral, leverage, limit);
         let meta = self.ok(&[ix], user, &[]);

@@ -420,7 +420,26 @@ pub mod onair_markets {
         let tp = &ctx.accounts.token_program;
         let auth = ctx.accounts.authority.to_account_info();
         auth_transfer(tp, ctx.accounts.fee_account.to_account_info(), ctx.accounts.creator_token.to_account_info(), auth.clone(), signer, to_creator)?;
-        auth_transfer(tp, ctx.accounts.fee_account.to_account_info(), ctx.accounts.oracle_treasury.to_account_info(), auth, signer, to_oracle)?;
+        // The Oracle half is vault income: hop to the grantee-owned account and book it.
+        auth_transfer(tp, ctx.accounts.fee_account.to_account_info(), ctx.accounts.ret.to_account_info(), auth, signer, to_oracle)?;
+        if to_oracle > 0 {
+            let gsigner: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
+            quorum_vaults::cpi::book_gain(
+                CpiContext::new_with_signer(
+                    ctx.accounts.quorum_vaults_program.key(),
+                    quorum_vaults::cpi::accounts::Repay {
+                        vault: ctx.accounts.oracle_vault.to_account_info(),
+                        allowance: ctx.accounts.allowance.to_account_info(),
+                        source: ctx.accounts.ret.to_account_info(),
+                        treasury: ctx.accounts.oracle_treasury.to_account_info(),
+                        grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                    },
+                    gsigner,
+                ),
+                to_oracle,
+            )?;
+        }
         let link = &mut ctx.accounts.link;
         link.fees_to_creator = link.fees_to_creator.checked_add(to_creator).ok_or(MarketsError::Overflow)?;
         link.fees_to_oracle = link.fees_to_oracle.checked_add(to_oracle).ok_or(MarketsError::Overflow)?;
@@ -430,8 +449,8 @@ pub mod onair_markets {
 
     /// After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand
     /// everything back to the Oracle vault. `repay(principal - loss, loss)` closes the drawn
-    /// principal exactly (amount + loss == principal); anything above principal is a plain
-    /// transfer to the treasury. Permissionless.
+    /// principal exactly (amount + loss == principal); anything above principal is booked with
+    /// `book_gain`. Permissionless.
     pub fn collect_liquidity(ctx: Context<CollectLiquidity>) -> Result<()> {
         require!(ctx.accounts.link.status == status::RESOLVED, MarketsError::NotResolved);
         let pm_key = ctx.accounts.pm_market.key();
@@ -489,26 +508,24 @@ pub mod onair_markets {
         // The vault pulls repayments from a grantee-owned source; the stage belongs to the
         // market authority (pm-AMM needs the payout owner to be the signer), so hop once.
         let tp = &ctx.accounts.token_program;
-        auth_transfer(tp, ctx.accounts.stage.to_account_info(), ctx.accounts.ret.to_account_info(), ctx.accounts.authority.to_account_info(), signer, back)?;
+        auth_transfer(tp, ctx.accounts.stage.to_account_info(), ctx.accounts.ret.to_account_info(), ctx.accounts.authority.to_account_info(), signer, returned)?;
+        // Vault repay rule (INTERFACES.md): repay closes exactly the drawn principal
+        // (back + loss == principal); anything above it is booked with book_gain.
+        let accs = || quorum_vaults::cpi::accounts::Repay {
+            vault: ctx.accounts.oracle_vault.to_account_info(),
+            allowance: ctx.accounts.allowance.to_account_info(),
+            source: ctx.accounts.ret.to_account_info(),
+            treasury: ctx.accounts.oracle_treasury.to_account_info(),
+            grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+            token_program: ctx.accounts.token_program.to_account_info(),
+        };
+        let qv = ctx.accounts.quorum_vaults_program.key();
         if principal > 0 {
-            quorum_vaults::cpi::repay(
-                CpiContext::new_with_signer(
-                    ctx.accounts.quorum_vaults_program.key(),
-                    quorum_vaults::cpi::accounts::Repay {
-                        vault: ctx.accounts.oracle_vault.to_account_info(),
-                        allowance: ctx.accounts.allowance.to_account_info(),
-                        source: ctx.accounts.ret.to_account_info(),
-                        treasury: ctx.accounts.oracle_treasury.to_account_info(),
-                        grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
-                        token_program: ctx.accounts.token_program.to_account_info(),
-                    },
-                    gsigner,
-                ),
-                back,
-                loss,
-            )?;
+            quorum_vaults::cpi::repay(CpiContext::new_with_signer(qv, accs(), gsigner), back, loss)?;
         }
-        auth_transfer(tp, ctx.accounts.stage.to_account_info(), ctx.accounts.oracle_treasury.to_account_info(), ctx.accounts.authority.to_account_info(), signer, gain)?;
+        if gain > 0 {
+            quorum_vaults::cpi::book_gain(CpiContext::new_with_signer(qv, accs(), gsigner), gain)?;
+        }
         let link = &mut ctx.accounts.link;
         link.lp_returned = returned;
         link.status = status::COLLECTED;
@@ -618,6 +635,7 @@ pub struct Resolve<'info> {
 
 #[derive(Accounts)]
 pub struct RouteFees<'info> {
+    #[account(mut)]
     pub cranker: Signer<'info>,
     #[account(mut, has_one = authority, has_one = fee_account)]
     pub link: Box<Account<'info, MarketLink>>,
@@ -627,11 +645,23 @@ pub struct RouteFees<'info> {
     pub fee_account: Box<Account<'info, TokenAccount>>,
     #[account(mut, constraint = creator_token.owner == link.creator @ MarketsError::WrongTokenAccount, constraint = creator_token.mint == link.mint @ MarketsError::WrongTokenAccount)]
     pub creator_token: Box<Account<'info, TokenAccount>>,
-    #[account(seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::ORACLE], &[link.mode]], bump = oracle_vault.bump, seeds::program = quorum_vaults::ID)]
+    #[account(address = link.mint)]
+    pub collateral_mint: Box<Account<'info, Mint>>,
+    /// Grantee-owned account the Oracle vault pulls booked income from.
+    #[account(init_if_needed, payer = cranker, seeds = [seeds::RET, link.key().as_ref()], bump, token::mint = collateral_mint, token::authority = grantee_auth)]
+    pub ret: Box<Account<'info, TokenAccount>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::ORACLE], &[link.mode]], bump = oracle_vault.bump, seeds::program = quorum_vaults::ID)]
     pub oracle_vault: Box<Account<'info, Vault>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::ALLOWANCE, oracle_vault.key().as_ref(), crate::ID.as_ref()], bump = allowance.bump, seeds::program = quorum_vaults::ID)]
+    pub allowance: Box<Account<'info, Allowance>>,
     /// CHECK: Oracle vault treasury.
     #[account(mut, address = oracle_vault.treasury @ MarketsError::WrongVault)]
     pub oracle_treasury: UncheckedAccount<'info>,
+    /// CHECK: this program's grantee PDA, signs book_gain.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
+    pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
 }
 

@@ -101,7 +101,7 @@ pub fn exposure_cpi(core: &CoreAccs, call: Pubkey, creator: Pubkey, mode: u8, am
     } else {
         onair_core::cpi::release_exposure(ctx, mode, amount)?;
     }
-    emit!(ExposureChanged { call, creator, amount, added: add });
+    emit!(CallExposureChanged { call, creator, amount, added: add });
     Ok(())
 }
 
@@ -172,12 +172,15 @@ pub fn sentinel_draw(s: &SentinelAccs, amount: u64) -> Result<()> {
     quorum_vaults::cpi::draw(CpiContext::new_with_signer(quorum_vaults::ID, accs, signer), amount)
 }
 
-/// Return the seed result to the vault. `amount` is the tokens sent back (principal plus any
-/// gain, or what is left after a loss); `loss` is the principal not recovered.
-pub fn sentinel_repay(s: &SentinelAccs, amount: u64, loss: u64) -> Result<()> {
+/// Close a Sentinel seed draw under the vault repay rule (INTERFACES.md): `principal` is what this
+/// call drew (both seeds), `returned` the tokens the seeds came back with. A shortfall is
+/// `repay(returned, principal - returned)`; otherwise `repay(principal, 0)` closes the principal
+/// exactly and the rest is booked with `book_gain`, so it never closes another call's draw.
+/// Returns (loss, gain).
+pub fn sentinel_repay(s: &SentinelAccs, principal: u64, returned: u64) -> Result<(u64, u64)> {
     let bump = [s.bump];
     let signer: &[&[&[u8]]] = &[&[seeds::GRANTEE_AUTH, &bump]];
-    let accs = quorum_vaults::cpi::accounts::Repay {
+    let accs = || quorum_vaults::cpi::accounts::Repay {
         vault: s.vault.clone(),
         allowance: s.allowance.clone(),
         source: s.escrow.clone(),
@@ -185,14 +188,23 @@ pub fn sentinel_repay(s: &SentinelAccs, amount: u64, loss: u64) -> Result<()> {
         grantee_auth: s.grantee_auth.clone(),
         token_program: s.token_program.clone(),
     };
-    quorum_vaults::cpi::repay(CpiContext::new_with_signer(quorum_vaults::ID, accs, signer), amount, loss)
+    let back = returned.min(principal);
+    let loss = principal - back;
+    let gain = returned - back;
+    if principal > 0 {
+        quorum_vaults::cpi::repay(CpiContext::new_with_signer(quorum_vaults::ID, accs(), signer), back, loss)?;
+    }
+    if gain > 0 {
+        quorum_vaults::cpi::book_gain(CpiContext::new_with_signer(quorum_vaults::ID, accs(), signer), gain)?;
+    }
+    Ok((loss, gain))
 }
 
 // ---------------------------------------------------------------- settle / void transitions
 
 /// What the handler still has to do through CPIs after a settle or void.
 pub struct Followups {
-    /// Seed tokens returned to Sentinel and principal lost (None when no seed).
+    /// (principal drawn, tokens returned) for the Sentinel seed (None when no seed).
     pub repay: Option<(u64, u64)>,
     /// Exposure to release in onair_core.
     pub release: u64,
@@ -227,7 +239,7 @@ pub fn apply_void(
     if call.seed_each > 0 {
         let both = math(call.seed_each.checked_mul(2))?;
         call.paid_out = math(call.paid_out.checked_add(both))?;
-        repay = Some((both, 0));
+        repay = Some((both, both));
     }
     if let Some(r) = ride {
         if r.rung_call == call_key {
@@ -281,7 +293,7 @@ pub fn apply_outcome(
     if call.seed_each > 0 {
         let back = math(m::payout(call.seed_each, winning, losing))?;
         call.paid_out = math(call.paid_out.checked_add(back))?;
-        repay = Some((back, both_seeds.saturating_sub(back)));
+        repay = Some((both_seeds, back));
     }
 
     if let Some(r) = ride {
@@ -324,4 +336,87 @@ pub fn apply_outcome(
         settled_at: now,
     });
     Ok(Followups { repay, release: call.exposure })
+}
+
+// ---------------------------------------------------------------- onair_proof pot and disputes
+
+/// onair_proof record_pot signed by this program's CALLER_AUTH PDA: the call's total pool sizes the
+/// dispute bond and the slash.
+pub fn record_pot_cpi<'info>(
+    core_config: AccountInfo<'info>,
+    caller_auth: AccountInfo<'info>,
+    verdict: AccountInfo<'info>,
+    caller_bump: u8,
+    mode: u8,
+    pot: u64,
+) -> Result<()> {
+    let bump = [caller_bump];
+    let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+    onair_proof::cpi::record_pot(
+        CpiContext::new_with_signer(
+            onair_proof::ID,
+            onair_proof::cpi::accounts::RecordPot { caller_auth, core_config, verdict },
+            signer,
+        ),
+        mode,
+        pot,
+    )
+}
+
+/// Reads the Verdict PDA if it exists (owned by onair_proof with data).
+pub fn read_verdict(info: &AccountInfo) -> Result<Option<onair_proof::Verdict>> {
+    if info.owner == &onair_proof::ID && !info.data_is_empty() {
+        let data = info.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        Ok(Some(onair_proof::Verdict::try_deserialize(&mut slice)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn other(side: u8) -> u8 {
+    if side == m::SIDE_YES { m::SIDE_NO } else { m::SIDE_YES }
+}
+
+fn stake_on(p: &Position, side: u8) -> u64 {
+    if side == m::SIDE_YES { p.yes_amount } else { p.no_amount }
+}
+
+/// The part of a side's pool that belongs to user positions (no Sentinel seed, no riders' block).
+fn user_stake(call: &Call, side: u8) -> Result<u64> {
+    let mut u = math(call.pool(side).checked_sub(call.seed_each))?;
+    if call.ride != Pubkey::default() && call.survive_side == side {
+        u = math(u.checked_sub(call.rider_pool))?;
+    }
+    Ok(u)
+}
+
+/// What a position is owed after a dispute moved the outcome from `call.outcome` to `corrected`:
+/// what it would have received under the corrected outcome minus what it receives under the
+/// original (winners keep their payout; nothing is clawed back). Also returns `cap`, an upper bound
+/// on the sum owed to every user position, so the dispute budget is shared pro rata.
+pub fn dispute_owed(call: &Call, p: &Position, corrected: u8) -> Result<(u64, u64)> {
+    use onair_proof::outcome as o;
+    let both = math(p.yes_amount.checked_add(p.no_amount))?;
+    let received = match call.phase {
+        phase::SETTLED => math(m::payout(stake_on(p, call.outcome), call.pool(call.outcome), call.pool(other(call.outcome))))?,
+        phase::VOIDED => both,
+        _ => return err!(CallsError::WrongPhase),
+    };
+    let (entitled, cap) = match corrected {
+        o::YES | o::NO => {
+            let (w, l) = (call.pool(corrected), call.pool(other(corrected)));
+            let entitled = math(m::payout(stake_on(p, corrected), w, l))?;
+            let u = user_stake(call, corrected)?;
+            let all = math(m::payout(u, w, l))?;
+            let cap = if call.phase == phase::VOIDED { math(all.checked_sub(u))? } else { all };
+            (entitled, cap)
+        }
+        o::VOID => {
+            require!(call.phase == phase::SETTLED, CallsError::NotOverturned);
+            (both, user_stake(call, other(call.outcome))?)
+        }
+        _ => return err!(CallsError::BadVerdict),
+    };
+    Ok((entitled.saturating_sub(received), cap))
 }

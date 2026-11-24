@@ -1,11 +1,11 @@
 use anchor_lang::prelude::*;
 
 #[event]
-pub struct ConfigSet { pub admin: Pubkey, pub keeper: Pubkey, pub fee_recipients: [Pubkey; 3], pub paused: bool }
+pub struct CallsConfigSet { pub admin: Pubkey, pub keeper: Pubkey, pub fee_recipients: [Pubkey; 3], pub paused: bool }
 #[event]
 pub struct TreasuryCreated { pub mode: u8, pub mint: Pubkey, pub escrow: Pubkey }
 #[event]
-pub struct Deposited { pub owner: Pubkey, pub mode: u8, pub amount: u64, pub balance: u64 }
+pub struct WalletDeposited { pub owner: Pubkey, pub mode: u8, pub amount: u64, pub balance: u64 }
 #[event]
 pub struct Withdrawn { pub owner: Pubkey, pub mode: u8, pub amount: u64, pub balance: u64 }
 #[event]
@@ -42,9 +42,9 @@ pub struct Claimed { pub call: Pubkey, pub owner: Pubkey, pub amount: u64, pub r
 #[event]
 pub struct SeedDrawn { pub call: Pubkey, pub seed_each: u64, pub total: u64 }
 #[event]
-pub struct SeedRepaid { pub call: Pubkey, pub returned: u64, pub loss: u64 }
+pub struct SeedRepaid { pub call: Pubkey, pub returned: u64, pub loss: u64, pub gain: u64, pub principal: u64 }
 #[event]
-pub struct ExposureChanged { pub call: Pubkey, pub creator: Pubkey, pub amount: u64, pub added: bool }
+pub struct CallExposureChanged { pub call: Pubkey, pub creator: Pubkey, pub amount: u64, pub added: bool }
 #[event]
 pub struct RideStarted { pub stream: Pubkey, pub ride: Pubkey, pub id: u64, pub survive_side: u8, pub question_hash: [u8; 32] }
 #[event]
@@ -71,3 +71,10 @@ pub struct CreatorFeesClaimed { pub stream: Pubkey, pub authority: Pubkey, pub a
 pub struct FeesSwept { pub stream: Pubkey, pub protocol: u64, pub holder: u64, pub resolver: u64 }
 #[event]
 pub struct BatchCommitted { pub stream: Pubkey, pub next_call: u64, pub at: i64, pub ephemeral: bool }
+#[event]
+pub struct CallPotRecorded { pub call: Pubkey, pub pot: u64 }
+#[event]
+pub struct CallDisputePaid {
+    pub call: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64,
+    pub outcome: u8, pub original_outcome: u8,
+}

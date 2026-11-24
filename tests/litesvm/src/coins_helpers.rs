@@ -245,10 +245,13 @@ pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
 pub fn err_code(r: &TxResult) -> Option<u32> {
     match r {
         Ok(_) => None,
-        Err(e) => match &e.err {
-            solana_transaction_error::TransactionError::InstructionError(_, solana_instruction_error::InstructionError::Custom(c)) => Some(*c),
-            _ => None,
-        },
+        // Parsed from the Debug form: litesvm and this crate can resolve different
+        // solana-transaction-error versions, so the enum types are not nameable here.
+        Err(e) => {
+            let s = format!("{:?}", e.err);
+            let i = s.find("Custom(")?;
+            s[i + 7..].split(')').next()?.parse().ok()
+        }
     }
 }
 

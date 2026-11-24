@@ -1,11 +1,17 @@
 //! LiteSVM helpers for the onair_calls tests (included from tests/calls.rs with #[path]).
 //!
-//! onair_core, onair_proof and quorum_vaults are loaded as built, but their accounts (core
-//! Config, Creator, Excluded; proof Verdict; Sentinel Vault and Allowance) are written directly
-//! with set_account (Anchor discriminator + Borsh), so these tests do not depend on those
-//! programs' instruction bodies. The quorum_vaults draw/repay token movement is mirrored in the
-//! escrow balance here (see `mock_vault_*`) so the money-conservation checks stay exact.
+//! Everything runs against the real stack (see stack.rs): onair_core is initialized with the real
+//! calls / proof IDs, creators register and post bonds through core, exclusions go through core
+//! set_excluded, verdicts come from onair_proof (settle_feed with an Ed25519 precompile signature by
+//! the creator's feed key, the house window commit / reveal for Grade R, post_ai_verdict, finalize,
+//! open_dispute) and the Sentinel vault is a real quorum_vaults vault whose allowance for onair_calls
+//! was approved by its 3-of-5 quorum. Fixtures written directly: SPL token balances of test wallets,
+//! the coin mint of holder-gated streams (tests/e2e.rs uses a DBC-registered coin instead).
 #![allow(dead_code)]
+
+#[path = "stack.rs"]
+pub mod stack;
+use stack::{h, Stack, VaultH};
 
 use anchor_lang::prelude::Pubkey;
 use anchor_lang::solana_program::program_option::COption;
@@ -78,6 +84,16 @@ pub fn vault_pda(mode: u8) -> Pubkey { pda(&[b"vault", &[0u8], &[mode]], &quorum
 pub fn allowance_pda(vault: &Pubkey) -> Pubkey { pda(&[b"allowance", vault.as_ref(), onair_calls::ID.as_ref()], &quorum_vaults::ID) }
 pub fn token_addr(owner: &Pubkey, mint: &Pubkey) -> Pubkey { pda(&[b"ta", owner.as_ref(), mint.as_ref()], &spl_token::ID) }
 
+/// The house window secret for a call (revealed after the watch window) and its commitment.
+pub fn window_secret(call: &Pubkey) -> [u8; 32] {
+    let mut s = call.to_bytes();
+    s[0] ^= 0xC3;
+    s
+}
+pub fn window_hash(call: &Pubkey) -> [u8; 32] {
+    onair_proof::messages::window_commitment(call, &window_secret(call))
+}
+
 /// Decode every Anchor event of type T from a transaction's logs.
 pub fn events<T: AnchorDeserialize + Discriminator>(logs: &[String]) -> Vec<T> {
     use anchor_lang::__private::base64::{engine::general_purpose::STANDARD, Engine};
@@ -119,8 +135,12 @@ pub struct Env {
     pub recipients: [Keypair; 3],
     pub pts_mint: Pubkey,
     pub coin_mint: Pubkey,
-    /// Escrow tokens the Sentinel mock moved in minus what it pulled back.
-    pub sentinel_net: i128,
+    /// The deployed core + proof stack (admin, verdict key, creator feed keys).
+    pub stack: Stack,
+    /// The real Sentinel vault once `setup_sentinel` ran.
+    pub sentinel: Option<VaultH>,
+    /// Staked resolvers (onair_proof) drawn for Grade M review panels.
+    pub resolvers: Vec<Keypair>,
     /// Every call/ride/stream/wallet the test touched (for conservation checks).
     pub calls: Vec<Pubkey>,
     pub rides: Vec<Pubkey>,
@@ -130,22 +150,13 @@ pub struct Env {
 
 impl Env {
     pub fn new() -> Self {
-        let mut svm = LiteSVM::new();
-        for (name, id) in [
-            ("onair_core", onair_core::ID),
-            ("onair_calls", onair_calls::ID),
-            ("onair_proof", onair_proof::ID),
-            ("quorum_vaults", quorum_vaults::ID),
-        ] {
-            let path = format!("{}/../../target/deploy/{}.so", env!("CARGO_MANIFEST_DIR"), name);
-            svm.add_program_from_file(a(&id), &path).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        }
-        let admin = Keypair::new();
+        let mut svm = stack::svm_with(&[("onair_calls", onair_calls::ID), ("quorum_vaults", quorum_vaults::ID)]);
+        let st = stack::init_core_proof(&mut svm);
+        let admin = st.core.admin.insecure_clone();
         let keeper = Keypair::new();
         let recipients = [Keypair::new(), Keypair::new(), Keypair::new()];
-        svm.airdrop(&admin.pubkey(), 100_000_000_000).unwrap();
         svm.airdrop(&keeper.pubkey(), 100_000_000_000).unwrap();
-        let pts_mint = kp(&Keypair::new());
+        let pts_mint = h::p::pts_mint();
         let coin_mint = kp(&Keypair::new());
         let mut env = Env {
             svm,
@@ -154,36 +165,16 @@ impl Env {
             recipients,
             pts_mint,
             coin_mint,
-            sentinel_net: 0,
+            stack: st,
+            sentinel: None,
+            resolvers: vec![],
             calls: vec![],
             rides: vec![],
             streams: vec![],
             wallets: vec![],
         };
         env.set_time(T0);
-        env.put_mint(&pts_mint, 6);
         env.put_mint(&coin_mint, 6);
-        let (cfg, bump) = pda_bump(&[b"config"], &onair_core::ID);
-        env.put(
-            &cfg,
-            &onair_core::ID,
-            &onair_core::Config {
-                admin: kp(&env.admin),
-                pts_mint,
-                house_creator: Pubkey::default(),
-                calls_program: onair_calls::ID,
-                proof_program: onair_proof::ID,
-                exposure_cap_bps: 8000,
-                paused: false,
-                bump,
-                pass_mint: Pubkey::default(),
-                calls_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_calls::ID).0,
-                proof_caller: Pubkey::find_program_address(&[b"onair_caller"], &onair_proof::ID).0,
-                bond_cooldown: 900,
-                mint_auth_bump: 0,
-                vault_auth_bump: 0,
-            },
-        );
         let recips = [kp(&env.recipients[0]), kp(&env.recipients[1]), kp(&env.recipients[2])];
         let ix = calls_ix(
             onair_calls::accounts::InitConfig {
@@ -291,28 +282,11 @@ impl Env {
     }
 
     // ------------------------------------------------------------ actors
+    /// A creator registered through onair_core (house: register_house_creator by the admin); creator
+    /// streams post a 1,000,000-point bond so the 80% exposure cap never binds in these tests.
     pub fn creator(&mut self, is_house: bool) -> Keypair {
-        let k = Keypair::new();
-        self.svm.airdrop(&k.pubkey(), 100_000_000_000).unwrap();
-        let auth = kp(&k);
-        let (addr, bump) = pda_bump(&[b"creator", auth.as_ref()], &onair_core::ID);
-        self.put(
-            &addr,
-            &onair_core::ID,
-            &onair_core::Creator {
-                authority: auth,
-                feed_key: auth,
-                is_house,
-                bond: [1_000_000 * UNIT, 0],
-                exposure: [0, 0],
-                slashed: [0, 0],
-                rep: 0,
-                bump,
-                last_exposure_at: 0,
-                disputes_open: 0,
-            },
-        );
-        k
+        let bond = if is_house { 0 } else { 1_000_000 * UNIT };
+        self.stack.creator(&mut self.svm, is_house, bond)
     }
 
     /// A funded user with `points` deposited into their Play wallet.
@@ -370,9 +344,9 @@ impl Env {
         self.get::<st::Wallet>(&wallet_pda(owner, 0)).balance
     }
 
+    /// onair_core set_excluded by the admin (no-op when already excluded, e.g. a house authority).
     pub fn exclude(&mut self, wallet: &Pubkey, reason: u8) {
-        let (addr, bump) = pda_bump(&[b"excluded", wallet.as_ref()], &onair_core::ID);
-        self.put(&addr, &onair_core::ID, &onair_core::Excluded { wallet: *wallet, reason, bump });
+        self.stack.exclude(&mut self.svm, wallet, reason);
     }
 
     pub fn create_stream(&mut self, creator: &Keypair, id: u64, coin: Option<Pubkey>) -> Pubkey {
@@ -398,52 +372,21 @@ impl Env {
     pub fn call(&self, c: &Pubkey) -> st::Call { self.get(c) }
     pub fn ride(&self, r: &Pubkey) -> st::RideRound { self.get(r) }
 
-    // ------------------------------------------------------------ Sentinel mock accounts
+    // ------------------------------------------------------------ Sentinel vault
+    /// A real Sentinel (kind 0, 3-of-5) Play vault holding 1,000,000,000 points from one depositor,
+    /// with a standing allowance for onair_calls (10,000 per draw, 1,000,000 outstanding) approved by
+    /// its quorum.
     pub fn setup_sentinel(&mut self) -> Pubkey {
-        let (vault, vbump) = pda_bump(&[b"vault", &[0u8], &[0u8]], &quorum_vaults::ID);
-        let vt = token_addr(&vault, &self.pts_mint);
-        let mint = self.pts_mint;
-        self.put_token(&vt, &mint, &vault, 1_000_000_000 * UNIT);
-        self.put(
-            &vault,
-            &quorum_vaults::ID,
-            &quorum_vaults::Vault {
-                kind: 0,
-                mode: 0,
-                mint,
-                treasury: vt,
-                share_mint: Pubkey::default(),
-                free: 1_000_000_000 * UNIT,
-                reserved: 0,
-                outstanding: 0,
-                paused: false,
-                bump: vbump,
-            },
-        );
-        let (al, abump) = pda_bump(&[b"allowance", vault.as_ref(), onair_calls::ID.as_ref()], &quorum_vaults::ID);
-        self.put(
-            &al,
-            &quorum_vaults::ID,
-            &quorum_vaults::Allowance {
-                vault,
-                grantee_program: onair_calls::ID,
-                max_per_draw: 10_000 * UNIT,
-                max_outstanding: 1_000_000 * UNIT,
-                outstanding: 0,
-                bump: abump,
-            },
-        );
-        vault
+        let v = self.stack.vault(&mut self.svm, 0, 0, self.pts_mint, 1_000_000_000 * UNIT);
+        v.allow(&mut self.svm, &onair_calls::ID, 10_000 * UNIT, 1_000_000 * UNIT);
+        let key = v.vault;
+        assert_eq!(key, vault_pda(0));
+        self.sentinel = Some(v);
+        key
     }
 
-    /// quorum_vaults' draw/repay bodies are written by another wave-1 agent; mirror the token
-    /// movement they make so escrow accounting stays exact.
-    fn mock_vault_move(&mut self, delta: i128) {
-        let e = escrow_pda(0);
-        let amt = self.token_amount(&e) as i128 + delta;
-        let mint = self.pts_mint;
-        self.put_token(&e, &mint, &grantee_auth(), amt as u64);
-        self.sentinel_net += delta;
+    pub fn sentinel_treasury(&self) -> Pubkey {
+        pda(&[quorum_vaults::seeds::TREASURY, vault_pda(0).as_ref()], &quorum_vaults::ID)
     }
 
     fn core_group(&self, stream: &st::Stream) -> (Option<Pubkey>, Option<Pubkey>, Option<Pubkey>, Option<Pubkey>) {
@@ -455,9 +398,13 @@ impl Env {
     }
 
     // ------------------------------------------------------------ calls
-    pub fn ix_open(&self, signer: &Pubkey, stream: &Pubkey, args: OpenCallArgs) -> (Instruction, Pubkey) {
+    pub fn ix_open(&self, signer: &Pubkey, stream: &Pubkey, mut args: OpenCallArgs) -> (Instruction, Pubkey) {
         let s = self.stream(stream);
         let call = call_pda(stream, s.next_call);
+        // House args are reused across opens in some tests: the sealed secret is always this call's.
+        if s.is_house && args.secret_hash != [0u8; 32] {
+            args.secret_hash = window_hash(&call);
+        }
         let ride = if args.ride_rung && s.active_ride != Pubkey::default() { Some(s.active_ride) } else { None };
         let core = if args.ride_rung { self.core_group(&s) } else { (None, None, None, None) };
         let seeded = args.seed_each > 0;
@@ -476,7 +423,7 @@ impl Env {
                 treasury: seeded.then(|| treasury_pda(0)),
                 sentinel_vault: seeded.then_some(vault),
                 sentinel_allowance: seeded.then(|| allowance_pda(&vault)),
-                sentinel_treasury: seeded.then(|| token_addr(&vault, &self.pts_mint)),
+                sentinel_treasury: seeded.then(|| self.sentinel_treasury()),
                 escrow: seeded.then(|| escrow_pda(0)),
                 grantee_auth: seeded.then(grantee_auth),
                 token_program: seeded.then_some(spl_token::ID),
@@ -489,16 +436,24 @@ impl Env {
     }
 
     pub fn try_open(&mut self, signer: &Keypair, stream: &Pubkey, args: OpenCallArgs) -> (TxResult, Pubkey) {
-        let seed = args.seed_each;
         let (ix, call) = self.ix_open(&kp(signer), stream, args);
         let r = self.send(&[ix], signer, &[]);
         if r.is_ok() {
             self.calls.push(call);
-            if seed > 0 {
-                self.mock_vault_move(2 * seed as i128);
-            }
+            self.seal_window(&call);
         }
         (r, call)
+    }
+
+    /// The house seals the call's window on onair_proof (commit_questions kind WINDOW) in the same
+    /// second the call opens, so committed_at <= lock_at. No-op for creator streams.
+    pub fn seal_window(&mut self, call: &Pubkey) {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        if s.is_house && c.secret_hash != [0u8; 32] {
+            let auth = self.creator_authority(&s);
+            h::ok(self.stack.commit_window(&mut self.svm, &auth, call, c.secret_hash));
+        }
     }
 
     pub fn open(&mut self, signer: &Keypair, stream: &Pubkey, args: OpenCallArgs) -> Pubkey {
@@ -512,7 +467,7 @@ impl Env {
         let s = self.stream(stream);
         OpenCallArgs {
             question_hash: [7u8; 32],
-            secret_hash: if s.is_house { [9u8; 32] } else { [0u8; 32] },
+            secret_hash: if s.is_house { window_hash(&call_pda(stream, s.next_call)) } else { [0u8; 32] },
             ..Default::default()
         }
     }
@@ -564,32 +519,66 @@ impl Env {
         self.send(&[ix], &k, &[])
     }
 
+    /// Produces a real onair_proof verdict for `call` in the wanted state:
+    /// - PENDING: post_ai_verdict with the models disagreeing (Grade M, waits for a review panel);
+    ///   asking for PROVISIONAL on a PENDING verdict draws a review panel of staked resolvers, every
+    ///   seat votes `outcome` and tally_panel makes it PROVISIONAL;
+    /// - PROVISIONAL: settle_feed signed by the stream creator's feed key. A house call whose
+    ///   `drand_round` is its own lock round goes through Grade R: the house reveals the window sealed at
+    ///   open for that round first. Any other round is a Grade F verdict naming that round;
+    /// - FINAL: PROVISIONAL, then the dispute window passes (clock moves on) and finalize runs;
+    /// - DISPUTED: PROVISIONAL, then a fresh wallet opens a dispute claiming the other side.
     pub fn set_verdict(&mut self, call: &Pubkey, outcome: u8, status: u8, drand_round: u64) {
-        let (addr, bump) = pda_bump(&[b"verdict", call.as_ref()], &onair_proof::ID);
-        let now = self.now();
-        self.put(
-            &addr,
-            &onair_proof::ID,
-            &onair_proof::Verdict {
-                subject: *call,
-                grade: 2,
-                outcome,
-                status,
-                evidence_root: [1u8; 32],
-                drand_round,
-                settled_at: now,
-                dispute_ends_at: now + 600,
-                bump,
-                creator: Pubkey::default(),
-                mode: 0,
-                pot: 0,
-                models_agree: false,
-                confidence_bps: 0,
-                ai_outcome: 0,
-                original_outcome: 0,
-                settled_by: Pubkey::default(),
-            },
-        );
+        use onair_proof::{grade, outcome as o, status as st};
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let creator = self.creator_authority(&s);
+        match status {
+            st::PENDING => {
+                let out = if outcome == o::NONE { o::YES } else { outcome };
+                h::ok(self.stack.ai_verdict(&mut self.svm, &creator, call, s.mode, out, false, 5_000));
+            }
+            st::PROVISIONAL if self.exists(&verdict_pda(call)) => {
+                // A Grade M verdict waiting on review: a resolver panel votes `outcome` and tallies.
+                assert_eq!(self.get::<onair_proof::Verdict>(&verdict_pda(call)).status, st::PENDING);
+                while self.resolvers.len() < 3 {
+                    let r = self.stack.resolver(&mut self.svm);
+                    self.resolvers.push(r);
+                }
+                h::ok(self.stack.draw_panel(&mut self.svm, call, &creator, onair_proof::panel_kind::REVIEW));
+                let rs: Vec<Keypair> = self.resolvers.iter().map(|k| k.insecure_clone()).collect();
+                self.stack.vote_all(&mut self.svm, call, onair_proof::panel_kind::REVIEW, &rs, |_| outcome);
+                h::ok(self.stack.tally_review(&mut self.svm, call));
+            }
+            st::PROVISIONAL | st::FINAL | st::DISPUTED => {
+                let replay = s.is_house && drand_round != 0 && drand_round == c.drand_round;
+                if replay {
+                    let w = h::p::commit(call, onair_proof::commit_kind::WINDOW);
+                    if !self.get::<onair_proof::Commitment>(&w).revealed {
+                        h::ok(self.stack.reveal_window(&mut self.svm, &creator, call, window_secret(call), drand_round));
+                    }
+                }
+                let g = if replay { grade::REPLAY } else { grade::FEED };
+                h::ok(self.stack.settle_feed(&mut self.svm, &creator, call, g, s.mode, outcome, drand_round));
+                if status == st::FINAL {
+                    let v: onair_proof::Verdict = self.get(&verdict_pda(call));
+                    self.set_time(v.dispute_ends_at);
+                    h::ok(self.stack.finalize(&mut self.svm, call));
+                } else if status == st::DISPUTED {
+                    let other = if outcome == o::YES { o::NO } else { o::YES };
+                    let (_, _, r) = self.stack.open_dispute(&mut self.svm, call, &creator, s.mode, other, 100 * UNIT);
+                    h::ok(r);
+                }
+            }
+            _ => panic!("set_verdict: unsupported status {status}"),
+        }
+        let v: onair_proof::Verdict = self.get(&verdict_pda(call));
+        assert_eq!(v.status, status, "verdict status");
+    }
+
+    /// The creator authority behind a stream (core Creator.authority).
+    pub fn creator_authority(&self, s: &st::Stream) -> Pubkey {
+        self.get::<onair_core::Creator>(&s.creator).authority
     }
 
     fn settle_like_accounts(&self, call: &Pubkey) -> (st::Call, st::Stream, Option<Pubkey>, [Option<Pubkey>; 4], [Option<Pubkey>; 8]) {
@@ -603,7 +592,7 @@ impl Env {
             seeded.then(|| treasury_pda(0)),
             seeded.then_some(vault),
             seeded.then(|| allowance_pda(&vault)),
-            seeded.then(|| token_addr(&vault, &self.pts_mint)),
+            seeded.then(|| self.sentinel_treasury()),
             seeded.then(|| escrow_pda(0)),
             seeded.then(grantee_auth),
             seeded.then_some(spl_token::ID),
@@ -612,25 +601,21 @@ impl Env {
         (c, s, ride, [core.0, core.1, core.2, core.3], sentinel)
     }
 
-    fn after_settle(&mut self, r: &TxResult) {
-        if let Ok(m) = r {
-            for e in events::<onair_calls::events::SeedRepaid>(&m.logs) {
-                self.mock_vault_move(-(e.returned as i128));
-            }
-        }
-    }
-
     pub fn ix_settle(&self, call: &Pubkey) -> Instruction {
         let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
+        let window_pda = h::p::commit(call, onair_proof::commit_kind::WINDOW);
         calls_ix(
             onair_calls::accounts::SettleCall {
                 stream: c.stream,
                 call: *call,
                 verdict: verdict_pda(call),
+                window: self.exists(&window_pda).then_some(window_pda),
+                proof_program: Some(onair_proof::ID),
                 ride,
-                core_config: core[0],
+                // core_config + caller_auth always ride along so settle can record the pot on the verdict.
+                core_config: Some(core_config_pda()),
                 creator: core[1],
-                caller_auth: core[2],
+                caller_auth: Some(caller_auth()),
                 core_program: core[3],
                 treasury: sn[0],
                 sentinel_vault: sn[1],
@@ -649,7 +634,6 @@ impl Env {
         let ix = self.ix_settle(call);
         let k = self.keeper.insecure_clone();
         let r = self.send(&[ix], &k, &[]);
-        self.after_settle(&r);
         r
     }
 
@@ -678,7 +662,6 @@ impl Env {
             onair_calls::instruction::VoidForward {},
         );
         let r = self.send(&[ix], signer, &[]);
-        self.after_settle(&r);
         r
     }
 
@@ -875,5 +858,19 @@ impl Env {
             sum += (total - c.paid_out - c.fee_total) as u128;
         }
         assert_eq!(escrow, sum, "escrow {} != ledgers {}", escrow, sum);
+        if let Some(v) = &self.sentinel {
+            let al = v.allowance(&onair_calls::ID);
+            v.check(&self.svm, &[al]);
+            // Every seed still in a live (unsettled) call is exactly the allowance's outstanding.
+            let live: u64 = self
+                .calls
+                .iter()
+                .map(|c| self.call(c))
+                .filter(|c| c.phase == onair_calls::state::phase::OPEN || c.phase == onair_calls::state::phase::LOCKED)
+                .map(|c| 2 * c.seed_each)
+                .sum();
+            let a: quorum_vaults::Allowance = self.get(&al);
+            assert_eq!(a.outstanding, live, "Sentinel outstanding must equal the seeds in live calls");
+        }
     }
 }

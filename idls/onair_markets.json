@@ -1,0 +1,2339 @@
+{
+  "address": "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg",
+  "metadata": {
+    "name": "onair_markets",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Onair onair_markets program"
+  },
+  "instructions": [
+    {
+      "name": "collect_liquidity",
+      "docs": [
+        "After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand",
+        "everything back to the Oracle vault. `repay(principal - loss, loss)` closes the drawn",
+        "principal exactly (amount + loss == principal); anything above principal is booked with",
+        "`book_gain`. Permissionless."
+      ],
+      "discriminator": [
+        232,
+        244,
+        206,
+        212,
+        214,
+        136,
+        23,
+        44
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "link",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "pm_market",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "collateral_mint"
+        },
+        {
+          "name": "yes_mint",
+          "writable": true
+        },
+        {
+          "name": "no_mint",
+          "writable": true
+        },
+        {
+          "name": "pm_vault",
+          "writable": true
+        },
+        {
+          "name": "stage",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "lp_yes",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  121,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_no",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112,
+                  95,
+                  110,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ret",
+          "docs": [
+            "Grantee-owned account the Oracle vault pulls the repayment from."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                230,
+                11,
+                216,
+                166,
+                97,
+                199,
+                123,
+                207,
+                167,
+                171,
+                211,
+                156,
+                233,
+                61,
+                237,
+                53,
+                57,
+                36,
+                9,
+                216,
+                222,
+                103,
+                112,
+                255,
+                94,
+                34,
+                20,
+                176,
+                230,
+                154,
+                132,
+                194
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "oracle_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  149,
+                  73,
+                  182,
+                  237,
+                  133,
+                  234,
+                  73,
+                  133,
+                  24,
+                  212,
+                  254,
+                  220,
+                  207,
+                  126,
+                  71,
+                  18,
+                  84,
+                  101,
+                  197,
+                  187,
+                  4,
+                  185,
+                  175,
+                  149,
+                  160,
+                  11,
+                  162,
+                  129,
+                  113,
+                  57,
+                  247,
+                  209
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "pm_amm_program",
+          "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_market",
+      "docs": [
+        "Create a pm-AMM binary market with this program's per-market PDA as authority, linked to",
+        "a stream and segment. The signer must be a registered creator (house included)."
+      ],
+      "discriminator": [
+        103,
+        226,
+        97,
+        235,
+        200,
+        188,
+        251,
+        254
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_creator",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "link",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  105,
+                  110,
+                  107
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  109,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "pm_market",
+          "writable": true
+        },
+        {
+          "name": "collateral_mint"
+        },
+        {
+          "name": "yes_mint",
+          "writable": true
+        },
+        {
+          "name": "no_mint",
+          "writable": true
+        },
+        {
+          "name": "pm_vault",
+          "writable": true
+        },
+        {
+          "name": "yes_metadata",
+          "writable": true
+        },
+        {
+          "name": "no_metadata",
+          "writable": true
+        },
+        {
+          "name": "fee_account",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stage",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  103,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_metadata_program"
+        },
+        {
+          "name": "pm_amm_program",
+          "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "rent",
+          "address": "SysvarRent111111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "market_id",
+          "type": "u64"
+        },
+        {
+          "name": "end_ts",
+          "type": "i64"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "initial_price_bps",
+          "type": "u16"
+        },
+        {
+          "name": "kind",
+          "type": "u8"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "stream",
+          "type": "pubkey"
+        },
+        {
+          "name": "segment",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "deposit_liquidity",
+      "docs": [
+        "Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)",
+        "into the market's stage account, then deposit as the market authority. The LP position",
+        "belongs to the authority and comes back to the vault through `collect_liquidity`."
+      ],
+      "discriminator": [
+        245,
+        99,
+        59,
+        25,
+        151,
+        71,
+        233,
+        249
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "link",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "pm_market",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "collateral_mint"
+        },
+        {
+          "name": "pm_vault",
+          "writable": true
+        },
+        {
+          "name": "stage",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "lp_position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pm_market"
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                230,
+                11,
+                216,
+                166,
+                97,
+                199,
+                123,
+                207,
+                167,
+                171,
+                211,
+                156,
+                233,
+                61,
+                237,
+                53,
+                57,
+                36,
+                9,
+                216,
+                222,
+                103,
+                112,
+                255,
+                94,
+                34,
+                20,
+                176,
+                230,
+                154,
+                132,
+                194
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "oracle_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  149,
+                  73,
+                  182,
+                  237,
+                  133,
+                  234,
+                  73,
+                  133,
+                  24,
+                  212,
+                  254,
+                  220,
+                  207,
+                  126,
+                  71,
+                  18,
+                  84,
+                  101,
+                  197,
+                  187,
+                  4,
+                  185,
+                  175,
+                  149,
+                  160,
+                  11,
+                  162,
+                  129,
+                  113,
+                  57,
+                  247,
+                  209
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "pm_amm_program",
+          "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "resolve",
+      "docs": [
+        "Resolve from a final onair_proof Verdict whose subject is this link. Yes/No resolves",
+        "pm-AMM (it requires end time reached); Void leaves pm-AMM unresolved and marks the link."
+      ],
+      "discriminator": [
+        246,
+        150,
+        236,
+        206,
+        108,
+        63,
+        58,
+        10
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "signer": true
+        },
+        {
+          "name": "link",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "pm_market",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "pm_amm_program",
+          "address": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "route_fees",
+      "docs": [
+        "Split the authority's 1% swap fee: half to the creator (0.5% of volume), half to the",
+        "Oracle vault treasury (0.5%). Permissionless."
+      ],
+      "discriminator": [
+        227,
+        170,
+        48,
+        115,
+        154,
+        57,
+        59,
+        81
+      ],
+      "accounts": [
+        {
+          "name": "cranker",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "link",
+          "writable": true
+        },
+        {
+          "name": "authority",
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "fee_account",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "creator_token",
+          "writable": true
+        },
+        {
+          "name": "collateral_mint"
+        },
+        {
+          "name": "ret",
+          "docs": [
+            "Grantee-owned account the Oracle vault pulls booked income from."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "oracle_vault",
+          "writable": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  108,
+                  108,
+                  111,
+                  119,
+                  97,
+                  110,
+                  99,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "oracle_vault"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  149,
+                  73,
+                  182,
+                  237,
+                  133,
+                  234,
+                  73,
+                  133,
+                  24,
+                  212,
+                  254,
+                  220,
+                  207,
+                  126,
+                  71,
+                  18,
+                  84,
+                  101,
+                  197,
+                  187,
+                  4,
+                  185,
+                  175,
+                  149,
+                  160,
+                  11,
+                  162,
+                  129,
+                  113,
+                  57,
+                  247,
+                  209
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                57,
+                162,
+                226,
+                166,
+                55,
+                127,
+                15,
+                248,
+                59,
+                130,
+                81,
+                226,
+                172,
+                92,
+                246,
+                11,
+                236,
+                99,
+                188,
+                92,
+                217,
+                38,
+                30,
+                17,
+                89,
+                70,
+                193,
+                211,
+                169,
+                120,
+                126,
+                11
+              ]
+            }
+          }
+        },
+        {
+          "name": "oracle_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "quorum_vaults_program",
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "MarketLink",
+      "discriminator": [
+        139,
+        170,
+        251,
+        156,
+        201,
+        29,
+        55,
+        150
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "FeesRouted",
+      "discriminator": [
+        56,
+        253,
+        137,
+        175,
+        193,
+        91,
+        110,
+        159
+      ]
+    },
+    {
+      "name": "LiquidityCollected",
+      "discriminator": [
+        147,
+        58,
+        228,
+        68,
+        255,
+        242,
+        185,
+        46
+      ]
+    },
+    {
+      "name": "LiquidityDeposited",
+      "discriminator": [
+        218,
+        155,
+        74,
+        193,
+        59,
+        66,
+        94,
+        122
+      ]
+    },
+    {
+      "name": "MarketCreated",
+      "discriminator": [
+        88,
+        184,
+        130,
+        231,
+        226,
+        84,
+        6,
+        58
+      ]
+    },
+    {
+      "name": "MarketResolved",
+      "discriminator": [
+        89,
+        67,
+        230,
+        95,
+        143,
+        106,
+        199,
+        202
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "EndTooSoon",
+      "msg": "end time must be more than 300 s out"
+    },
+    {
+      "code": 6001,
+      "name": "BadKind",
+      "msg": "unknown market kind"
+    },
+    {
+      "code": 6002,
+      "name": "BadMode",
+      "msg": "unknown mode"
+    },
+    {
+      "code": 6003,
+      "name": "WrongMint",
+      "msg": "collateral mint does not match the mode"
+    },
+    {
+      "code": 6004,
+      "name": "WrongPmMarket",
+      "msg": "pm-AMM market address does not match the market id"
+    },
+    {
+      "code": 6005,
+      "name": "NotOpen",
+      "msg": "market is not open"
+    },
+    {
+      "code": 6006,
+      "name": "NotResolved",
+      "msg": "market is not resolved"
+    },
+    {
+      "code": 6007,
+      "name": "VerdictNotFinal",
+      "msg": "verdict is not final"
+    },
+    {
+      "code": 6008,
+      "name": "NoOutcome",
+      "msg": "verdict has no outcome"
+    },
+    {
+      "code": 6009,
+      "name": "NotEnded",
+      "msg": "market has not reached its end time"
+    },
+    {
+      "code": 6010,
+      "name": "NotAdmin",
+      "msg": "only the Onair admin may do this"
+    },
+    {
+      "code": 6011,
+      "name": "WrongVault",
+      "msg": "vault does not match"
+    },
+    {
+      "code": 6012,
+      "name": "WrongTokenAccount",
+      "msg": "token account does not match"
+    },
+    {
+      "code": 6013,
+      "name": "DrawShort",
+      "msg": "liquidity draw did not arrive"
+    },
+    {
+      "code": 6014,
+      "name": "ZeroAmount",
+      "msg": "zero amount"
+    },
+    {
+      "code": 6015,
+      "name": "NothingToRoute",
+      "msg": "nothing to route"
+    },
+    {
+      "code": 6016,
+      "name": "Overflow",
+      "msg": "math overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "Allowance",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Standing allowance the quorum signed for a grantee program.",
+        "PDA seeds: [ALLOWANCE, vault.as_ref(), grantee_program.as_ref()]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "grantee_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "max_per_draw",
+            "type": "u64"
+          },
+          {
+            "name": "max_outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "grantee_auth",
+            "docs": [
+              "PDA [GRANTEE_AUTH] of grantee_program, the only key that may draw or repay."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "total_drawn",
+            "type": "u64"
+          },
+          {
+            "name": "total_repaid",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          },
+          {
+            "name": "proposal",
+            "type": "u64"
+          },
+          {
+            "name": "updated_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Fields may be appended, never reordered or removed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "docs": [
+              "Play-mode points mint (PTS). Real mode uses the native mint (wrapped devnet SOL)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "house_creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_program",
+            "docs": [
+              "Programs allowed to call add_exposure / release_exposure / slash_bond (their CALLER_AUTH PDAs)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "exposure_cap_bps",
+            "docs": [
+              "Max exposure as basis points of bond (8000 = 80%)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "pass_mint",
+            "docs": [
+              "Non-transferable Token-2022 eligibility pass mint (default until init_pass_mint)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of calls_program, cached so the hot path skips find_program_address."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of proof_program."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "bond_cooldown",
+            "type": "i64"
+          },
+          {
+            "name": "mint_auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_auth_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Creator",
+      "docs": [
+        "FROZEN INTERFACE (wave 0)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_key",
+            "docs": [
+              "Signs Grade F feed events and Grade R checkpoints for this creator."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "bond",
+            "docs": [
+              "Bond per mode, in that mode's mint base units. index 0 = play, 1 = real."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "exposure",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "slashed",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "last_exposure_at",
+            "docs": [
+              "Unix time of the last add/release exposure; bond withdrawals wait config.bond_cooldown after it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "disputes_open",
+            "docs": [
+              "Open disputes against this creator's verdicts (set by onair_proof). Withdrawals blocked while > 0."
+            ],
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeesRouted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "to_creator",
+            "type": "u64"
+          },
+          {
+            "name": "to_oracle",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LiquidityCollected",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "returned",
+            "type": "u64"
+          },
+          {
+            "name": "principal",
+            "type": "u64"
+          },
+          {
+            "name": "loss",
+            "type": "u64"
+          },
+          {
+            "name": "gain",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LiquidityDeposited",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Market",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_id",
+            "type": "u64"
+          },
+          {
+            "name": "collateral_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "no_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "start_ts",
+            "type": "i64"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "l_zero",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_yes",
+            "type": "u128"
+          },
+          {
+            "name": "reserve_no",
+            "type": "u128"
+          },
+          {
+            "name": "last_accrual_ts",
+            "type": "i64"
+          },
+          {
+            "name": "cum_yes_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "cum_no_per_share",
+            "type": "u128"
+          },
+          {
+            "name": "total_yes_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_no_distributed",
+            "type": "u64"
+          },
+          {
+            "name": "total_lp_shares",
+            "type": "u128"
+          },
+          {
+            "name": "resolved",
+            "type": "bool"
+          },
+          {
+            "name": "winning_side",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "name",
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          },
+          {
+            "name": "initial_price_bps",
+            "type": "u16"
+          },
+          {
+            "name": "group",
+            "type": "pubkey"
+          },
+          {
+            "name": "unclaimed_excess_yes",
+            "type": "u64"
+          },
+          {
+            "name": "unclaimed_excess_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market_id",
+            "type": "u64"
+          },
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "segment",
+            "type": "u32"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "initial_price_bps",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketLink",
+      "docs": [
+        "One per pm-AMM market. Verdict subject for resolution is this account's key.",
+        "PDA seeds: [LINK, pm_market]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market_id",
+            "type": "u64"
+          },
+          {
+            "name": "stream",
+            "docs": [
+              "onair_calls Stream this market belongs to."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "segment",
+            "type": "u32"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "docs": [
+              "onair_proof outcome once resolved (1 yes, 2 no, 3 void)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "Creator wallet that receives 0.5% of volume."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "fee_account",
+            "type": "pubkey"
+          },
+          {
+            "name": "stage",
+            "type": "pubkey"
+          },
+          {
+            "name": "end_ts",
+            "type": "i64"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "lp_deposited",
+            "type": "u64"
+          },
+          {
+            "name": "lp_returned",
+            "type": "u64"
+          },
+          {
+            "name": "fees_to_creator",
+            "type": "u64"
+          },
+          {
+            "name": "fees_to_oracle",
+            "type": "u64"
+          },
+          {
+            "name": "auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MarketResolved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "link",
+            "type": "pubkey"
+          },
+          {
+            "name": "pm_market",
+            "type": "pubkey"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Vault",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). PDA seeds: [VAULT, &[kind], &[mode]]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "Token account owned by this vault PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "share_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "free",
+            "docs": [
+              "Free, reserved for open obligations, and lent out to grantees, in mint base units."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "reserved",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "admin",
+            "docs": [
+              "Policy key, held by a Squads v4 multisig."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "threshold",
+            "type": "u8"
+          },
+          {
+            "name": "signer_count",
+            "type": "u8"
+          },
+          {
+            "name": "signers",
+            "type": {
+              "array": [
+                "pubkey",
+                7
+              ]
+            }
+          },
+          {
+            "name": "signer_epoch",
+            "docs": [
+              "Bumps on every signer change; approvals from an older set stop counting."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "deployed",
+            "docs": [
+              "Cost basis of funds moved out by Transfer proposals (strategy positions)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_adjust",
+            "docs": [
+              "Marked value change of deployed funds."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "nav_marked_at",
+            "type": "i64"
+          },
+          {
+            "name": "withdraw_delay",
+            "docs": [
+              "Seconds a withdrawal request waits before it can be processed (the epoch)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "deposit_cap",
+            "docs": [
+              "Max NAV after a deposit; 0 means no cap."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_mark_step_bps",
+            "docs": [
+              "Max NAV change one agent may make in one mark_nav or return_funds."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "proposal_ttl",
+            "type": "i64"
+          },
+          {
+            "name": "next_proposal",
+            "type": "u64"
+          },
+          {
+            "name": "queue_head",
+            "type": "u64"
+          },
+          {
+            "name": "queue_tail",
+            "type": "u64"
+          },
+          {
+            "name": "queued_shares",
+            "type": "u64"
+          },
+          {
+            "name": "treasury_bump",
+            "type": "u8"
+          },
+          {
+            "name": "share_bump",
+            "type": "u8"
+          },
+          {
+            "name": "escrow_bump",
+            "type": "u8"
+          },
+          {
+            "name": "total_gain",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Verdict",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
+        "PDA seeds: [VERDICT, subject.as_ref()]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "evidence_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "onair_core Creator PDA whose bond backs this verdict."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 play, 1 real: which bond and which dispute escrow."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "pot",
+            "docs": [
+              "Total pool of the subject, recorded by onair_calls (record_pot); sizes the dispute bond and slash."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "models_agree",
+            "docs": [
+              "Grade M: both models agreed."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "ai_outcome",
+            "docs": [
+              "Grade M: the AI's proposed outcome (outcome stays NONE while a review panel is pending)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "docs": [
+              "Outcome before a dispute overturned it."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "settled_by",
+            "docs": [
+              "Key whose signature (or post) settled this verdict."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    }
+  ]
+}

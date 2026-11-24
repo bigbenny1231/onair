@@ -4,6 +4,7 @@
 #   mock_grantee.so           test-only grantee that CPIs quorum_vaults draw / repay
 # Run inside the toolchain image: scripts/chain/docker.sh './scripts/chain/build-test-programs.sh'
 set -euo pipefail
+[ -n "${SSL_CERT_FILE:-}" ] && export GIT_SSL_CAINFO="$SSL_CERT_FILE"
 cd "$(dirname "$0")/../.."
 DBC_REPO=https://github.com/MeteoraAg/dynamic-bonding-curve.git
 DBC_COMMIT=3bde880   # main on 2026-11-24 (program v0.2.3; IDL from @meteora-ag/dynamic-bonding-curve-sdk 2.0.0 matches)

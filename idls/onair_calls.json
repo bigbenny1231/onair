@@ -1,0 +1,5279 @@
+{
+  "address": "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo",
+  "metadata": {
+    "name": "onair_calls",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Onair onair_calls program"
+  },
+  "instructions": [
+    {
+      "name": "cash_out",
+      "docs": [
+        "Cashes a rider out at shares x index: between rungs, during an open rung (taken back off",
+        "the survive side), or after the ride ended. A busted ride pays zero."
+      ],
+      "discriminator": [
+        1,
+        110,
+        57,
+        58,
+        159,
+        157,
+        243,
+        192
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "relations": [
+            "rider"
+          ]
+        },
+        {
+          "name": "rider",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "session",
+          "docs": [
+            "Checked against owner and signer in the handler."
+          ],
+          "optional": true
+        },
+        {
+          "name": "rung_call",
+          "writable": true,
+          "optional": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim",
+      "docs": [
+        "Credits a position's payout (or refund on a void) to the owner's wallet. Permissionless",
+        "crank: the money only ever goes to the owner's wallet."
+      ],
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_creator_fees",
+      "docs": [
+        "Moves the creator's 0.8% share into the creator's wallet in the stream's mode."
+      ],
+      "discriminator": [
+        0,
+        23,
+        125,
+        234,
+        156,
+        118,
+        134,
+        89
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "stream"
+          ]
+        },
+        {
+          "name": "stream",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_dispute_payout",
+      "docs": [
+        "After a dispute overturned the verdict a call settled on, a wronged position takes what it",
+        "would have received under the corrected outcome minus what it received, from the onair_core",
+        "dispute pool (the creator's slashed bond, less the disputer's reward). Winners keep their",
+        "payout. When the slash is short, every wronged position gets the same fraction. The tokens",
+        "land in the mode escrow and credit the owner's wallet. Permissionless crank."
+      ],
+      "discriminator": [
+        173,
+        100,
+        211,
+        128,
+        56,
+        163,
+        2,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "commit_batch",
+      "docs": [
+        "Marks a batch boundary. On the base layer it only records the point (event); inside an",
+        "ephemeral rollup the `er` build's commit_state instruction commits accounts back."
+      ],
+      "discriminator": [
+        27,
+        234,
+        100,
+        224,
+        134,
+        31,
+        168,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "create_session",
+      "docs": [
+        "Authorizes an ephemeral signer for place_call / join_ride / cash_out until `expires_at`,",
+        "up to `spend_cap` total stake. `lamports` funds the signer's fees and rent."
+      ],
+      "discriminator": [
+        242,
+        193,
+        143,
+        179,
+        150,
+        25,
+        122,
+        227
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "session",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  101,
+                  115,
+                  115,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              },
+              {
+                "kind": "arg",
+                "path": "session_signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "session_signer_account",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "session_signer",
+          "type": "pubkey"
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        },
+        {
+          "name": "spend_cap",
+          "type": "u64"
+        },
+        {
+          "name": "lamports",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "create_stream",
+      "discriminator": [
+        71,
+        188,
+        111,
+        127,
+        108,
+        40,
+        229,
+        158
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  114,
+                  101,
+                  97,
+                  116,
+                  111,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "stream",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  114,
+                  101,
+                  97,
+                  109
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              },
+              {
+                "kind": "arg",
+                "path": "id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        },
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "coin_mint",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "deposit",
+      "discriminator": [
+        242,
+        35,
+        198,
+        137,
+        82,
+        225,
+        242,
+        182
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "end_ride",
+      "docs": [
+        "Ends a ride between rungs. Riders cash out at the final index."
+      ],
+      "discriminator": [
+        180,
+        7,
+        206,
+        55,
+        164,
+        216,
+        203,
+        5
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_config",
+      "discriminator": [
+        23,
+        235,
+        115,
+        232,
+        168,
+        96,
+        1,
+        231
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "keeper",
+          "type": "pubkey"
+        },
+        {
+          "name": "fee_recipients",
+          "type": {
+            "array": [
+              "pubkey",
+              3
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "init_treasury",
+      "docs": [
+        "One escrow per mode. Mode 0 must use core's PTS mint, mode 1 the native mint."
+      ],
+      "discriminator": [
+        105,
+        152,
+        173,
+        51,
+        158,
+        151,
+        49,
+        14
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "join_ride",
+      "docs": [
+        "Joins the survive side of the ride at the current index. Between rungs the stake waits",
+        "in the ride; while a rung is open it goes straight into that rung's survive pool."
+      ],
+      "discriminator": [
+        241,
+        252,
+        48,
+        83,
+        148,
+        33,
+        41,
+        137
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton (only init_config creates it); owner and discriminator checked."
+          ]
+        },
+        {
+          "name": "stream",
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true
+        },
+        {
+          "name": "rider",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "ride"
+              },
+              {
+                "kind": "account",
+                "path": "wallet.owner",
+                "account": "Wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "session",
+          "docs": [
+            "Checked against owner and signer in the handler."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet.owner",
+                "account": "Wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "rung_call",
+          "docs": [
+            "The open rung call, required while a rung is open."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "core_config",
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "caller_auth",
+          "optional": true
+        },
+        {
+          "name": "core_program",
+          "optional": true,
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "stake",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "lock_call",
+      "docs": [
+        "Permissionless once lock_at passes. On house streams it records the drand quicknet round",
+        "the watch window starts on: the first round published 2 s or more after lock."
+      ],
+      "discriminator": [
+        73,
+        57,
+        227,
+        204,
+        160,
+        86,
+        207,
+        242
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "open_call",
+      "docs": [
+        "Opens the next call on a stream: 12 s open, lock, 30 s watch. On house streams it stores",
+        "the sealed window secret; the keeper may seed both sides from Sentinel; as a ride rung the",
+        "riders' block joins the survive side."
+      ],
+      "discriminator": [
+        153,
+        26,
+        89,
+        45,
+        252,
+        243,
+        183,
+        62
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream",
+          "writable": true
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream"
+              },
+              {
+                "kind": "account",
+                "path": "stream.next_call",
+                "account": "Stream"
+              }
+            ]
+          }
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "core_config",
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "caller_auth",
+          "optional": true
+        },
+        {
+          "name": "core_program",
+          "optional": true,
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "treasury",
+          "optional": true
+        },
+        {
+          "name": "sentinel_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_allowance",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_treasury",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "grantee_auth",
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true
+        },
+        {
+          "name": "vaults_program",
+          "optional": true,
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "OpenCallArgs"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "place_call",
+      "docs": [
+        "Moves `amount` of the wallet's balance onto a side. Signed by the owner or by a session",
+        "key. Rejected at or after lock, for excluded wallets, for the creator on their own stream,",
+        "and on holder-only calls below the coin threshold."
+      ],
+      "discriminator": [
+        11,
+        8,
+        17,
+        8,
+        195,
+        166,
+        211,
+        69
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "docs": [
+            "The wallet owner, or a session signer the owner authorized."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "docs": [
+            "Singleton (only init_config creates it); owner and discriminator checked."
+          ]
+        },
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "position",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  115,
+                  105,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              },
+              {
+                "kind": "account",
+                "path": "wallet.owner",
+                "account": "Wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "session",
+          "docs": [
+            "Checked against owner and signer in the handler."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet.owner",
+                "account": "Wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "holder_token",
+          "docs": [
+            "Coin balance for holder-only calls."
+          ],
+          "optional": true
+        },
+        {
+          "name": "core_config",
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "caller_auth",
+          "optional": true
+        },
+        {
+          "name": "core_program",
+          "optional": true,
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "side",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "record_call_pot",
+      "docs": [
+        "Permissionless: records a locked or finished call's pot on its verdict (onair_proof",
+        "record_pot) when settle has not done it yet, e.g. while a Grade M review panel is out."
+      ],
+      "discriminator": [
+        206,
+        223,
+        149,
+        31,
+        215,
+        39,
+        191,
+        203
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call"
+        },
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_program",
+          "address": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "revoke_session",
+      "discriminator": [
+        86,
+        92,
+        198,
+        120,
+        144,
+        2,
+        7,
+        194
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "session"
+          ]
+        },
+        {
+          "name": "session",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "set_config",
+      "discriminator": [
+        108,
+        158,
+        154,
+        175,
+        212,
+        98,
+        52,
+        66
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "keeper",
+          "type": "pubkey"
+        },
+        {
+          "name": "fee_recipients",
+          "type": {
+            "array": [
+              "pubkey",
+              3
+            ]
+          }
+        },
+        {
+          "name": "paused",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "set_stream",
+      "discriminator": [
+        189,
+        45,
+        254,
+        69,
+        57,
+        28,
+        178,
+        135
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "stream"
+          ]
+        },
+        {
+          "name": "stream",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "operator",
+          "type": "pubkey"
+        },
+        {
+          "name": "coin_mint",
+          "type": {
+            "option": "pubkey"
+          }
+        }
+      ]
+    },
+    {
+      "name": "settle_call",
+      "docs": [
+        "Permissionless. Reads the onair_proof Verdict for the call: YES/NO pays, VOID refunds.",
+        "House calls with no usable verdict by the reveal deadline void. Also steps or busts the",
+        "ride when the call is a rung, repays the Sentinel seed, and releases creator exposure."
+      ],
+      "discriminator": [
+        58,
+        230,
+        6,
+        58,
+        104,
+        245,
+        154,
+        227
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "docs": [
+            "Writable: settle records the call's pot on it (onair_proof record_pot)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "window",
+          "docs": [
+            "House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash)."
+          ],
+          "optional": true
+        },
+        {
+          "name": "proof_program",
+          "docs": [
+            "Needed when the verdict has no pot recorded yet (with core_config and caller_auth)."
+          ],
+          "optional": true,
+          "address": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "core_config",
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "caller_auth",
+          "optional": true
+        },
+        {
+          "name": "core_program",
+          "optional": true,
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "treasury",
+          "optional": true
+        },
+        {
+          "name": "sentinel_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_allowance",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_treasury",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "grantee_auth",
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true
+        },
+        {
+          "name": "vaults_program",
+          "optional": true,
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "start_ride",
+      "discriminator": [
+        198,
+        221,
+        145,
+        132,
+        226,
+        85,
+        136,
+        97
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream",
+          "writable": true
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  105,
+                  100,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream"
+              },
+              {
+                "kind": "account",
+                "path": "stream.next_ride",
+                "account": "Stream"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "question_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "survive_side",
+          "type": "u8"
+        }
+      ]
+    },
+    {
+      "name": "sweep_fees",
+      "docs": [
+        "Permissionless: sends the protocol, holder fund and resolver shares to the configured",
+        "recipients' token accounts."
+      ],
+      "discriminator": [
+        175,
+        225,
+        98,
+        71,
+        118,
+        66,
+        34,
+        148
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "protocol_token",
+          "writable": true
+        },
+        {
+          "name": "holder_token",
+          "writable": true
+        },
+        {
+          "name": "resolver_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "void_forward",
+      "docs": [
+        "Voids a call so the stream can move forward: the keeper any time before settle, the",
+        "stream authority or operator while the call is still open, anyone once the call is stale."
+      ],
+      "discriminator": [
+        112,
+        147,
+        153,
+        225,
+        177,
+        251,
+        8,
+        204
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "core_config",
+          "optional": true
+        },
+        {
+          "name": "creator",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "caller_auth",
+          "optional": true
+        },
+        {
+          "name": "core_program",
+          "optional": true,
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        },
+        {
+          "name": "treasury",
+          "optional": true
+        },
+        {
+          "name": "sentinel_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_allowance",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "sentinel_treasury",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "grantee_auth",
+          "optional": true
+        },
+        {
+          "name": "token_program",
+          "optional": true
+        },
+        {
+          "name": "vaults_program",
+          "optional": true,
+          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "withdraw",
+      "discriminator": [
+        183,
+        18,
+        70,
+        156,
+        148,
+        109,
+        161,
+        34
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "wallet"
+          ]
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "user_token",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Call",
+      "discriminator": [
+        62,
+        231,
+        169,
+        58,
+        154,
+        150,
+        83,
+        196
+      ]
+    },
+    {
+      "name": "CallsConfig",
+      "discriminator": [
+        40,
+        207,
+        79,
+        215,
+        8,
+        168,
+        83,
+        74
+      ]
+    },
+    {
+      "name": "Position",
+      "discriminator": [
+        170,
+        188,
+        143,
+        228,
+        122,
+        64,
+        247,
+        208
+      ]
+    },
+    {
+      "name": "RidePosition",
+      "discriminator": [
+        254,
+        243,
+        61,
+        58,
+        13,
+        6,
+        57,
+        98
+      ]
+    },
+    {
+      "name": "RideRound",
+      "discriminator": [
+        20,
+        101,
+        245,
+        169,
+        161,
+        79,
+        112,
+        212
+      ]
+    },
+    {
+      "name": "SessionToken",
+      "discriminator": [
+        233,
+        4,
+        115,
+        14,
+        46,
+        21,
+        1,
+        15
+      ]
+    },
+    {
+      "name": "Stream",
+      "discriminator": [
+        166,
+        224,
+        59,
+        4,
+        202,
+        10,
+        186,
+        83
+      ]
+    },
+    {
+      "name": "Treasury",
+      "discriminator": [
+        238,
+        239,
+        123,
+        238,
+        89,
+        1,
+        168,
+        253
+      ]
+    },
+    {
+      "name": "Wallet",
+      "discriminator": [
+        24,
+        89,
+        59,
+        139,
+        81,
+        154,
+        232,
+        95
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "BatchCommitted",
+      "discriminator": [
+        25,
+        162,
+        27,
+        192,
+        130,
+        19,
+        134,
+        247
+      ]
+    },
+    {
+      "name": "CallDisputePaid",
+      "discriminator": [
+        89,
+        232,
+        145,
+        124,
+        221,
+        87,
+        62,
+        245
+      ]
+    },
+    {
+      "name": "CallExposureChanged",
+      "discriminator": [
+        240,
+        204,
+        165,
+        212,
+        70,
+        178,
+        198,
+        72
+      ]
+    },
+    {
+      "name": "CallLocked",
+      "discriminator": [
+        196,
+        146,
+        114,
+        32,
+        252,
+        94,
+        41,
+        1
+      ]
+    },
+    {
+      "name": "CallOpened",
+      "discriminator": [
+        80,
+        97,
+        83,
+        218,
+        46,
+        113,
+        128,
+        51
+      ]
+    },
+    {
+      "name": "CallPlaced",
+      "discriminator": [
+        44,
+        59,
+        104,
+        178,
+        60,
+        9,
+        6,
+        175
+      ]
+    },
+    {
+      "name": "CallPotRecorded",
+      "discriminator": [
+        169,
+        17,
+        58,
+        5,
+        73,
+        47,
+        130,
+        59
+      ]
+    },
+    {
+      "name": "CallSettled",
+      "discriminator": [
+        240,
+        201,
+        54,
+        197,
+        132,
+        33,
+        150,
+        213
+      ]
+    },
+    {
+      "name": "CallVoided",
+      "discriminator": [
+        235,
+        179,
+        221,
+        215,
+        118,
+        75,
+        52,
+        215
+      ]
+    },
+    {
+      "name": "CallsConfigSet",
+      "discriminator": [
+        115,
+        172,
+        199,
+        178,
+        119,
+        74,
+        255,
+        205
+      ]
+    },
+    {
+      "name": "Claimed",
+      "discriminator": [
+        217,
+        192,
+        123,
+        72,
+        108,
+        150,
+        248,
+        33
+      ]
+    },
+    {
+      "name": "CreatorFeesClaimed",
+      "discriminator": [
+        189,
+        178,
+        21,
+        181,
+        171,
+        179,
+        131,
+        1
+      ]
+    },
+    {
+      "name": "FeesSwept",
+      "discriminator": [
+        96,
+        218,
+        115,
+        136,
+        74,
+        170,
+        202,
+        172
+      ]
+    },
+    {
+      "name": "RideBusted",
+      "discriminator": [
+        2,
+        185,
+        80,
+        128,
+        72,
+        62,
+        252,
+        95
+      ]
+    },
+    {
+      "name": "RideCashedOut",
+      "discriminator": [
+        45,
+        61,
+        108,
+        241,
+        211,
+        69,
+        153,
+        53
+      ]
+    },
+    {
+      "name": "RideEnded",
+      "discriminator": [
+        90,
+        15,
+        153,
+        192,
+        174,
+        148,
+        32,
+        109
+      ]
+    },
+    {
+      "name": "RideJoined",
+      "discriminator": [
+        69,
+        11,
+        56,
+        27,
+        5,
+        64,
+        104,
+        130
+      ]
+    },
+    {
+      "name": "RideRungOpened",
+      "discriminator": [
+        35,
+        201,
+        222,
+        254,
+        89,
+        248,
+        231,
+        206
+      ]
+    },
+    {
+      "name": "RideRungVoided",
+      "discriminator": [
+        164,
+        26,
+        202,
+        60,
+        95,
+        197,
+        137,
+        188
+      ]
+    },
+    {
+      "name": "RideStarted",
+      "discriminator": [
+        62,
+        156,
+        220,
+        95,
+        182,
+        238,
+        0,
+        193
+      ]
+    },
+    {
+      "name": "RideStepped",
+      "discriminator": [
+        233,
+        199,
+        92,
+        177,
+        247,
+        148,
+        185,
+        220
+      ]
+    },
+    {
+      "name": "SeedDrawn",
+      "discriminator": [
+        48,
+        246,
+        86,
+        166,
+        122,
+        44,
+        12,
+        240
+      ]
+    },
+    {
+      "name": "SeedRepaid",
+      "discriminator": [
+        247,
+        56,
+        95,
+        134,
+        46,
+        108,
+        68,
+        93
+      ]
+    },
+    {
+      "name": "SessionCreated",
+      "discriminator": [
+        107,
+        111,
+        254,
+        25,
+        21,
+        122,
+        220,
+        225
+      ]
+    },
+    {
+      "name": "SessionRevoked",
+      "discriminator": [
+        90,
+        48,
+        35,
+        234,
+        203,
+        192,
+        126,
+        211
+      ]
+    },
+    {
+      "name": "StreamCreated",
+      "discriminator": [
+        93,
+        150,
+        91,
+        15,
+        166,
+        8,
+        251,
+        166
+      ]
+    },
+    {
+      "name": "StreamUpdated",
+      "discriminator": [
+        75,
+        197,
+        141,
+        24,
+        35,
+        178,
+        107,
+        101
+      ]
+    },
+    {
+      "name": "TreasuryCreated",
+      "discriminator": [
+        190,
+        59,
+        58,
+        105,
+        76,
+        234,
+        21,
+        199
+      ]
+    },
+    {
+      "name": "WalletDeposited",
+      "discriminator": [
+        247,
+        102,
+        245,
+        161,
+        224,
+        221,
+        192,
+        189
+      ]
+    },
+    {
+      "name": "Withdrawn",
+      "discriminator": [
+        20,
+        89,
+        223,
+        198,
+        194,
+        124,
+        219,
+        13
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "Paused",
+      "msg": "Program is paused"
+    },
+    {
+      "code": 6001,
+      "name": "Unauthorized",
+      "msg": "Not allowed"
+    },
+    {
+      "code": 6002,
+      "name": "BadMode",
+      "msg": "Mode must be 0 (play) or 1 (real)"
+    },
+    {
+      "code": 6003,
+      "name": "BadMint",
+      "msg": "Mint does not match the mode"
+    },
+    {
+      "code": 6004,
+      "name": "ZeroAmount",
+      "msg": "Amount must be above zero"
+    },
+    {
+      "code": 6005,
+      "name": "InsufficientBalance",
+      "msg": "Insufficient wallet balance"
+    },
+    {
+      "code": 6006,
+      "name": "BadSide",
+      "msg": "Side must be 1 (yes) or 2 (no)"
+    },
+    {
+      "code": 6007,
+      "name": "CallLocked",
+      "msg": "Calls are locked for this window"
+    },
+    {
+      "code": 6008,
+      "name": "WrongPhase",
+      "msg": "Call is not in the right phase"
+    },
+    {
+      "code": 6009,
+      "name": "TooEarly",
+      "msg": "Too early"
+    },
+    {
+      "code": 6010,
+      "name": "Excluded",
+      "msg": "Wallet is excluded from trading"
+    },
+    {
+      "code": 6011,
+      "name": "OwnStream",
+      "msg": "A creator cannot call on their own stream"
+    },
+    {
+      "code": 6012,
+      "name": "HolderGate",
+      "msg": "Holder-only call: coin balance below the threshold"
+    },
+    {
+      "code": 6013,
+      "name": "NoCoin",
+      "msg": "Holder-only calls need a coin mint on the stream"
+    },
+    {
+      "code": 6014,
+      "name": "MissingSecret",
+      "msg": "House calls need a sealed window secret"
+    },
+    {
+      "code": 6015,
+      "name": "VerdictNotReady",
+      "msg": "Verdict not ready"
+    },
+    {
+      "code": 6016,
+      "name": "BadVerdict",
+      "msg": "Verdict does not match this call"
+    },
+    {
+      "code": 6017,
+      "name": "DrandMismatch",
+      "msg": "Verdict drand round does not match the call"
+    },
+    {
+      "code": 6018,
+      "name": "AlreadyClaimed",
+      "msg": "Already claimed"
+    },
+    {
+      "code": 6019,
+      "name": "NothingToClaim",
+      "msg": "Nothing to claim"
+    },
+    {
+      "code": 6020,
+      "name": "PoolExceeded",
+      "msg": "Payouts would exceed the pool"
+    },
+    {
+      "code": 6021,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6022,
+      "name": "MissingCoreAccounts",
+      "msg": "Missing onair_core accounts for exposure"
+    },
+    {
+      "code": 6023,
+      "name": "MissingSentinelAccounts",
+      "msg": "Missing Sentinel vault accounts"
+    },
+    {
+      "code": 6024,
+      "name": "BadSentinel",
+      "msg": "Sentinel accounts do not match"
+    },
+    {
+      "code": 6025,
+      "name": "SeedNotAllowed",
+      "msg": "Only the keeper may request Sentinel seeds"
+    },
+    {
+      "code": 6026,
+      "name": "RideNotActive",
+      "msg": "Ride is not active"
+    },
+    {
+      "code": 6027,
+      "name": "RideAlreadyActive",
+      "msg": "Ride already active on this stream"
+    },
+    {
+      "code": 6028,
+      "name": "RideLocked",
+      "msg": "Riders are locked into the current rung"
+    },
+    {
+      "code": 6029,
+      "name": "BadRide",
+      "msg": "Ride account or rung call missing or wrong"
+    },
+    {
+      "code": 6030,
+      "name": "NothingToCashOut",
+      "msg": "Nothing to cash out"
+    },
+    {
+      "code": 6031,
+      "name": "SessionInvalid",
+      "msg": "Session signer not authorized"
+    },
+    {
+      "code": 6032,
+      "name": "SessionExpired",
+      "msg": "Session expired"
+    },
+    {
+      "code": 6033,
+      "name": "SessionCapExceeded",
+      "msg": "Session spend cap reached"
+    },
+    {
+      "code": 6034,
+      "name": "BadExpiry",
+      "msg": "Session expiry out of range"
+    },
+    {
+      "code": 6035,
+      "name": "BadRecipient",
+      "msg": "Fee recipient account does not match"
+    },
+    {
+      "code": 6036,
+      "name": "BadEscrow",
+      "msg": "Escrow account does not match the treasury"
+    },
+    {
+      "code": 6037,
+      "name": "MissingProofAccounts",
+      "msg": "Missing onair_proof accounts to record the pot"
+    },
+    {
+      "code": 6038,
+      "name": "WindowMismatch",
+      "msg": "House Grade R verdict needs the window sealed at open"
+    },
+    {
+      "code": 6039,
+      "name": "NotOverturned",
+      "msg": "No overturned dispute for this call, or the call already settled on the corrected outcome"
+    },
+    {
+      "code": 6040,
+      "name": "NothingOwed",
+      "msg": "Nothing owed to this position from the dispute pool"
+    }
+  ],
+  "types": [
+    {
+      "name": "Allowance",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Standing allowance the quorum signed for a grantee program.",
+        "PDA seeds: [ALLOWANCE, vault.as_ref(), grantee_program.as_ref()]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "grantee_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "max_per_draw",
+            "type": "u64"
+          },
+          {
+            "name": "max_outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "grantee_auth",
+            "docs": [
+              "PDA [GRANTEE_AUTH] of grantee_program, the only key that may draw or repay."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "total_drawn",
+            "type": "u64"
+          },
+          {
+            "name": "total_repaid",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          },
+          {
+            "name": "proposal",
+            "type": "u64"
+          },
+          {
+            "name": "updated_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BatchCommitted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "next_call",
+            "type": "u64"
+          },
+          {
+            "name": "at",
+            "type": "i64"
+          },
+          {
+            "name": "ephemeral",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Call",
+      "docs": [
+        "PDA [CALL, stream, index_le]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          },
+          {
+            "name": "question_hash",
+            "docs": [
+              "sha256 of the question text (the text travels in the event and off chain)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "phase",
+            "type": "u8"
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "lock_at",
+            "docs": [
+              "No call is accepted at or after this time."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "watch_starts_at",
+            "type": "i64"
+          },
+          {
+            "name": "watch_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "reveal_deadline",
+            "docs": [
+              "House streams: if no verdict by this time the call voids. 0 on creator streams."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "secret_hash",
+            "docs": [
+              "House streams: sealed fingerprint of the window secret posted at open."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "docs": [
+              "drand quicknet round the watch window starts on (house streams, set by lock_call)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "holder_threshold",
+            "docs": [
+              "Minimum Show Coin balance to call (0 = open to all)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "yes_pool",
+            "docs": [
+              "Totals per side, including Sentinel seeds and the riders' block."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "no_pool",
+            "type": "u64"
+          },
+          {
+            "name": "seed_each",
+            "docs": [
+              "Sentinel seed on each side (drawn 2x at open, repaid at settle)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "ride",
+            "docs": [
+              "RideRound this call is a rung of (default = not a rung)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "survive_side",
+            "docs": [
+              "The rung's survive side (1 yes, 2 no), 0 when not a rung."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "rider_pool",
+            "docs": [
+              "The riders' block on the survive side."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "exposure",
+            "docs": [
+              "Exposure added to the creator in onair_core, released at settle or void."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "outcome",
+            "docs": [
+              "onair_proof outcome: 0 none, 1 yes, 2 no, 3 void."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "winning_pool",
+            "type": "u64"
+          },
+          {
+            "name": "losing_pool",
+            "type": "u64"
+          },
+          {
+            "name": "fee_total",
+            "type": "u64"
+          },
+          {
+            "name": "paid_out",
+            "docs": [
+              "Everything paid out of this call so far (claims, riders' block, seed return)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "dispute_paid",
+            "docs": [
+              "Paid to wronged positions from the onair_core dispute pool after an overturn."
+            ],
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallDisputePaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "entitled",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallExposureChanged",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "added",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallLocked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "watch_starts_at",
+            "type": "i64"
+          },
+          {
+            "name": "watch_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "reveal_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "yes_pool",
+            "type": "u64"
+          },
+          {
+            "name": "no_pool",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          },
+          {
+            "name": "question_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "lock_at",
+            "type": "i64"
+          },
+          {
+            "name": "watch_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "secret_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "holder_threshold",
+            "type": "u64"
+          },
+          {
+            "name": "seed_each",
+            "type": "u64"
+          },
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "rider_pool",
+            "type": "u64"
+          },
+          {
+            "name": "yes_pool",
+            "type": "u64"
+          },
+          {
+            "name": "no_pool",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallPlaced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "side",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "yes_pool",
+            "type": "u64"
+          },
+          {
+            "name": "no_pool",
+            "type": "u64"
+          },
+          {
+            "name": "session",
+            "type": "bool"
+          },
+          {
+            "name": "balance",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallPotRecorded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "pot",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallSettled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "winning_pool",
+            "type": "u64"
+          },
+          {
+            "name": "losing_pool",
+            "type": "u64"
+          },
+          {
+            "name": "fee_total",
+            "type": "u64"
+          },
+          {
+            "name": "creator_fee",
+            "type": "u64"
+          },
+          {
+            "name": "protocol_fee",
+            "type": "u64"
+          },
+          {
+            "name": "holder_fee",
+            "type": "u64"
+          },
+          {
+            "name": "resolver_fee",
+            "type": "u64"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "verdict_status",
+            "type": "u8"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallVoided",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason",
+            "type": "u8"
+          },
+          {
+            "name": "refunded_pool",
+            "type": "u64"
+          },
+          {
+            "name": "at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallsConfig",
+      "docs": [
+        "Program config. PDA [CONFIG]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "keeper",
+            "docs": [
+              "House runner / keeper key: may open calls on any stream and request Sentinel seeds."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "fee_recipients",
+            "docs": [
+              "Wallets that receive swept fees: [protocol, holder fund, resolver pool]."
+            ],
+            "type": {
+              "array": [
+                "pubkey",
+                3
+              ]
+            }
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CallsConfigSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "keeper",
+            "type": "pubkey"
+          },
+          {
+            "name": "fee_recipients",
+            "type": {
+              "array": [
+                "pubkey",
+                3
+              ]
+            }
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Claimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "refund",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Commitment",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "committed_at",
+            "type": "i64"
+          },
+          {
+            "name": "revealed",
+            "type": "bool"
+          },
+          {
+            "name": "revealed_at",
+            "type": "i64"
+          },
+          {
+            "name": "answer",
+            "docs": [
+              "QUESTION: the revealed answer (outcome code)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "secret",
+            "docs": [
+              "WINDOW: the revealed secret."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "drand_sig",
+            "docs": [
+              "drand BLS signature bytes (48 for quicknet, 96 for the default chain); verified off chain and in the browser."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                96
+              ]
+            }
+          },
+          {
+            "name": "drand_sig_len",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). Fields may be appended, never reordered or removed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pts_mint",
+            "docs": [
+              "Play-mode points mint (PTS). Real mode uses the native mint (wrapped devnet SOL)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "house_creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_program",
+            "docs": [
+              "Programs allowed to call add_exposure / release_exposure / slash_bond (their CALLER_AUTH PDAs)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "exposure_cap_bps",
+            "docs": [
+              "Max exposure as basis points of bond (8000 = 80%)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "pass_mint",
+            "docs": [
+              "Non-transferable Token-2022 eligibility pass mint (default until init_pass_mint)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "calls_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of calls_program, cached so the hot path skips find_program_address."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "proof_caller",
+            "docs": [
+              "[CALLER_AUTH] PDA of proof_program."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "bond_cooldown",
+            "type": "i64"
+          },
+          {
+            "name": "mint_auth_bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_auth_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Creator",
+      "docs": [
+        "FROZEN INTERFACE (wave 0)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "feed_key",
+            "docs": [
+              "Signs Grade F feed events and Grade R checkpoints for this creator."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "bond",
+            "docs": [
+              "Bond per mode, in that mode's mint base units. index 0 = play, 1 = real."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "exposure",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "slashed",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "rep",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "last_exposure_at",
+            "docs": [
+              "Unix time of the last add/release exposure; bond withdrawals wait config.bond_cooldown after it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "disputes_open",
+            "docs": [
+              "Open disputes against this creator's verdicts (set by onair_proof). Withdrawals blocked while > 0."
+            ],
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CreatorFeesClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Dispute",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "verdict",
+            "type": "pubkey"
+          },
+          {
+            "name": "disputer",
+            "type": "pubkey"
+          },
+          {
+            "name": "claimed_outcome",
+            "type": "u8"
+          },
+          {
+            "name": "bond",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "slashed",
+            "type": "u64"
+          },
+          {
+            "name": "reward",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeesSwept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "protocol",
+            "type": "u64"
+          },
+          {
+            "name": "holder",
+            "type": "u64"
+          },
+          {
+            "name": "resolver",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OpenCallArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "question_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "holder_threshold",
+            "docs": [
+              "Minimum Show Coin balance to call; 0 = open to all."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "secret_hash",
+            "docs": [
+              "House streams: sealed fingerprint of the window secret (required there)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "seed_each",
+            "docs": [
+              "Sentinel seed per side; keeper only. 0 = no seed."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "ride_rung",
+            "docs": [
+              "Open this call as the next rung of the stream's active ride."
+            ],
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Position",
+      "docs": [
+        "PDA [POSITION, call, owner]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "yes_amount",
+            "type": "u64"
+          },
+          {
+            "name": "no_amount",
+            "type": "u64"
+          },
+          {
+            "name": "claimed",
+            "type": "bool"
+          },
+          {
+            "name": "payout",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "dispute_claimed",
+            "docs": [
+              "Set once the position took its share of the dispute pool after an overturn."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "dispute_payout",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideBusted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "rungs",
+            "type": "u32"
+          },
+          {
+            "name": "lost",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideCashedOut",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          },
+          {
+            "name": "payout",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideEnded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          },
+          {
+            "name": "rungs",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideJoined",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake",
+            "type": "u64"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          },
+          {
+            "name": "session",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RidePosition",
+      "docs": [
+        "PDA [RIDER, ride, owner]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          },
+          {
+            "name": "stake",
+            "docs": [
+              "Total staked (display only; value comes from shares)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "entry_index",
+            "type": "u64"
+          },
+          {
+            "name": "cashed_out",
+            "type": "bool"
+          },
+          {
+            "name": "payout",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideRound",
+      "docs": [
+        "A Ride on a stream. PDA [RIDE, stream, id_le]. Rungs are consecutive calls of the stream",
+        "opened as rungs; riders sit on each rung's survive side."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "survive_side",
+            "type": "u8"
+          },
+          {
+            "name": "question_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "index",
+            "docs": [
+              "Fixed point, 1e9 = 1.0. A rider's value is shares x index / 1e9."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "total_shares",
+            "type": "u64"
+          },
+          {
+            "name": "balance",
+            "docs": [
+              "Tokens the ride holds between rungs (the riders' block is in the rung call while open)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "rung_call",
+            "docs": [
+              "The rung call riders are in now (default = between rungs)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "rungs",
+            "type": "u32"
+          },
+          {
+            "name": "riders",
+            "type": "u32"
+          },
+          {
+            "name": "started_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideRungOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "rider_pool",
+            "type": "u64"
+          },
+          {
+            "name": "index",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideRungVoided",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "returned",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideStarted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "survive_side",
+            "type": "u8"
+          },
+          {
+            "name": "question_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideStepped",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "old_index",
+            "type": "u64"
+          },
+          {
+            "name": "new_index",
+            "type": "u64"
+          },
+          {
+            "name": "rider_payout",
+            "type": "u64"
+          },
+          {
+            "name": "rungs",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SeedDrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "seed_each",
+            "type": "u64"
+          },
+          {
+            "name": "total",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SeedRepaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "returned",
+            "type": "u64"
+          },
+          {
+            "name": "loss",
+            "type": "u64"
+          },
+          {
+            "name": "gain",
+            "type": "u64"
+          },
+          {
+            "name": "principal",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SessionCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
+          },
+          {
+            "name": "spend_cap",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SessionRevoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SessionToken",
+      "docs": [
+        "A wallet's authorization for an ephemeral signer (MagicBlock session-keys style).",
+        "PDA [SESSION, owner, session_signer]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "session_signer",
+            "type": "pubkey"
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
+          },
+          {
+            "name": "spend_cap",
+            "docs": [
+              "Max total stake the session may place."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "spent",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Stream",
+      "docs": [
+        "PDA [STREAM, authority, id_le]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "onair_core Creator PDA of the authority."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "operator",
+            "docs": [
+              "Extra key allowed to run the stream (house runner, host console). Default = none."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "coin_mint",
+            "docs": [
+              "Show Coin mint for holder-only calls. Default = none."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "next_call",
+            "type": "u64"
+          },
+          {
+            "name": "next_ride",
+            "type": "u64"
+          },
+          {
+            "name": "active_ride",
+            "docs": [
+              "Current RideRound (default = none)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "creator_fees",
+            "type": "u64"
+          },
+          {
+            "name": "protocol_fees",
+            "type": "u64"
+          },
+          {
+            "name": "holder_fees",
+            "type": "u64"
+          },
+          {
+            "name": "resolver_fees",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "caller_bump",
+            "docs": [
+              "Bumps of this program's CALLER_AUTH and GRANTEE_AUTH PDAs, cached so the hot path signs",
+              "CPIs without re-deriving them (a wrong account then fails the CPI signer check)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "grantee_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StreamCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "type": "bool"
+          },
+          {
+            "name": "coin_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StreamUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "operator",
+            "type": "pubkey"
+          },
+          {
+            "name": "coin_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Treasury",
+      "docs": [
+        "One per mode. PDA [TREASURY, [mode]]. Holds the escrow token account every Wallet balance,",
+        "open pool, ride balance and unswept fee in that mode lives in."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "escrow",
+            "docs": [
+              "Token account PDA [ESCROW, [mode]], authority GRANTEE_AUTH."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "token_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "decimals",
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TreasuryCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "escrow",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Vault",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). PDA seeds: [VAULT, &[kind], &[mode]]. Fields after `bump` appended in wave 1."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "Token account owned by this vault PDA."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "share_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "free",
+            "docs": [
+              "Free, reserved for open obligations, and lent out to grantees, in mint base units."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "reserved",
+            "type": "u64"
+          },
+          {
+            "name": "outstanding",
+            "type": "u64"
+          },
+          {
+            "name": "paused",
+            "type": "bool"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "admin",
+            "docs": [
+              "Policy key, held by a Squads v4 multisig."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "threshold",
+            "type": "u8"
+          },
+          {
+            "name": "signer_count",
+            "type": "u8"
+          },
+          {
+            "name": "signers",
+            "type": {
+              "array": [
+                "pubkey",
+                7
+              ]
+            }
+          },
+          {
+            "name": "signer_epoch",
+            "docs": [
+              "Bumps on every signer change; approvals from an older set stop counting."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "deployed",
+            "docs": [
+              "Cost basis of funds moved out by Transfer proposals (strategy positions)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_adjust",
+            "docs": [
+              "Marked value change of deployed funds."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "nav_marked_at",
+            "type": "i64"
+          },
+          {
+            "name": "withdraw_delay",
+            "docs": [
+              "Seconds a withdrawal request waits before it can be processed (the epoch)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "deposit_cap",
+            "docs": [
+              "Max NAV after a deposit; 0 means no cap."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "max_mark_step_bps",
+            "docs": [
+              "Max NAV change one agent may make in one mark_nav or return_funds."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "proposal_ttl",
+            "type": "i64"
+          },
+          {
+            "name": "next_proposal",
+            "type": "u64"
+          },
+          {
+            "name": "queue_head",
+            "type": "u64"
+          },
+          {
+            "name": "queue_tail",
+            "type": "u64"
+          },
+          {
+            "name": "queued_shares",
+            "type": "u64"
+          },
+          {
+            "name": "treasury_bump",
+            "type": "u8"
+          },
+          {
+            "name": "share_bump",
+            "type": "u8"
+          },
+          {
+            "name": "escrow_bump",
+            "type": "u8"
+          },
+          {
+            "name": "total_gain",
+            "type": "u64"
+          },
+          {
+            "name": "total_loss",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Verdict",
+      "docs": [
+        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
+        "PDA seeds: [VERDICT, subject.as_ref()]."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "subject",
+            "type": "pubkey"
+          },
+          {
+            "name": "grade",
+            "type": "u8"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "evidence_root",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "drand_round",
+            "type": "u64"
+          },
+          {
+            "name": "settled_at",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "creator",
+            "docs": [
+              "onair_core Creator PDA whose bond backs this verdict."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 play, 1 real: which bond and which dispute escrow."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "pot",
+            "docs": [
+              "Total pool of the subject, recorded by onair_calls (record_pot); sizes the dispute bond and slash."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "models_agree",
+            "docs": [
+              "Grade M: both models agreed."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "confidence_bps",
+            "type": "u16"
+          },
+          {
+            "name": "ai_outcome",
+            "docs": [
+              "Grade M: the AI's proposed outcome (outcome stays NONE while a review panel is pending)."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "docs": [
+              "Outcome before a dispute overturned it."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "settled_by",
+            "docs": [
+              "Key whose signature (or post) settled this verdict."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Wallet",
+      "docs": [
+        "A user's spendable balance in one mode. PDA [WALLET, owner, [mode]]. Placing calls moves",
+        "balance into pools without token CPIs, so it is cheap and runs on an ephemeral rollup."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "balance",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WalletDeposited",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "balance",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Withdrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "balance",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ]
+}
