@@ -21,6 +21,7 @@ if (!token && env.AGENTS_ALLOW_NO_AUTH !== "true") {
 const keys = loadKeys(env.AGENT_KEYS_DIR, env.AGENT_DEV_KEYS === "true");
 const chainMode = env.AGENTS_CHAIN ?? "logging";
 let chain: ChainAdapter;
+let creatorFacts: ((a: string) => Promise<{ bonded: boolean; excluded: boolean }>) | undefined;
 if (chainMode === "logging") chain = new LoggingChainAdapter(logger);
 else if (chainMode === "solana") {
   if (!env.SOLANA_RPC_URL) {
@@ -34,6 +35,8 @@ else if (chainMode === "solana") {
     commitment: env.SOLANA_COMMITMENT === "finalized" ? "finalized" : "confirmed",
     screeningTtlS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : undefined,
   });
+  const sol = chain as SolanaChainAdapter;
+  creatorFacts = (a) => sol.creatorFacts(a);
 } else {
   logger.log("error", `AGENTS_CHAIN must be logging or solana, not ${chainMode}`);
   process.exit(1);
@@ -53,7 +56,9 @@ const runner = new Runner({
 });
 
 const port = Number(env.PORT ?? 8788);
-const server = createAgentsServer(runner, token, logger);
+// Studio coin screening (wallet-signed, public): AGENTS_STUDIO_ORIGINS is a comma list of page origins, or "*".
+const studioOrigins = (env.AGENTS_STUDIO_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+const server = createAgentsServer(runner, token, logger, { creatorFacts, origins: studioOrigins });
 server.listen(port, env.HOST ?? "0.0.0.0", () => {
   logger.log("info", "agents listening", { port, chain: chainMode, signers: runner.signers(), devKeys: env.AGENT_DEV_KEYS === "true" });
 });

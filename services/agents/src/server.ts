@@ -3,11 +3,12 @@ import { timingSafeEqual } from "node:crypto";
 import { canonicalJson } from "./canonical.js";
 import type { Logger } from "./log.js";
 import { EventError, type Runner } from "./runner.js";
+import { corsHeaders, ReplayGuard, verifyStudioRequest, type CreatorFactsReader } from "./studio.js";
 
-function send(res: ServerResponse, status: number, body: unknown) {
+function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   // canonicalJson writes bigint amounts as decimal strings.
   const text = canonicalJson(body ?? null);
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text) });
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), ...extra });
   res.end(text);
 }
 
@@ -41,12 +42,40 @@ async function body(req: IncomingMessage, max = 16 * 1024 * 1024): Promise<unkno
  *   GET  /log?limit=                           vault decisions with rationale hashes
  *   GET  /signers                              each role's public key
  *   GET  /healthz
+ *
+ * Public Studio route (wallet-signed, see studio.ts; no bearer token, CORS from AGENTS_STUDIO_ORIGINS):
+ *   POST /studio/screen-coin   { message, signature } with action "screen_coin" and payload
+ *                              { mint, name, symbol, uri, description? }. The signer is the creator.
+ *                              Bond and exclusion come from onair_core, never from the request.
  */
-export function createAgentsServer(runner: Runner, token: string | null, logger?: Logger): Server {
+export interface StudioOptions {
+  /** Reads onair_core for the signer. Without it the route answers 503: screening would trust the caller. */
+  creatorFacts?: CreatorFactsReader;
+  origins?: string[];
+  now?: () => number;
+}
+
+export function createAgentsServer(runner: Runner, token: string | null, logger?: Logger, studio: StudioOptions = {}): Server {
+  const guard = new ReplayGuard();
+  const now = studio.now ?? (() => Date.now());
   return createServer(async (req, res) => {
+    const cors = corsHeaders(req.headers.origin, studio.origins ?? []);
     try {
       const url = new URL(req.url ?? "/", "http://agents");
       if (req.method === "GET" && url.pathname === "/healthz") return send(res, 200, { ok: true });
+      if (url.pathname === "/studio/screen-coin") {
+        if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+        if (req.method !== "POST") return send(res, 405, { error: "method not allowed" }, cors);
+        if (!studio.creatorFacts) return send(res, 503, { error: "screening needs chain reads (AGENTS_CHAIN=solana)" }, cors);
+        const r = verifyStudioRequest<{ mint?: unknown; name?: unknown; symbol?: unknown; uri?: unknown; description?: unknown }>(await body(req, 16 * 1024), "screen_coin", Math.floor(now() / 1000), guard);
+        const p = r.payload;
+        if (typeof p.mint !== "string" || typeof p.name !== "string" || typeof p.symbol !== "string" || typeof p.uri !== "string") throw new EventError("mint, name, symbol and uri are required");
+        if (p.name.length > 32 || p.symbol.length > 10 || p.uri.length > 200) throw new EventError("name, symbol or uri too long");
+        const facts = await studio.creatorFacts(r.authority);
+        const out = await runner.handle({ type: "coin_created", coin: { mint: p.mint, name: p.name, symbol: p.symbol, uri: p.uri, description: typeof p.description === "string" ? p.description.slice(0, 500) : undefined, creator: r.authority, creatorBonded: facts.bonded, creatorExcluded: facts.excluded } });
+        const sr = out as { model?: { reasons?: string[] } | null };
+        return send(res, 200, { ...(out as object), reasons: sr.model?.reasons ?? [], signer: runner.signers().screening }, cors);
+      }
       if (!authorized(req, token)) return send(res, 401, { error: "unauthorized" });
       if (req.method === "POST" && url.pathname === "/events") return send(res, 200, await runner.handle(await body(req)));
       if (req.method === "GET" && url.pathname === "/log") {
@@ -62,9 +91,9 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
       }
       return send(res, 404, { error: "not found" });
     } catch (err) {
-      if (err instanceof EventError) return send(res, 400, { error: err.message });
+      if (err instanceof EventError) return send(res, 400, { error: err.message }, cors);
       logger?.log("error", "agents request failed", { error: err instanceof Error ? err.message : String(err) });
-      return send(res, 500, { error: "internal error" });
+      return send(res, 500, { error: "internal error" }, cors);
     }
   });
 }
