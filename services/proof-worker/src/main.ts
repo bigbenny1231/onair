@@ -1,0 +1,128 @@
+import { address } from "@solana/kit";
+import type { ChainAdapter } from "./chain/adapter.js";
+import { LoggingChainAdapter } from "./chain/logging.js";
+import { loadKeypairFile, SolanaChainAdapter } from "./chain/solana.js";
+import { checkSourceUrl, loadConfig, type Config } from "./config.js";
+import { JsonLogger } from "./log.js";
+import { createProofServer } from "./server.js";
+import { FfmpegFrameSource } from "./sources/ffmpeg.js";
+import { LiveKitFrameSource, lkClients } from "./sources/livekit.js";
+import type { FrameSource } from "./sources/types.js";
+import { CallStore, LocalDiskBlobStore } from "./store.js";
+import { ProofWorker, type StreamSpec } from "./worker.js";
+
+/** Builds the frame source for a stream: ffmpeg on a URL, or LiveKit egress into an ffmpeg listener. */
+export function sourceFactory(cfg: Config) {
+  const lk = cfg.livekit ? lkClients(cfg.livekit.url, cfg.livekit.apiKey, cfg.livekit.apiSecret) : null;
+  const portOf = new Map<string, number>();
+  const ffmpeg = (input: string, segmentsDir: string, extra: Partial<ConstructorParameters<typeof FfmpegFrameSource>[0]> = {}) =>
+    new FfmpegFrameSource({
+      input,
+      ffmpegPath: cfg.ffmpegPath,
+      intervalSec: cfg.intervalSec,
+      width: cfg.width,
+      quality: cfg.jpegQuality,
+      segmentsDir,
+      clipMode: cfg.clipMode,
+      ...extra,
+    });
+  return (spec: StreamSpec, segmentsDir: string): FrameSource => {
+    if (spec.source.kind === "url") {
+      // A local file stands in for a stream: stamp frames on stream time from now unless told otherwise.
+      const isFile = /^(\/|file:)/.test(spec.source.url);
+      return ffmpeg(spec.source.url, segmentsDir, {
+        realtime: spec.source.realtime,
+        timestamps: spec.source.timestamps ?? (isFile ? "stream" : "wallclock"),
+      });
+    }
+    if (!lk || !cfg.livekit) throw new Error("LiveKit is not configured (LIVEKIT_URL)");
+    let port = portOf.get(spec.streamId);
+    if (port === undefined) {
+      const used = new Set(portOf.values());
+      for (let p = cfg.livekit.portBase; p < cfg.livekit.portBase + cfg.livekit.ports; p++) if (!used.has(p)) {
+        port = p;
+        break;
+      }
+      if (port === undefined) throw new Error("no free RTMP listener port for another LiveKit stream");
+      portOf.set(spec.streamId, port);
+    }
+    const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamId}", spec.streamId);
+    return new LiveKitFrameSource({
+      room: spec.source.room,
+      identity: spec.source.identity,
+      rooms: lk.rooms,
+      egress: lk.egress,
+      listenUrl: fill(cfg.livekit.listenUrl),
+      pushUrl: fill(cfg.livekit.pushUrl),
+      makeListener: (listenUrl) => ffmpeg(listenUrl, segmentsDir, { listen: true }),
+    });
+  };
+}
+
+async function main() {
+  const cfg = loadConfig();
+  const logger = new JsonLogger([cfg.token ?? undefined, cfg.livekit?.apiSecret]);
+  if (!cfg.token && process.env.PROOF_ALLOW_NO_AUTH !== "true") {
+    logger.log("error", "PROOF_WORKER_TOKEN is required (set PROOF_ALLOW_NO_AUTH=true only for local development)");
+    process.exit(1);
+  }
+  if (cfg.store !== "local") {
+    // The BlobStore interface is ready for an S3-compatible store; no adapter ships until there is an account.
+    logger.log("error", "PROOF_STORE=s3 is not available yet; use local");
+    process.exit(1);
+  }
+  let chain: ChainAdapter;
+  if (cfg.chain === "solana") {
+    const feedSigners = await Promise.all(cfg.feedKeypairs.map(loadKeypairFile));
+    chain = new SolanaChainAdapter({
+      rpcUrl: cfg.rpcUrl!,
+      feedSigners,
+      payer: cfg.payerKeypair ? await loadKeypairFile(cfg.payerKeypair) : undefined,
+      defaultCreator: cfg.defaultCreator ?? undefined,
+      proofProgramId: cfg.proofProgramId ? address(cfg.proofProgramId) : undefined,
+      commitment: cfg.commitment,
+      logger,
+    });
+  } else chain = new LoggingChainAdapter(logger);
+
+  const store = new LocalDiskBlobStore(cfg.dataDir);
+  const worker = new ProofWorker({
+    store,
+    calls: new CallStore(cfg.dataDir),
+    chain,
+    dataDir: cfg.dataDir,
+    makeSource: sourceFactory(cfg),
+    logger,
+    closeGraceMs: cfg.closeGraceMs,
+    clipSeconds: cfg.clipSeconds,
+    ffmpegPath: cfg.ffmpegPath,
+  });
+  await worker.recover();
+  const repost = cfg.repostIntervalMs > 0 ? setInterval(() => void worker.retryFailed(), cfg.repostIntervalMs) : null;
+  repost?.unref();
+
+  const server = createProofServer(worker, store, cfg.token, logger, {
+    allowedSources: (src) => {
+      const s = src as { kind: string; url?: string };
+      if (s.kind === "url") checkSourceUrl(s.url ?? "", cfg.allowFileInputs);
+    },
+  });
+  server.listen(cfg.port, cfg.host, () => logger.log("info", "proof worker listening", { port: cfg.port, chain: chain.kind, store: store.kind }));
+
+  const stop = async () => {
+    logger.log("info", "proof worker stopping");
+    if (repost) clearInterval(repost);
+    server.close();
+    await worker.shutdown();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop());
+  process.on("SIGINT", () => void stop());
+}
+
+if (process.argv[1] && /main\.(t|j)s$/.test(process.argv[1])) {
+  main().catch((err) => {
+    process.stderr.write(`proof worker failed to start: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  });
+}

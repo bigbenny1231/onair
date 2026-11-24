@@ -1,0 +1,31 @@
+{
+  "name": "@onair/proof-worker",
+  "version": "0.1.0",
+  "description": "Onair proof worker: grabs a frame every 2 s from a creator's video stream, stores the exact JPEG bytes, builds one Merkle root per call window, posts it with onair_proof commit_frames and serves frames, inclusion proofs and the 12 s Verify clip.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.js",
+    "dev": "tsx src/main.ts",
+    "test": "vitest run",
+    "test:e2e": "PROOF_WORKER_E2E=1 vitest run test/e2e.validator.test.ts",
+    "vectors": "tsx src/tools/vectors.ts"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@solana/kit": "^8.6.0",
+    "livekit-server-sdk": "^2.20.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}
