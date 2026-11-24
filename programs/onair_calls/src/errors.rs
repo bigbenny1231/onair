@@ -92,4 +92,13 @@ pub enum CallsError {
     WindowRequired,
     #[msg("Real-mode calls need the onair_proof resolver registry with enough staked resolvers")]
     TooFewResolvers,
+    // ---- appended (audit fixes) ----
+    #[msg("Ride stake is below the minimum")]
+    RideStakeTooSmall,
+    #[msg("Account cannot be closed yet: value or a dispute claim is still pending")]
+    CloseNotReady,
+    #[msg("Rent receiver does not match the account that paid the rent")]
+    BadRentReceiver,
+    #[msg("Not the program's upgrade authority")]
+    NotUpgradeAuthority,
 }

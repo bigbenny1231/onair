@@ -78,3 +78,7 @@ pub struct CallDisputePaid {
     pub call: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64,
     pub outcome: u8, pub original_outcome: u8,
 }
+#[event]
+pub struct RideDisputePaid { pub call: Pubkey, pub ride: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64 }
+#[event]
+pub struct AccountClosed { pub account: Pubkey, pub kind: u8, pub rent_to: Pubkey, pub dust: u64 }

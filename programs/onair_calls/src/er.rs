@@ -39,6 +39,8 @@ pub struct DelegateState<'info> {
     /// CHECK: the PDA to delegate; its type and seeds are checked in the handler.
     #[account(mut, del)]
     pub pda: UncheckedAccount<'info>,
+    /// A live session the position's owner authorized for the signer (Position / RidePosition only).
+    pub session: Option<Box<Account<'info, SessionToken>>>,
 }
 
 #[commit]
@@ -67,9 +69,22 @@ fn parent_on_stream(remaining: &[AccountInfo], parent: &Pubkey, stream: &Pubkey,
     Ok(())
 }
 
+/// Delegating a user's Position / RidePosition moves it under the delegation program, so it needs the
+/// owner's own say: the owner signs, or a live session the owner created for the signer (no spend).
+fn owner_or_session(owner: &Pubkey, signer: &Pubkey, session: &Option<Box<Account<SessionToken>>>) -> Result<()> {
+    if owner == signer {
+        return Ok(());
+    }
+    let s = session.as_ref().ok_or_else(|| error!(CallsError::Unauthorized))?;
+    require_keys_eq!(s.owner, *owner, CallsError::SessionInvalid);
+    require_keys_eq!(s.session_signer, *signer, CallsError::SessionInvalid);
+    require!(crate::logic::now()? < s.expires_at, CallsError::SessionExpired);
+    Ok(())
+}
+
 /// Delegates one of this program's accounts to the ER. Stream, Call and RideRound: the stream's
-/// own runner. Wallet: its owner. Position, RidePosition: their owner, or the runner of the stream
-/// the position's call / ride belongs to (that Call / RideRound passed as a remaining account).
+/// own runner. Wallet, Position, RidePosition: their owner (Position / RidePosition: or a live
+/// session of the owner). The runner can no longer delegate a user's accounts.
 pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> Result<()> {
     let a = &ctx.accounts;
     let signer = a.signer.key();
@@ -109,18 +124,12 @@ pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> R
         }
         delegate_kind::POSITION => {
             let p: Position = load(&info)?;
-            if p.owner != signer {
-                require!(runner, CallsError::Unauthorized);
-                parent_on_stream(ctx.remaining_accounts, &p.call, &stream_key, true)?;
-            }
+            owner_or_session(&p.owner, &signer, &a.session)?;
             go!(seeds::POSITION, p.call.as_ref(), p.owner.as_ref())
         }
         delegate_kind::RIDER => {
             let p: RidePosition = load(&info)?;
-            if p.owner != signer {
-                require!(runner, CallsError::Unauthorized);
-                parent_on_stream(ctx.remaining_accounts, &p.ride, &stream_key, false)?;
-            }
+            owner_or_session(&p.owner, &signer, &a.session)?;
             go!(seeds::RIDER, p.ride.as_ref(), p.owner.as_ref())
         }
         _ => err!(CallsError::Unauthorized),

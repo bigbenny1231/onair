@@ -415,6 +415,578 @@
       "args": []
     },
     {
+      "name": "claim_ride_dispute_payout",
+      "docs": [
+        "After a dispute overturned the verdict a call settled on and that verdict had busted the call's",
+        "ride, a rider whose block was lost takes their part of it (shares x the rung's index) as it would",
+        "have paid under the corrected outcome (the block's stake plus its share when the survive side",
+        "was right, a refund on a void) from the same dispute budget the positions share. Permissionless",
+        "crank; the tokens land in the mode escrow and credit the rider's wallet. The ride itself keeps",
+        "stepping and busting on the provisional verdict; this is how a wrong one is made right."
+      ],
+      "discriminator": [
+        67,
+        237,
+        82,
+        30,
+        6,
+        22,
+        83,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call",
+            "ride"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "ride",
+          "relations": [
+            "rider"
+          ]
+        },
+        {
+          "name": "rider",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_call",
+      "docs": [
+        "Permissionless. Closes a SETTLED or VOIDED Call once every position on it is closed and no",
+        "dispute payout can still be claimed (see close_position), refunds its rent to the runner that",
+        "opened it and sweeps the rounding dust (pool minus fees minus everything paid out) to the",
+        "stream's protocol fees."
+      ],
+      "discriminator": [
+        117,
+        97,
+        120,
+        252,
+        217,
+        142,
+        7,
+        207
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_position",
+      "docs": [
+        "Permissionless. Closes a claimed Position and returns its rent to the account that paid it. Allowed",
+        "once nothing more can be claimed on it: the verdict is FINAL, or the position already took (or is",
+        "owed nothing from) the dispute payout, or the long grace after settling has passed."
+      ],
+      "discriminator": [
+        123,
+        134,
+        81,
+        0,
+        49,
+        68,
+        98,
+        98
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_ride",
+      "docs": [
+        "Permissionless. Closes an ENDED or BUSTED RideRound with no riders left, sweeps its rounding dust",
+        "to the stream's protocol fees and returns the rent to the runner that started it."
+      ],
+      "discriminator": [
+        200,
+        238,
+        85,
+        191,
+        109,
+        87,
+        100,
+        89
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_ride_position",
+      "docs": [
+        "Permissionless. Closes a RidePosition and returns its rent to the account that paid it: after",
+        "cash_out, or (busted ride) once the busting verdict can no longer pay the block back. A busted",
+        "ride's rider need not cash out first: their shares are worth nothing and are dropped here."
+      ],
+      "discriminator": [
+        246,
+        59,
+        193,
+        132,
+        179,
+        2,
+        124,
+        87
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "relations": [
+            "rider"
+          ]
+        },
+        {
+          "name": "rider",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "bust_call",
+          "docs": [
+            "The call that busted the ride, needed while the rider still has bust shares unclaimed."
+          ],
+          "optional": true
+        },
+        {
+          "name": "verdict",
+          "optional": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "commit_batch",
       "docs": [
         "Marks a batch boundary. On the base layer it only records the point (event); inside an",
@@ -828,6 +1400,13 @@
           "name": "admin",
           "writable": true,
           "signer": true
+        },
+        {
+          "name": "program",
+          "address": "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"
+        },
+        {
+          "name": "program_data"
         },
         {
           "name": "config",
@@ -2646,6 +3225,19 @@
   ],
   "events": [
     {
+      "name": "AccountClosed",
+      "discriminator": [
+        19,
+        250,
+        79,
+        236,
+        91,
+        80,
+        148,
+        48
+      ]
+    },
+    {
       "name": "BatchCommitted",
       "discriminator": [
         25,
@@ -2838,6 +3430,19 @@
         69,
         153,
         53
+      ]
+    },
+    {
+      "name": "RideDisputePaid",
+      "discriminator": [
+        173,
+        148,
+        94,
+        98,
+        96,
+        40,
+        0,
+        126
       ]
     },
     {
@@ -3261,9 +3866,53 @@
       "code": 6044,
       "name": "TooFewResolvers",
       "msg": "Real-mode calls need the onair_proof resolver registry with enough staked resolvers"
+    },
+    {
+      "code": 6045,
+      "name": "RideStakeTooSmall",
+      "msg": "Ride stake is below the minimum"
+    },
+    {
+      "code": 6046,
+      "name": "CloseNotReady",
+      "msg": "Account cannot be closed yet: value or a dispute claim is still pending"
+    },
+    {
+      "code": 6047,
+      "name": "BadRentReceiver",
+      "msg": "Rent receiver does not match the account that paid the rent"
+    },
+    {
+      "code": 6048,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
     }
   ],
   "types": [
+    {
+      "name": "AccountClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "account",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "rent_to",
+            "type": "pubkey"
+          },
+          {
+            "name": "dust",
+            "type": "u64"
+          }
+        ]
+      }
+    },
     {
       "name": "Allowance",
       "docs": [
@@ -3519,6 +4168,28 @@
             "name": "dispute_paid",
             "docs": [
               "Paid to wronged positions from the onair_core dispute pool after an overturn."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "open_positions",
+            "docs": [
+              "Positions created on this call and not closed yet (close_call needs 0)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the runner that opened it); close_call refunds them."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "rider_index",
+            "docs": [
+              "The ride index the riders' block was valued at when the rung opened (it does not move during",
+              "the rung). A rider's share of a busted block is shares x rider_index / 1e9."
             ],
             "type": "u64"
           }
@@ -4285,6 +4956,13 @@
           {
             "name": "dispute_payout",
             "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the owner or their session signer); close_position refunds them."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -4336,6 +5014,34 @@
           },
           {
             "name": "payout",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideDisputePaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "entitled",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
             "type": "u64"
           }
         ]
@@ -4435,6 +5141,25 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "bust_shares",
+            "docs": [
+              "Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "dispute_claimed",
+            "type": "bool"
+          },
+          {
+            "name": "dispute_payout",
+            "type": "u64"
           }
         ]
       }
@@ -4513,6 +5238,17 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "bust_call",
+            "docs": [
+              "The rung call that busted the ride (default = not busted). Riders' dispute claims point here."
+            ],
+            "type": "pubkey"
           }
         ]
       }

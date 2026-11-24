@@ -62,6 +62,12 @@ pub const NATIVE_MINT: Pubkey = pubkey!("So1111111111111111111111111111111111111
 pub const MAX_SESSION_SECS: i64 = 7 * 24 * 3600;
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_REAL: u8 = 1;
+/// Smallest ride stake in raw token units (1 point in play mode, 0.001 SOL in real mode): a dust
+/// rider block cannot be used to push the ride index past u64.
+pub const MIN_RIDE_STAKE: u64 = 1_000_000;
+/// How long after settling an account must wait before close when no FINAL verdict proves that no
+/// dispute payout can still be claimed (7 days, well past the dispute window and panel votes).
+pub const CLOSE_GRACE_SECS: i64 = 7 * 24 * 3600;
 
 /// Program config. PDA [CONFIG].
 #[account]
@@ -177,6 +183,14 @@ pub struct Call {
     // ---- appended (integration) ----
     /// Paid to wronged positions from the onair_core dispute pool after an overturn.
     pub dispute_paid: u64,
+    // ---- appended (audit fixes) ----
+    /// Positions created on this call and not closed yet (close_call needs 0).
+    pub open_positions: u32,
+    /// Who paid this account's rent (the runner that opened it); close_call refunds them.
+    pub rent_payer: Pubkey,
+    /// The ride index the riders' block was valued at when the rung opened (it does not move during
+    /// the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+    pub rider_index: u64,
 }
 
 impl Call {
@@ -203,6 +217,9 @@ pub struct Position {
     /// Set once the position took its share of the dispute pool after an overturn.
     pub dispute_claimed: bool,
     pub dispute_payout: u64,
+    // ---- appended (audit fixes) ----
+    /// Who paid this account's rent (the owner or their session signer); close_position refunds them.
+    pub rent_payer: Pubkey,
 }
 
 /// A Ride on a stream. PDA [RIDE, stream, id_le]. Rungs are consecutive calls of the stream
@@ -226,6 +243,10 @@ pub struct RideRound {
     pub riders: u32,
     pub started_at: i64,
     pub bump: u8,
+    // ---- appended (audit fixes) ----
+    pub rent_payer: Pubkey,
+    /// The rung call that busted the ride (default = not busted). Riders' dispute claims point here.
+    pub bust_call: Pubkey,
 }
 
 /// PDA [RIDER, ride, owner].
@@ -241,6 +262,12 @@ pub struct RidePosition {
     pub cashed_out: bool,
     pub payout: u64,
     pub bump: u8,
+    // ---- appended (audit fixes) ----
+    pub rent_payer: Pubkey,
+    /// Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block).
+    pub bust_shares: u64,
+    pub dispute_claimed: bool,
+    pub dispute_payout: u64,
 }
 
 /// A wallet's authorization for an ephemeral signer (MagicBlock session-keys style).

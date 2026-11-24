@@ -121,7 +121,9 @@ pub fn index_after_survive(total_shares: u64, rider_payout: u64, old_index: u64)
     if total_shares == 0 {
         return Some(old_index);
     }
-    mul_div(rider_payout, INDEX_SCALE, total_shares)
+    // A dust block facing a huge pool can overflow u64: clamp. The block then values below what it was paid
+    // (shares x u64::MAX / 1e9 < payout), the excess stays in the ride balance as dust.
+    Some(mul_div(rider_payout, INDEX_SCALE, total_shares).unwrap_or(u64::MAX))
 }
 
 /// The drand quicknet round current at unix time `ts` (0 before genesis).
