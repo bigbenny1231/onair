@@ -279,7 +279,7 @@ export interface HouseService {
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */
-  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string; detail?: string }>;
+  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string; detail?: string; /** Solana mode: "re-run" when the window was replayed from its seed, "signature chain" when only the signed checkpoints were checked. */ method?: "re-run" | "signature chain" }>;
 }
 
 export interface WalletState {

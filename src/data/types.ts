@@ -180,4 +180,4 @@ export interface ChessTick { kind: "chess"; t: number; board: string[]; lastMove
 export interface ShowTick { kind: "show"; t: number; prompt: string; value: string; revealed?: Side; chain: number }
 export type HouseTick = BotballTick | ChessTick | ShowTick;
 export interface CoachCard { team: "red" | "blue"; coach: string; card: string; reason: string }
-export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[] }
+export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[]; /** Solana mode: who this window's play depends on ("operator-trusted" for an LLM headline game, "gateway-attested"); absent for a fully replayable window. */ trust?: string }
