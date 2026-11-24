@@ -143,24 +143,31 @@ impl Stack {
     /// Grade F (or Grade R with `window`) settle_feed signed by the creator's feed key through the
     /// Ed25519 precompile instruction in the same transaction.
     pub fn settle_feed(&self, svm: &mut LiteSVM, creator_auth: &Pubkey, subject: &Pubkey, g: u8, mode: u8, out: u8, round: u64) -> TxResult {
+        let payer = funded(svm);
+        let ixs = self.settle_feed_ixs(&payer.pubkey(), creator_auth, subject, g, mode, out, round);
+        send(svm, &ixs, &payer, &[])
+    }
+
+    /// The two instructions of a settle_feed (Ed25519 precompile + settle_feed), for composing with others.
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_feed_ixs(&self, payer: &Pubkey, creator_auth: &Pubkey, subject: &Pubkey, g: u8, mode: u8, out: u8, round: u64) -> Vec<Instruction> {
         let feed = self.feed(creator_auth);
         let root = evidence_root(subject, out);
         let msg = messages::settle_message(&PROOF_ID, g, mode, subject, out, &root, round).to_vec();
-        let payer = funded(svm);
         let settle = ix(
             PROOF_ID,
             pa::SettleFeed {
-                payer: payer.pubkey(),
+                payer: *payer,
                 proof_config: p::proof_config(),
                 creator: p::creator(creator_auth),
-                verdict: p::verdict(subject),
-                window: (g == grade::REPLAY).then(|| p::commit(subject, commit_kind::WINDOW)),
+                verdict: p::verdict_of(creator_auth, subject),
+                window: (g == grade::REPLAY).then(|| p::commit(&p::creator(creator_auth), subject, commit_kind::WINDOW)),
                 instructions: IX_SYSVAR_ID,
                 system_program: SYSTEM_ID,
             },
             pi::SettleFeed { subject: *subject, grade_: g, mode, outcome_: out, evidence_root: root, drand_round: round },
         );
-        send(svm, &[ed25519_ix(&feed, &msg), settle], &payer, &[])
+        vec![ed25519_ix(&feed, &msg), settle]
     }
 
     /// House window commitment for a subject (commit_questions kind WINDOW, signed by the house feed key).
@@ -173,7 +180,7 @@ impl Stack {
                 payer: payer.pubkey(),
                 signer: feed.pubkey(),
                 creator: p::creator(house_auth),
-                commitment: p::commit(subject, commit_kind::WINDOW),
+                commitment: p::commit(&p::creator(house_auth), subject, commit_kind::WINDOW),
                 system_program: SYSTEM_ID,
             },
             pi::CommitQuestions { subject: *subject, kind: commit_kind::WINDOW, hash },
@@ -186,7 +193,11 @@ impl Stack {
         let feed = self.feed(house_auth);
         let i = ix(
             PROOF_ID,
-            pa::RevealWindow { feed: feed.pubkey(), creator: p::creator(house_auth), commitment: p::commit(subject, commit_kind::WINDOW) },
+            pa::RevealWindow {
+                feed: feed.pubkey(),
+                creator: p::creator(house_auth),
+                commitment: p::commit(&p::creator(house_auth), subject, commit_kind::WINDOW),
+            },
             pi::RevealWindow { subject: *subject, secret, drand_round: round, drand_sig: vec![0xAB; 48] },
         );
         let payer = funded(svm);
@@ -201,7 +212,7 @@ impl Stack {
                 verdict_key: self.verdict_key.pubkey(),
                 proof_config: p::proof_config(),
                 creator: p::creator(creator_auth),
-                verdict: p::verdict(subject),
+                verdict: p::verdict_of(creator_auth, subject),
                 system_program: SYSTEM_ID,
             },
             pi::PostAiVerdict { subject: *subject, mode, outcome_: out, evidence_root: evidence_root(subject, out), models_agree: agree, confidence_bps: conf },
@@ -209,9 +220,21 @@ impl Stack {
         send(svm, &[i], &self.verdict_key, &[])
     }
 
+    /// The verdict on `subject` written by one of this stack's creators (tests write one per subject).
+    pub fn verdict_on(&self, svm: &LiteSVM, subject: &Pubkey) -> Pubkey {
+        let mut auths: Vec<&Pubkey> = self.feeds.keys().collect();
+        auths.sort();
+        auths
+            .into_iter()
+            .map(|a| p::verdict_of(a, subject))
+            .find(|v| exists(svm, v))
+            .unwrap_or_else(|| panic!("no verdict on {subject}"))
+    }
+
     pub fn finalize(&self, svm: &mut LiteSVM, subject: &Pubkey) -> TxResult {
+        let v = self.verdict_on(svm, subject);
         let payer = funded(svm);
-        send(svm, &[ix(PROOF_ID, pa::Finalize { verdict: p::verdict(subject) }, pi::Finalize {})], &payer, &[])
+        send(svm, &[ix(PROOF_ID, pa::Finalize { verdict: v }, pi::Finalize {})], &payer, &[])
     }
 
     /// Brings the verdict on `subject` to `status` through real onair_proof instructions:
@@ -221,7 +244,7 @@ impl Stack {
     /// to the end of the dispute window and finalize runs. Gives the verdict address.
     pub fn make_verdict(&self, svm: &mut LiteSVM, resolvers: &mut Vec<Keypair>, creator_auth: &Pubkey, subject: &Pubkey, mode: u8, out: u8, status: u8) -> Pubkey {
         use onair_proof::{outcome as o, status as st, Verdict};
-        let v = p::verdict(subject);
+        let v = p::verdict_of(creator_auth, subject);
         match status {
             st::PENDING => {
                 let o2 = if out == o::NONE { o::YES } else { out };
@@ -292,7 +315,7 @@ impl Stack {
     pub fn open_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, claimed: u8, fund: u64) -> (Keypair, Pubkey, TxResult) {
         let d = funded(svm);
         let from = token_account(svm, &mode_mint(mode), &d.pubkey(), fund);
-        let v = p::verdict(subject);
+        let v = p::verdict_of(creator_auth, subject);
         let i = ix(
             PROOF_ID,
             pa::OpenDispute {
@@ -309,6 +332,7 @@ impl Stack {
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
                 system_program: SYSTEM_ID,
+                subject: *subject,
             },
             pi::OpenDispute { claimed_outcome: claimed },
         );
@@ -317,7 +341,8 @@ impl Stack {
     }
 
     pub fn draw_panel(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, kind: u8) -> TxResult {
-        let v = p::verdict(subject);
+        let v = p::verdict_of(creator_auth, subject);
+        ready_panel_slot(svm, &v);
         let payer = funded(svm);
         let i = ix(
             PROOF_ID,
@@ -330,6 +355,7 @@ impl Stack {
                 dispute: (kind == panel_kind::DISPUTE).then(|| p::dispute(&v)),
                 panel: p::panel(&v, kind),
                 system_program: SYSTEM_ID,
+                slot_hashes: p::SLOT_HASHES,
             },
             pi::DrawPanel { kind },
         );
@@ -338,7 +364,7 @@ impl Stack {
 
     /// Every drawn panel member votes `choice_of(member index)`.
     pub fn vote_all(&self, svm: &mut LiteSVM, subject: &Pubkey, kind: u8, resolvers: &[Keypair], choice_of: impl Fn(usize) -> u8) -> Vec<Pubkey> {
-        let panel_key = p::panel(&p::verdict(subject), kind);
+        let panel_key = p::panel(&self.verdict_on(svm, subject), kind);
         let panel: onair_proof::Panel = fetch(svm, &panel_key);
         for (n, w) in panel.members.iter().enumerate() {
             let k = resolvers.iter().find(|k| k.pubkey() == *w).expect("panel member is one of ours");
@@ -348,7 +374,7 @@ impl Stack {
     }
 
     pub fn rule_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
-        let v = p::verdict(subject);
+        let v = p::verdict_of(creator_auth, subject);
         let payer = funded(svm);
         let i = ix(
             PROOF_ID,
@@ -376,7 +402,7 @@ impl Stack {
 
     /// Close a Grade M review panel (tally_panel): the verdict becomes PROVISIONAL on the majority.
     pub fn tally_review(&self, svm: &mut LiteSVM, subject: &Pubkey) -> TxResult {
-        let v = p::verdict(subject);
+        let v = self.verdict_on(svm, subject);
         let payer = funded(svm);
         let i = ix(
             PROOF_ID,

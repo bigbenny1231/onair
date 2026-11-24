@@ -137,7 +137,7 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     assert_eq!(payer.pubkey().to_string(), c["payer"].as_str().unwrap());
     let subject = Pubkey::from_str(c["args"]["subject"].as_str().unwrap()).unwrap();
     assert_eq!(p::creator(&authority.pubkey()).to_string(), c["creator"].as_str().unwrap());
-    assert_eq!(p::frames(&subject).to_string(), c["framesPda"].as_str().unwrap());
+    assert_eq!(p::frames(&p::creator(&authority.pubkey()), &subject).to_string(), c["framesPda"].as_str().unwrap());
 
     let mut svm = new_svm();
     svm.airdrop(&payer.pubkey(), 10 * SOL).unwrap();
@@ -168,7 +168,7 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     let m = ok(send(&mut svm, &[ix], &payer, &[&feed]));
     println!("commit_frames (TS-encoded) CU: {}", m.compute_units_consumed);
 
-    let fr: FrameRoot = fetch(&svm, &p::frames(&subject));
+    let fr: FrameRoot = fetch(&svm, &p::frames(&p::creator(&authority.pubkey()), &subject));
     let args = &c["args"];
     assert_eq!(fr.subject, subject);
     assert_eq!(fr.creator, creator_key);
@@ -177,7 +177,7 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     assert_eq!(fr.first_ts, args["firstTs"].as_i64().unwrap());
     assert_eq!(fr.last_ts, args["lastTs"].as_i64().unwrap());
     // The TS decoder reads the same layout: 8 + 32 + 32 + 32 + 4 + 8 + 8 + 8 + 1 = 133 bytes.
-    assert_eq!(svm.get_account(&p::frames(&subject)).unwrap().data.len(), 133);
+    assert_eq!(svm.get_account(&p::frames(&p::creator(&authority.pubkey()), &subject)).unwrap().data.len(), 133);
 
     // Root of the 21-frame vector tree is what was committed.
     let t21 = v["trees"].as_array().unwrap().iter().find(|t| t["frameCount"] == 21).unwrap();
@@ -188,6 +188,6 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     expect_fail(send(&mut svm, &[conflict], &payer, &[&feed]));
     let again = Instruction { program_id: PROOF_ID, accounts: metas, data: hex(c["data"].as_str().unwrap()) };
     expect_fail(send(&mut svm, &[again], &payer, &[&feed]));
-    let fr2: FrameRoot = fetch(&svm, &p::frames(&subject));
+    let fr2: FrameRoot = fetch(&svm, &p::frames(&p::creator(&authority.pubkey()), &subject));
     assert_eq!(fr2.root, fr.root);
 }

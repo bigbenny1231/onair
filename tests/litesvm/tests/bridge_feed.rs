@@ -137,7 +137,7 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instructi
             payer: *payer,
             proof_config: p::proof_config(),
             creator: *creator,
-            verdict: p::verdict(&v.subject),
+            verdict: p::verdict(creator, &v.subject),
             window: None,
             instructions: IX_SYSVAR_ID,
             system_program: SYSTEM_ID,
@@ -166,7 +166,7 @@ fn bridge_signed_settles_pass_settle_feed() {
 
         let meta = ok(send(&mut svm, &[bridge_precompile(v), settle_ix(&payer.pubkey(), &creator, v, v.outcome)], &payer, &[]));
         println!("bridge {} (mode {} outcome {}): ed25519 + settle_feed CU {}", v.name, v.mode, v.outcome, meta.compute_units_consumed);
-        let got: Verdict = fetch(&svm, &p::verdict(&v.subject));
+        let got: Verdict = fetch(&svm, &p::verdict(&creator, &v.subject));
         assert_eq!((got.subject, got.grade, got.mode, got.outcome, got.status), (v.subject, grade::FEED, v.mode, v.outcome, status::PROVISIONAL));
         assert_eq!(got.evidence_root, v.root);
         assert_eq!(got.creator, creator);

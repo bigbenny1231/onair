@@ -19,6 +19,16 @@ fn pe(e: ProofError) -> u32 {
     e.into()
 }
 
+thread_local! {
+    /// The Creator PDA of the env's creator (each test runs on its own thread).
+    static CUR: std::cell::Cell<Pubkey> = const { std::cell::Cell::new(Pubkey::new_from_array([0u8; 32])) };
+}
+
+/// Verdict PDA of `subj` under the env creator.
+fn vp(subj: &Pubkey) -> Pubkey {
+    p::verdict(&CUR.with(|c| c.get()), subj)
+}
+
 struct Env {
     svm: LiteSVM,
     core: Core,
@@ -74,6 +84,7 @@ fn setup() -> Env {
         ));
     }
     let (auth, feed) = register_creator(&mut svm);
+    CUR.with(|c| c.set(p::creator(&auth.pubkey())));
     bond(&mut svm, &auth, 0, 1_000 * PTS_UNIT);
     Env { svm, core, verdict_key, auth, feed }
 }
@@ -90,8 +101,8 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, subj: &Pubkey, g: u8, mode: u8, o
             payer: *payer,
             proof_config: p::proof_config(),
             creator: *creator,
-            verdict: p::verdict(subj),
-            window: if window { Some(p::commit(subj, commit_kind::WINDOW)) } else { None },
+            verdict: p::verdict(creator, subj),
+            window: if window { Some(p::commit(creator, subj, commit_kind::WINDOW)) } else { None },
             instructions: IX_SYSVAR_ID,
             system_program: SYSTEM_ID,
         },
@@ -126,7 +137,7 @@ fn commit_ix(payer: &Pubkey, signer: &Pubkey, creator: &Pubkey, subj: &Pubkey, k
             payer: *payer,
             signer: *signer,
             creator: *creator,
-            commitment: p::commit(subj, kind),
+            commitment: p::commit(creator, subj, kind),
             system_program: SYSTEM_ID,
         },
         i::CommitQuestions { subject: *subj, kind, hash },
@@ -134,7 +145,7 @@ fn commit_ix(payer: &Pubkey, signer: &Pubkey, creator: &Pubkey, subj: &Pubkey, k
 }
 
 fn finalize_ix(subj: &Pubkey) -> Instruction {
-    ix(PROOF_ID, a::Finalize { verdict: p::verdict(subj) }, i::Finalize {})
+    ix(PROOF_ID, a::Finalize { verdict: vp(subj) }, i::Finalize {})
 }
 
 fn ai_ix(vk: &Pubkey, auth: &Pubkey, subj: &Pubkey, out: u8, agree: bool, conf: u16) -> Instruction {
@@ -144,7 +155,7 @@ fn ai_ix(vk: &Pubkey, auth: &Pubkey, subj: &Pubkey, out: u8, agree: bool, conf: 
             verdict_key: *vk,
             proof_config: p::proof_config(),
             creator: p::creator(auth),
-            verdict: p::verdict(subj),
+            verdict: p::verdict_of(auth, subj),
             system_program: SYSTEM_ID,
         },
         i::PostAiVerdict { subject: *subj, mode: 0, outcome_: out, evidence_root: [9u8; 32], models_agree: agree, confidence_bps: conf },
@@ -183,7 +194,7 @@ fn stake_ix(w: &Pubkey, from: &Pubkey) -> Instruction {
 }
 
 fn draw_ix(payer: &Pubkey, subj: &Pubkey, creator: &Pubkey, kind: u8, with_dispute: bool) -> Instruction {
-    let v = p::verdict(subj);
+    let v = p::verdict(creator, subj);
     ix(
         PROOF_ID,
         a::DrawPanel {
@@ -195,6 +206,7 @@ fn draw_ix(payer: &Pubkey, subj: &Pubkey, creator: &Pubkey, kind: u8, with_dispu
             dispute: if with_dispute { Some(p::dispute(&v)) } else { None },
             panel: p::panel(&v, kind),
             system_program: SYSTEM_ID,
+            slot_hashes: p::SLOT_HASHES,
         },
         i::DrawPanel { kind },
     )
@@ -222,7 +234,7 @@ fn settle_seat_ix(panel: &Pubkey, w: &Pubkey) -> Instruction {
 }
 
 fn open_dispute_ix(disputer: &Pubkey, subj: &Pubkey, creator: &Pubkey, from: &Pubkey, mode: u8, claimed: u8) -> Instruction {
-    let v = p::verdict(subj);
+    let v = p::verdict(creator, subj);
     ix(
         PROOF_ID,
         a::OpenDispute {
@@ -239,13 +251,14 @@ fn open_dispute_ix(disputer: &Pubkey, subj: &Pubkey, creator: &Pubkey, from: &Pu
             core_program: CORE_ID,
             token_program: TOKEN_ID,
             system_program: SYSTEM_ID,
+            subject: *subj,
         },
         i::OpenDispute { claimed_outcome: claimed },
     )
 }
 
 fn rule_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey) -> Instruction {
-    let v = p::verdict(subj);
+    let v = p::verdict(creator, subj);
     ix(
         PROOF_ID,
         a::RuleDispute {
@@ -272,7 +285,7 @@ fn rule_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey) -
 fn record_pot_ix(caller: &Pubkey, subj: &Pubkey, mode: u8, pot: u64) -> Instruction {
     ix(
         PROOF_ID,
-        a::RecordPot { caller_auth: *caller, core_config: p::config(), verdict: p::verdict(subj) },
+        a::RecordPot { caller_auth: *caller, core_config: p::config(), verdict: vp(subj) },
         i::RecordPot { mode, pot },
     )
 }
@@ -294,11 +307,14 @@ fn settle_message_layout_is_stable() {
     // Golden values for the TypeScript port (see docs/build/SIGNED_MESSAGES.md).
     let q = messages::question_commitment(&subj, &[4u8; 32], 2, &[5u8; 32]);
     let w = messages::window_commitment(&subj, &[6u8; 32]);
-    let s = messages::panel_seed(&subj, &[3u8; 32], 1, 42);
+    let s = messages::panel_seed(&subj, &[3u8; 32], 1, 42, &[0x55u8; 32]);
     println!("question_commitment = {}", hex(&q));
     println!("window_commitment   = {}", hex(&w));
     println!("panel_seed          = {}", hex(&s));
     println!("draw_value(seed,0)  = {}", messages::draw_value(&s, 0));
+    // Pinned in docs/build/SIGNED_MESSAGES.md section 4 (ONAIR_PANEL_V2, slot hash [0x55; 32]).
+    assert_eq!(hex(&s), "9e6c285b0f522d7c652d8edd6016735d8b05bade1f546c104edcd1ec845674e3");
+    assert_eq!(messages::draw_value(&s, 0), 17920149036290002451);
     assert_ne!(q, w);
 }
 
@@ -398,7 +414,7 @@ fn settle_feed_grade_f_with_ed25519_precompile() {
         &[],
     ));
     println!("ed25519 + settle_feed (Grade F) CU: {}", meta.compute_units_consumed);
-    let v: Verdict = fetch(&env.svm, &p::verdict(&s));
+    let v: Verdict = fetch(&env.svm, &vp(&s));
     assert_eq!((v.subject, v.grade, v.outcome, v.status), (s, grade::FEED, outcome::YES, status::PROVISIONAL));
     assert_eq!(v.evidence_root, root);
     assert_eq!(v.settled_at, T0);
@@ -424,7 +440,7 @@ fn settle_feed_grade_f_with_ed25519_precompile() {
         &payer,
         &[],
     ));
-    assert_eq!(fetch::<Verdict>(&env.svm, &p::verdict(&s2)).mode, 1);
+    assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s2)).mode, 1);
 }
 
 #[test]
@@ -495,7 +511,7 @@ fn settle_feed_rejects_missing_forged_wrong_key_and_wrong_message() {
         pe(ProofError::MissingFeedSignature),
     );
 
-    assert!(!exists(&env.svm, &p::verdict(&s)), "nothing settled");
+    assert!(!exists(&env.svm, &vp(&s)), "nothing settled");
     // And the honest path still works.
     ok(send(&mut env.svm, &[ed25519_ix(&env.feed, &good), settle], &payer, &[]));
 }
@@ -548,7 +564,7 @@ fn grade_r_needs_house_window_reveal_and_matching_drand_round() {
     let reveal = |secret: [u8; 32], round: u64, sig_len: usize| {
         ix(
             PROOF_ID,
-            a::RevealWindow { feed: hfeed.pubkey(), creator: hcreator, commitment: p::commit(&s, commit_kind::WINDOW) },
+            a::RevealWindow { feed: hfeed.pubkey(), creator: hcreator, commitment: p::commit(&hcreator, &s, commit_kind::WINDOW) },
             i::RevealWindow { subject: s, secret, drand_round: round, drand_sig: vec![0xAB; sig_len] },
         )
     };
@@ -558,7 +574,7 @@ fn grade_r_needs_house_window_reveal_and_matching_drand_round() {
     expect_code(send(&mut env.svm, &[reveal(secret, round, 47)], &payer, &[&hfeed]), pe(ProofError::BadDrandSig));
     let meta = ok(send(&mut env.svm, &[reveal(secret, round, 48)], &payer, &[&hfeed]));
     println!("reveal_window CU: {}", meta.compute_units_consumed);
-    let c: Commitment = fetch(&env.svm, &p::commit(&s, commit_kind::WINDOW));
+    let c: Commitment = fetch(&env.svm, &p::commit(&hcreator, &s, commit_kind::WINDOW));
     assert!(c.revealed);
     assert_eq!((c.secret, c.drand_round, c.drand_sig_len), (secret, round, 48));
     assert_eq!(&c.drand_sig[..48], &[0xAB; 48]);
@@ -576,7 +592,7 @@ fn grade_r_needs_house_window_reveal_and_matching_drand_round() {
 
     let meta = ok(send(&mut env.svm, &[ed25519_ix(&hfeed, &m), settle], &payer, &[]));
     println!("ed25519 + settle_feed (Grade R) CU: {}", meta.compute_units_consumed);
-    let v: Verdict = fetch(&env.svm, &p::verdict(&s));
+    let v: Verdict = fetch(&env.svm, &p::verdict(&hcreator, &s));
     assert_eq!((v.grade, v.outcome, v.status, v.drand_round), (grade::REPLAY, outcome::NO, status::PROVISIONAL, round));
 
     // An ordinary creator cannot use Grade R even with a valid feed signature.
@@ -623,8 +639,8 @@ fn grade_c_commit_and_reveal() {
                 signer,
                 proof_config: p::proof_config(),
                 creator,
-                commitment: p::commit(&s, commit_kind::QUESTION),
-                verdict: p::verdict(&s),
+                commitment: p::commit(&creator, &s, commit_kind::QUESTION),
+                verdict: p::verdict(&creator, &s),
                 system_program: SYSTEM_ID,
             },
             i::Reveal { subject: s, mode: 0, question_hash: q, answer, salt },
@@ -636,11 +652,11 @@ fn grade_c_commit_and_reveal() {
     expect_code(send(&mut env.svm, &[reveal(rando.pubkey(), outcome::NO, salt)], &payer, &[&rando]), pe(ProofError::NotFeedKey));
     let meta = ok(send(&mut env.svm, &[reveal(env.feed.pubkey(), outcome::NO, salt)], &payer, &[&env.feed]));
     println!("reveal (Grade C) CU: {}", meta.compute_units_consumed);
-    let v: Verdict = fetch(&env.svm, &p::verdict(&s));
+    let v: Verdict = fetch(&env.svm, &vp(&s));
     assert_eq!((v.grade, v.outcome, v.status), (grade::COMMIT, outcome::NO, status::PROVISIONAL));
     assert_eq!(v.evidence_root, hash);
     assert_eq!(v.dispute_ends_at, T0 + 42 + 600);
-    let c: Commitment = fetch(&env.svm, &p::commit(&s, commit_kind::QUESTION));
+    let c: Commitment = fetch(&env.svm, &p::commit(&creator, &s, commit_kind::QUESTION));
     assert!(c.revealed && c.answer == outcome::NO);
     expect_fail(send(&mut env.svm, &[reveal(env.feed.pubkey(), outcome::NO, salt)], &payer, &[&env.feed]));
 
@@ -654,7 +670,7 @@ fn grade_c_commit_and_reveal() {
         &payer,
         &[&hfeed],
     ));
-    assert_eq!(fetch::<Commitment>(&env.svm, &p::commit(&cfg_id, commit_kind::CONFIG_ROOT)).hash, [5u8; 32]);
+    assert_eq!(fetch::<Commitment>(&env.svm, &p::commit(&p::creator(&house.pubkey()), &cfg_id, commit_kind::CONFIG_ROOT)).hash, [5u8; 32]);
 }
 
 #[test]
@@ -666,7 +682,7 @@ fn commit_frames_by_feed_key_only_once() {
     let frames = |feed: Pubkey, count: u32| {
         ix(
             PROOF_ID,
-            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&s), system_program: SYSTEM_ID },
+            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&creator, &s), system_program: SYSTEM_ID },
             i::CommitFrames { subject: s, root: [4u8; 32], frame_count: count, first_ts: T0, last_ts: T0 + 30 },
         )
     };
@@ -675,7 +691,7 @@ fn commit_frames_by_feed_key_only_once() {
     expect_code(send(&mut env.svm, &[frames(env.feed.pubkey(), 0)], &payer, &[&env.feed]), pe(ProofError::BadParams));
     let m = ok(send(&mut env.svm, &[frames(env.feed.pubkey(), 15)], &payer, &[&env.feed]));
     println!("commit_frames CU: {}", m.compute_units_consumed);
-    let f: FrameRoot = fetch(&env.svm, &p::frames(&s));
+    let f: FrameRoot = fetch(&env.svm, &p::frames(&creator, &s));
     assert_eq!((f.root, f.frame_count, f.creator), ([4u8; 32], 15, creator));
     expect_fail(send(&mut env.svm, &[frames(env.feed.pubkey(), 15)], &payer, &[&env.feed]));
 }
@@ -689,18 +705,18 @@ fn grade_m_fast_path_pending_path_and_finalize_timing() {
     let vk = env.verdict_key.insecure_clone();
     let m = ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s, outcome::YES, true, 9_500)], &vk, &[]));
     println!("post_ai_verdict CU: {}", m.compute_units_consumed);
-    let v: Verdict = fetch(&env.svm, &p::verdict(&s));
+    let v: Verdict = fetch(&env.svm, &vp(&s));
     assert_eq!((v.grade, v.outcome, v.status, v.ai_outcome), (grade::MOMENT, outcome::YES, status::PROVISIONAL, outcome::YES));
     assert!(v.models_agree);
 
     // Disagreement or low confidence waits for a panel.
     let s2 = subject();
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s2, outcome::NO, false, 9_900)], &vk, &[]));
-    let v2: Verdict = fetch(&env.svm, &p::verdict(&s2));
+    let v2: Verdict = fetch(&env.svm, &vp(&s2));
     assert_eq!((v2.outcome, v2.status, v2.ai_outcome), (outcome::NONE, status::PENDING, outcome::NO));
     let s3 = subject();
     ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s3, outcome::NO, true, 8_999)], &vk, &[]));
-    assert_eq!(fetch::<Verdict>(&env.svm, &p::verdict(&s3)).status, status::PENDING);
+    assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s3)).status, status::PENDING);
 
     // Only the verdict key may post.
     let rando = funded(&mut env.svm);
@@ -716,7 +732,7 @@ fn grade_m_fast_path_pending_path_and_finalize_timing() {
     warp(&mut env.svm, 1);
     let m = ok(send(&mut env.svm, &[finalize_ix(&s)], &payer, &[]));
     println!("finalize CU: {}", m.compute_units_consumed);
-    assert_eq!(fetch::<Verdict>(&env.svm, &p::verdict(&s)).status, status::FINAL);
+    assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s)).status, status::FINAL);
     expect_code(send(&mut env.svm, &[finalize_ix(&s)], &payer, &[]), pe(ProofError::BadStatus));
     expect_code(send(&mut env.svm, &[finalize_ix(&s2)], &payer, &[]), pe(ProofError::BadStatus));
 }
@@ -795,6 +811,9 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
 
     // Two resolvers is not enough for a panel.
     let mut rs: Vec<Keypair> = (0..2).map(|_| make_resolver(&mut env)).collect();
+    // The draw waits for its committed future slot.
+    expect_code(send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s, &creator, panel_kind::REVIEW, false)], &payer, &[]), pe(ProofError::DrawTooEarly));
+    ready_panel_slot(&mut env.svm, &vp(&s));
     expect_code(send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s, &creator, panel_kind::REVIEW, false)], &payer, &[]), pe(ProofError::NotEnoughResolvers));
     rs.extend((0..4).map(|_| make_resolver(&mut env)));
 
@@ -809,7 +828,7 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     let reg_before: ResolverRegistry = fetch(&env.svm, &p::registry());
     let m = ok(send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s, &creator, panel_kind::REVIEW, false)], &payer, &[]));
     println!("draw_panel (7 registered, 5 seats) CU: {}", m.compute_units_consumed);
-    let vkey = p::verdict(&s);
+    let vkey = vp(&s);
     let panel_key = p::panel(&vkey, panel_kind::REVIEW);
     let panel: Panel = fetch(&env.svm, &panel_key);
     assert_eq!(panel.members.len(), 5);
@@ -818,7 +837,8 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
 
     // The draw is reproducible from the documented seed.
     let v: Verdict = fetch(&env.svm, &vkey);
-    let seed = messages::panel_seed(&s, &v.evidence_root, panel_kind::REVIEW, panel.draw_slot);
+    assert_eq!(panel.draw_slot, v.panel_slot);
+    let seed = messages::panel_seed(&s, &v.evidence_root, panel_kind::REVIEW, panel.draw_slot, &fake_slot_hash(v.panel_slot));
     assert_eq!(panel.seed, seed);
     let weights: Vec<u64> = reg_before.entries.iter().map(|e| if e.wallet == auth.pubkey() { 0 } else { e.weight }).collect();
     let expect: Vec<Pubkey> = onair_proof::draw_weighted(&seed, &weights, 5).into_iter().map(|j| reg_before.entries[j].wallet).collect();
@@ -924,7 +944,7 @@ fn dispute_setup() -> DisputeEnv {
 }
 
 fn vote_all(d: &mut DisputeEnv, kind: u8, choices: &[u8]) -> Vec<Pubkey> {
-    let panel_key = p::panel(&p::verdict(&d.subj), kind);
+    let panel_key = p::panel(&vp(&d.subj), kind);
     let panel: Panel = fetch(&d.env.svm, &panel_key);
     for (w, c) in panel.members.iter().zip(choices) {
         let k = d.resolvers.iter().find(|k| k.pubkey() == *w).unwrap();
@@ -942,7 +962,7 @@ fn record_pot_only_by_calls_caller_once() {
     expect_code(send(&mut env.svm, &[record_pot_ix(&admin, &s, 0, 1)], &env.core.admin, &[]), pe(ProofError::UnauthorizedCaller));
     expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 1, 1)], &admin), pe(ProofError::BadMode));
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 77)], &admin));
-    assert_eq!(fetch::<Verdict>(&env.svm, &p::verdict(&s)).pot, 77);
+    assert_eq!(fetch::<Verdict>(&env.svm, &vp(&s)).pot, 77);
     expect_code(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s, 0, 78)], &admin), pe(ProofError::AlreadySet));
 }
 
@@ -963,7 +983,7 @@ fn dispute_overturn_slashes_bond_and_never_claws_back() {
     // Bond = 10% of the 200-point pot = 20 points.
     assert_eq!(token_balance(&d.env.svm, &d.dtoken), start - 20 * PTS_UNIT);
     assert_eq!(token_balance(&d.env.svm, &p::escrow(0)), 20 * PTS_UNIT);
-    let vkey = p::verdict(&d.subj);
+    let vkey = vp(&d.subj);
     assert_eq!(fetch::<Verdict>(&d.env.svm, &vkey).status, status::DISPUTED);
     assert_eq!(fetch::<Creator>(&d.env.svm, &creator).disputes_open, 1);
     // One dispute per verdict.
@@ -974,6 +994,7 @@ fn dispute_overturn_slashes_bond_and_never_claws_back() {
 
     // A dispute panel needs the dispute account.
     let payer = funded(&mut d.env.svm);
+    ready_panel_slot(&mut d.env.svm, &vp(&d.subj));
     expect_code(
         send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, false)], &payer, &[]),
         pe(ProofError::NoDispute),
@@ -1022,9 +1043,10 @@ fn dispute_upheld_keeps_verdict_and_bond_funds_pool() {
     let start = token_balance(&d.env.svm, &d.dtoken);
     ok(send(&mut d.env.svm, &[open_dispute_ix(&dk, &d.subj, &creator, &d.dtoken, 0, outcome::NO)], &d.disputer, &[]));
     let payer = funded(&mut d.env.svm);
+    ready_panel_slot(&mut d.env.svm, &vp(&d.subj));
     ok(send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, true)], &payer, &[]));
     // Two votes only (YES, NO) and the window runs out: no majority, verdict stands.
-    let panel_key = p::panel(&p::verdict(&d.subj), panel_kind::DISPUTE);
+    let panel_key = p::panel(&vp(&d.subj), panel_kind::DISPUTE);
     let panel: Panel = fetch(&d.env.svm, &panel_key);
     for (w, c) in panel.members.iter().zip([outcome::YES, outcome::NO]) {
         let k = d.resolvers.iter().find(|k| k.pubkey() == *w).unwrap();
@@ -1034,13 +1056,13 @@ fn dispute_upheld_keeps_verdict_and_bond_funds_pool() {
     let pool_before = token_balance(&d.env.svm, &p::dispute_pool(0));
     let m = ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken)], &payer, &[]));
     println!("rule_dispute (upheld) CU: {}", m.compute_units_consumed);
-    let v: Verdict = fetch(&d.env.svm, &p::verdict(&d.subj));
+    let v: Verdict = fetch(&d.env.svm, &vp(&d.subj));
     assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES));
     let c: Creator = fetch(&d.env.svm, &creator);
     assert_eq!((c.bond[0], c.disputes_open), (1_000 * PTS_UNIT, 0));
     assert_eq!(token_balance(&d.env.svm, &d.dtoken), start - 20 * PTS_UNIT);
     assert_eq!(token_balance(&d.env.svm, &p::dispute_pool(0)), pool_before + 20 * PTS_UNIT);
-    assert_eq!(fetch::<Dispute>(&d.env.svm, &p::dispute(&p::verdict(&d.subj))).status, dispute_status::UPHELD);
+    assert_eq!(fetch::<Dispute>(&d.env.svm, &p::dispute(&vp(&d.subj))).status, dispute_status::UPHELD);
 }
 
 #[test]
@@ -1055,13 +1077,13 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     // No pot recorded: minimum bond of 5 points.
     let s = settle_f(&mut env, outcome::YES);
     ok(send(&mut env.svm, &[open_dispute_ix(&dk, &s, &creator, &dtoken, 0, outcome::VOID)], &disputer, &[]));
-    assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&p::verdict(&s))).bond, 5 * PTS_UNIT);
+    assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&vp(&s))).bond, 5 * PTS_UNIT);
 
     // Huge pot: capped at 50 points.
     let s2 = settle_f(&mut env, outcome::YES);
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s2, 0, 1_000_000 * PTS_UNIT)], &admin));
     ok(send(&mut env.svm, &[open_dispute_ix(&dk, &s2, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]));
-    assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&p::verdict(&s2))).bond, 50 * PTS_UNIT);
+    assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&vp(&s2))).bond, 50 * PTS_UNIT);
 
     // Window: open at +599 s is fine, +600 s is too late.
     let s3 = settle_f(&mut env, outcome::NO);
@@ -1105,4 +1127,125 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     ok(send(&mut env.svm, &[open_dispute_ix(&dk, &sr, &creator, &wsol, 1, outcome::NO)], &disputer, &[]));
     assert_eq!(token_balance(&env.svm, &p::escrow(1)), 50_000_000);
     assert_eq!(fetch::<Creator>(&env.svm, &creator).disputes_open, 4);
+}
+
+// ------------------------------------------------------------------ wave 1c regressions
+
+/// Finding 1: a verdict is bound to the creator that wrote it. Another creator writing "a verdict for
+/// the same subject" lands at its own PDA and never at (or in place of) the real creator's.
+#[test]
+fn another_creator_cannot_squat_a_subject_verdict() {
+    let mut env = setup();
+    let a_creator = p::creator(&env.auth.pubkey());
+    let (auth_b, feed_b) = register_creator(&mut env.svm);
+    let b_creator = p::creator(&auth_b.pubkey());
+    let payer = funded(&mut env.svm);
+    let s = subject();
+    let root = [7u8; 32];
+
+    // B tries to write its signed verdict into A's verdict address: the PDA seeds refuse it.
+    let m_b = msg(grade::FEED, 0, &s, outcome::NO, &root, 0);
+    let mut into_a = settle_ix(&payer.pubkey(), &b_creator, &s, grade::FEED, 0, outcome::NO, root, 0, false);
+    into_a.accounts[3].pubkey = p::verdict(&a_creator, &s);
+    expect_fail(send(&mut env.svm, &[ed25519_ix(&feed_b, &m_b), into_a], &payer, &[]));
+
+    // B settles first under its own creator: the verdict sits at B's PDA only.
+    ok(send(
+        &mut env.svm,
+        &[ed25519_ix(&feed_b, &m_b), settle_ix(&payer.pubkey(), &b_creator, &s, grade::FEED, 0, outcome::NO, root, 0, false)],
+        &payer,
+        &[],
+    ));
+    assert!(!exists(&env.svm, &p::verdict(&a_creator, &s)));
+    // B can also commit + reveal a question for the same subject (again only under B).
+    let s2 = subject();
+    let (q, salt) = ([3u8; 32], [9u8; 32]);
+    let hash = messages::question_commitment(&s2, &q, outcome::YES, &salt);
+    ok(send(&mut env.svm, &[commit_ix(&payer.pubkey(), &feed_b.pubkey(), &b_creator, &s2, commit_kind::QUESTION, hash)], &payer, &[&feed_b]));
+    ok(send(
+        &mut env.svm,
+        &[ix(
+            PROOF_ID,
+            a::Reveal {
+                payer: payer.pubkey(),
+                signer: feed_b.pubkey(),
+                proof_config: p::proof_config(),
+                creator: b_creator,
+                commitment: p::commit(&b_creator, &s2, commit_kind::QUESTION),
+                verdict: p::verdict(&b_creator, &s2),
+                system_program: SYSTEM_ID,
+            },
+            i::Reveal { subject: s2, mode: 0, question_hash: q, answer: outcome::YES, salt },
+        )],
+        &payer,
+        &[&feed_b],
+    ));
+    assert!(!exists(&env.svm, &p::verdict(&a_creator, &s2)));
+    assert!(!exists(&env.svm, &p::commit(&a_creator, &s2, commit_kind::QUESTION)));
+
+    // The real creator still settles both subjects at its own addresses.
+    for subj in [s, s2] {
+        let m_a = msg(grade::FEED, 0, &subj, outcome::YES, &root, 0);
+        ok(send(
+            &mut env.svm,
+            &[ed25519_ix(&env.feed, &m_a), settle_ix(&payer.pubkey(), &a_creator, &subj, grade::FEED, 0, outcome::YES, root, 0, false)],
+            &payer,
+            &[],
+        ));
+        let v: Verdict = fetch(&env.svm, &p::verdict(&a_creator, &subj));
+        assert_eq!((v.creator, v.outcome), (a_creator, outcome::YES));
+    }
+    assert_eq!(fetch::<Verdict>(&env.svm, &p::verdict(&b_creator, &s)).creator, b_creator);
+}
+
+/// Finding 8: the panel seed comes from the SlotHashes entry of a slot committed in the past (when the
+/// verdict went PENDING / DISPUTED), the draw waits for it, and an aged-out hash can be recommitted.
+#[test]
+fn panel_draw_uses_committed_future_slot_and_recommits_when_aged_out() {
+    let mut env = setup();
+    let creator = p::creator(&env.auth.pubkey());
+    let s = subject();
+    let vk = env.verdict_key.insecure_clone();
+    for _ in 0..5 {
+        make_resolver(&mut env);
+    }
+    let slot0: solana_clock::Clock = env.svm.get_sysvar();
+    ok(send(&mut env.svm, &[ai_ix(&env.verdict_key.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
+    let v: Verdict = fetch(&env.svm, &vp(&s));
+    assert_eq!(v.panel_slot, slot0.slot + params::PANEL_DELAY_SLOTS);
+    let payer = funded(&mut env.svm);
+    let draw = draw_ix(&payer.pubkey(), &s, &creator, panel_kind::REVIEW, false);
+    let recommit = ix(PROOF_ID, a::RecommitPanelSlot { verdict: vp(&s), slot_hashes: p::SLOT_HASHES }, i::RecommitPanelSlot {});
+
+    // Too early: the committed slot has not passed.
+    expect_code(send(&mut env.svm, &[draw.clone()], &payer, &[]), pe(ProofError::DrawTooEarly));
+    expect_code(send(&mut env.svm, &[recommit.clone()], &payer, &[]), pe(ProofError::DrawTooEarly));
+
+    // Past it, but SlotHashes no longer holds it (aged out): no draw, recommit instead.
+    let mut clock: solana_clock::Clock = env.svm.get_sysvar();
+    clock.slot = v.panel_slot + 600;
+    env.svm.set_sysvar(&clock);
+    set_slot_hashes(&mut env.svm, &[(clock.slot - 1, fake_slot_hash(clock.slot - 1))]);
+    expect_code(send(&mut env.svm, &[draw.clone()], &payer, &[]), pe(ProofError::SlotHashUnavailable));
+    // A fake sysvar account is refused.
+    let mut fake = draw.clone();
+    let n = fake.accounts.len();
+    fake.accounts[n - 1].pubkey = Keypair::new().pubkey();
+    expect_code(send(&mut env.svm, &[fake], &payer, &[]), pe(ProofError::BadSlotHashes));
+    ok(send(&mut env.svm, &[recommit.clone()], &payer, &[]));
+    let v2: Verdict = fetch(&env.svm, &vp(&s));
+    assert_eq!(v2.panel_slot, clock.slot + params::PANEL_DELAY_SLOTS);
+
+    // Once the new slot's hash exists the draw goes through and recommit is refused.
+    ready_panel_slot(&mut env.svm, &vp(&s));
+    expect_code(send(&mut env.svm, &[recommit.clone()], &payer, &[]), pe(ProofError::SlotHashAvailable));
+    ok(send(&mut env.svm, &[draw], &payer, &[]));
+    let panel: Panel = fetch(&env.svm, &p::panel(&vp(&s), panel_kind::REVIEW));
+    assert_eq!(panel.draw_slot, v2.panel_slot);
+    assert_eq!(panel.seed, messages::panel_seed(&s, &v2.evidence_root, panel_kind::REVIEW, v2.panel_slot, &fake_slot_hash(v2.panel_slot)));
+
+    // A settled (PROVISIONAL) verdict never recommits.
+    let sf = settle_f(&mut env, outcome::YES);
+    let rc = ix(PROOF_ID, a::RecommitPanelSlot { verdict: vp(&sf), slot_hashes: p::SLOT_HASHES }, i::RecommitPanelSlot {});
+    expect_code(send(&mut env.svm, &[rc], &payer, &[]), pe(ProofError::BadStatus));
 }

@@ -76,10 +76,10 @@ describe("commit_frames hand codec", () => {
     expect(creatorFeedKey(cr)).toBe(feed);
   });
 
-  it("derives the FrameRoot PDA from [b\"frames\", subject]", async () => {
+  it("derives the FrameRoot PDA from [b\"frames\", creator, subject]", async () => {
     // Same value the Rust helper p::frames derives (checked in frame_merkle.rs through the vectors).
-    const v = (await import("../test/vectors/frame_merkle.json", { with: { type: "json" } })).default as { commitFrames: { args: { subject: string }; framesPda: string } };
-    expect(await framesPda(v.commitFrames.args.subject)).toBe(v.commitFrames.framesPda);
+    const v = (await import("../test/vectors/frame_merkle.json", { with: { type: "json" } })).default as { commitFrames: { creator: string; args: { subject: string }; framesPda: string } };
+    expect(await framesPda(v.commitFrames.creator, v.commitFrames.args.subject)).toBe(v.commitFrames.framesPda);
   });
 });
 

@@ -204,6 +204,11 @@
               },
               {
                 "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
                 "path": "call"
               }
             ],
@@ -1616,6 +1621,11 @@
               },
               {
                 "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
                 "path": "call"
               }
             ],
@@ -1879,9 +1889,11 @@
     {
       "name": "settle_call",
       "docs": [
-        "Permissionless. Reads the onair_proof Verdict for the call: YES/NO pays, VOID refunds.",
-        "House calls with no usable verdict by the reveal deadline void. Also steps or busts the",
-        "ride when the call is a rung, repays the Sentinel seed, and releases creator exposure."
+        "Permissionless. Reads the onair_proof Verdict for the call, written under the stream's own creator:",
+        "YES/NO pays, VOID refunds. House calls take only Grade R verdicts on the call's drand round and sealed",
+        "window. A house call voids at the reveal deadline only when no verdict is in flight (none exists, or",
+        "a final one that cannot settle a house call). Also steps or busts the ride when the call is a rung,",
+        "repays the Sentinel seed, and releases creator exposure."
       ],
       "discriminator": [
         58,
@@ -1908,7 +1920,7 @@
         {
           "name": "verdict",
           "docs": [
-            "Writable: settle records the call's pot on it (onair_proof record_pot)."
+            "call]); may not exist yet (house no-reveal path). Writable: settle records the call's pot on it."
           ],
           "writable": true,
           "pda": {
@@ -1924,6 +1936,11 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
               },
               {
                 "kind": "account",
@@ -2241,8 +2258,10 @@
     {
       "name": "void_forward",
       "docs": [
-        "Voids a call so the stream can move forward: the keeper any time before settle, the",
-        "stream authority or operator while the call is still open, anyone once the call is stale."
+        "Voids a call so the stream can move forward: the stream runner (authority, operator or",
+        "keeper) only while the call is open and before lock_at, so nobody voids once the outcome",
+        "can be seen; anyone once the call is stale and no verdict exists. Stale means the reveal",
+        "deadline (or watch end) passed by STALE_VOID_SECS, longer than the full dispute window."
       ],
       "discriminator": [
         112,
@@ -2353,6 +2372,74 @@
           "name": "vaults_program",
           "optional": true,
           "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "verdict",
+          "docs": [
+            "only while no verdict exists."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                3,
+                122,
+                22,
+                219,
+                20,
+                245,
+                52,
+                218,
+                46,
+                25,
+                144,
+                225,
+                63,
+                151,
+                240,
+                17,
+                209,
+                152,
+                176,
+                196,
+                25,
+                75,
+                36,
+                44,
+                173,
+                98,
+                137,
+                56,
+                54,
+                200,
+                71,
+                173
+              ]
+            }
+          }
         }
       ],
       "args": []
@@ -3152,6 +3239,16 @@
       "code": 6040,
       "name": "NothingOwed",
       "msg": "Nothing owed to this position from the dispute pool"
+    },
+    {
+      "code": 6041,
+      "name": "HouseNeedsReplay",
+      "msg": "House calls settle only on a Grade R verdict"
+    },
+    {
+      "code": 6042,
+      "name": "VerdictInFlight",
+      "msg": "A verdict exists for this call; it cannot void as stale"
     }
   ],
   "types": [
@@ -5096,8 +5193,10 @@
     {
       "name": "Verdict",
       "docs": [
-        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
-        "PDA seeds: [VERDICT, subject.as_ref()]."
+        "FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a",
+        "market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA",
+        "that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive",
+        "the PDA from the subject's real owner, so a verdict written by any other creator lands at another address."
       ],
       "type": {
         "kind": "struct",
@@ -5195,6 +5294,14 @@
               "Key whose signature (or post) settled this verdict."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "panel_slot",
+            "docs": [
+              "Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).",
+              "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
+            ],
+            "type": "u64"
           }
         ]
       }

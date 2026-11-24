@@ -3,8 +3,8 @@
 //! Flow: on the base layer the runner delegates the Stream, its open Call and RideRound, and
 //! each active caller delegates their Wallet (`delegate_state`). place_call, lock_call,
 //! settle_call, claim, join_ride and cash_out then run inside the ER with no fees; `commit_state`
-//! commits the given accounts back every few calls and `undelegate_state` commits and returns
-//! them (for example before a withdraw). The delegation program calls back into the
+//! commits the given accounts back every few calls and `undelegate_state` commits and hands
+//! them back (for example before a withdraw). The delegation program calls back into the
 //! `process_undelegation` handler that `#[ephemeral]` adds to the program.
 //!
 //! Accounts must exist before they are delegated, so Call, Position and RidePosition PDAs are
@@ -58,8 +58,18 @@ fn load<T: AccountDeserialize>(info: &AccountInfo) -> Result<T> {
     T::try_deserialize(&mut slice)
 }
 
-/// Delegates one of this program's accounts to the ER. Stream, Call and RideRound: the stream
-/// runner. Wallet, Position, RidePosition: their owner.
+/// The stream runner may act on a Position / RidePosition only when its parent Call / RideRound,
+/// passed as the first remaining account, belongs to the runner's own stream.
+fn parent_on_stream(remaining: &[AccountInfo], parent: &Pubkey, stream: &Pubkey, is_call: bool) -> Result<()> {
+    let info = remaining.iter().find(|i| i.key() == *parent).ok_or_else(|| error!(CallsError::Unauthorized))?;
+    let owner_stream = if is_call { load::<Call>(info)?.stream } else { load::<RideRound>(info)?.stream };
+    require_keys_eq!(owner_stream, *stream, CallsError::Unauthorized);
+    Ok(())
+}
+
+/// Delegates one of this program's accounts to the ER. Stream, Call and RideRound: the stream's
+/// own runner. Wallet: its owner. Position, RidePosition: their owner, or the runner of the stream
+/// the position's call / ride belongs to (that Call / RideRound passed as a remaining account).
 pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> Result<()> {
     let a = &ctx.accounts;
     let signer = a.signer.key();
@@ -99,28 +109,64 @@ pub fn handle_delegate_state(ctx: Context<DelegateState>, account_kind: u8) -> R
         }
         delegate_kind::POSITION => {
             let p: Position = load(&info)?;
-            require!(p.owner == signer || runner, CallsError::Unauthorized);
+            if p.owner != signer {
+                require!(runner, CallsError::Unauthorized);
+                parent_on_stream(ctx.remaining_accounts, &p.call, &stream_key, true)?;
+            }
             go!(seeds::POSITION, p.call.as_ref(), p.owner.as_ref())
         }
         delegate_kind::RIDER => {
             let p: RidePosition = load(&info)?;
-            require!(p.owner == signer || runner, CallsError::Unauthorized);
+            if p.owner != signer {
+                require!(runner, CallsError::Unauthorized);
+                parent_on_stream(ctx.remaining_accounts, &p.ride, &stream_key, false)?;
+            }
             go!(seeds::RIDER, p.ride.as_ref(), p.owner.as_ref())
         }
         _ => err!(CallsError::Unauthorized),
     }
 }
 
+fn disc_is<T: Discriminator>(info: &AccountInfo) -> bool {
+    info.try_borrow_data().map(|d| d.len() >= T::DISCRIMINATOR.len() && &d[..T::DISCRIMINATOR.len()] == T::DISCRIMINATOR).unwrap_or(false)
+}
+
+/// Every account in the set must be this stream's own (Stream / Call / RideRound, runner only), or
+/// the signer's own Wallet / Position / RidePosition, or a Position / RidePosition whose Call /
+/// RideRound of this stream is in the same set (runner only).
 fn check_commit_set<'info>(ctx: &Context<'info, CommitState<'info>>) -> Result<()> {
     let a = &ctx.accounts;
     let signer = a.signer.key();
-    if is_runner(&signer, &a.stream, &a.config) {
-        return Ok(());
-    }
-    // a wallet owner may commit or return only their own wallet
-    for info in ctx.remaining_accounts.iter() {
-        let w: Wallet = load(info)?;
-        require_keys_eq!(w.owner, signer, CallsError::Unauthorized);
+    let stream_key = a.stream.key();
+    let runner = is_runner(&signer, &a.stream, &a.config);
+    let rem = ctx.remaining_accounts;
+    for info in rem.iter() {
+        if disc_is::<Wallet>(info) {
+            require_keys_eq!(load::<Wallet>(info)?.owner, signer, CallsError::Unauthorized);
+        } else if disc_is::<Position>(info) {
+            let p: Position = load(info)?;
+            if p.owner != signer {
+                require!(runner, CallsError::Unauthorized);
+                parent_on_stream(rem, &p.call, &stream_key, true)?;
+            }
+        } else if disc_is::<RidePosition>(info) {
+            let p: RidePosition = load(info)?;
+            if p.owner != signer {
+                require!(runner, CallsError::Unauthorized);
+                parent_on_stream(rem, &p.ride, &stream_key, false)?;
+            }
+        } else if disc_is::<Call>(info) {
+            require!(runner, CallsError::Unauthorized);
+            require_keys_eq!(load::<Call>(info)?.stream, stream_key, CallsError::Unauthorized);
+        } else if disc_is::<RideRound>(info) {
+            require!(runner, CallsError::Unauthorized);
+            require_keys_eq!(load::<RideRound>(info)?.stream, stream_key, CallsError::Unauthorized);
+        } else if disc_is::<Stream>(info) {
+            require!(runner, CallsError::Unauthorized);
+            require_keys_eq!(info.key(), stream_key, CallsError::Unauthorized);
+        } else {
+            return err!(CallsError::Unauthorized);
+        }
     }
     Ok(())
 }
@@ -137,7 +183,7 @@ pub fn handle_commit_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Re
     Ok(())
 }
 
-/// Inside the ER: commits the remaining accounts and returns them to the base layer.
+/// Inside the ER: commits the remaining accounts and hands them back to the base layer.
 pub fn handle_undelegate_state<'info>(ctx: Context<'info, CommitState<'info>>) -> Result<()> {
     check_commit_set(&ctx)?;
     let a = &ctx.accounts;

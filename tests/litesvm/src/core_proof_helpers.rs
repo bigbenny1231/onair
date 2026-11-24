@@ -57,9 +57,15 @@ pub mod p {
     pub fn registry() -> Pubkey { pda(&[b"resolvers"], &PROOF_ID) }
     pub fn stake_vault() -> Pubkey { pda(&[b"stake_vault"], &PROOF_ID) }
     pub fn escrow(mode: u8) -> Pubkey { pda(&[b"escrow", &[mode]], &PROOF_ID) }
-    pub fn verdict(subject: &Pubkey) -> Pubkey { pda(&[b"verdict", subject.as_ref()], &PROOF_ID) }
-    pub fn frames(subject: &Pubkey) -> Pubkey { pda(&[b"frames", subject.as_ref()], &PROOF_ID) }
-    pub fn commit(subject: &Pubkey, kind: u8) -> Pubkey { pda(&[b"commit", subject.as_ref(), &[kind]], &PROOF_ID) }
+    /// Verdict PDA: [verdict, creator (onair_core Creator PDA), subject].
+    pub fn verdict(creator: &Pubkey, subject: &Pubkey) -> Pubkey { pda(&[b"verdict", creator.as_ref(), subject.as_ref()], &PROOF_ID) }
+    /// Same, from the creator's authority wallet.
+    pub fn verdict_of(auth: &Pubkey, subject: &Pubkey) -> Pubkey { verdict(&creator(auth), subject) }
+    pub fn frames(creator: &Pubkey, subject: &Pubkey) -> Pubkey { pda(&[b"frames", creator.as_ref(), subject.as_ref()], &PROOF_ID) }
+    pub fn commit(creator: &Pubkey, subject: &Pubkey, kind: u8) -> Pubkey {
+        pda(&[b"commit", creator.as_ref(), subject.as_ref(), &[kind]], &PROOF_ID)
+    }
+    pub const SLOT_HASHES: Pubkey = anchor_lang::pubkey!("SysvarS1otHashes111111111111111111111111111");
     pub fn resolver(w: &Pubkey) -> Pubkey { pda(&[b"resolver", w.as_ref()], &PROOF_ID) }
     pub fn panel(verdict: &Pubkey, kind: u8) -> Pubkey { pda(&[b"panel", verdict.as_ref(), &[kind]], &PROOF_ID) }
     pub fn dispute(verdict: &Pubkey) -> Pubkey { pda(&[b"dispute", verdict.as_ref()], &PROOF_ID) }
@@ -459,4 +465,48 @@ pub fn rep_ix(authority: &Pubkey, wallet: &Pubkey, delta: i32) -> Instruction {
         a::UpdateReputation { authority: *authority, config: p::config(), profile: p::profile(wallet) },
         i::UpdateReputation { delta },
     )
+}
+
+/// Writes the SlotHashes sysvar with these (slot, hash) entries (sorted newest first, as the runtime keeps them).
+pub fn set_slot_hashes(svm: &mut LiteSVM, entries: &[(u64, [u8; 32])]) {
+    let mut e = entries.to_vec();
+    e.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut data = (e.len() as u64).to_le_bytes().to_vec();
+    for (slot, h) in e {
+        data.extend_from_slice(&slot.to_le_bytes());
+        data.extend_from_slice(&h);
+    }
+    let acc = solana_account::Account {
+        lamports: 1_000_000_000,
+        data,
+        owner: anchor_lang::pubkey!("Sysvar1111111111111111111111111111111111111"),
+        executable: false,
+        rent_epoch: 0,
+    };
+    svm.set_account(p::SLOT_HASHES, acc).unwrap();
+}
+
+/// A deterministic stand-in for a slot's hash.
+pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
+    let mut h = [0u8; 32];
+    h[..8].copy_from_slice(&slot.to_le_bytes());
+    h[8] = 0x5A;
+    h
+}
+
+/// Moves the clock past the verdict's committed panel slot and makes that slot's hash available, so
+/// draw_panel can run.
+pub fn ready_panel_slot(svm: &mut LiteSVM, verdict: &Pubkey) {
+    let v: onair_proof::Verdict = {
+        let a = svm.get_account(verdict).expect("verdict exists");
+        let mut s: &[u8] = &a.data;
+        onair_proof::Verdict::try_deserialize(&mut s).unwrap()
+    };
+    assert!(v.panel_slot != 0, "no panel slot committed");
+    let mut clock: solana_clock::Clock = svm.get_sysvar();
+    if clock.slot <= v.panel_slot {
+        clock.slot = v.panel_slot + 1;
+        svm.set_sysvar(&clock);
+    }
+    set_slot_hashes(svm, &[(v.panel_slot, fake_slot_hash(v.panel_slot)), (clock.slot, fake_slot_hash(clock.slot))]);
 }

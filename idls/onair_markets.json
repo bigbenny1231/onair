@@ -11,9 +11,11 @@
       "name": "collect_liquidity",
       "docs": [
         "After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand",
-        "everything back to the Oracle vault. `repay(principal - loss, loss)` closes the drawn",
-        "principal exactly (amount + loss == principal); anything above principal is booked with",
-        "`book_gain`. Permissionless."
+        "everything back to the Oracle vault. A void market (pm-AMM stays unresolved) collects after",
+        "its end time instead: withdraw the whole LP position and redeem the YES+NO pairs at 1 each;",
+        "unpaired tokens are worth nothing in a void, so that part is the loss.",
+        "`repay(principal - loss, loss)` closes the drawn principal exactly (amount + loss ==",
+        "principal); anything above principal is booked with `book_gain`. Permissionless."
       ],
       "discriminator": [
         232,
@@ -1025,6 +1027,10 @@
         },
         {
           "name": "verdict",
+          "docs": [
+            "The link's verdict under the market creator's onair_core Creator PDA (checked in the handler), so a",
+            "verdict any other creator wrote for this link is never read."
+          ],
           "pda": {
             "seeds": [
               {
@@ -1038,6 +1044,11 @@
                   99,
                   116
                 ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
               },
               {
                 "kind": "account",
@@ -1475,6 +1486,16 @@
       "code": 6016,
       "name": "Overflow",
       "msg": "math overflow"
+    },
+    {
+      "code": 6017,
+      "name": "WrongVerdict",
+      "msg": "verdict was not written by the market creator, or is for another mode"
+    },
+    {
+      "code": 6018,
+      "name": "VoidBeforeEnd",
+      "msg": "a void market's liquidity comes back after its end time"
     }
   ],
   "types": [
@@ -2232,8 +2253,10 @@
     {
       "name": "Verdict",
       "docs": [
-        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
-        "PDA seeds: [VERDICT, subject.as_ref()]."
+        "FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a",
+        "market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA",
+        "that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive",
+        "the PDA from the subject's real owner, so a verdict written by any other creator lands at another address."
       ],
       "type": {
         "kind": "struct",
@@ -2331,6 +2354,14 @@
               "Key whose signature (or post) settled this verdict."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "panel_slot",
+            "docs": [
+              "Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).",
+              "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
+            ],
+            "type": "u64"
           }
         ]
       }

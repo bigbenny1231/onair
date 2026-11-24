@@ -315,8 +315,13 @@ fn settle_outcome_yes_no_and_void() {
     env.set_verdict(k.m.link, onair_proof::outcome::YES, onair_proof::status::PENDING);
     let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     env.fails(&[ix], &cranker, &[], "VerdictNotReady");
-    // provisional Yes: long settles at 1.0 (capped at 2x), short loses its collateral
+    // Finding 5 (reviewer test c): a PROVISIONAL verdict can still be disputed, so nothing latches on it
     env.set_verdict(k.m.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
+    let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    env.fails(&[ix], &cranker, &[], "VerdictNotReady");
+    assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::NONE);
+    // final Yes: long settles at 1.0 (capped at 2x), short loses its collateral
+    env.set_verdict(k.m.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
     let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     let meta = env.ok(&[ix], &cranker, &[]);
     println!("settle_outcome CU {}", meta.compute_units_consumed);
@@ -502,4 +507,103 @@ fn vault_exposure_invariant_randomized() {
         env.check_vaults();
         assert_eq!(tracked(&env), start, "step {step}: tokens conserved");
     }
+}
+
+// ------------------------------------------------------------------ wave 1c regressions
+
+/// Finding 7: opens wait until the mark average covers the full window; one fresh sample, or two
+/// pushes in the same transaction, never make a mark.
+#[test]
+fn open_refused_until_mark_is_warm() {
+    let mut env = Env::new();
+    let k = env.setup_perp(40, kind::CONTINUOUS, false, 0, 3_600);
+    let (u, t) = env.user(1_000 * UNIT);
+    env.set_pm_z(&k.m, 0);
+    // poke + poke + open in one transaction: zero seconds of history
+    let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
+    env.fails(&[env.poke_ix(&k), env.poke_ix(&k), open.clone()], &u, &[], "MarkWarmingUp");
+    env.poke(&k);
+    env.warp(5);
+    env.poke(&k);
+    let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
+    env.fails(&[open], &u, &[], "MarkWarmingUp");
+    assert!(env.perp(&k).mark_weight_secs < pm::MIN_MARK_WEIGHT_SECS as u32);
+    env.warp(16);
+    env.poke(&k);
+    assert!(env.perp(&k).mark_weight_secs >= pm::MIN_MARK_WEIGHT_SECS as u32);
+    let (open, _) = env.open_ix(&k, &u.pubkey(), t, LONG, 10 * UNIT, 2, ONE);
+    env.ok(&[open], &u, &[]);
+}
+
+/// Finding 9b: once a VOID is latched, knockout is closed: every position settles through
+/// settle_outcome and gets its collateral back, knock-out evidence or not.
+#[test]
+fn knockout_refused_after_void_latch() {
+    let mut env = Env::new();
+    let k = env.setup_perp(41, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (a, _) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
+    let (b, bev) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
+    // both are knocked by a dip in the mark history
+    env.settle_mark_at_z(&k, z_for_mark(440_000));
+    env.set_verdict(k.m.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+    let keeper = env.keeper.insecure_clone();
+    let ix = env.exit_ix(&k, "settle_outcome", &keeper.pubkey(), &a.pos, &a.user.pubkey(), a.token);
+    let ca = closed(&env.ok(&[ix], &keeper, &[]));
+    assert_eq!((ca.reason, ca.payout), (exit::VOID, 100 * UNIT));
+    assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::VOID);
+    let ix = env.exit_ix(&k, "knockout", &keeper.pubkey(), &b.pos, &b.user.pubkey(), b.token);
+    env.fails(&[ix], &keeper, &[], "AlreadySettled");
+    let ix = env.exit_ix(&k, "settle_outcome", &keeper.pubkey(), &b.pos, &b.user.pubkey(), b.token);
+    let cb = closed(&env.ok(&[ix], &keeper, &[]));
+    assert_eq!((cb.reason, cb.payout, cb.vault_repaid), (exit::VOID, 100 * UNIT, bev.reserve));
+    assert_flat(&env, &k);
+}
+
+/// Finding 9a (disputed): an owner who closed their token account cannot block their own exit. Any
+/// cranker can create a token account owned by the position owner (no owner signature needed) in the
+/// same transaction and settle to it.
+#[test]
+fn closed_owner_token_account_cannot_block_settlement() {
+    let mut env = Env::new();
+    let k = env.setup_perp(42, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (a, _) = open_user(&mut env, &k, LONG, 100 * UNIT, 3);
+    // the owner closes (here: removes) their token account
+    env.svm.set_account(a.token, solana_account::Account::default()).unwrap();
+    env.set_verdict(k.m.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+    let keeper = env.keeper.insecure_clone();
+    let stale = env.exit_ix(&k, "settle_outcome", &keeper.pubkey(), &a.pos, &a.user.pubkey(), a.token);
+    env.fails(&[stale], &keeper, &[], "");
+    // the keeper makes a fresh token account for the owner and settles into it, in one transaction
+    let fresh = Keypair::new();
+    let space = 165u64;
+    let lamports = env.svm.minimum_balance_for_rent_exemption(space as usize);
+    let mut data = vec![0u8; 4];
+    data.extend_from_slice(&lamports.to_le_bytes());
+    data.extend_from_slice(&space.to_le_bytes());
+    data.extend_from_slice(spl_token().as_ref());
+    let create = solana_instruction::Instruction {
+        program_id: anchor_lang::system_program::ID,
+        accounts: vec![
+            solana_instruction::AccountMeta::new(keeper.pubkey(), true),
+            solana_instruction::AccountMeta::new(fresh.pubkey(), true),
+        ],
+        data,
+    };
+    let mut init_data = vec![18u8]; // InitializeAccount3
+    init_data.extend_from_slice(a.user.pubkey().as_ref());
+    let init = solana_instruction::Instruction {
+        program_id: spl_token(),
+        accounts: vec![
+            solana_instruction::AccountMeta::new(fresh.pubkey(), false),
+            solana_instruction::AccountMeta::new_readonly(env.pts_mint, false),
+        ],
+        data: init_data,
+    };
+    let settle = env.exit_ix(&k, "settle_outcome", &keeper.pubkey(), &a.pos, &a.user.pubkey(), fresh.pubkey());
+    let c = closed(&env.ok(&[create, init, settle], &keeper, &[&fresh]));
+    assert_eq!((c.reason, c.payout), (exit::VOID, 100 * UNIT));
+    assert_eq!(env.balance(&fresh.pubkey()), 100 * UNIT);
+    assert_flat(&env, &k);
 }
