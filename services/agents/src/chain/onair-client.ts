@@ -335,6 +335,16 @@ export class OnairClient {
     return { data: Uint8Array.from(Buffer.from(value.data[0], "base64")), owner: value.owner, lamports: BigInt(value.lamports) };
   }
 
+  /**
+   * True when `addr` holds an account owned by `program`. A pre-funded System-owned address (anyone can send lamports
+   * to a PDA's address) is NOT an account of the program: account() throws on it, existsOwned() says false so callers
+   * treat it as absent and let the program's `init` convert it.
+   */
+  async existsOwned(program: OnairProgram, addr: string): Promise<boolean> {
+    const raw = await this.fetchRaw(addr);
+    return !!raw && raw.owner === this.ids[program] && raw.data.length > 0;
+  }
+
   /** Decoded account, or null when it does not exist. `name` checks the type. */
   async account<T = Record<string, unknown>>(program: OnairProgram, addr: string, name?: string): Promise<T | null> {
     const raw = await this.fetchRaw(addr);
@@ -365,9 +375,18 @@ export class OnairClient {
   }
 
   async now(): Promise<number> {
-    const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
-    const t = await this.rpc.getBlockTime(slot).send();
-    return Number(t ?? BigInt(Math.floor(Date.now() / 1000)));
+    // A skipped slot, a pruned block or a node without block-time answers with an RPC error: retry once on the next
+    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
+        const t = await this.rpc.getBlockTime(slot).send();
+        if (t != null) return Number(t);
+      } catch {
+        /* retry */
+      }
+    }
+    return Math.floor(Date.now() / 1000);
   }
 
   /* ---------------- instructions ---------------- */

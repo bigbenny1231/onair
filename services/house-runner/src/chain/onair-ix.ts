@@ -359,7 +359,7 @@ export class OnairIx {
       payer: o.payer,
       verdict: verdictAddr,
       creator,
-      dispute: (await this.client.fetchRaw(dispute)) ? dispute : null,
+      dispute: (await this.client.existsOwned("onair_proof", dispute)) ? dispute : null,
       panel: await this.client.pdas.proof.panel(verdictAddr, o.kind),
       ...(await this.snapshotAccounts(verdictAddr)),
     });
@@ -504,7 +504,7 @@ export class OnairIx {
       // optional, and a market voided with no verdict account (void_stale) settles without one.
       const m = await this.client.account<{ subject: string; market_link: string }>("onair_perps", o.market, "PerpMarket");
       const v = await this.client.verdictAddress(m!.subject, await this.client.subjectCreator(o.market));
-      verdict = (await this.client.fetchRaw(v)) ? v : null;
+      verdict = (await this.client.existsOwned("onair_proof", v)) ? v : null;
       acc.market_link = m!.market_link;
     }
     return this.client.ix("onair_perps", kind, {}, verdict === undefined ? acc : { ...acc, verdict });
