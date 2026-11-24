@@ -122,7 +122,7 @@ describe("wave 1d builders", () => {
     expect(draw).toContain(dispute);
     expect(draw).toContain(await pda.proof.panel(verdict, 1));
     expect(keysOf(await actions.proof.lapseReviewIx(read, verdict))).toEqual([verdict, await pda.proof.panel(verdict, 0), snapshot, payer, await pda.proof.registry()]);
-    const ld = keysOf(await actions.proof.lapseDisputeIx(read, { verdict }));
+    const ld = keysOf((await actions.proof.lapseDisputeIx(read, { verdict })).at(-1)!);
     expect(ld.at(-1)).toBe(await pda.proof.disputerLock(A));
     expect(ld.at(-2)).toBe(await pda.proof.registry());
     expect(ld.slice(0, 6)).toEqual([await pda.proof.config(), verdict, dispute, await pda.proof.panel(verdict, 1), snapshot, payer]);

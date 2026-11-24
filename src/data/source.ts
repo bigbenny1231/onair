@@ -11,6 +11,10 @@ export const onChain = DATA_SOURCE === "solana";
 const CLUSTER = (import.meta.env.VITE_CLUSTER as string | undefined) ?? "localnet";
 export const chainName = CLUSTER === "mainnet" ? "Solana" : CLUSTER === "devnet" ? "Solana devnet" : "a local Solana validator";
 
+/** What a Real-mode balance is, from the cluster it runs on: test SOL off mainnet, real money on it. */
+export const realFunds = !onChain ? "demo SOL, no value" : CLUSTER === "mainnet" ? "real SOL, real money, you can lose it" : `${CLUSTER === "devnet" ? "devnet" : "local validator"} test SOL, no value`;
+export const realModeLine = `Real mode · ${realFunds}`;
+
 export const copy = onChain
   ? {
       settledBy: `Settled on ${chainName} by Proof of Moment`,

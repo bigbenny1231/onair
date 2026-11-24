@@ -3,11 +3,11 @@
  * getting security fixes (verdict bound to the subject's creator, possibly more accounts), so when the IDL
  * changes only this file and src/generated/proof need regenerating. Everything here is re-exported by admin.
  */
-import { address, getAddressEncoder, signBytes, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
+import { address, createNoopSigner, getAddressEncoder, signBytes, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
 import * as proofIx from "./generated/proof/instructions";
 import { COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "./constants";
 import * as pda from "./pda";
-import { modeMint } from "./mode";
+import { ensureAtaIx, modeMint } from "./mode";
 import type { Reader } from "./accounts";
 import { verdictSubjectAccounts, withRemaining } from "./subject";
 
@@ -138,17 +138,19 @@ export async function lapseReviewIx(read: Reader, verdict: Address): Promise<Ins
  * `disputerToken` (default: the disputer's mode ATA, which must exist), the creator's dispute hold is released and
  * the snapshot's seat locks in the registry are freed.
  */
-export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disputerToken?: Address }): Promise<Instruction> {
+export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disputerToken?: Address; payer?: TransactionSigner }): Promise<Instruction[]> {
   const v = await read.verdict(i.verdict);
   if (!v) throw new Error("verdict not found");
   const disputeAddr = await pda.proof.dispute(i.verdict);
   const d = await read.dispute(disputeAddr);
   if (!d) throw new Error("no dispute on this verdict");
   const mode = d.mode as ModeCode;
-  return proofIx.getLapseDisputeInstruction({
+  // The bond goes back to the disputer's token account, which must exist: create it (idempotent, permissionless) first.
+  const ensured = i.disputerToken ? undefined : await ensureAtaIx(i.payer ?? createNoopSigner(d.disputer), d.disputer, await modeMint(mode));
+  return [...(ensured ? [ensured.ix] : []), proofIx.getLapseDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
     ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
-    proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))),
+    proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: (i.disputerToken ?? ensured!.ata) as Address,
     coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(), disputerLock: await pda.proof.disputerLock(d.disputer),
-  }, { programAddress: ids().proof });
+  }, { programAddress: ids().proof })];
 }

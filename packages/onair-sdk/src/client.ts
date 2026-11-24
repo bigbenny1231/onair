@@ -4,7 +4,7 @@
  * signature, logs and decoded Onair events. Errors carry the program logs and the Anchor error.
  */
 import {
-  appendTransactionMessageInstructions, compressTransactionMessageUsingAddressLookupTables, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
+  appendTransactionMessageInstructions, compileTransaction, compressTransactionMessageUsingAddressLookupTables, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
   getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners, type Address, type Commitment, type Instruction, type Rpc, type Signature,
   type SolanaRpcApi, type TransactionSigner, address, AccountRole,
@@ -91,9 +91,40 @@ export class OnairClient {
         if (st.err) { const ae = anchorError(logs); throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
         return { signature, logs, events: parseEvents(logs), slot: st.slot };
       }
-      if (Date.now() > deadline) throw new OnairTxError("transaction not confirmed in time", [], undefined, signature);
+      if (Date.now() > deadline) {
+        // The transaction can still land while its blockhash is valid: keep waiting, and only give up once it expired.
+        let expired = false;
+        try { expired = (await this.rpc.getBlockHeight({ commitment: this.commitment }).send()) > blockhash.lastValidBlockHeight; } catch { expired = true; }
+        if (!expired) { await new Promise((r) => setTimeout(r, this.pollMs)); continue; }
+        const last = (await this.rpc.getSignatureStatuses([signature], { searchTransactionHistory: true }).send()).value[0];
+        if (last && (last.confirmationStatus === "confirmed" || last.confirmationStatus === "finalized" || last.err)) continue;
+        throw new OnairTxError("transaction not confirmed in time: its blockhash expired, check before retrying", [], undefined, signature);
+      }
       await new Promise((r) => setTimeout(r, this.pollMs));
     }
+  }
+
+  /**
+   * Dry-run the instructions as `feePayer` (no signature needed, current blockhash) and read back the raw data of
+   * `accounts` as they would be afterwards: the program-side quote for a swap (the delta of the token account).
+   */
+  async simulate(instructions: Instruction[], feePayer: TransactionSigner, opts: { computeUnits?: number; accounts?: Address[] } = {}): Promise<{ err: unknown; logs: string[]; accounts: (Uint8Array | null)[] }> {
+    const ixs = opts.computeUnits ? [computeUnitLimit(opts.computeUnits), ...instructions] : instructions;
+    const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
+    const msg = pipe(
+      createTransactionMessage({ version: 0 }),
+      (mm) => setTransactionMessageFeePayerSigner(feePayer, mm),
+      (mm) => setTransactionMessageLifetimeUsingBlockhash(blockhash, mm),
+      (mm) => appendTransactionMessageInstructions(ixs, mm),
+    );
+    const wire = getBase64EncodedWireTransaction(compileTransaction(msg));
+    const addresses = opts.accounts ?? [];
+    const { value } = await this.rpc.simulateTransaction(wire, {
+      encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: this.commitment,
+      ...(addresses.length ? { accounts: { encoding: "base64" as const, addresses } } : {}),
+    }).send();
+    const decode = (d: readonly [string, string] | undefined | null) => (d ? Uint8Array.from(atob(d[0]), (c) => c.charCodeAt(0)) : null);
+    return { err: value.err, logs: [...(value.logs ?? [])], accounts: ((value.accounts ?? []) as unknown as ({ data?: readonly [string, string] } | null)[]).map((a) => decode(a?.data)) };
   }
 
   async logs(signature: Signature): Promise<string[]> {
@@ -116,7 +147,11 @@ export class OnairClient {
 
   /** SPL token account balance in base units (0 when the account does not exist). */
   async tokenBalance(a: Address): Promise<bigint> {
-    try { return BigInt((await this.rpc.getTokenAccountBalance(a, { commitment: this.commitment }).send()).value.amount); } catch { return 0n; }
+    try { return BigInt((await this.rpc.getTokenAccountBalance(a, { commitment: this.commitment }).send()).value.amount); } catch (e) {
+      // Only a missing account is a zero balance; a rate limit or an RPC outage must not read as "empty".
+      if (/could not find account|account not found|AccountNotFound/i.test(String((e as Error)?.message ?? e) + String(((e as { cause?: Error })?.cause)?.message ?? ""))) return 0n;
+      throw e;
+    }
   }
 
   /** Cluster unix time (the Clock sysvar the programs read). */

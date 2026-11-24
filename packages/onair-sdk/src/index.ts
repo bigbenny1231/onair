@@ -58,6 +58,7 @@ export class Onair {
   }
   get rpc() { return this.client.rpc; }
   send(ixs: Instruction[], feePayer: TransactionSigner, opts?: SendOptions) { return this.client.send(ixs, feePayer, opts); }
+  simulate(ixs: Instruction[], feePayer: TransactionSigner, opts?: { computeUnits?: number; accounts?: Address[] }) { return this.client.simulate(ixs, feePayer, opts); }
   now() { return this.client.now(); }
   exists(a: Address) { return this.client.exists(a); }
 }

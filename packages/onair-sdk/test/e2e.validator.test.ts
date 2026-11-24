@@ -282,7 +282,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect(ds.barred).toContain(disputer.address);
     expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS);
     expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
-    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+    await expect(o.send(await actions.proof.lapseDisputeIx(o.read, { verdict: fv, payer: keeper }), keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
     await until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > dv.panelSlot, 30_000, 300);
     await send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: fv, kind: PANEL_KIND.DISPUTE })], keeper);
     const panel = (await o.read.panel(await pda.proof.panel(fv, PANEL_KIND.DISPUTE)))!;
@@ -375,7 +375,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await new Promise((r) => setTimeout(r, 1500));
     const tokBefore = await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT));
     // the buy moved the spot; close is refused MarkLagging until pokes bring the anchor within a step
-    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000));
+    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...(await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position }))], trader, 600_000));
     const closed = findEvent<{ payout?: bigint; pnl?: bigint }>(ct.events, "PositionClosed")!;
     expect(closed).toBeTruthy();
     const got = (await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT))) - tokBefore;

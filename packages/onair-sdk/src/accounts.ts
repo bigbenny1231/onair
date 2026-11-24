@@ -129,6 +129,8 @@ export function lister(rpc: RpcT) {
     perpPositionsOf: (owner: Address) => list(rpc, ids().perps, R.PERP_POSITION_DISCRIMINATOR, R.getPerpPositionDecoder(), [byAddress(40, owner)]),
     coins: () => list(rpc, ids().coins, O.COIN_DISCRIMINATOR, O.getCoinDecoder()),
     vaults: () => list(rpc, ids().vaults, V.VAULT_DISCRIMINATOR, V.getVaultDecoder()),
+    /** WithdrawRequest: vault @8, owner @40 (queued vault exits of one owner; 0 shares = cancelled). */
+    withdrawRequestsOf: (owner: Address) => list(rpc, ids().vaults, V.WITHDRAW_REQUEST_DISCRIMINATOR, V.getWithdrawRequestDecoder(), [byAddress(40, owner)]),
     resolvers: () => list(rpc, ids().proof, P.RESOLVER_DISCRIMINATOR, P.getResolverDecoder()),
     disputes: () => list(rpc, ids().proof, P.DISPUTE_DISCRIMINATOR, P.getDisputeDecoder()),
     verdictsBy: (creator: Address) => list(rpc, ids().proof, P.VERDICT_DISCRIMINATOR, P.getVerdictDecoder()).then((xs) => xs.filter((x) => x.data.creator === creator)),

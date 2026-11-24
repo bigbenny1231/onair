@@ -2,11 +2,11 @@
  * onair_proof user actions: disputes (bond 10% of the pot, 5 to 50 units; a market's bond from its Oracle liquidity),
  * resolver stake and votes, and the permissionless lapse cranks (anyone may send them).
  */
-import { getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { createNoopSigner, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as ix from "../generated/proof/instructions";
 import { COMMIT_KIND, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "../constants";
 import * as pda from "../pda";
-import { modeMint, wrapSolIxs } from "../mode";
+import { ensureAtaIx, modeMint, wrapSolIxs } from "../mode";
 import type { Reader } from "../accounts";
 import { drawableResolvers, subjectCreator, verdictSubjectAccounts, withRemaining } from "../subject";
 import { OnairTxError } from "../client";
@@ -117,16 +117,19 @@ export async function drawDisputePanelIx(read: Reader, i: { payer: TransactionSi
 }
 
 /** Permissionless: rule on a dispute once its panel closed (all voted or past closes_at). */
-export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Instruction> {
+export async function ruleDisputeIx(read: Reader, verdict: Address, opts: { payer?: TransactionSigner } = {}): Promise<Instruction[]> {
   const disputeAddr = await pda.proof.dispute(verdict);
   const [v, d] = await Promise.all([read.verdict(verdict), read.dispute(disputeAddr)]);
   if (!v || !d) throw new Error("dispute not found");
   const mode = d.mode as ModeCode;
-  return ix.getRuleDisputeInstruction({
+  const mint = await modeMint(mode);
+  // The disputer's token account must exist for the payout / bond return: create it (idempotent, permissionless) first.
+  const { ix: ensureDisputerToken, ata: disputerToken } = await ensureAtaIx(opts.payer ?? createNoopSigner(d.disputer), d.disputer, mint);
+  return [ensureDisputerToken, ix.getRuleDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict, dispute: disputeAddr, panel: await pda.proof.panel(verdict, PANEL_KIND.DISPUTE), coreConfig: await pda.core.config(), creator: v.creator,
     proofCaller: await pda.proof.callerAuth(), proofAuth: await pda.proof.auth(), coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode),
-    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
-  }, prog());
+    escrow: await pda.proof.escrow(mode), disputerToken, coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
+  }, prog())];
 }
 
 /** Lapse cranks (permissionless; LAPSE_SECS after the panel became necessary with none drawn). */

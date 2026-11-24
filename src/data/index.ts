@@ -11,10 +11,10 @@ import { chatLines, chatNames } from "./fixtures";
 import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
-export { toUnit, fromUnit, maxLeverage, payoutMultiplier, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
+export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
 export * from "./timing";
 export * from "./fixtures";
-export { DATA_SOURCE, onChain, copy } from "./source";
+export { DATA_SOURCE, onChain, copy, realFunds, realModeLine } from "./source";
 export type * from "./types";
 
 export const api: Services = DATA_SOURCE === "solana" ? (await import("./solana")).createSolanaApi(services) : services;

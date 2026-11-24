@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, copy, money, multiplier, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, copy, realModeLine, money, previewPayout, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -33,7 +33,9 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   const confirmRef = useRef<() => void>();
   useHotkeys({ enter: () => confirmRef.current?.() }, []);
   if (!call) return null;
-  const mult = multiplier(call, side);
+  // Your stake joins the winning pool, so the payout is worked out with it inside; later calls before the lock dilute it further.
+  const payNow = previewPayout(amt, call.yesPool, call.noPool, side);
+  const mult = amt > 0 ? payNow / amt : 1;
   const yes = yesShare(call);
   const price = side === "YES" ? yes : 100 - yes;
   const insufficient = w.balance[mode] < amt;
@@ -74,15 +76,16 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       </div>
       <div className="mt-5 space-y-2.5 rounded-[16px] border border-line-1 bg-white/[.02] p-4 text-[14px]">
         <Row k="Price now" v={`${price.toFixed(0)}¢`} />
-        <Row k="Pays if right" v={<span className="text-yes">{money(amt * mult, mode)}</span>} />
+        <Row k="Pays if right" v={<span className="text-yes">{money(payNow, mode)}</span>} />
         <Row k="Multiplier" v={`${mult.toFixed(2)}×`} />
+        <div className="text-[11.5px] leading-snug text-fg-3">Includes your own stake in the pool. Calls placed before the lock can lower it.</div>
         <Row k="Settles" v={copy.settles} />
       </div>
       <div className="mt-5">
         <HoldButton tone={side === "YES" ? "yes" : "no"} onConfirm={confirm} state={state} disabled={insufficient || call.status !== "open"}>
           {call.status !== "open" ? "Call is locked" : insufficient ? "Not enough balance" : `Hold to call ${side} · ${money(amt, mode)}`}
         </HoldButton>
-        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">Real mode · SOL</Chip>}<span>Press Enter to confirm</span></div>
+        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}<span>Press Enter to confirm</span></div>
       </div>
     </div>
   );
