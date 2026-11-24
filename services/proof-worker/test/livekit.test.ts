@@ -71,14 +71,14 @@ describe("LiveKit frame source", () => {
   it("falls back to a screen share, and fails when no video is published in time", async () => {
     const screen = new LiveKitFrameSource({
       room: "r", identity: "creator-1", ...fakes([{ sid: "TR_screen", type: TrackType.VIDEO, source: TrackSource.SCREEN_SHARE }]),
-      listenUrl: "l", pushUrl: "p", makeListener: () => new FakeSource(),
+      listenUrl: "l", pushUrl: "p", makeListener: () => new FakeSource(), allowScreenShare: true, // P6-21: only when the creator opted in
     });
     expect(await screen.findVideoTrack()).toBe("TR_screen");
     const none = new LiveKitFrameSource({
       room: "r", identity: "creator-1", ...fakes([{ sid: "TR_cam", type: TrackType.VIDEO, source: TrackSource.CAMERA, muted: true }]),
       listenUrl: "l", pushUrl: "p", makeListener: () => new FakeSource(), trackWaitMs: 50, pollMs: 10,
     });
-    await expect(none.findVideoTrack()).rejects.toThrow(/no video track/);
+    await expect(none.findVideoTrack()).rejects.toThrow(/no camera track/);
   });
 
   it("stops the listener if egress cannot start", async () => {
