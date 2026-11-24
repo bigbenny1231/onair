@@ -23,6 +23,7 @@ export * from "./resolverUnstaked";
 export * from "./revealed";
 export * from "./seatSettled";
 export * from "./verdictFinalized";
+export * from "./verdictLapsed";
 export * from "./verdictSettled";
 export * from "./voteCast";
 export * from "./windowRevealed";

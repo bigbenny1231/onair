@@ -38,6 +38,7 @@ import {
 import {
   getCommitmentCodec,
   getDisputeCodec,
+  getDrawSnapshotCodec,
   getFrameRootCodec,
   getPanelCodec,
   getProofConfigCodec,
@@ -48,6 +49,8 @@ import {
   type CommitmentArgs,
   type Dispute,
   type DisputeArgs,
+  type DrawSnapshot,
+  type DrawSnapshotArgs,
   type FrameRoot,
   type FrameRootArgs,
   type Panel,
@@ -68,9 +71,11 @@ import {
   getFinalizeInstruction,
   getInitEscrowInstructionAsync,
   getInitializeInstructionAsync,
+  getLapseDisputeInstructionAsync,
+  getLapseReviewInstructionAsync,
   getOpenDisputeInstructionAsync,
   getPostAiVerdictInstructionAsync,
-  getRecommitPanelSlotInstruction,
+  getRecommitPanelSlotInstructionAsync,
   getRecordPotInstructionAsync,
   getRevealInstructionAsync,
   getRevealWindowInstruction,
@@ -88,6 +93,8 @@ import {
   parseFinalizeInstruction,
   parseInitEscrowInstruction,
   parseInitializeInstruction,
+  parseLapseDisputeInstruction,
+  parseLapseReviewInstruction,
   parseOpenDisputeInstruction,
   parsePostAiVerdictInstruction,
   parseRecommitPanelSlotInstruction,
@@ -108,6 +115,8 @@ import {
   type FinalizeInput,
   type InitEscrowAsyncInput,
   type InitializeAsyncInput,
+  type LapseDisputeAsyncInput,
+  type LapseReviewAsyncInput,
   type OpenDisputeAsyncInput,
   type ParsedCommitFramesInstruction,
   type ParsedCommitQuestionsInstruction,
@@ -115,6 +124,8 @@ import {
   type ParsedFinalizeInstruction,
   type ParsedInitEscrowInstruction,
   type ParsedInitializeInstruction,
+  type ParsedLapseDisputeInstruction,
+  type ParsedLapseReviewInstruction,
   type ParsedOpenDisputeInstruction,
   type ParsedPostAiVerdictInstruction,
   type ParsedRecommitPanelSlotInstruction,
@@ -130,7 +141,7 @@ import {
   type ParsedUpdateParamsInstruction,
   type ParsedVoteInstruction,
   type PostAiVerdictAsyncInput,
-  type RecommitPanelSlotInput,
+  type RecommitPanelSlotAsyncInput,
   type RecordPotAsyncInput,
   type RevealAsyncInput,
   type RevealWindowInput,
@@ -151,6 +162,7 @@ import {
   findProofConfigPda,
   findRegistryPda,
   findResolverPda,
+  findSnapshotPda,
   findStakeVaultPda,
   findVerdictPda,
 } from "../pdas";
@@ -161,6 +173,7 @@ export const ONAIR_PROOF_PROGRAM_ADDRESS =
 export enum OnairProofAccount {
   Commitment,
   Dispute,
+  DrawSnapshot,
   FrameRoot,
   Panel,
   ProofConfig,
@@ -194,6 +207,17 @@ export function identifyOnairProofAccount(
     )
   ) {
     return OnairProofAccount.Dispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([75, 38, 186, 71, 195, 172, 57, 138]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofAccount.DrawSnapshot;
   }
   if (
     containsBytes(
@@ -285,6 +309,7 @@ export enum OnairProofEvent {
   Revealed,
   SeatSettled,
   VerdictFinalized,
+  VerdictLapsed,
   VerdictSettled,
   VoteCast,
   WindowRevealed,
@@ -485,6 +510,17 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([194, 145, 121, 133, 58, 59, 180, 79]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.VerdictLapsed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([22, 37, 95, 129, 233, 148, 146, 49]),
       ),
       0,
@@ -526,6 +562,8 @@ export enum OnairProofInstruction {
   Finalize,
   InitEscrow,
   Initialize,
+  LapseDispute,
+  LapseReview,
   OpenDispute,
   PostAiVerdict,
   RecommitPanelSlot,
@@ -611,6 +649,28 @@ export function identifyOnairProofInstruction(
     )
   ) {
     return OnairProofInstruction.Initialize;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([252, 41, 150, 91, 62, 93, 216, 62]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.LapseDispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([102, 30, 143, 5, 163, 45, 103, 70]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.LapseReview;
   }
   if (
     containsBytes(
@@ -794,6 +854,12 @@ export type ParsedOnairProofInstruction<
       instructionType: OnairProofInstruction.Initialize;
     } & ParsedInitializeInstruction<TProgram>)
   | ({
+      instructionType: OnairProofInstruction.LapseDispute;
+    } & ParsedLapseDisputeInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.LapseReview;
+    } & ParsedLapseReviewInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.OpenDispute;
     } & ParsedOpenDisputeInstruction<TProgram>)
   | ({
@@ -881,6 +947,20 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.Initialize,
         ...parseInitializeInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.LapseDispute: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.LapseDispute,
+        ...parseLapseDisputeInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.LapseReview: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.LapseReview,
+        ...parseLapseReviewInstruction(instruction),
       };
     }
     case OnairProofInstruction.OpenDispute: {
@@ -1006,6 +1086,8 @@ export type OnairProofPluginAccounts = {
     SelfFetchFunctions<CommitmentArgs, Commitment>;
   dispute: ReturnType<typeof getDisputeCodec> &
     SelfFetchFunctions<DisputeArgs, Dispute>;
+  drawSnapshot: ReturnType<typeof getDrawSnapshotCodec> &
+    SelfFetchFunctions<DrawSnapshotArgs, DrawSnapshot>;
   frameRoot: ReturnType<typeof getFrameRootCodec> &
     SelfFetchFunctions<FrameRootArgs, FrameRoot>;
   panel: ReturnType<typeof getPanelCodec> &
@@ -1050,6 +1132,16 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getInitializeInstructionAsync> &
     SelfPlanAndSendFunctions;
+  lapseDispute: (
+    input: LapseDisputeAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getLapseDisputeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  lapseReview: (
+    input: LapseReviewAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getLapseReviewInstructionAsync> &
+    SelfPlanAndSendFunctions;
   openDispute: (
     input: OpenDisputeAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1061,9 +1153,9 @@ export type OnairProofPluginInstructions = {
   ) => ReturnType<typeof getPostAiVerdictInstructionAsync> &
     SelfPlanAndSendFunctions;
   recommitPanelSlot: (
-    input: RecommitPanelSlotInput,
+    input: RecommitPanelSlotAsyncInput,
     config?: { programAddress?: Address | HasAddress },
-  ) => ReturnType<typeof getRecommitPanelSlotInstruction> &
+  ) => ReturnType<typeof getRecommitPanelSlotInstructionAsync> &
     SelfPlanAndSendFunctions;
   recordPot: (
     input: RecordPotAsyncInput,
@@ -1124,6 +1216,7 @@ export type OnairProofPluginPdas = {
   proofConfig: typeof findProofConfigPda;
   registry: typeof findRegistryPda;
   dispute: typeof findDisputePda;
+  snapshot: typeof findSnapshotPda;
   proofAuth: typeof findProofAuthPda;
   stakeVault: typeof findStakeVaultPda;
   proofCaller: typeof findProofCallerPda;
@@ -1149,6 +1242,7 @@ export function onairProofProgram(
         accounts: {
           commitment: addSelfFetchFunctions(client, getCommitmentCodec()),
           dispute: addSelfFetchFunctions(client, getDisputeCodec()),
+          drawSnapshot: addSelfFetchFunctions(client, getDrawSnapshotCodec()),
           frameRoot: addSelfFetchFunctions(client, getFrameRootCodec()),
           panel: addSelfFetchFunctions(client, getPanelCodec()),
           proofConfig: addSelfFetchFunctions(client, getProofConfigCodec()),
@@ -1217,6 +1311,22 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          lapseDispute: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getLapseDisputeInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          lapseReview: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getLapseReviewInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           openDispute: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1236,7 +1346,7 @@ export function onairProofProgram(
           recommitPanelSlot: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getRecommitPanelSlotInstruction(input, {
+              getRecommitPanelSlotInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1354,6 +1464,11 @@ export function onairProofProgram(
             }),
           dispute: (seeds, pdaConfig) =>
             findDisputePda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          snapshot: (seeds, pdaConfig) =>
+            findSnapshotPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

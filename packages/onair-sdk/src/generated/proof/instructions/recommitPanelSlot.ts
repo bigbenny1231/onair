@@ -31,11 +31,13 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
+  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
+import { findRegistryPda, findSnapshotPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const RECOMMIT_PANEL_SLOT_DISCRIMINATOR: ReadonlyUint8Array =
@@ -52,6 +54,8 @@ export type RecommitPanelSlotInstruction<
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountSlotHashes extends string | AccountMeta<string> =
     "SysvarS1otHashes111111111111111111111111111",
+  TAccountRegistry extends string | AccountMeta<string> = string,
+  TAccountSnapshot extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -63,6 +67,12 @@ export type RecommitPanelSlotInstruction<
       TAccountSlotHashes extends string
         ? ReadonlyAccount<TAccountSlotHashes>
         : TAccountSlotHashes,
+      TAccountRegistry extends string
+        ? ReadonlyAccount<TAccountRegistry>
+        : TAccountRegistry,
+      TAccountSnapshot extends string
+        ? WritableAccount<TAccountSnapshot>
+        : TAccountSnapshot,
       ...TRemainingAccounts,
     ]
   >;
@@ -96,32 +106,53 @@ export function getRecommitPanelSlotInstructionDataCodec(): FixedSizeCodec<
   );
 }
 
-export type RecommitPanelSlotInput<
+export type RecommitPanelSlotAsyncInput<
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
 > = {
   verdict: TAccountVerdict;
   slotHashes?: TAccountSlotHashes;
+  registry?: TAccountRegistry;
+  snapshot?: TAccountSnapshot;
 };
 
-export function getRecommitPanelSlotInstruction<
+export async function getRecommitPanelSlotInstructionAsync<
   TAccountVerdict extends InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
-  input: RecommitPanelSlotInput<TAccountVerdict, TAccountSlotHashes>,
+  input: RecommitPanelSlotAsyncInput<
+    TAccountVerdict,
+    TAccountSlotHashes,
+    TAccountRegistry,
+    TAccountSnapshot
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
-): RecommitPanelSlotInstruction<
-  TProgramAddress,
-  ResolvedInstructionAccountMeta<
-    TAccountVerdict,
-    InstructionAccountInputAddress<TAccountVerdict>
-  >,
-  ResolvedInstructionAccountMeta<
-    TAccountSlotHashes,
-    InstructionAccountInputAddress<TAccountSlotHashes>
+): Promise<
+  RecommitPanelSlotInstruction<
+    TProgramAddress,
+    ResolvedInstructionAccountMeta<
+      TAccountVerdict,
+      InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSlotHashes,
+      InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
+    >
   >
 > {
   // Program address.
@@ -147,6 +178,152 @@ export function getRecommitPanelSlotInstruction<
       isSigner: false,
       isWritable: false,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+  };
+  const accounts = originalAccounts as Record<
+    keyof typeof originalAccounts,
+    ResolvedInstructionAccount
+  >;
+
+  // Resolve default values.
+  if (!accounts.slotHashes.value) {
+    accounts.slotHashes.value =
+      "SysvarS1otHashes111111111111111111111111111" as Address<"SysvarS1otHashes111111111111111111111111111">;
+  }
+  if (!accounts.registry.value) {
+    accounts.registry.value = await findRegistryPda({ programAddress });
+  }
+  if (!accounts.snapshot.value) {
+    accounts.snapshot.value = await findSnapshotPda(
+      {
+        verdict: getAddressFromResolvedInstructionAccount(
+          "verdict",
+          accounts.verdict.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
+
+  return Object.freeze({
+    accounts: [
+      getAccountMeta("verdict", accounts.verdict),
+      getAccountMeta("slotHashes", accounts.slotHashes),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
+    ],
+    data: getRecommitPanelSlotInstructionDataEncoder().encode({}),
+    programAddress,
+  } as RecommitPanelSlotInstruction<
+    TProgramAddress,
+    ResolvedInstructionAccountMeta<
+      TAccountVerdict,
+      InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSlotHashes,
+      InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
+    >
+  >);
+}
+
+export type RecommitPanelSlotInput<
+  TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
+> = {
+  verdict: TAccountVerdict;
+  slotHashes?: TAccountSlotHashes;
+  registry: TAccountRegistry;
+  snapshot: TAccountSnapshot;
+};
+
+export function getRecommitPanelSlotInstruction<
+  TAccountVerdict extends InstructionAccountInput,
+  TAccountSlotHashes extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
+  TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
+>(
+  input: RecommitPanelSlotInput<
+    TAccountVerdict,
+    TAccountSlotHashes,
+    TAccountRegistry,
+    TAccountSnapshot
+  >,
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  },
+): RecommitPanelSlotInstruction<
+  TProgramAddress,
+  ResolvedInstructionAccountMeta<
+    TAccountVerdict,
+    InstructionAccountInputAddress<TAccountVerdict>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSlotHashes,
+    InstructionAccountInputAddress<TAccountSlotHashes>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountRegistry,
+    InstructionAccountInputAddress<TAccountRegistry>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSnapshot,
+    InstructionAccountInputAddress<TAccountSnapshot>
+  >
+> {
+  // Program address.
+  const programAddressInput =
+    config?.programAddress ?? ONAIR_PROOF_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
+
+  // Original accounts.
+  const originalAccounts = {
+    verdict: {
+      value: input.verdict ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    slotHashes: {
+      value: input.slotHashes ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -163,6 +340,8 @@ export function getRecommitPanelSlotInstruction<
     accounts: [
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("slotHashes", accounts.slotHashes),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
     ],
     data: getRecommitPanelSlotInstructionDataEncoder().encode({}),
     programAddress,
@@ -175,6 +354,14 @@ export function getRecommitPanelSlotInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSlotHashes,
       InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >);
 }
@@ -187,6 +374,8 @@ export type ParsedRecommitPanelSlotInstruction<
   accounts: {
     verdict: TAccountMetas[0];
     slotHashes: TAccountMetas[1];
+    registry: TAccountMetas[2];
+    snapshot: TAccountMetas[3];
   };
   data: RecommitPanelSlotInstructionData;
 };
@@ -199,12 +388,12 @@ export function parseRecommitPanelSlotInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRecommitPanelSlotInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 4) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 4,
       },
     );
   }
@@ -216,7 +405,12 @@ export function parseRecommitPanelSlotInstruction<
   };
   return {
     programAddress: instruction.programAddress,
-    accounts: { verdict: getNextAccount(), slotHashes: getNextAccount() },
+    accounts: {
+      verdict: getNextAccount(),
+      slotHashes: getNextAccount(),
+      registry: getNextAccount(),
+      snapshot: getNextAccount(),
+    },
     data: getRecommitPanelSlotInstructionDataDecoder().decode(instruction.data),
   };
 }

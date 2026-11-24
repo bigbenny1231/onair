@@ -50,7 +50,12 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findProofConfigPda, findVerdictPda } from "../pdas";
+import {
+  findProofConfigPda,
+  findRegistryPda,
+  findSnapshotPda,
+  findVerdictPda,
+} from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const POST_AI_VERDICT_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array(
@@ -71,6 +76,8 @@ export type PostAiVerdictInstruction<
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountRegistry extends string | AccountMeta<string> = string,
+  TAccountSnapshot extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -92,6 +99,12 @@ export type PostAiVerdictInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountRegistry extends string
+        ? ReadonlyAccount<TAccountRegistry>
+        : TAccountRegistry,
+      TAccountSnapshot extends string
+        ? WritableAccount<TAccountSnapshot>
+        : TAccountSnapshot,
       ...TRemainingAccounts,
     ]
   >;
@@ -159,12 +172,17 @@ export type PostAiVerdictAsyncInput<
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
 > = {
   verdictKey: TAccountVerdictKey;
   proofConfig?: TAccountProofConfig;
   creator: TAccountCreator;
   verdict?: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
+  registry?: TAccountRegistry;
+  /** Needed exactly when the verdict goes PENDING (not on the fast path). */
+  snapshot?: TAccountSnapshot;
   subject: PostAiVerdictInstructionDataArgs["subject"];
   mode: PostAiVerdictInstructionDataArgs["mode"];
   outcome: PostAiVerdictInstructionDataArgs["outcome"];
@@ -179,6 +197,8 @@ export async function getPostAiVerdictInstructionAsync<
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: PostAiVerdictAsyncInput<
@@ -186,7 +206,9 @@ export async function getPostAiVerdictInstructionAsync<
     TAccountProofConfig,
     TAccountCreator,
     TAccountVerdict,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountRegistry,
+    TAccountSnapshot
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -213,6 +235,14 @@ export async function getPostAiVerdictInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >
 > {
@@ -253,6 +283,16 @@ export async function getPostAiVerdictInstructionAsync<
       value: input.systemProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -283,6 +323,20 @@ export async function getPostAiVerdictInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.registry.value) {
+    accounts.registry.value = await findRegistryPda({ programAddress });
+  }
+  if (!accounts.snapshot.value) {
+    accounts.snapshot.value = await findSnapshotPda(
+      {
+        verdict: getAddressFromResolvedInstructionAccount(
+          "verdict",
+          accounts.verdict.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
 
   return Object.freeze({
     accounts: [
@@ -291,6 +345,8 @@ export async function getPostAiVerdictInstructionAsync<
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
     ],
     data: getPostAiVerdictInstructionDataEncoder().encode(
       args as PostAiVerdictInstructionDataArgs,
@@ -317,6 +373,14 @@ export async function getPostAiVerdictInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >);
 }
@@ -328,12 +392,17 @@ export type PostAiVerdictInput<
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
 > = {
   verdictKey: TAccountVerdictKey;
   proofConfig: TAccountProofConfig;
   creator: TAccountCreator;
   verdict: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
+  registry: TAccountRegistry;
+  /** Needed exactly when the verdict goes PENDING (not on the fast path). */
+  snapshot?: TAccountSnapshot;
   subject: PostAiVerdictInstructionDataArgs["subject"];
   mode: PostAiVerdictInstructionDataArgs["mode"];
   outcome: PostAiVerdictInstructionDataArgs["outcome"];
@@ -348,6 +417,8 @@ export function getPostAiVerdictInstruction<
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountRegistry extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: PostAiVerdictInput<
@@ -355,7 +426,9 @@ export function getPostAiVerdictInstruction<
     TAccountProofConfig,
     TAccountCreator,
     TAccountVerdict,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountRegistry,
+    TAccountSnapshot
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -381,6 +454,14 @@ export function getPostAiVerdictInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
     InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountRegistry,
+    InstructionAccountInputAddress<TAccountRegistry>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSnapshot,
+    InstructionAccountInputAddress<TAccountSnapshot>
   >
 > {
   // Program address.
@@ -421,6 +502,16 @@ export function getPostAiVerdictInstruction<
       isSigner: false,
       isWritable: false,
     },
+    registry: {
+      value: input.registry ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -443,6 +534,8 @@ export function getPostAiVerdictInstruction<
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("registry", accounts.registry),
+      getAccountMeta("snapshot", accounts.snapshot),
     ],
     data: getPostAiVerdictInstructionDataEncoder().encode(
       args as PostAiVerdictInstructionDataArgs,
@@ -469,6 +562,14 @@ export function getPostAiVerdictInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountRegistry,
+      InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
     >
   >);
 }
@@ -484,6 +585,9 @@ export type ParsedPostAiVerdictInstruction<
     creator: TAccountMetas[2];
     verdict: TAccountMetas[3];
     systemProgram: TAccountMetas[4];
+    registry: TAccountMetas[5];
+    /** Needed exactly when the verdict goes PENDING (not on the fast path). */
+    snapshot?: TAccountMetas[6] | undefined;
   };
   data: PostAiVerdictInstructionData;
 };
@@ -496,12 +600,12 @@ export function parsePostAiVerdictInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedPostAiVerdictInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 5) {
+  if (instruction.accounts.length < 7) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 5,
+        expectedAccountMetas: 7,
       },
     );
   }
@@ -511,6 +615,12 @@ export function parsePostAiVerdictInstruction<
     accountIndex += 1;
     return accountMeta;
   };
+  const getNextOptionalAccount = () => {
+    const accountMeta = getNextAccount();
+    return accountMeta.address === ONAIR_PROOF_PROGRAM_ADDRESS
+      ? undefined
+      : accountMeta;
+  };
   return {
     programAddress: instruction.programAddress,
     accounts: {
@@ -519,6 +629,8 @@ export function parsePostAiVerdictInstruction<
       creator: getNextAccount(),
       verdict: getNextAccount(),
       systemProgram: getNextAccount(),
+      registry: getNextAccount(),
+      snapshot: getNextOptionalAccount(),
     },
     data: getPostAiVerdictInstructionDataDecoder().decode(instruction.data),
   };

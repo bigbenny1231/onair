@@ -10,3 +10,4 @@ export * from "./config";
 export * from "./creator";
 export * from "./profile";
 export * from "./registryEntry";
+export * from "./snapEntry";

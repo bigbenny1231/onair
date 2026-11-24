@@ -101,6 +101,8 @@ export const ONAIR_CALLS_ERROR__NOTHING_OWED = 0x1798; // 6040
 export const ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY = 0x1799; // 6041
 /** VerdictInFlight: A verdict exists for this call; it cannot void as stale */
 export const ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT = 0x179a; // 6042
+/** WindowRequired: House calls need the window commitment account */
+export const ONAIR_CALLS_ERROR__WINDOW_REQUIRED = 0x179b; // 6043
 
 export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__ALREADY_CLAIMED
@@ -144,6 +146,7 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_CALLS_ERROR__VERDICT_NOT_READY
   | typeof ONAIR_CALLS_ERROR__WINDOW_MISMATCH
+  | typeof ONAIR_CALLS_ERROR__WINDOW_REQUIRED
   | typeof ONAIR_CALLS_ERROR__WRONG_PHASE
   | typeof ONAIR_CALLS_ERROR__ZERO_AMOUNT;
 
@@ -191,6 +194,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT]: `A verdict exists for this call; it cannot void as stale`,
     [ONAIR_CALLS_ERROR__VERDICT_NOT_READY]: `Verdict not ready`,
     [ONAIR_CALLS_ERROR__WINDOW_MISMATCH]: `House Grade R verdict needs the window sealed at open`,
+    [ONAIR_CALLS_ERROR__WINDOW_REQUIRED]: `House calls need the window commitment account`,
     [ONAIR_CALLS_ERROR__WRONG_PHASE]: `Call is not in the right phase`,
     [ONAIR_CALLS_ERROR__ZERO_AMOUNT]: `Amount must be above zero`,
   };

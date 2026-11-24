@@ -13,5 +13,6 @@ export * from "./proofCaller";
 export * from "./proofConfig";
 export * from "./registry";
 export * from "./resolver";
+export * from "./snapshot";
 export * from "./stakeVault";
 export * from "./verdict";

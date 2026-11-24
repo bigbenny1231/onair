@@ -189,7 +189,10 @@ export type SettleCallInput<
   call: TAccountCall;
   /** call]); may not exist yet (house no-reveal path). Writable: settle records the call's pot on it. */
   verdict: TAccountVerdict;
-  /** House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash). */
+  /**
+   * Required on house streams, ignored otherwise; it may not exist on chain (then nothing was sealed for this
+   * call and no Grade R verdict can match it). Read in the handler.
+   */
   window?: TAccountWindow;
   /** Needed when the verdict has no pot recorded yet (with core_config and caller_auth). */
   proofProgram?: TAccountProofProgram;
@@ -540,7 +543,10 @@ export type ParsedSettleCallInstruction<
     call: TAccountMetas[1];
     /** call]); may not exist yet (house no-reveal path). Writable: settle records the call's pot on it. */
     verdict: TAccountMetas[2];
-    /** House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash). */
+    /**
+     * Required on house streams, ignored otherwise; it may not exist on chain (then nothing was sealed for this
+     * call and no Grade R verdict can match it). Read in the handler.
+     */
     window?: TAccountMetas[3] | undefined;
     /** Needed when the verdict has no pot recorded yet (with core_config and caller_auth). */
     proofProgram?: TAccountMetas[4] | undefined;
