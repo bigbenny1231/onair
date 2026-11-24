@@ -221,7 +221,9 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     // Same keeper key, same instruction, same blockhash: the two keepers send the same transaction
     // (one signature, executed once); otherwise the second is refused. Either way each lands once.
     const oks = [...a, ...b].filter((x) => x.ok);
-    expect([...new Set(oks.map((x) => x.target))].sort()).toEqual([houseCall, creatorCall].sort());
+    // Targets are the verdict PDAs, seeded [b"verdict", stream.creator, call].
+    const verdictAddrs = await Promise.all([houseCall, creatorCall].map(async (c) => client.pdas.proof.verdict((await ixs.callOwner(c)).stream.creator, c)));
+    expect([...new Set(oks.map((x) => x.target))].sort()).toEqual(verdictAddrs.sort());
     expect(new Set(oks.map((x) => x.signature)).size).toBe(2);
     for (const s of [houseCall, creatorCall]) expect((await ixs.verdict(s))!.status).toBe(VERDICT_STATUS.FINAL);
     expect((await keeper.verdicts(await client.now())).length).toBe(0);

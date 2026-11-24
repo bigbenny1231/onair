@@ -84,8 +84,9 @@ export class OnairIx {
     return s;
   }
 
-  async verdict(subject: string): Promise<VerdictAccount | null> {
-    return this.client.account<VerdictAccount>("onair_proof", await this.client.pdas.proof.verdict(subject), "Verdict");
+  /** A subject's verdict; `creator` (the subject owner's Creator PDA) is looked up when omitted. */
+  async verdict(subject: string, creator?: string): Promise<VerdictAccount | null> {
+    return this.client.account<VerdictAccount>("onair_proof", await this.client.verdictAddress(subject, creator), "Verdict");
   }
 
   /** The stream and creator that own a call subject. */
@@ -134,15 +135,20 @@ export class OnairIx {
   }
 
   async settleCall(call: string): Promise<Instruction> {
-    return this.client.ix("onair_calls", "settle_call", {}, { ...(await this.client.callFollowupAccounts(call)), verdict: await this.client.pdas.proof.verdict(call) });
+    const acc = await this.client.callFollowupAccounts(call);
+    return this.client.ix("onair_calls", "settle_call", {}, { ...acc, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call) });
   }
 
   async recordCallPot(call: string, stream?: string): Promise<Instruction> {
-    return this.client.ix("onair_calls", "record_call_pot", {}, { stream: stream ?? (await this.call(call)).stream, call });
+    const s = stream ?? (await this.call(call)).stream;
+    const { creator } = await this.stream(s);
+    return this.client.ix("onair_calls", "record_call_pot", {}, { stream: s, call, verdict: await this.client.pdas.proof.verdict(creator, call) });
   }
 
   async voidForward(call: string, signer: TransactionSigner): Promise<Instruction> {
-    return this.client.ix("onair_calls", "void_forward", {}, { signer, ...(await this.client.callFollowupAccounts(call)) });
+    const acc = await this.client.callFollowupAccounts(call);
+    // The verdict account goes last; it may not exist (void_forward refuses while one is in flight).
+    return this.client.ix("onair_calls", "void_forward", {}, { signer, ...acc, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call) });
   }
 
   /* ---------------- onair_proof: commitments and feed settlement ---------------- */
@@ -152,7 +158,7 @@ export class OnairIx {
       payer: o.payer,
       signer: o.signer,
       creator: o.creator,
-      commitment: await this.client.pdas.proof.commit(o.subject, o.kind),
+      commitment: await this.client.pdas.proof.commit(o.creator, o.subject, o.kind),
     });
   }
 
@@ -160,7 +166,7 @@ export class OnairIx {
     return this.client.ix("onair_proof", "reveal_window", { subject: o.subject, secret: o.secret, drand_round: o.drandRound, drand_sig: o.drandSig }, {
       feed: o.feed,
       creator: o.creator,
-      commitment: await this.client.pdas.proof.commit(o.subject, COMMIT_KIND.WINDOW),
+      commitment: await this.client.pdas.proof.commit(o.creator, o.subject, COMMIT_KIND.WINDOW),
     });
   }
 
@@ -190,9 +196,8 @@ export class OnairIx {
   }
 
   async drawPanel(o: { payer: TransactionSigner; subject: string; kind: number; verdictCreator?: string }): Promise<Instruction> {
-    const verdictAddr = await this.client.pdas.proof.verdict(o.subject);
-    const creator = o.verdictCreator ?? (await this.verdict(o.subject))?.creator;
-    if (!creator) throw new Error(`no verdict for ${o.subject}`);
+    const creator = o.verdictCreator ?? (await this.client.subjectCreator(o.subject));
+    const verdictAddr = await this.client.pdas.proof.verdict(creator, o.subject);
     const dispute = await this.client.pdas.proof.dispute(verdictAddr);
     return this.client.ix("onair_proof", "draw_panel", { kind: o.kind }, {
       payer: o.payer,
@@ -203,8 +208,13 @@ export class OnairIx {
     });
   }
 
-  async finalize(subject: string): Promise<Instruction> {
-    return this.client.ix("onair_proof", "finalize", {}, { verdict: await this.client.pdas.proof.verdict(subject) });
+  async finalize(verdict: string): Promise<Instruction> {
+    return this.client.ix("onair_proof", "finalize", {}, { verdict });
+  }
+
+  /** Re-commits a panel draw slot whose slot hash aged out of SlotHashes (anyone may crank it). */
+  async recommitPanelSlot(verdict: string): Promise<Instruction> {
+    return this.client.ix("onair_proof", "recommit_panel_slot", {}, { verdict });
   }
 
   async tallyPanel(panel: string, verdict: string): Promise<Instruction> {
@@ -212,8 +222,8 @@ export class OnairIx {
   }
 
   async ruleDispute(o: { subject: string; panel: string }): Promise<Instruction> {
-    const verdictAddr = await this.client.pdas.proof.verdict(o.subject);
-    const v = await this.verdict(o.subject);
+    const verdictAddr = await this.client.verdictAddress(o.subject);
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdictAddr, "Verdict");
     if (!v) throw new Error(`no verdict for ${o.subject}`);
     const disputeAddr = await this.client.pdas.proof.dispute(verdictAddr);
     const d = await this.client.account<{ disputer: string }>("onair_proof", disputeAddr, "Dispute");
@@ -293,9 +303,11 @@ export class OnairIx {
   async perpExit(kind: "knockout" | "settle_cut" | "settle_outcome", o: { signer: TransactionSigner; market: string; position: string; owner: string }): Promise<Instruction> {
     const acc: Record<string, string | TransactionSigner> = await this.perpExitAccounts(o);
     if (kind === "settle_outcome") {
-      // The verdict is the perp's subject's (the IDL cannot express a zero-copy field seed).
-      const m = await this.client.account<{ subject: string }>("onair_perps", o.market, "PerpMarket");
-      acc.verdict = await this.client.pdas.proof.verdict(m!.subject);
+      // The verdict is the perp's subject's, seeded by the market link creator's Creator PDA (the
+      // IDL cannot express a zero-copy field seed); the market link goes after it.
+      const m = await this.client.account<{ subject: string; market_link: string }>("onair_perps", o.market, "PerpMarket");
+      acc.verdict = await this.client.verdictAddress(m!.subject, await this.client.subjectCreator(o.market));
+      acc.market_link = m!.market_link;
     }
     return this.client.ix("onair_perps", kind, {}, acc);
   }

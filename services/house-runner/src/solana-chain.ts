@@ -13,7 +13,7 @@
  *                      call never sits with a verdict and no settlement. If that does not fit or
  *                      settle_call is not due yet, the verdict goes alone and settle_call follows
  *                      as soon as the program accepts it.
- *   voidCall           onair_calls void_forward signed by the keeper
+ *   voidCall           onair_calls void_forward signed by the keeper (OPEN calls before lock_at only)
  *
  * Writes run on one serial queue per channel so the tick loop never waits on the network, and
  * every step is idempotent (it reads chain state first), so a retry or a second runner is safe.
@@ -200,7 +200,7 @@ export class SolanaHouseChain implements ChainAdapter {
   private async commitRoot(rootHex: string, what: string): Promise<void> {
     const { keeper, creator } = await this.ready();
     const subject = base58Encode(fromHex(rootHex));
-    const commitment = await this.client.pdas.proof.commit(subject, COMMIT_KIND.CONFIG_ROOT);
+    const commitment = await this.client.pdas.proof.commit(creator, subject, COMMIT_KIND.CONFIG_ROOT);
     const existing = await this.client.account<{ hash: Uint8Array }>("onair_proof", commitment, "Commitment");
     if (existing) {
       if (toHex(existing.hash) !== rootHex) throw new Error(`${what} commitment ${commitment} holds a different hash`);
@@ -275,13 +275,14 @@ export class SolanaHouseChain implements ChainAdapter {
       }
       const locked = (await this.client.account<CallAccount>("onair_calls", call, "Call"))!;
       if (locked.drand_round !== v.drandRound) {
-        this.log(`[chain] ${a.channel} #${a.windowId}: drand round ${v.drandRound} does not match the call's ${locked.drand_round}; voiding`);
-        await this.voidNow(call, keeper);
+        // A house call settles only on grade R with its own drand round. With no verdict written,
+        // settle_call voids it (NO_REVEAL) after the reveal deadline; the keeper cranks that.
+        this.log(`[chain] ${a.channel} #${a.windowId}: drand round ${v.drandRound} does not match the call's ${locked.drand_round}; leaving it to void at the reveal deadline`);
         return;
       }
       const s = (await this.client.account<StreamAccount>("onair_calls", locked.stream, "Stream"))!;
-      const verdictAddr = await this.client.pdas.proof.verdict(call);
-      const window = await this.client.pdas.proof.commit(call, COMMIT_KIND.WINDOW);
+      const verdictAddr = await this.client.pdas.proof.verdict(s.creator, call);
+      const window = await this.client.pdas.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
       const outcome = a.outcome === "YES" ? OUTCOME.YES : OUTCOME.NO;
       if (!(await this.client.fetchRaw(verdictAddr))) {
         const w = await this.client.account<{ revealed: boolean }>("onair_proof", window, "Commitment");
@@ -321,6 +322,12 @@ export class SolanaHouseChain implements ChainAdapter {
   private async voidNow(call: string, keeper: TransactionSigner): Promise<void> {
     const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
     if (!c || c.phase === CALL_PHASE.SETTLED || c.phase === CALL_PHASE.VOIDED) return;
+    // The runner may void only an OPEN call before lock_at (nobody voids once the outcome can be
+    // seen). Later, settle_call voids a house call with no verdict after the reveal deadline.
+    if (c.phase !== CALL_PHASE.OPEN || (await this.client.now()) >= Number(c.lock_at)) {
+      this.log(`[chain] call ${call} is past lock; it voids at its reveal deadline if no verdict lands`);
+      return;
+    }
     const ix = await this.ixs.voidForward(call, keeper);
     const r = await this.client.send([ix], { payer: keeper, computeUnits: 400_000 });
     this.log(`[chain] voided call ${call} (${r.signature})`);

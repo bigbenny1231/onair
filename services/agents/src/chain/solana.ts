@@ -56,6 +56,8 @@ export interface SolanaAgentsOptions {
   commitment?: "confirmed" | "finalized";
   /** Lifetime of a screening attestation (must be <= onair_coins max_screening_ttl). */
   screeningTtlS?: number;
+  /** How long requestPanel waits for the committed panel slot before leaving the draw to the keeper. */
+  panelWaitMs?: number;
 }
 
 /** The proposal a vault move becomes: quorum_vaults propose arguments. */
@@ -122,12 +124,14 @@ export class SolanaChainAdapter implements ChainAdapter {
   readonly ixs: OnairIx;
   private readonly keys = new Map<string, AgentKey>();
   private readonly ttl: bigint;
+  private readonly panelWaitMs: number;
 
   constructor(o: SolanaAgentsOptions) {
     this.client = new OnairClient({ rpcUrl: o.rpcUrl, commitment: o.commitment ?? "confirmed", programIds: o.programIds });
     this.ixs = new OnairIx(this.client);
     for (const k of o.keys) this.keys.set(k.address, k);
     this.ttl = BigInt(o.screeningTtlS ?? 86_400);
+    this.panelWaitMs = o.panelWaitMs ?? 15_000;
   }
 
   /** The kit signer for the key that signed the intent (it also pays the fee). */
@@ -164,29 +168,48 @@ export class SolanaChainAdapter implements ChainAdapter {
     return { signature: r.signature, slot: Number(r.slot) };
   }
 
+  /**
+   * Asks for a human review panel. post_ai_verdict (VOID, models disagree) commits a panel slot
+   * PANEL_DELAY_SLOTS ahead, so the draw goes in a second transaction once that slot has passed. If
+   * the slot is not reached within `panelWaitMs` the post's signature is returned and the keeper
+   * draws the panel (it also recommits a slot whose hash aged out of SlotHashes).
+   */
   async requestPanel(args: PanelArgs, intent: SignedIntent): Promise<TxResult> {
     const signer = this.signer(intent);
-    const verdictAddr = await this.client.pdas.proof.verdict(args.subject);
+    const creator = await this.client.subjectCreator(args.subject);
+    const verdictAddr = await this.client.pdas.proof.verdict(creator, args.subject);
     const panel = await this.client.pdas.proof.panel(verdictAddr, PANEL_REVIEW);
     if (await this.client.fetchRaw(panel)) return { signature: "" };
-    const existing = await this.ixs.verdict(args.subject);
-    const ixs = [];
-    let creator: string | undefined;
-    if (!existing) {
-      // No verdict yet: record that the AI made no call (PENDING, grade M), then draw the panel.
-      ixs.push(
-        await this.ixs.postAiVerdict({ verdictKey: signer, subject: args.subject, outcome: OUTCOME.VOID, evidenceRoot: hash32(args.evidenceRoot, "evidenceRoot"), modelsAgree: false, confidenceBps: 0 }),
-      );
-      creator = (await this.ixs.callOwner(args.subject)).stream.creator;
-    } else if (existing.grade !== GRADE_M || existing.status !== VERDICT_STATUS.PENDING) {
+    let v = await this.ixs.verdict(args.subject, creator);
+    let posted: TxResult | null = null;
+    if (!v) {
+      // No verdict yet: record that the AI made no call (PENDING, grade M); this commits the panel slot.
+      const ix = await this.ixs.postAiVerdict({ verdictKey: signer, subject: args.subject, outcome: OUTCOME.VOID, evidenceRoot: hash32(args.evidenceRoot, "evidenceRoot"), modelsAgree: false, confidenceBps: 0 });
+      const r = await this.client.send([ix], { payer: signer });
+      posted = { signature: r.signature, slot: Number(r.slot) };
+      v = await this.ixs.verdict(args.subject, creator);
+    }
+    if (!v || v.grade !== GRADE_M || v.status !== VERDICT_STATUS.PENDING) {
       throw new ChainError(
-        `verdict for ${args.subject} is grade ${existing.grade} status ${existing.status}: a review panel needs a pending grade M verdict (a settled verdict is challenged with a staked dispute)`,
+        `verdict for ${args.subject} is grade ${v?.grade} status ${v?.status}: a review panel needs a pending grade M verdict (a settled verdict is challenged with a staked dispute)`,
         { program: this.client.ids.onair_proof, permanent: true },
       );
-    } else creator = existing.creator;
-    ixs.push(await this.ixs.drawPanel({ payer: signer, subject: args.subject, kind: PANEL_REVIEW, verdictCreator: creator }));
-    const r = await this.client.send(ixs, { payer: signer, computeUnits: 400_000 });
-    return { signature: r.signature, slot: Number(r.slot) };
+    }
+    const deadline = Date.now() + this.panelWaitMs;
+    while (BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send()) <= BigInt(v.panel_slot)) {
+      if (Date.now() > deadline) return posted ?? { signature: "" };
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const draw = await this.ixs.drawPanel({ payer: signer, subject: args.subject, kind: PANEL_REVIEW, verdictCreator: creator });
+    try {
+      const r = await this.client.send([draw], { payer: signer, computeUnits: 400_000 });
+      return { signature: r.signature, slot: Number(r.slot) };
+    } catch (e) {
+      if (!(e instanceof ChainError) || e.errorName !== "SlotHashUnavailable") throw e;
+      // The committed slot aged out: commit a fresh one; the keeper draws once it passes.
+      const r = await this.client.send([await this.ixs.recommitPanelSlot(verdictAddr)], { payer: signer });
+      return { signature: r.signature, slot: Number(r.slot) };
+    }
   }
 
   async attestScreening(args: AttestArgs, intent: SignedIntent): Promise<TxResult> {

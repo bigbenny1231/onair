@@ -73,7 +73,7 @@ export interface StreamAccount {
 export interface VerdictAccount {
   subject: string; grade: number; outcome: number; status: number; evidence_root: Uint8Array; drand_round: bigint;
   settled_at: bigint; dispute_ends_at: bigint; bump: number; creator: string; mode: number; pot: bigint;
-  models_agree: boolean; confidence_bps: number; ai_outcome: number; original_outcome: number; settled_by: string;
+  models_agree: boolean; confidence_bps: number; ai_outcome: number; original_outcome: number; settled_by: string; panel_slot: bigint;
 }
 
 export class ChainError extends Error {
@@ -214,9 +214,10 @@ export class OnairClient {
       registry: () => this.pda("onair_proof", ["resolvers"]),
       stakeVault: () => this.pda("onair_proof", ["stake_vault"]),
       escrow: (mode: number) => this.pda("onair_proof", ["escrow", u8(mode)]),
-      verdict: (subject: string) => this.pda("onair_proof", ["verdict", pubkeyBytes(subject)]),
-      frames: (subject: string) => this.pda("onair_proof", ["frames", pubkeyBytes(subject)]),
-      commit: (subject: string, kind: number) => this.pda("onair_proof", ["commit", pubkeyBytes(subject), u8(kind)]),
+      /** `creator` is the subject owner's Creator PDA (see subjectCreator). */
+      verdict: (creator: string, subject: string) => this.pda("onair_proof", ["verdict", pubkeyBytes(creator), pubkeyBytes(subject)]),
+      frames: (creator: string, subject: string) => this.pda("onair_proof", ["frames", pubkeyBytes(creator), pubkeyBytes(subject)]),
+      commit: (creator: string, subject: string, kind: number) => this.pda("onair_proof", ["commit", pubkeyBytes(creator), pubkeyBytes(subject), u8(kind)]),
       resolver: (wallet: string) => this.pda("onair_proof", ["resolver", pubkeyBytes(wallet)]),
       panel: (verdict: string, kind: number) => this.pda("onair_proof", ["panel", pubkeyBytes(verdict), u8(kind)]),
       dispute: (verdict: string) => this.pda("onair_proof", ["dispute", pubkeyBytes(verdict)]),
@@ -244,6 +245,40 @@ export class OnairClient {
   };
 
   /**
+   * The Creator PDA that seeds a subject's Verdict, FrameRoot and Commitments: for a call, its
+   * stream's creator; for a market link (or a perp market, via its market link), the Creator PDA of
+   * the link's creator wallet. A perp market resolves to the creator of its own subject's verdict.
+   */
+  async subjectCreator(subject: string): Promise<string> {
+    const raw = await this.fetchRaw(subject);
+    if (!raw) throw new Error(`subject ${subject} does not exist`);
+    const linkCreator = async (link: string) => {
+      const l = await this.account<{ creator: string }>("onair_markets", link, "MarketLink");
+      if (!l) throw new Error(`market link ${link} does not exist`);
+      return this.pdas.core.creator(l.creator);
+    };
+    if (raw.owner === this.ids.onair_calls) {
+      const c = this.codec("onair_calls").decodeAccount(raw.data, "Call");
+      if (!c) throw new Error(`${subject} is not a call`);
+      const stream = await this.account<StreamAccount>("onair_calls", String(c.data.stream), "Stream");
+      if (!stream) throw new Error(`stream ${String(c.data.stream)} does not exist`);
+      return stream.creator;
+    }
+    if (raw.owner === this.ids.onair_markets) return linkCreator(subject);
+    if (raw.owner === this.ids.onair_perps) {
+      const m = this.codec("onair_perps").decodeAccount(raw.data, "PerpMarket");
+      if (!m) throw new Error(`${subject} is not a perp market`);
+      return linkCreator(String(m.data.market_link));
+    }
+    throw new Error(`cannot tell who owns subject ${subject}`);
+  }
+
+  /** Verdict PDA of a subject (call or market link). */
+  async verdictAddress(subject: string, creator?: string): Promise<string> {
+    return this.pdas.proof.verdict(creator ?? (await this.subjectCreator(subject)), subject);
+  }
+
+  /**
    * The optional accounts settle_call / void_forward need for a call: the window commitment (house),
    * the ride (rungs), core exposure accounts and pot recording, and Sentinel repay accounts when the
    * call was seeded. Read from chain, so it is right for any call.
@@ -257,7 +292,7 @@ export class OnairClient {
     const out: Record<string, AccountInput> = {
       stream: call.stream,
       call: callAddr,
-      window: stream.is_house ? await this.pdas.proof.commit(callAddr, COMMIT_KIND.WINDOW) : null,
+      window: stream.is_house ? await this.pdas.proof.commit(stream.creator, callAddr, COMMIT_KIND.WINDOW) : null,
       ride: call.ride !== DEFAULT_PUBKEY ? call.ride : null,
       core_config: await this.pdas.core.config(),
       creator: stream.creator,

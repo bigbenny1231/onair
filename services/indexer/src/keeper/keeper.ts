@@ -6,13 +6,17 @@
  *   calls     lock_call once lock_at passes; settle_call as soon as a usable verdict exists and the
  *             watch window has ended (or, for house calls, once the reveal deadline passes with no
  *             verdict: settle_call voids with NO_REVEAL); record_call_pot for a settled call whose
- *             verdict has no pot yet; void_forward only for a call with no verdict account at all
- *             that is past the stale window (watch end + 15 minutes).
- *   verdicts  finalize a PROVISIONAL verdict once dispute_ends_at passes (10 minute window).
+ *             verdict has no pot yet (open_dispute needs it); void_forward only for a creator call
+ *             with no verdict account that is past the stale window (the later of watch end and
+ *             reveal deadline, + 15 minutes). It never voids a call whose verdict is in flight.
+ *   verdicts  finalize a PROVISIONAL verdict once dispute_ends_at passes (10 minute window);
+ *             draw_panel for a PENDING grade M verdict (review) or a DISPUTED one (dispute) once
+ *             its committed panel slot has passed, and recommit_panel_slot if that slot's hash has
+ *             aged out of SlotHashes.
  *   panels    tally_panel (review) / rule_dispute (dispute) once every seat voted or the panel
  *             closed; settle_seat for every seat of a tallied panel.
  *   perps     knockout positions whose mark crossed the knock-out; settle_outcome once the perp's
- *             verdict is usable; settle_cut after the scheduled cut.
+ *             verdict is FINAL; settle_cut after the scheduled cut.
  */
 import type { TransactionSigner } from "@solana/kit";
 import { ChainError, OnairClient, VERDICT_STATUS, type CallAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
@@ -22,6 +26,7 @@ const STALE_VOID_SECS = 15 * 60;
 const PHASE = { OPEN: 0, LOCKED: 1, SETTLED: 2, VOIDED: 3 };
 const PANEL_REVIEW = 0;
 const PANEL_DISPUTE = 1;
+const GRADE_M = 3;
 
 export interface KeeperOptions {
   client: OnairClient;
@@ -96,7 +101,9 @@ export class Keeper {
       let c = listed.data;
       let phase = c.phase;
       if (phase === PHASE.VOIDED) continue;
-      const v = await this.ixs.verdict(call);
+      const s = await stream(c.stream);
+      if (!s) continue;
+      const v = await this.ixs.verdict(call, s.creator);
       if (phase === PHASE.SETTLED) {
         const pot = c.yes_pool + c.no_pool + c.rider_pool;
         if (v && v.pot === 0n && v.status === VERDICT_STATUS.PROVISIONAL && pot > 0n) {
@@ -104,8 +111,6 @@ export class Keeper {
         }
         continue;
       }
-      const s = await stream(c.stream);
-      if (!s) continue;
       if (phase === PHASE.OPEN) {
         if (now < Number(c.lock_at)) continue;
         const locked = await this.act("lock_call", call, async () => [await this.ixs.lockCall(call, c.stream)]);
@@ -121,7 +126,7 @@ export class Keeper {
         out.push(await this.act("settle_call", call, async () => [await this.ixs.settleCall(call)]));
       } else if (!v && s.is_house && now > Number(c.reveal_deadline)) {
         out.push(await this.act("settle_call(no_reveal)", call, async () => [await this.ixs.settleCall(call)]));
-      } else if (!v && !s.is_house && now > Number(c.watch_ends_at) + STALE_VOID_SECS) {
+      } else if (!v && !s.is_house && now > Math.max(Number(c.watch_ends_at), Number(c.reveal_deadline)) + STALE_VOID_SECS) {
         out.push(await this.act("void_forward(stale)", call, async () => [await this.ixs.voidForward(call, this.signer)]));
       }
     }
@@ -132,9 +137,23 @@ export class Keeper {
 
   async verdicts(now: number): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
-    for (const { data: v } of await this.client.accounts<VerdictAccount>("onair_proof", "Verdict")) {
+    let slot: bigint | null = null;
+    for (const { address: verdict, data: v } of await this.client.accounts<VerdictAccount>("onair_proof", "Verdict")) {
       if (v.status === VERDICT_STATUS.PROVISIONAL && now >= Number(v.dispute_ends_at)) {
-        out.push(await this.act("finalize", v.subject, async () => [await this.ixs.finalize(v.subject)], 100_000));
+        out.push(await this.act("finalize", verdict, async () => [await this.ixs.finalize(verdict)], 100_000));
+        continue;
+      }
+      const kind = v.status === VERDICT_STATUS.PENDING && v.grade === GRADE_M ? PANEL_REVIEW : v.status === VERDICT_STATUS.DISPUTED ? PANEL_DISPUTE : null;
+      if (kind === null || BigInt(v.panel_slot) === 0n) continue;
+      if (await this.client.fetchRaw(await this.client.pdas.proof.panel(verdict, kind))) continue;
+      slot ??= BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
+      if (slot <= BigInt(v.panel_slot)) continue;
+      const drawn = await this.act(kind === PANEL_REVIEW ? "draw_panel(review)" : "draw_panel(dispute)", verdict, async () => [
+        await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind, verdictCreator: v.creator }),
+      ]);
+      out.push(drawn);
+      if (!drawn.ok && drawn.error === "SlotHashUnavailable") {
+        out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
       }
     }
     return out;
@@ -169,6 +188,7 @@ export class Keeper {
     const positions = await this.client.accounts<PerpPositionAccount>("onair_perps", "PerpPosition");
     if (!positions.length) return out;
     const markets = new Map<string, PerpMarketAccount | null>();
+    const verdicts = new Map<string, VerdictAccount | null>();
     for (const { address: position, data: p } of positions) {
       if (!markets.has(p.market)) markets.set(p.market, await this.client.account<PerpMarketAccount>("onair_perps", p.market, "PerpMarket"));
       const m = markets.get(p.market);
@@ -178,8 +198,10 @@ export class Keeper {
       if (m.settle_kind === 1) kind = "settle_cut";
       else if (m.settle_kind === 2 || m.settle_kind === 3) kind = "settle_outcome";
       else {
-        const v = await this.ixs.verdict(m.subject);
-        if (v && (v.status === VERDICT_STATUS.PROVISIONAL || v.status === VERDICT_STATUS.FINAL) && v.outcome !== 0) kind = "settle_outcome";
+        if (!verdicts.has(p.market)) verdicts.set(p.market, await this.ixs.verdict(m.subject, await this.client.subjectCreator(p.market)).catch(() => null));
+        const v = verdicts.get(p.market);
+        // Perps latch only on a FINAL verdict (a provisional one can still be disputed).
+        if (v && v.status === VERDICT_STATUS.FINAL && v.outcome !== 0) kind = "settle_outcome";
         else if (now >= Number(m.cut_ts) && m.cut_ts > 0n) kind = "settle_cut";
         // Long (side 0) knocks out when the YES mark falls to its trigger, short when it rises to it.
         else if (p.side === 0 ? m.last_mark <= p.ko_yes : m.last_mark >= p.ko_yes) kind = "knockout";
