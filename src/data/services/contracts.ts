@@ -28,6 +28,12 @@ export interface StreamService {
   subscribeCall(streamId: string, cb: (c: LiveCall) => void): Unsub;
   subscribeChat(streamId: string, cb: (m: ChatMsg) => void): Unsub;
   sendChat(streamId: string, text: string): void;
+  /** Solana mode: follow a stream with a signed message to the indexer; `follows` lists the app stream ids this wallet follows. */
+  follow?(streamId: string): Promise<void>;
+  unfollow?(streamId: string): Promise<void>;
+  follows?(): Promise<string[]>;
+  /** Solana mode: called with a followed stream's app id when it goes live (indexer push, topic follows:<wallet>). */
+  subscribeLive?(cb: (streamId: string) => void): Unsub;
 }
 
 export interface ChatMsg {

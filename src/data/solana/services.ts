@@ -531,6 +531,42 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const t = setInterval(() => void tick(), 4000);
     return () => { stopped = true; clearInterval(t); };
   }
+  /** Follow / unfollow: a wallet-signed message (docs/build/SIGNED_MESSAGES.md, domain onair-follow-v1) the indexer verifies. */
+  async function followMsg(action: "follow" | "unfollow", sid: string) {
+    await ready;
+    const owner = await ensureOwner(); const md = mode.get();
+    const stream = streamAddr(sid, md);
+    if (!stream) throw new Error("This stream is not on chain, so there is nothing to follow");
+    if (!port.signMessage) throw new Error("This wallet cannot sign messages, so it cannot follow");
+    const message = JSON.stringify({ domain: "onair-follow-v1", action, wallet: owner, stream, ts: Math.floor(now() / 1000), nonce: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("") });
+    const signature = Array.from(await port.signMessage(new TextEncoder().encode(message)), (b) => b.toString(16).padStart(2, "0")).join("");
+    await indexer.signed(action === "follow" ? "POST" : "DELETE", "/v1/follows", { message, signature });
+  }
+  /** A ping for every followed stream that goes live (indexer topic follows:<wallet>). Reconnects with backoff; silent without an indexer or a wallet. */
+  function watchFollowPings(cb: (streamId: string) => void): Unsub {
+    const url = indexer.wsUrl;
+    if (!url || typeof WebSocket === "undefined") return () => undefined;
+    let ws: WebSocket | undefined; let stopped = false; let backoff = 1000; let timer: ReturnType<typeof setTimeout> | undefined; let sub: string | undefined;
+    const open = () => {
+      const owner = port.owner();
+      if (stopped) return;
+      if (!owner) { timer = setTimeout(open, 3000); return; }
+      sub = `follows:${owner}`;
+      try { ws = new WebSocket(`${url}/ws`); } catch { return; }
+      ws.onopen = () => { backoff = 1000; ws?.send(JSON.stringify({ subscribe: [sub] })); };
+      ws.onmessage = (e) => {
+        try {
+          const m = JSON.parse(String(e.data)) as { topic?: string; data?: { type?: string; stream?: string } };
+          if (m.topic !== sub || m.data?.type !== "live" || typeof m.data.stream !== "string") return;
+          const addr = m.data.stream;
+          void ready.then(() => { const id = streamIdOf(addr); if (id) cb(id); });
+        } catch { /* a bad frame is dropped */ }
+      };
+      ws.onclose = () => { if (!stopped) { timer = setTimeout(open, backoff); backoff = Math.min(30_000, backoff * 2); } };
+    };
+    open();
+    return () => { stopped = true; if (timer) clearTimeout(timer); ws?.close(); };
+  }
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
   function coinQuote(sym: string, solIn: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean } {
@@ -638,6 +674,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
       creator: base.streams.creator,
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       subscribeCall,
+      async follow(sid) { await followMsg("follow", sid); },
+      async unfollow(sid) { await followMsg("unfollow", sid); },
+      async follows() {
+        await ready; const owner = port.owner(); if (!owner) return [];
+        return ((await indexer.follows(owner)) ?? []).map((f) => streamIdOf(f.stream)).filter((x): x is string => !!x);
+      },
+      subscribeLive(cb) { return watchFollowPings(cb); },
       subscribeChat(sid: string, cb: (m: ChatMsg) => void) {
         if (d.chat) { const offChat = d.chat.subscribe(sid, cb); const offAct = watchCallActivity(sid, cb); return () => { offChat(); offAct(); }; }
         // No relay configured: there is no chat to show, and no sample chat either.

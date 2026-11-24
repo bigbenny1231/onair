@@ -68,6 +68,7 @@ function Room({ s }: { s: Stream }) {
   const { open, toast, mode } = useUI();
   const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const [following, setFollowing] = useState(false);
+  useEffect(() => { let live = true; void api.streams.follows?.().then((f) => live && setFollowing(f.includes(s.id)), () => undefined); return () => { live = false; }; }, [s.id]);
   const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
   const ticker = perpL.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
@@ -103,7 +104,14 @@ function Room({ s }: { s: Stream }) {
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={async () => {
+                if (api.streams.follow && api.streams.unfollow) {
+                  try { await (following ? api.streams.unfollow(s.id) : api.streams.follow(s.id)); setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }
+                  catch (e) { toast({ title: "Couldn't update your follow", body: (e as Error).message, tone: "no" }); }
+                  return;
+                }
+                setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" });
+              }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
               <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }}><Icon name="share" size={16} /></Button>

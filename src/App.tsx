@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { HashRouter, Route, Routes, useLocation } from "react-router-dom";
 import { LayoutGroup, MotionConfig, motion } from "framer-motion";
-import { Footer, Header, ModeRibbon, TabBar, useGlobalHotkeys } from "@/components/layout/Shell";
+import { Footer, Header, ModeRibbon, TabBar, useFollowPings, useGlobalHotkeys } from "@/components/layout/Shell";
 import { Toaster } from "@/components/ui/Toaster";
 import { useUI } from "@/state/ui";
 import { ErrorBoundary } from "@/components/layout/ErrorBoundary";
@@ -67,6 +67,7 @@ function Frame() {
   const mode = useUI((s) => s.mode);
   const { onboarded, open, intro } = useUI();
   useGlobalHotkeys();
+  useFollowPings();
   const settled = useSettled(6000);
   const sheet = useUI((s) => s.sheet); const palette = useUI((s) => s.palette);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [location.pathname]);
