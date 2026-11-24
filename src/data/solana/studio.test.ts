@@ -47,8 +47,8 @@ function fakePort() {
       return tx();
     }),
     setFeedKey: vi.fn(async (k: string) => { st.creator!.feedKey = k; return tx(); }),
-    postBond: vi.fn(async ({ amount, mode }) => { st.creator!.bond[mode] += amount; return tx(); }),
-    withdrawBond: vi.fn(async ({ amount, mode }) => { st.creator!.bond[mode] -= amount; return tx(); }),
+    postBond: vi.fn(async ({ amount, mode }: { amount: bigint; mode: Mode }) => { st.creator!.bond[mode] += amount; return tx(); }),
+    withdrawBond: vi.fn(async ({ amount, mode }: { amount: bigint; mode: Mode }) => { st.creator!.bond[mode] -= amount; return tx(); }),
     stream: async (_a, mode) => { const a = st.streams.get(mode); return a ? { address: a, id: 0, mode, nextCall: st.calls.size } : undefined; },
     createStream: vi.fn(async (mode: Mode) => { const a = mode === "play" ? STREAM_PLAY : "HWKfzrroe2wRnkqyf6tDMfK7QwnD6f7zgw2NCxea9zgu"; st.streams.set(mode, a); return { ...tx(), stream: a }; }),
     call: async (a) => st.calls.get(a),

@@ -143,7 +143,7 @@ describe("txComputeUnits", () => {
 
 describe("studio helpers (show packs, coin meta hash, DBC pool)", () => {
   const { createHash } = require("node:crypto") as typeof import("node:crypto");
-  const sha = (...p: Uint8Array[]) => new Uint8Array(createHash("sha256").update(Buffer.concat(p.map((x) => Buffer.from(x)))).digest());
+  const sha = (...p: ArrayLike<number>[]) => new Uint8Array(createHash("sha256").update(Buffer.concat(p.map((x) => Buffer.from(x)))).digest());
   it("question commitment matches onair_proof messages::question_commitment", async () => {
     const { proof } = (await import("../src")).actions;
     const q = await proof.questionHash("Is the line over 20 people?");
