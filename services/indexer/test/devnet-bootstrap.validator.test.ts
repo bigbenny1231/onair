@@ -100,8 +100,9 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
   });
 
   it("P5-12 idempotence: a run that fails after any number of sends is finished by the next runs, with no duplicate step", { timeout: 900_000 }, async () => {
-    // Every run is cut off after ONE new transaction, so a failure lands after each send of the whole bootstrap in turn (including
-    // between claim_daily, post_bond and create_stream of the demo creator). The next run must pick up from what exists.
+    // Every run is cut off after 1 to 8 new transactions (cycling), so failures land after every send of the whole bootstrap in turn,
+    // inside the steps that take several sends (allowances, DBC configs) and between claim_daily, post_bond and create_stream of the
+    // demo creator. The next run must pick up from what exists, never repeat a one-off instruction and never fail on its leftovers.
     const fresh = await startValidator(19_150, { partners: true });
     try {
       const c2 = new OnairClient({ rpcUrl: fresh.rpcUrl });
@@ -118,23 +119,32 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
       }
       const flaky = new Flaky({ rpcUrl: fresh.rpcUrl });
       let result: DevnetBootstrapResult | undefined;
-      const created: string[] = [];
       let runs = 0;
-      for (let i = 0; i < 150 && !result; i++) {
-        flaky.budget = 1; flaky.sent = 0; runs++;
+      let budget = 1;
+      let lastLabel = "";
+      const failedAt: string[] = [];
+      for (let i = 0; i < 400 && !result; i++) {
+        flaky.budget = budget; flaky.sent = 0; runs++;
         try {
-          result = await bootstrapDevnet(flaky, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: fresh.rpcUrl, allowLocalTest: true, demoCreator: true, feeRecipients: undefined });
-          created.push(...result.accounts.created);
+          result = await bootstrapDevnet(flaky, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: fresh.rpcUrl, allowLocalTest: true, demoCreator: true });
         } catch (e) {
-          expect((e as Error).message, `run ${runs}`).toMatch(/injected failure/);
+          const msg = (e as Error).message;
+          expect(msg, `run ${runs}`).toMatch(/injected failure/);
+          // A step of several sends gets one more send each time it is cut off at the same place; anything else is cut off after one.
+          const label = msg.replace(/: .*$/s, "");
+          budget = label === lastLabel ? budget + 1 : 1;
+          lastLabel = label;
+          failedAt.push(label);
         }
       }
-      expect(result, "the bootstrap finished within 150 runs").toBeDefined();
+      expect(result, "the bootstrap finished within 400 runs").toBeDefined();
       // every step ran to completion on some run, and the final state is the clean one: another run creates nothing
       const again = await bootstrapDevnet(new OnairClient({ rpcUrl: fresh.rpcUrl }), { admin: TEST_ADMIN, keysDir: keys, rpcUrl: fresh.rpcUrl, allowLocalTest: true, demoCreator: true });
       expect(again.accounts.created).toEqual([]);
       expect(again.demoCreator).toBeDefined();
-      expect(runs).toBeGreaterThan(20);
+      // it was cut off after (nearly) every send, including inside the demo creator's three steps and the multi-send allowance steps
+      expect(runs).toBeGreaterThan(25);
+      for (const step of ["core.claim_daily(demo)", "calls.create_stream(demo creator)", "vaults.set_allowance(oracle -> onair_markets)", "coins.init_config"]) expect(failedAt.some((l) => l.includes(step)), `cut off in ${step}; cut at: ${[...new Set(failedAt)].join(" | ")}`).toBe(true);
     } finally { fresh.stop(); }
   });
 });
