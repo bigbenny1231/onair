@@ -27,6 +27,8 @@ export * from "./mode";
 export * as math from "./math";
 export * as admin from "./admin";
 export * from "./session";
+export * from "./frames";
+export * as settle from "./settle";
 export * from "./client";
 export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";

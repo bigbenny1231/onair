@@ -65,6 +65,7 @@ export function reader(rpc: RpcT) {
     rider: (a: Address) => one(rpc, a, C.getRidePositionDecoder()),
     session: (a: Address) => one(rpc, a, C.getSessionTokenDecoder()),
     verdict: (a: Address) => one(rpc, a, P.getVerdictDecoder()),
+    frameRoot: (a: Address) => one(rpc, a, P.getFrameRootDecoder()),
     dispute: (a: Address) => one(rpc, a, P.getDisputeDecoder()),
     panel: (a: Address) => one(rpc, a, P.getPanelDecoder()),
     resolver: (a: Address) => one(rpc, a, P.getResolverDecoder()),
