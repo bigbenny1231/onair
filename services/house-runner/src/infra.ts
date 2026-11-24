@@ -249,6 +249,14 @@ export interface ChainAdapter {
   voidCall(args: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
   /** The on-chain call opened for a window, once known (the feed carries it so viewers can find the bundle). */
   callFor?(channel: ChannelName, windowId: number): string | undefined;
+  /**
+   * The window's open did not complete as far as the runner knows (timeout, send error, no call recorded), but the
+   * transaction may still have landed. Looks on chain for the call it would have made and voids whatever it finds, so a
+   * stake never sits in an orphan call nobody settles. Idempotent; resolves once reconciled.
+   */
+  abandonOpen?(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
+  /** The mode of the channel's stream: Real-mode streams never open calls on LLM headline games. Unknown = treated as real. */
+  modeFor?(channel: ChannelName): "play" | "real" | undefined;
 }
 
 /** No-op adapter that logs every call as one JSON line (and to a file when given). */
@@ -292,6 +300,13 @@ export class LoggingChainAdapter implements ChainAdapter {
   }
   voidCall(a: Parameters<ChainAdapter["voidCall"]>[0]) {
     return this.record("voidCall", a);
+  }
+  abandonOpen(a: { channel: ChannelName; windowId: number; reason: string }) {
+    return this.record("abandonOpen", a);
+  }
+  /** Nothing is at stake on the logging adapter. */
+  modeFor(): "play" {
+    return "play";
   }
 }
 

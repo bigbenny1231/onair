@@ -105,6 +105,26 @@ settleSig, ed25519Ix}`; `call_rejected {subject, reason}` when a call is not val
   `onair-bridge verify <file> --replay` checks signatures, chain, roots and re-judges every settle from the raw
   records.
 
+## What the Bridge checks about a relay call
+
+A relay call is signed only after the Bridge reads the Call (and its Stream and Creator) from chain: not a house stream, not
+settled, the creator's feed key is this Bridge's, the mode matches, and **`sha256(question) == Call.question_hash`** where the
+question is recomputed from the call's template and params (the relay's own question text is ignored; every param that changes
+judging is in the question text, e.g. `chess.flag {who:"either"}` reads "Either player flags in the next 30 s?"). A different
+template or params than the creator posted is refused. The Bridge judges the **chain's** `[watch_starts_at, watch_ends_at]`
+(a relay window must be within 1 s of it, else the call is refused); the relay's times are never used for judging.
+
+**Settled-subjects ledger** (`settled-subjects.jsonl`): one record per line, `<8 hex checksum> <json>`, fsynced before the settle is
+signed (`signing`) and again once the frame is recorded and queued (`sent`). A torn last line is cut off on load; a line whose
+checksum fails is skipped; the older plain-JSON lines are still read. A disk error leaves the call open (retried after 5 s) and
+the Bridge keeps running. A subject that is `signing` with no `sent` (a crash in between) may finish after a restart, but only
+for the SAME outcome; any other decision signs nothing. Two Bridges on one data dir are not supported (no lock): give each its own.
+
+**Frame size.** A settle frame carries `leafMessages` inline only while the whole frame is at most 192 KB. The relay already keeps
+the leaf messages itself (from the event frames it checked, `GET /relay/settles/<subject>/leaves`), so a frame without them loses
+nothing; the relay must accept a settle frame with no `leafMessages` (it does). If the relay closes with 1009 (message too big) the
+Bridge drops the inline leaves from every settle frame and never replays an oversize frame.
+
 ## Call templates
 
 `chess.win`, `chess.queens_off`, `chess.flag {who}`, `chess.check {by}`, `chess.capture {by, piece}`,

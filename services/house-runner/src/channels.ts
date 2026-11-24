@@ -186,12 +186,13 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   headlineModels: [string, string];
   headlineUtc: string;
   headlineDay = "";
+  /** Allow calls on LLM headline games (honoured on Play-mode streams only). */
   headlineWindows: boolean;
   private pendingPlayers: [PlayerCfg, PlayerCfg] | null = null;
 
   constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean }) {
     super("engine-room", deps);
-    this.headlineWindows = opts.headlineWindows ?? false;
+    this.headlineWindows = opts.headlineWindows ?? true;
     this.engine = opts.engine;
     this.gateway = opts.gateway;
     this.headlineModels = opts.headlineModels;
@@ -241,8 +242,8 @@ export class EngineChannel extends HouseChannel<EngineSave> {
 
   /** Pairing changes touch sim state, so they only happen between windows. */
   private applyPendingPlayers(): void {
-    // Never queue an LLM pairing while a window is open or playing (it could start inside the window).
-    if (this.cur && !this.headlineWindows) return;
+    // On a Real-mode stream never queue an LLM pairing while a window is open or playing (it could start inside the window).
+    if (this.cur && !this.headlineCallsAllowed()) return;
     const now = new Date(this.deps.clock.now());
     const day = now.toISOString().slice(0, 10);
     if (this.gateway && this.headlineUtc && this.headlineDay !== day) {
@@ -268,15 +269,28 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return { channel: "engine-room", id: q.id, text: q.text, pred: q.pred };
   }
 
+  /** Headline-game calls: only on a Play-mode stream (no real value at stake), and only when not switched off. */
+  private headlineCallsAllowed(): boolean {
+    return this.headlineWindows && this.deps.chain.modeFor?.(this.name) === "play";
+  }
+
+  private headlineInvolved(): boolean {
+    const inputs = (ps: PlayerCfg[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
+    return inputs(this.sim.state.players) || inputs(this.sim.state.next) || inputs(this.pendingPlayers);
+  }
+
   /**
-   * No call opens while an LLM headline game is on, or queued to start (finding 8): the model's move is picked by the
-   * operator's gateway after the window has started, so any legal move would verify. The headline game still airs live.
-   * HEADLINE_WINDOWS=true opts in to windows on it (operator-trusted moves).
+   * An LLM headline game's moves are picked by the operator's gateway after the window has started, so no window on it can
+   * be trustless (finding 8). Calls on it are allowed in Play mode only, labelled operator-trusted on the feed events and the
+   * bundle display; a Real-mode stream (or one whose mode is unknown) opens none while a headline game is on or queued
+   * (the game still airs live).
    */
   protected canOpen(): boolean {
-    if (this.headlineWindows) return true;
-    const inputs = (ps: PlayerCfg[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
-    return !inputs(this.sim.state.players) && !inputs(this.sim.state.next) && !inputs(this.pendingPlayers);
+    return !this.headlineInvolved() || this.headlineCallsAllowed();
+  }
+
+  protected operatorTrusted(): boolean {
+    return this.headlineInvolved();
   }
 
   protected makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial } {

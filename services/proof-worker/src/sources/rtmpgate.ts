@@ -1,29 +1,45 @@
-import { createServer, connect, type Server, type Socket } from "node:net";
-import { timingSafeEqual } from "node:crypto";
+import { createServer, type Server, type Socket } from "node:net";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { PassThrough } from "node:stream";
 
 /**
- * A TCP gate in front of `ffmpeg -listen 1` for RTMP ingest (OFF-PROOF-BRIDGE-11). ffmpeg's listener takes
- * whatever path the first publisher uses, so the path is no credential. The gate reads the publisher's RTMP
- * chunk stream just far enough to find the `publish` command, compares its stream name with the expected one
- * (the per-call secret stream key) and only then lets the `publish` reach ffmpeg. A wrong name, a second
- * simultaneous publisher, a client that is too slow, or one that sends too much before publishing is dropped.
+ * The RTMP ingest in front of ffmpeg (OFF-PROOF-BRIDGE-11, round 2). ffmpeg's `-listen 1` takes whatever path the first
+ * publisher uses and accepts exactly one connection, so it can neither authenticate nor survive a stray connection.
+ * This is a small RTMP server of our own instead: it does the handshake and answers connect / createStream itself,
+ * compares the `publish` stream name with the expected one (the per-call secret stream key), and only then starts handing
+ * the publisher's audio and video on, as an FLV byte stream, to whoever called `onPublish` (ffmpeg reads it from stdin).
+ *
+ *  - ffmpeg is never touched before a publisher has authenticated, so an unauthenticated or extra connection cannot
+ *    disturb a live ingest, and a connect loop only ever occupies cheap pre-auth sockets (capped globally and per address).
+ *  - Fail closed: before `publish` only the control messages and AMF0 commands are accepted; anything else (AMF3
+ *    commands, shared objects, media, data) drops the connection. A wrong stream name, a second publisher while one
+ *    is live, a client that is too slow, or one that sends too much before publishing is dropped, none of them touching the
+ *    live publisher.
+ *  - One publisher per gate: when it goes away the FLV stream ends (and with it the ffmpeg process).
  */
 export interface RtmpGateOptions {
   /** where publishers connect (the public side) */
   host: string;
   port: number;
-  /** the ffmpeg listener this gate fronts (loopback) */
-  upstreamPort: number;
   /** the only stream name that may publish (the secret) */
   streamName: string;
   /** how long a connection may take to publish, ms */
   publishTimeoutMs?: number;
   onReject?: (why: string) => void;
+  /** Called once, with the FLV stream of the authenticated publisher (the FLV header is written first). It ends when the publisher goes. */
+  onPublish: (flv: PassThrough) => void;
+  /** Pre-publish sockets allowed at once, in all and per remote address. */
+  maxPreAuth?: number;
+  maxPreAuthPerIp?: number;
 }
 
-const HANDSHAKE = 1 + 1536 + 1536;
-const MAX_MESSAGE = 64 * 1024;
+const MAX_COMMAND = 64 * 1024;
+const MAX_MEDIA = 16 * 1024 * 1024;
 const MAX_PRE_PUBLISH_BYTES = 256 * 1024;
+const MAX_FLV_BACKLOG = 32 * 1024 * 1024;
+const OUT_CHUNK = 4096;
+
+/* ---------------- AMF0 ---------------- */
 
 function amfString(b: Buffer, o: number): { s: string; next: number } | null {
   if (o + 3 > b.length || b[o] !== 0x02) return null;
@@ -44,150 +60,291 @@ export function publishName(payload: Buffer): string | null {
   return amfString(payload, o)?.s ?? null;
 }
 
-interface ChunkStream { len: number; type: number; got: number; parts: Buffer[]; ext: boolean }
+/** Command name and transaction id of an AMF0 command message. */
+function commandHead(p: Buffer): { name: string; txn: number } | null {
+  const cmd = amfString(p, 0);
+  if (!cmd || p[cmd.next] !== 0x00 || cmd.next + 9 > p.length) return null;
+  return { name: cmd.s, txn: p.readDoubleBE(cmd.next + 1) };
+}
 
-/** Incremental reader of the publisher's chunks. Calls onMessage for each complete message. */
+const aStr = (s: string) => Buffer.concat([Buffer.from([0x02, s.length >> 8, s.length & 0xff]), Buffer.from(s, "utf8")]);
+const aNum = (n: number) => { const b = Buffer.alloc(9); b[0] = 0x00; b.writeDoubleBE(n, 1); return b; };
+const aNull = () => Buffer.from([0x05]);
+const aObj = (o: Record<string, string | number>) =>
+  Buffer.concat([Buffer.from([0x03]), ...Object.entries(o).flatMap(([k, v]) => [Buffer.from([k.length >> 8, k.length & 0xff]), Buffer.from(k, "utf8"), typeof v === "number" ? aNum(v) : aStr(v)]), Buffer.from([0x00, 0x00, 0x09])]);
+
+/** One RTMP message as chunks (format 0 first, format 3 continuations) at the outbound chunk size. */
+function chunked(csid: number, type: number, streamId: number, payload: Buffer): Buffer {
+  const out: Buffer[] = [];
+  const h = Buffer.alloc(12);
+  h[0] = csid & 0x3f; // fmt 0
+  h.writeUIntBE(0, 1, 3);
+  h.writeUIntBE(payload.length, 4, 3);
+  h[7] = type;
+  h.writeUInt32LE(streamId, 8);
+  out.push(h);
+  for (let o = 0; o < payload.length; o += OUT_CHUNK) {
+    if (o > 0) out.push(Buffer.from([0xc0 | (csid & 0x3f)]));
+    out.push(payload.subarray(o, o + OUT_CHUNK));
+  }
+  return Buffer.concat(out);
+}
+const u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b; };
+const control = (type: number, payload: Buffer) => chunked(2, type, 0, payload);
+
+/* ---------------- chunk stream ---------------- */
+
+interface ChunkStream { ts: number; delta: number; len: number; type: number; sid: number; got: number; parts: Buffer[]; ext: boolean }
+
+class Drop extends Error {}
+
+/** Incremental reader of the publisher's chunk stream: whole messages with absolute timestamps. */
 class ChunkReader {
-  private buf = Buffer.alloc(0);
-  private chunkSize = 128;
+  private buf: Buffer = Buffer.alloc(0);
+  chunkSize = 128;
   private streams = new Map<number, ChunkStream>();
-  /** bytes consumed into whole chunks, ready to forward */
-  constructor(private readonly onMessage: (type: number, payload: Buffer) => "ok" | "stop") {}
+  constructor(private readonly onMessage: (type: number, sid: number, ts: number, payload: Buffer) => void) {}
 
-  /** Feeds bytes; returns the bytes that may be forwarded, or null when the connection must be dropped. */
-  push(data: Buffer): Buffer | null {
-    this.buf = Buffer.concat([this.buf, data]);
-    const out: Buffer[] = [];
-    for (;;) {
-      const r = this.one();
-      if (r === "more") break;
-      if (r === "bad") return null;
-      out.push(r.bytes);
-      if (r.stop) {
-        out.push(this.buf);
-        this.buf = Buffer.alloc(0);
-        break;
-      }
-    }
-    return Buffer.concat(out);
+  /** Feeds bytes. Throws Drop on a violation. */
+  push(data: Buffer): void {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, data]) : data;
+    while (this.one()) { /* consume whole chunks */ }
   }
 
-  private one(): "more" | "bad" | { bytes: Buffer; stop: boolean } {
+  private one(): boolean {
     const b = this.buf;
-    if (b.length < 1) return "more";
+    if (b.length < 1) return false;
     const fmt = b[0]! >> 6;
     let csid = b[0]! & 0x3f;
     let o = 1;
-    if (csid === 0) { if (b.length < 2) return "more"; csid = 64 + b[1]!; o = 2; }
-    else if (csid === 1) { if (b.length < 3) return "more"; csid = 64 + b[1]! + b[2]! * 256; o = 3; }
+    if (csid === 0) { if (b.length < 2) return false; csid = 64 + b[1]!; o = 2; }
+    else if (csid === 1) { if (b.length < 3) return false; csid = 64 + b[1]! + b[2]! * 256; o = 3; }
     const hdr = [11, 7, 3, 0][fmt]!;
-    if (b.length < o + hdr) return "more";
+    if (b.length < o + hdr) return false;
     let st = this.streams.get(csid);
-    let ts = 0;
-    if (hdr >= 3) ts = b.readUIntBE(o, 3);
-    if (fmt === 0 || fmt === 1) {
-      const len = b.readUIntBE(o + 3, 3);
-      const type = b[o + 6]!;
-      if (len > MAX_MESSAGE) return "bad";
-      st = { len, type, got: 0, parts: [], ext: ts === 0xffffff };
+    if (fmt !== 0 && !st) throw new Drop("chunk without a header");
+    if (fmt !== 3 && st && st.got !== 0) throw new Drop("new message in the middle of one");
+    const starting = fmt !== 3 || st!.got === 0; // the first chunk of a message
+    const field = hdr >= 3 ? b.readUIntBE(o, 3) : 0;
+    let len = st?.len ?? 0;
+    let type = st?.type ?? 0;
+    let sid = st?.sid ?? 0;
+    if (fmt <= 1) {
+      len = b.readUIntBE(o + 3, 3);
+      type = b[o + 6]!;
+      if (len > MAX_MEDIA) throw new Drop("message too large");
+    }
+    if (fmt === 0) sid = b.readUInt32LE(o + 7);
+    let p = o + hdr;
+    const hasExt = fmt === 3 ? st!.ext : field === 0xffffff;
+    let ext = 0;
+    if (hasExt) {
+      if (b.length < p + 4) return false;
+      ext = b.readUInt32BE(p);
+      p += 4;
+    }
+    const total = starting ? len : st!.len;
+    const have = starting ? 0 : st!.got;
+    const take = Math.min(this.chunkSize, total - have);
+    if (b.length < p + take) return false;
+    if (starting) {
+      // fmt 0: absolute time; fmt 1 and 2: the last time plus a delta; fmt 3 starting a message repeats the last delta
+      let ts: number;
+      let delta = 0;
+      if (fmt === 0) ts = hasExt ? ext : field;
+      else {
+        delta = fmt === 3 ? st!.delta : hasExt ? ext : field;
+        ts = (st!.ts + delta) >>> 0;
+      }
+      st = { ts, delta, len, type, sid, got: 0, parts: [], ext: hasExt };
       this.streams.set(csid, st);
-    } else if (fmt === 2) {
-      if (!st) return "bad";
-      st.ext = ts === 0xffffff;
     }
-    if (!st) return "bad";
-    if (fmt === 0 && st.got !== 0) return "bad";
-    o += hdr;
-    if (st.ext) { if (b.length < o + 4) return "more"; o += 4; }
-    const take = Math.min(this.chunkSize, st.len - st.got);
-    if (b.length < o + take) return "more";
-    const payload = b.subarray(o, o + take);
-    const whole = Buffer.from(b.subarray(0, o + take));
-    this.buf = b.subarray(o + take);
-    st.parts.push(Buffer.from(payload));
-    st.got += take;
-    if (st.got >= st.len) {
-      const msg = Buffer.concat(st.parts);
-      st.parts = [];
-      st.got = 0;
-      if (st.type === 1 && msg.length >= 4) this.chunkSize = Math.max(1, Math.min(msg.readUInt32BE(0) & 0x7fffffff, MAX_MESSAGE));
-      const r = this.onMessage(st.type, msg);
-      if (r === "stop") return { bytes: whole, stop: true };
+    st!.parts.push(Buffer.from(b.subarray(p, p + take)));
+    st!.got += take;
+    this.buf = b.subarray(p + take);
+    if (st!.got >= st!.len) {
+      const msg = Buffer.concat(st!.parts);
+      st!.parts = [];
+      st!.got = 0;
+      this.message(st!.type, st!.sid, st!.ts, msg);
     }
-    return { bytes: whole, stop: false };
+    return true;
+  }
+
+  private message(type: number, sid: number, ts: number, payload: Buffer): void {
+    if (type === 1) {
+      if (payload.length < 4) throw new Drop("bad set chunk size");
+      const n = payload.readUInt32BE(0) & 0x7fffffff;
+      if (n < 1 || n > 1 << 24) throw new Drop("bad chunk size");
+      this.chunkSize = n;
+      return;
+    }
+    if (type === 2) {
+      if (payload.length >= 4) this.streams.delete(payload.readUInt32BE(0));
+      return;
+    }
+    this.onMessage(type, sid, ts, payload);
   }
 }
 
-/** Starts a gate. Resolves once it is listening. */
-export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; close(): Promise<void>; setUpstream(port: number): void }> {
+/* ---------------- FLV ---------------- */
+
+const FLV_HEADER = Buffer.from([0x46, 0x4c, 0x56, 0x01, 0x05, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x00]);
+function flvTag(type: number, ts: number, data: Buffer): Buffer {
+  const h = Buffer.alloc(11);
+  h[0] = type;
+  h.writeUIntBE(data.length, 1, 3);
+  h.writeUIntBE(ts & 0xffffff, 4, 3);
+  h[7] = (ts >>> 24) & 0xff;
+  const tail = Buffer.alloc(4);
+  tail.writeUInt32BE(11 + data.length);
+  return Buffer.concat([h, data, tail]);
+}
+/** Publishers send `@setDataFrame`, `onMetaData`, {..}; an FLV script tag holds `onMetaData`, {..}. */
+function scriptData(p: Buffer): Buffer {
+  const first = amfString(p, 0);
+  return first && first.s === "@setDataFrame" ? p.subarray(first.next) : p;
+}
+
+/** Starts the ingest. Resolves once it is listening. */
+export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; close(): Promise<void> }> {
   const want = Buffer.from(o.streamName, "utf8");
   const sockets = new Set<Socket>();
-  let active = false;
+  /** Sockets that have not published yet, oldest first. When full, the OLDEST is dropped, so a newcomer (the real publisher) always gets in. */
+  const preAuth = new Map<Socket, string>();
+  let publisher: Socket | null = null;
+  const maxPre = o.maxPreAuth ?? 64;
+  const maxPerIp = o.maxPreAuthPerIp ?? 16;
+
   const server = createServer((client) => {
     sockets.add(client);
     client.once("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
-    if (active) {
-      o.onReject?.("a publisher is already connected");
-      client.destroy();
-      return;
-    }
-    active = true;
-    const up = connect({ host: "127.0.0.1", port: o.upstreamPort });
-    up.setNoDelay(true);
-    sockets.add(up);
-    let done = false;
-    const end = () => {
-      if (done) return;
-      done = true;
-      active = false;
-      client.destroy();
-      up.destroy();
-      sockets.delete(up);
+    const ip = client.remoteAddress ?? "?";
+    const evict = (pred: (ip: string) => boolean) => {
+      for (const [s, sip] of preAuth) if (pred(sip)) { o.onReject?.("too many connections waiting to publish; dropping the oldest"); s.destroy(); preAuth.delete(s); return; }
     };
-    client.once("close", end);
-    up.once("close", end);
-    up.on("error", end);
-    up.on("data", (d) => client.write(d)); // server -> publisher: untouched
-    client.setTimeout(o.publishTimeoutMs ?? 10_000, () => {
-      if (!published) { o.onReject?.("no publish before the timeout"); end(); }
-    });
+    if ([...preAuth.values()].filter((x) => x === ip).length >= maxPerIp) evict((x) => x === ip);
+    if (preAuth.size >= maxPre) evict(() => true);
+    preAuth.set(client, ip);
+    const uncount = () => { preAuth.delete(client); };
+    client.once("close", uncount);
+
+    let state: "c0c1" | "c2" | "chunks" = "c0c1";
+    let hs: Buffer = Buffer.alloc(0);
     let published = false;
-    let handshake = 0;
+    let flv: PassThrough | null = null;
     let pre = 0;
-    const reader = new ChunkReader((type, payload) => {
-      if (type !== 20) return "ok"; // AMF0 commands only; AMF3 command messages (17) are not used by encoders for publish
-      const name = publishName(payload);
-      if (name === null) return "ok";
-      const given = Buffer.from(name.split("?")[0]!, "utf8");
-      if (given.length !== want.length || !timingSafeEqual(given, want)) throw new Error("wrong stream name");
-      published = true;
-      client.setTimeout(0);
-      return "stop";
-    });
-    client.on("data", (d: Buffer) => {
-      if (done) return;
-      if (published) { up.write(d); return; }
-      pre += d.length;
-      if (pre > MAX_PRE_PUBLISH_BYTES) { o.onReject?.("too much data before publish"); end(); return; }
-      let rest = d;
-      if (handshake < HANDSHAKE) {
-        const n = Math.min(HANDSHAKE - handshake, rest.length);
-        up.write(rest.subarray(0, n));
-        handshake += n;
-        rest = rest.subarray(n);
-        if (!rest.length) return;
+    let acked = 0;
+    let received = 0;
+    const deadline = setTimeout(() => {
+      if (!published) { o.onReject?.("no publish before the timeout"); client.destroy(); }
+    }, o.publishTimeoutMs ?? 10_000);
+    deadline.unref?.();
+    client.once("close", () => {
+      clearTimeout(deadline);
+      if (published) {
+        if (publisher === client) publisher = null;
+        flv?.end();
       }
-      let fwd: Buffer | null;
-      try {
-        fwd = reader.push(Buffer.from(rest));
-      } catch (e) {
-        o.onReject?.((e as Error).message);
-        end();
+    });
+    const send = (b: Buffer) => { if (!client.destroyed) client.write(b); };
+    const drop = (why: string) => { o.onReject?.(why); client.destroy(); };
+
+    const reader = new ChunkReader((type, _sid, ts, payload) => {
+      if (!published) {
+        // fail closed: before publish only AMF0 commands are accepted (control messages 1 to 6 are handled or ignored)
+        if (type >= 1 && type <= 6) return;
+        if (type !== 20) throw new Drop(`message type ${type} before publish`);
+        if (payload.length > MAX_COMMAND) throw new Drop("command too large");
+        const head = commandHead(payload);
+        if (!head) throw new Drop("malformed command");
+        if (head.name === "connect") {
+          send(Buffer.concat([
+            control(5, u32(2_500_000)),
+            control(6, Buffer.concat([u32(2_500_000), Buffer.from([2])])),
+            control(1, u32(OUT_CHUNK)),
+            chunked(3, 20, 0, Buffer.concat([aStr("_result"), aNum(head.txn), aObj({ fmsVer: "FMS/3,0,1,123", capabilities: 31 }), aObj({ level: "status", code: "NetConnection.Connect.Success", description: "Connection succeeded." })])),
+          ]));
+        } else if (head.name === "createStream") {
+          send(chunked(3, 20, 0, Buffer.concat([aStr("_result"), aNum(head.txn), aNull(), aNum(1)])));
+        } else if (head.name === "publish") {
+          const name = publishName(payload);
+          if (name === null) throw new Drop("malformed publish");
+          const given = Buffer.from(name.split("?")[0]!, "utf8");
+          if (given.length !== want.length || !timingSafeEqual(given, want)) throw new Drop("wrong stream name");
+          if (publisher) throw new Drop("a publisher is already connected");
+          // Authenticated: only now does anything downstream see this connection.
+          published = true;
+          publisher = client;
+          clearTimeout(deadline);
+          uncount();
+          client.setTimeout(0);
+          flv = new PassThrough();
+          flv.write(FLV_HEADER);
+          send(Buffer.concat([
+            control(4, Buffer.from([0, 0, 0, 0, 0, 1])), // StreamBegin(1)
+            chunked(5, 20, 1, Buffer.concat([aStr("onStatus"), aNum(0), aNull(), aObj({ level: "status", code: "NetStream.Publish.Start", description: "Publishing." })])),
+          ]));
+          o.onPublish(flv);
+        } else if (head.name === "releaseStream" || head.name === "FCPublish" || head.name === "getStreamLength") {
+          if (head.txn > 0) send(chunked(3, 20, 0, Buffer.concat([aStr("_result"), aNum(head.txn), aNull(), aNull()])));
+        } else throw new Drop(`command ${head.name.slice(0, 32)} before publish`);
         return;
       }
-      if (fwd === null) { o.onReject?.("malformed RTMP before publish"); end(); return; }
-      if (fwd.length) up.write(fwd);
+      // publishing
+      if (type === 8 || type === 9) {
+        if (!flv!.write(flvTag(type, ts, payload)) ) { client.pause(); flv!.once("drain", () => client.resume()); }
+        if (flv!.writableLength > MAX_FLV_BACKLOG) throw new Drop("ingest consumer too slow");
+      } else if (type === 18) {
+        flv!.write(flvTag(18, ts, scriptData(payload)));
+      } else if (type === 20) {
+        const head = commandHead(payload);
+        if (head && (head.name === "FCUnpublish" || head.name === "deleteStream" || head.name === "closeStream")) client.end();
+      } else if (type >= 1 && type <= 6) {
+        // control messages: nothing to answer for a publisher
+      } else throw new Drop(`message type ${type} while publishing`);
+    });
+
+    client.on("data", (d: Buffer) => {
+      if (client.destroyed) return;
+      try {
+        received += d.length;
+        if (!published) {
+          pre += d.length;
+          if (pre > MAX_PRE_PUBLISH_BYTES) throw new Drop("too much data before publish");
+        } else if (received - acked > 1_250_000) {
+          acked = received;
+          send(control(3, u32(received)));
+        }
+        let rest = d;
+        while (rest.length && state !== "chunks") {
+          if (state === "c0c1") {
+            hs = Buffer.concat([hs, rest]);
+            rest = Buffer.alloc(0);
+            if (hs.length >= 1 && hs[0] !== 0x03) throw new Drop("not RTMP");
+            if (hs.length >= 1537) {
+              const c1 = hs.subarray(1, 1537);
+              const s1 = Buffer.concat([Buffer.alloc(8), randomBytes(1528)]);
+              send(Buffer.concat([Buffer.from([0x03]), s1, c1]));
+              rest = hs.subarray(1537);
+              hs = Buffer.alloc(0);
+              state = "c2";
+            }
+          } else {
+            hs = Buffer.concat([hs, rest]);
+            rest = Buffer.alloc(0);
+            if (hs.length >= 1536) {
+              rest = hs.subarray(1536);
+              hs = Buffer.alloc(0);
+              state = "chunks";
+            }
+          }
+        }
+        if (state === "chunks" && rest.length) reader.push(Buffer.from(rest));
+      } catch (e) {
+        drop(e instanceof Drop ? e.message : `malformed RTMP: ${(e as Error).message}`);
+      }
     });
   });
   return new Promise((resolve, reject) => {
@@ -196,7 +353,6 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
       server.off("error", reject);
       resolve({
         server,
-        setUpstream: (port: number) => { o.upstreamPort = port; },
         close: () => new Promise<void>((r) => {
           for (const s of sockets) s.destroy();
           server.close(() => r());

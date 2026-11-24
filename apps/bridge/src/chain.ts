@@ -6,7 +6,7 @@
  */
 import { base58 } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
-import type { CallSpec } from "./calls.ts";
+import { templateById, type CallSpec } from "./calls.ts";
 
 export interface ChainCall {
   stream: string;
@@ -20,6 +20,8 @@ export interface ChainCall {
   watchEndsAt: number;
   /** onair_proof outcome: 0 = not yet settled */
   outcome: number;
+  /** Call.question_hash, hex: sha256 of the question text (the SDK's actions.proof.questionHash, the house runner's open_call) */
+  questionHash: string;
 }
 
 export interface CallChain {
@@ -27,27 +29,50 @@ export interface CallChain {
   readCall(subject: string): Promise<ChainCall | null>;
 }
 
-/** How far the relay's window may differ from the chain's, ms. */
-export const WINDOW_TOLERANCE_MS = 5_000;
+/** How far the relay's window may differ from the chain's, ms. The chain's own window is what gets judged; this only catches a relay that disagrees. */
+export const WINDOW_TOLERANCE_MS = 1_000;
 
-/** Gives an error string, or null when the chain agrees with the relay's call. */
-export async function checkAgainstChain(spec: CallSpec, chain: CallChain, feedKey: string, nowMs: number, tolMs = WINDOW_TOLERANCE_MS): Promise<string | null> {
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+/** The canonical question text of a relay call: a pure function of its template and params (never the relay's own text). */
+export function canonicalQuestion(spec: Pick<CallSpec, "template" | "params">): string | null {
+  const tpl = templateById(spec.template);
+  return tpl ? tpl.question(spec.params ?? {}) : null;
+}
+
+export type ChainVerdict = { error: string } | { call: ChainCall; question: string };
+
+/**
+ * Reads the Call and checks it against the relay's call. Gives the error, or the chain's call and the canonical question
+ * (the Bridge then judges the CHAIN's watch window, never the relay's, and the question it signs is the one the creator
+ * posted: sha256(question) must equal Call.question_hash).
+ */
+export async function verifyAgainstChain(spec: CallSpec, chain: CallChain, feedKey: string, nowMs: number, tolMs = WINDOW_TOLERANCE_MS): Promise<ChainVerdict> {
   let c: ChainCall | null;
   try {
     c = await chain.readCall(spec.subject);
   } catch (e) {
-    return `could not read the call from chain: ${(e as Error).message}`;
+    return { error: `could not read the call from chain: ${(e as Error).message}` };
   }
-  if (!c) return "no such call on chain";
-  if (c.isHouse) return "house streams are judged by the house, not a Bridge";
-  if (c.outcome !== 0) return "call already settled on chain";
-  if (c.feedKey !== feedKey) return "the stream's creator does not use this Bridge's feed key";
-  if (c.mode !== spec.mode) return `mode differs from chain (${c.mode})`;
-  if (Math.abs(c.watchStartsAt * 1000 - spec.watchAt) > tolMs) return "watch start differs from chain";
-  if (Math.abs(c.watchEndsAt * 1000 - spec.watchEndsAt) > tolMs) return "watch end differs from chain";
-  if (c.lockAt > c.watchStartsAt) return "chain lock time is after the watch start";
-  if (c.watchEndsAt * 1000 + tolMs < nowMs) return "chain watch window already ended";
-  return null;
+  if (!c) return { error: "no such call on chain" };
+  if (c.isHouse) return { error: "house streams are judged by the house, not a Bridge" };
+  if (c.outcome !== 0) return { error: "call already settled on chain" };
+  if (c.feedKey !== feedKey) return { error: "the stream's creator does not use this Bridge's feed key" };
+  if (c.mode !== spec.mode) return { error: `mode differs from chain (${c.mode})` };
+  const question = canonicalQuestion(spec);
+  if (question === null) return { error: "unknown template" };
+  if (hex(sha256(new TextEncoder().encode(question))) !== c.questionHash.toLowerCase()) return { error: "the relay's template and params are not the question this call was opened with" };
+  if (Math.abs(c.watchStartsAt * 1000 - spec.watchAt) > tolMs) return { error: "watch start differs from chain" };
+  if (Math.abs(c.watchEndsAt * 1000 - spec.watchEndsAt) > tolMs) return { error: "watch end differs from chain" };
+  if (c.lockAt > c.watchStartsAt) return { error: "chain lock time is after the watch start" };
+  if (c.watchEndsAt * 1000 + tolMs < nowMs) return { error: "chain watch window already ended" };
+  return { call: c, question };
+}
+
+/** Gives an error string, or null when the chain agrees with the relay's call. */
+export async function checkAgainstChain(spec: CallSpec, chain: CallChain, feedKey: string, nowMs: number, tolMs = WINDOW_TOLERANCE_MS): Promise<string | null> {
+  const v = await verifyAgainstChain(spec, chain, feedKey, nowMs, tolMs);
+  return "error" in v ? v.error : null;
 }
 
 const sha8 = (name: string) => sha256(new TextEncoder().encode(`account:${name}`)).subarray(0, 8);
@@ -98,7 +123,7 @@ export function sdkCallChain(rpcUrl: string, programs: Partial<ChainProgramIds> 
       if (!cr) return null;
       return {
         stream, mode: s[112]!, isHouse: s[113] === 1, feedKey: base58.encode(cr.subarray(40, 72)),
-        lockAt: Number(cv.getBigInt64(89, true)), watchStartsAt: Number(cv.getBigInt64(97, true)), watchEndsAt: Number(cv.getBigInt64(105, true)), outcome: c[242]!,
+        questionHash: hex(c.subarray(48, 80)), lockAt: Number(cv.getBigInt64(89, true)), watchStartsAt: Number(cv.getBigInt64(97, true)), watchEndsAt: Number(cv.getBigInt64(105, true)), outcome: c[242]!,
       };
     },
   };

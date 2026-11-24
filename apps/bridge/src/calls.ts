@@ -178,6 +178,14 @@ function byMatch(e: FeedEvent, p: Record<string, unknown>): boolean | "unknown" 
   return by === want;
 }
 
+/**
+ * A call's question text must name every param that changes how it is judged: the chain holds only sha256(question), and
+ * the Bridge pins a relay call to it by recomputing the text from template + params. Default values add nothing, so the
+ * plain question every creator posts keeps its text.
+ */
+const byText = (p: Record<string, unknown>): string => (p.by !== undefined && p.by !== "either" ? ` by the ${String(p.by)}` : "");
+const teamText = (p: Record<string, unknown>): string => (p.team !== undefined && p.team !== "any" ? ` (${String(p.team)} side)` : "");
+
 const RL_TEAMS = ["any", "blue", "orange", "streamer", "opponent"];
 const checkRlTeam = (p: Record<string, unknown>): string | null => (p.team === undefined || RL_TEAMS.includes(String(p.team)) ? null : `team must be one of ${RL_TEAMS.join(", ")}`);
 function rlTeamMatch(e: FeedEvent, p: Record<string, unknown>): boolean | "unknown" {
@@ -258,7 +266,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.flag",
     game: "lichess",
-    question: (p) => (p.who === "opponent" ? "Opponent flags in the next 30 s?" : "Streamer flags in the next 30 s?"),
+    question: (p) => (p.who === "opponent" ? "Opponent flags in the next 30 s?" : p.who === "either" ? "Either player flags in the next 30 s?" : "Streamer flags in the next 30 s?"),
     check: (p) => (p.who === undefined || ["streamer", "opponent", "either"].includes(String(p.who)) ? null : "who must be streamer, opponent or either"),
     match: (e, p) => {
       if (e.kind !== "game_end" || P(e).status !== "outoftime") return false;
@@ -273,7 +281,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.check",
     game: "lichess",
-    question: () => "A check in the next 30 s?",
+    question: (p) => `A check${byText(p)} in the next 30 s?`,
     check: checkBy,
     match: (e, p) => e.kind === "check" && byMatch(e, p),
     endsEarly: true,
@@ -281,7 +289,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.capture",
     game: "lichess",
-    question: () => "A capture in the next 30 s?",
+    question: (p) => `A${p.piece !== undefined ? ` ${String(p.piece)}` : ""} capture${byText(p)} in the next 30 s?`,
     check: checkBy,
     match: (e, p) => e.kind === "capture" && (p.piece === undefined || P(e).piece === p.piece) && byMatch(e, p),
     endsEarly: true,
@@ -289,7 +297,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.goal",
     game: "rocket-league",
-    question: () => "Goal in the next 30 s?",
+    question: (p) => `Goal${teamText(p)} in the next 30 s?`,
     check: checkRlTeam,
     match: (e, p) => e.kind === "goal" && rlTeamMatch(e, p),
     endsEarly: true,
@@ -297,7 +305,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.save",
     game: "rocket-league",
-    question: () => "A save in the next 30 s?",
+    question: (p) => `A save${teamText(p)} in the next 30 s?`,
     check: checkRlTeam,
     match: (e, p) => e.kind === "save" && rlTeamMatch(e, p),
     endsEarly: true,
@@ -305,7 +313,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.demo",
     game: "rocket-league",
-    question: () => "A demolition in the next 30 s?",
+    question: (p) => `A demolition${teamText(p)} in the next 30 s?`,
     check: checkRlTeam,
     match: (e, p) => e.kind === "demo" && rlTeamMatch(e, p),
     endsEarly: true,

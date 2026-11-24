@@ -10,7 +10,8 @@ import { signerFromSeed, windowEntropy } from "../src/feed.ts";
 import { hexToBytes } from "../src/bytes.ts";
 import { buildPack, packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
 import { SAMPLE_FACT_SETS } from "../src/hilo/facts.ts";
-import { START_GRACE_MS, TICK_HZ, type ChannelName } from "../src/timing.ts";
+import { clockPartKey, clockPartValue, START_GRACE_MS, TICK_HZ, type ChannelName, type HouseClock } from "../src/timing.ts";
+import { houseConfigRoot, type ConfigPart } from "../src/config.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS } from "../src/questions.ts";
 import { CheckpointChain, WindowRecorder } from "../src/recorder.ts";
 import { BotballWindow, EngineWindow, HiloWindow, type WindowInput, type WindowRun } from "../src/window.ts";
@@ -19,24 +20,36 @@ import { nodeStockfishTransport } from "../node/index.ts";
 export const seed = (s: string) => sha256(utf8ToBytes(s));
 export const signer = signerFromSeed(seed("house-sim test feed key"));
 export const beacon = new LocalTestBeacon("house-sim-tests");
-export const configRoot = seed("test config root");
 export const LOCK_AT = 1_764_000_000_000;
 
-/** A signed open (openTick 0) whose rule fixes the start tick at `startTick`; tests that vary the start tick pass a fixed one. */
-export function canonicalOpen(channel: ChannelName, startTick: number): { openTick: number; openAtMs: number } {
+/** A house clock whose rule fixes the start tick at `startTick` for LOCK_AT's drand round (baseTick 0). */
+export function clockFor(channel: ChannelName, startTick: number): HouseClock {
   const roundAt = roundTimeMs(beacon.chain, lockRound(beacon.chain, LOCK_AT));
-  return { openTick: 0, openAtMs: roundAt + START_GRACE_MS - Math.round((startTick * 1000) / TICK_HZ[channel]) };
+  return { epochMs: roundAt + START_GRACE_MS - Math.floor((startTick * 1000) / TICK_HZ[channel]), baseTick: 0 };
 }
 
-async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, open?: { openTick: number; openAtMs: number }): Promise<ReplayBundle> {
-  const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, drandChain: beacon.chain, sim: { version: SIM_VERSION, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
-  const o = open ?? canonicalOpen(run.channel, run.startTick);
-  rec.sealOpen({ openAtMs: o.openAtMs, lockAtMs: LOCK_AT, openTick: o.openTick, question, secret });
+export function partsFor(channel: ChannelName, clock: HouseClock): ConfigPart[] {
+  return [
+    { key: "sim.version", value: SIM_VERSION },
+    { key: clockPartKey(channel), value: clockPartValue(channel, clock) },
+  ];
+}
+export const rootFor = (channel: ChannelName, clock: HouseClock) => houseConfigRoot(partsFor(channel, clock));
+
+async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, clockOverride?: HouseClock): Promise<ReplayBundle> {
+  const clock = clockOverride ?? clockFor(run.channel, run.startTick);
+  const parts = partsFor(run.channel, clock);
+  const configRoot = houseConfigRoot(parts);
+  const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, configParts: parts, drandChain: beacon.chain, sim: { version: SIM_VERSION, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
+  rec.sealOpen({ openAtMs: LOCK_AT - 12_000, lockAtMs: LOCK_AT, openTick: 0, question, secret });
   const round = lockRound(beacon.chain, LOCK_AT);
   rec.setBeacon(round, beacon.sign(round));
   const chain = new CheckpointChain(run.channel, signer);
-  const anchor = chain.sign(windowId, { tick: run.startTick - 1, stateHash: seed("live anchor state") });
-  rec.start(run, initial, { windowId, tick: anchor.tick, stateHash: anchor.stateHash, prevDigest: anchor.prevDigest, sig: anchor.sig });
+  // A live checkpoint signed before the round's time, then the anchor at the start tick carrying the snapshot's hash.
+  const pre = chain.sign(windowId, { tick: Math.max(0, run.startTick - Math.ceil((START_GRACE_MS * TICK_HZ[run.channel]) / 1000) - 2), stateHash: seed("live before the beacon") });
+  const anchor = chain.sign(windowId, { tick: run.startTick, stateHash: run.initialStateHash });
+  const live = (c: typeof pre) => ({ windowId, tick: c.tick, stateHash: c.stateHash, prevDigest: c.prevDigest, sig: c.sig });
+  rec.start(run, initial, live(anchor), [live(pre)]);
   rec.addCheckpoint(chain.sign(windowId, await run.begin()));
   while (!run.done()) {
     const c = await run.step();
@@ -54,7 +67,7 @@ export const entropyFor = (secret: Uint8Array) => {
   return windowEntropy(hexToBytes(beacon.sign(round)), secret);
 };
 
-export async function botballBundle(opts: { windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; open?: { openTick: number; openAtMs: number } } = {}): Promise<ReplayBundle> {
+export async function botballBundle(opts: { windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; clock?: HouseClock } = {}): Promise<ReplayBundle> {
   await initPhysics();
   const windowId = opts.windowId ?? 7;
   const sim = BotballSim.create(seed("botball warm"));
@@ -69,7 +82,7 @@ export async function botballBundle(opts: { windowId?: number; warmTicks?: numbe
     { offset: 0, actor: 1, payload: `card:${cards[1]}` },
   ];
   const run = new BotballWindow(snap, entropyFor(secret), inputs, q.pred);
-  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.open);
+  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.clock);
 }
 
 let sharedEngine: UciClient | null = null;

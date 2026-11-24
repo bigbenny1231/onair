@@ -115,6 +115,9 @@ export class SolanaHouseChain implements ChainAdapter {
   private calls: Record<string, Record<string, string>> = {};
   /** Calls the runner voided: settle() refuses them even if asked later (persisted with the call map). */
   private voided = new Set<string>();
+  /** Calls whose open_call was sent but not confirmed (send errored or timed out; the tx may still have landed): windowId -> call. */
+  private pending: Record<string, Record<string, string>> = {};
+  private streamModes: Partial<Record<ChannelName, "play" | "real">> = {};
   readonly failures: { step: string; error: string; at: number }[] = [];
   /** Last house bond check per mode (wave 1g), shown on /status. */
   bond: { mode: "play" | "real"; ok: boolean; bond: string; exposure: string; room: string; planned: string; message: string }[] = [];
@@ -129,9 +132,10 @@ export class SolanaHouseChain implements ChainAdapter {
     this.feedSigner = signerFromEd25519(this.feedAddress, (m) => o.feed.sign(m));
     if (o.stateFile && existsSync(o.stateFile)) {
       const saved = JSON.parse(readFileSync(o.stateFile, "utf8")) as Record<string, unknown>;
-      const { __voided, ...calls } = saved as { __voided?: string[] } & typeof this.calls;
+      const { __voided, __pending, ...calls } = saved as { __voided?: string[]; __pending?: Record<string, Record<string, string>> } & typeof this.calls;
       this.calls = calls;
       this.voided = new Set(__voided ?? []);
+      this.pending = __pending ?? {};
     }
   }
 
@@ -176,6 +180,10 @@ export class SolanaHouseChain implements ChainAdapter {
       if (!c.is_house) throw new Error(`creator ${creator} is not a house creator`);
       if (c.feed_key !== this.feedAddress) throw new Error(`house creator feed key is ${c.feed_key} but this runner signs with ${this.feedAddress}`);
       this.creator = creator;
+      for (const [ch, addr] of Object.entries(this.o.streams) as [ChannelName, string][]) {
+        const st = await this.client.account<StreamAccount>("onair_calls", addr, "Stream").catch(() => null);
+        if (st) this.streamModes[ch] = st.mode === 0 ? "play" : "real";
+      }
       await this.checkBond().catch((e: Error) => this.log(`house bond check failed: ${e.message}`));
     }
     return { keeper: this.keeper, creator: this.creator };
@@ -223,7 +231,7 @@ export class SolanaHouseChain implements ChainAdapter {
     if (this.o.stateFile) {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500) }));
+      writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500), __pending: this.pending }));
       renameSync(tmp, this.o.stateFile);
     }
   }
@@ -232,8 +240,26 @@ export class SolanaHouseChain implements ChainAdapter {
     if (!this.o.stateFile) return;
     mkdirSync(dirname(this.o.stateFile), { recursive: true });
     const tmp = `${this.o.stateFile}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500) }));
+    writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500), __pending: this.pending }));
     renameSync(tmp, this.o.stateFile);
+  }
+
+  private setPending(channel: ChannelName, windowId: number, call: string | null): void {
+    const ch = (this.pending[channel] ??= {});
+    if (call) ch[String(windowId)] = call;
+    else delete ch[String(windowId)];
+    const ids = Object.keys(ch).map(Number).sort((a, b) => a - b);
+    for (const id of ids.slice(0, Math.max(0, ids.length - 50))) delete ch[String(id)];
+    this.persist();
+  }
+
+  /** The call for a window, whether its open is confirmed or still unconfirmed (an orphan candidate). */
+  private callOrPending(channel: ChannelName, windowId: number): string | undefined {
+    return this.callFor(channel, windowId) ?? this.pending[channel]?.[String(windowId)];
+  }
+
+  modeFor(channel: ChannelName): "play" | "real" | undefined {
+    return this.streamModes[channel];
   }
 
   private stream(channel: ChannelName): string {
@@ -303,6 +329,7 @@ export class SolanaHouseChain implements ChainAdapter {
       const stream = this.stream(a.channel);
       const s = await this.client.account<StreamAccount>("onair_calls", stream, "Stream");
       if (!s) throw new Error(`stream ${stream} does not exist`);
+      this.streamModes[a.channel] = s.mode === 0 ? "play" : "real";
       const call = await this.client.pdas.calls.call(stream, s.next_call);
       const hash = windowCommitment(call, secret);
       const seedEach = this.o.seedEach ?? 0n;
@@ -311,17 +338,103 @@ export class SolanaHouseChain implements ChainAdapter {
         seedEach > 0n ? await this.ixs.seedAccounts(s.mode) : {},
       );
       const commit = await this.ixs.commitQuestions({ payer: keeper, signer: this.feedSigner, creator, subject: call, kind: COMMIT_KIND.WINDOW, hash });
-      const r = await this.client.send([open, commit], { payer: keeper, computeUnits: 400_000 });
+      // Remember the call before sending: a send that errors (a confirm timeout, an RPC drop) may still have landed, and an
+      // orphan call must be found and voided (abandonOpen / voidCall / a restart), not left with stakes in it.
+      this.setPending(a.channel, a.windowId, call);
+      let sig = "";
+      try {
+        sig = (await this.client.send([open, commit], { payer: keeper, computeUnits: 400_000 })).signature;
+      } catch (e) {
+        // Did it land anyway? Adopt the call (its window commitment is ours) and go on as if the send had confirmed.
+        const landed = await this.landedCall(call, hash);
+        if (!landed) throw e;
+        this.log(`[chain] open ${a.channel} #${a.windowId}: send failed (${e instanceof Error ? e.message : String(e)}) but the call landed; adopting ${call}`);
+      }
       this.saveCall(a.channel, a.windowId, call);
-      this.log(`[chain] open ${a.channel} #${a.windowId} -> call ${call} (${r.signature})`);
+      this.setPending(a.channel, a.windowId, null);
+      this.log(`[chain] open ${a.channel} #${a.windowId} -> call ${call}${sig ? ` (${sig})` : ""}`);
       return this.lockOf(call);
     });
   }
 
-  /** The chain's own lock time (ms) for a call: the drand round and the window start both derive from it. */
+  /** Is the call on chain with our window commitment? Looks a few times (the account may need a moment to show). */
+  private async landedCall(call: string, hash: Uint8Array): Promise<boolean> {
+    for (let i = 0; i < 3; i++) {
+      const c = await this.client.account<CallAccount>("onair_calls", call, "Call").catch(() => null);
+      if (c) return toHex(c.secret_hash) === toHex(hash);
+      await new Promise((r) => setTimeout(r, this.o.pollMs ?? 700));
+    }
+    return false;
+  }
+
+  /**
+   * The chain's own lock time (ms) for a call: the drand round and the window start both derive from it. Read again on
+   * an RPC error or an account that does not show yet; undefined when it stays unknown (the runner then voids the call
+   * instead of playing a window on a guessed clock).
+   */
   private async lockOf(call: string): Promise<{ lockAtMs: number } | void> {
-    const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
-    if (c && c.lock_at) return { lockAtMs: Number(c.lock_at) * 1000 };
+    for (let i = 0; i < 4; i++) {
+      const c = await this.client.account<CallAccount>("onair_calls", call, "Call").catch(() => null);
+      if (c && c.lock_at) return { lockAtMs: Number(c.lock_at) * 1000 };
+      await new Promise((r) => setTimeout(r, this.o.pollMs ?? 700));
+    }
+  }
+
+  /**
+   * The runner gave up on a window's open (timeout, error, no call recorded), but its transaction may still land or may
+   * have landed unseen. Finds the call it would have made and voids it (an OPEN call, before lock_at), so nothing is
+   * left holding stakes. Runs on the open lane, after the open step that may still be in flight.
+   */
+  abandonOpen(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void> {
+    return this.runOnLane(`${a.channel}:open`, `abandonOpen ${a.channel} #${a.windowId}`, async () => {
+      const call = this.callOrPending(a.channel, a.windowId);
+      if (!call) return;
+      const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
+      if (!c) {
+        // Not on chain (the send never landed and its blockhash is gone): nothing to refund.
+        this.setPending(a.channel, a.windowId, null);
+        return;
+      }
+      this.saveCall(a.channel, a.windowId, call);
+      this.setPending(a.channel, a.windowId, null);
+      const { keeper } = await this.ready();
+      this.voided.add(call);
+      this.persist();
+      await this.retry(() => this.voidNow(call, keeper));
+    });
+  }
+
+  /** Like enqueue, but the returned promise settles when the step has run (its failure is logged and also rethrown). */
+  private runOnLane(lane: string, name: string, step: Step): Promise<void> {
+    const prev = this.queues.get(lane) ?? Promise.resolve();
+    let err: unknown;
+    const next = prev.then(async () => {
+      try {
+        await step();
+      } catch (e) {
+        err = e;
+        const msg = e instanceof Error ? e.message : String(e);
+        this.failures.push({ step: name, error: msg, at: Date.now() });
+        if (this.failures.length > 200) this.failures.shift();
+        this.log(`[chain] ${name} failed: ${msg}`);
+      }
+    });
+    this.queues.set(lane, next);
+    return next.then(() => {
+      if (err) throw err;
+    });
+  }
+
+  /** A few tries for steps that fail on RPC errors; a permanent program refusal is not retried. */
+  private async retry<T>(f: () => Promise<T>, tries = 4): Promise<T> {
+    for (let i = 1; ; i++) {
+      try {
+        return await f();
+      } catch (e) {
+        if (i >= tries || (e instanceof ChainError && e.permanent)) throw e;
+        await new Promise((r) => setTimeout(r, this.o.pollMs ?? 700));
+      }
+    }
   }
 
   lockCall(a: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void> {
@@ -424,12 +537,13 @@ export class SolanaHouseChain implements ChainAdapter {
 
   voidCall(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void> {
     return this.enqueue(a.channel, `voidCall ${a.channel} #${a.windowId}`, async () => {
-      const call = this.callFor(a.channel, a.windowId);
+      const call = this.callOrPending(a.channel, a.windowId);
       if (!call) return; // never opened on chain: nothing to refund
       const { keeper } = await this.ready();
       this.voided.add(call);
       this.persist();
-      await this.voidNow(call, keeper);
+      await this.retry(() => this.voidNow(call, keeper));
+      if (!this.callFor(a.channel, a.windowId) && (await this.client.account<CallAccount>("onair_calls", call, "Call").catch(() => null))) this.saveCall(a.channel, a.windowId, call);
     });
   }
 }

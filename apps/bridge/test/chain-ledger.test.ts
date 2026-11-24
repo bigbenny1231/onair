@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { Bridge } from "../src/bridge.ts";
 import { bytesToHex, pubkeyBytes, randomBytes } from "../src/bytes.ts";
-import type { CallChain, ChainCall } from "../src/chain.ts";
+import { canonicalQuestion, type CallChain, type ChainCall } from "../src/chain.ts";
+import { sha256 } from "../src/bytes.ts";
 import { FileLedger } from "../src/ledger.ts";
 import { MemoryLog } from "../src/log.ts";
 import type { BridgeFrame, SettleFrame } from "../src/protocol.ts";
@@ -19,7 +20,8 @@ function mk(clock: Clock, o: { chain?: CallChain; trust?: boolean; ledger?: File
   const bridge = new Bridge({ key, game: "lichess", source: src, mapper: new LichessMapper({ delayPlies: 3 }), transport: { start() {}, send: (f: BridgeFrame) => { frames.push(f); }, async stop() {} } as never, log: new MemoryLog(50).log, clock: clock.now, tickMs: 60_000, sessionId: randomBytes(16), chain: o.chain, trustRelayCalls: o.trust, ledger: o.ledger });
   return { bridge, src, key, frames };
 }
-const onChain = (T: number, key: string, over: Partial<ChainCall> = {}): ChainCall => ({ stream: "S", mode: 0, isHouse: false, feedKey: key, lockAt: Math.floor(T / 1000), watchStartsAt: Math.floor((T + 2500) / 1000), watchEndsAt: Math.floor((T + 32_500) / 1000), outcome: 0, ...over });
+export const qhash = (template: string, params: Record<string, unknown> = {}): string => bytesToHex(sha256(new TextEncoder().encode(canonicalQuestion({ template, params })!)));
+const onChain = (T: number, key: string, over: Partial<ChainCall> = {}): ChainCall => ({ stream: "S", questionHash: qhash("chess.win"), mode: 0, isHouse: false, feedKey: key, lockAt: Math.floor(T / 1000), watchStartsAt: Math.floor((T + 2500) / 1000), watchEndsAt: Math.floor((T + 32_500) / 1000), outcome: 0, ...over });
 
 describe("relay calls are checked against the chain", () => {
   it("accepts a call the chain agrees with, refuses mismatches and unchecked relays", async () => {

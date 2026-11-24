@@ -1,7 +1,6 @@
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { createServer } from "node:net";
-import type { Readable } from "node:stream";
+import type { PassThrough, Readable } from "node:stream";
 import { JpegSplitter } from "./jpeg.js";
 import { AsyncQueue } from "./queue.js";
 import { startRtmpGate } from "./rtmpgate.js";
@@ -22,9 +21,10 @@ export interface FfmpegSourceOptions {
   /** Read the input at its native rate (-re), for files that stand in for a live stream. */
   realtime?: boolean;
   /**
-   * Wait for a publisher (-listen 1), used for RTMP pushed by LiveKit egress and the Studio. For an rtmp:// input
-   * the listener sits behind a gate that only lets a publisher through whose stream name is the last path
-   * segment(s) of `input` (the secret stream key); ffmpeg itself listens on loopback only.
+   * Wait for a publisher (-listen 1), used for RTMP pushed by LiveKit egress and the Studio. For an rtmp:// input the
+   * listener is our own RTMP ingest (rtmpgate.ts): it authenticates the publisher's stream name (the last path segment(s)
+   * of `input`, the secret stream key) and only then starts ffmpeg, which reads the publisher's media as FLV on stdin. ffmpeg
+   * never listens on a socket, and a connection that has not authenticated never reaches it.
    */
   listen?: boolean;
   /**
@@ -42,18 +42,6 @@ export interface FfmpegSourceOptions {
   now?: () => number;
   /** Tests only: let ffmpeg's own (unauthenticated) listener face the network. */
   ungatedListen?: boolean;
-}
-
-/** A port nothing listens on right now, on loopback. */
-function freeLoopbackPort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const s = createServer();
-    s.once("error", reject);
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
 }
 
 export const SEGMENT_SECONDS = 2;
@@ -102,10 +90,9 @@ export function ffmpegArgs(o: FfmpegSourceOptions): string[] {
 export class FfmpegFrameSource implements FrameSource {
   readonly kind = "ffmpeg";
   readonly segmentsDir?: string;
-  private proc?: ChildProcessByStdio<null, Readable, Readable>;
+  private proc?: ChildProcess;
   private closed = false;
-  private gate?: { close(): Promise<void>; setUpstream(port: number): void };
-  private readonly discarded = new WeakSet<object>();
+  private gate?: { close(): Promise<void> };
 
   constructor(private readonly o: FfmpegSourceOptions) {
     this.segmentsDir = o.segmentsDir;
@@ -132,9 +119,14 @@ export class FfmpegFrameSource implements FrameSource {
     let failed = false;
     const splitter = new JpegSplitter();
 
-    const launch = (input: string, onExit: () => void) => {
-      const proc = spawn(this.o.ffmpegPath ?? "ffmpeg", ffmpegArgs({ ...this.o, input }), { stdio: ["ignore", "pipe", "pipe"] });
+    const launch = (input: string, onExit: () => void, flv?: PassThrough) => {
+      const args = flv ? ffmpegArgs({ ...this.o, input: "pipe:0", listen: false, inputArgs: ["-f", "flv", "-analyzeduration", "1000000", ...(this.o.inputArgs ?? [])] }) : ffmpegArgs({ ...this.o, input });
+      const proc = spawn(this.o.ffmpegPath ?? "ffmpeg", args, { stdio: [flv ? "pipe" : "ignore", "pipe", "pipe"] }) as ChildProcess & { stdout: Readable; stderr: Readable };
       this.proc = proc;
+      if (flv) {
+        proc.stdin!.on("error", () => undefined); // ffmpeg went away first
+        flv.pipe(proc.stdin!);
+      }
       proc.stdout.on("data", (chunk: Buffer) => {
         try {
           for (const jpeg of splitter.push(chunk)) {
@@ -156,7 +148,6 @@ export class FfmpegFrameSource implements FrameSource {
         queue.fail(err);
       });
       proc.on("close", (code, signal) => {
-        if (this.discarded.has(proc)) return; // replaced by a fresh listener after a refused publisher
         onExit();
         if (!failed && !this.closed && code !== 0) {
           queue.fail(new Error(`ffmpeg exited with ${code ?? signal}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`));
@@ -171,42 +162,30 @@ export class FfmpegFrameSource implements FrameSource {
     return queue;
   }
 
-  /** Gate the RTMP listener: public side on the URL's host and port, ffmpeg on a loopback port of its own. */
-  private async launchGated(launch: (input: string, onExit: () => void) => void, queue: AsyncQueue<CapturedFrame>) {
+  /**
+   * Our own RTMP ingest on the URL's host and port. ffmpeg starts only when a publisher has authenticated, and reads its
+   * media as FLV on stdin; the publisher going away ends the stream (and ffmpeg). Nothing else ever reaches ffmpeg.
+   */
+  private async launchGated(launch: (input: string, onExit: () => void, flv?: PassThrough) => void, queue: AsyncQueue<CapturedFrame>) {
     try {
       const u = new URL(this.o.input);
       const parts = u.pathname.split("/").filter(Boolean);
       if (parts.length < 2) throw new Error("an RTMP listen URL needs /<app>/<stream key>");
       const name = decodeURIComponent(parts.slice(1).join("/"));
-      let upstreamPort = await freeLoopbackPort();
-      // A refused (or abandoned) connection uses up ffmpeg's single `-listen 1` accept: start a fresh listener.
-      let relaunching = false;
-      const relaunch = async () => {
-        if (relaunching || this.closed) return;
-        relaunching = true;
-        try {
-          const old = this.proc;
-          if (old && old.exitCode === null && old.signalCode === null) {
-            this.discarded.add(old);
-            await new Promise<void>((r) => { old.once("close", () => r()); old.kill("SIGKILL"); });
-          }
-          if (this.closed) return;
-          upstreamPort = await freeLoopbackPort();
-          gate.setUpstream(upstreamPort);
-          start();
-        } finally {
-          relaunching = false;
-        }
-      };
-      const gate = await startRtmpGate({ host: u.hostname.replace(/^\[|\]$/g, ""), port: Number(u.port || 1935), upstreamPort, streamName: name, onReject: () => void relaunch() });
+      const gate = await startRtmpGate({
+        host: u.hostname.replace(/^\[|\]$/g, ""),
+        port: Number(u.port || 1935),
+        streamName: name,
+        onPublish: (flv) => {
+          if (this.closed) { flv.destroy(); return; }
+          launch(this.o.input, () => void gate.close(), flv);
+        },
+      });
       this.gate = gate;
-      const start = () => launch(`rtmp://127.0.0.1:${upstreamPort}${u.pathname}`, () => void gate.close());
       if (this.closed) {
         await gate.close();
         queue.end();
-        return;
       }
-      start();
     } catch (err) {
       queue.fail(err);
       queue.end();

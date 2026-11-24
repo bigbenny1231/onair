@@ -15,6 +15,9 @@ import { readSession } from "./session.ts";
 
 export type OutFrame = EventFrame | SettleFrame;
 
+/** The relay's /bridge socket closes (1009) on a message larger than 256 KB; a frame is never sent above this. */
+export const MAX_FRAME_BYTES = 192 * 1024;
+
 export interface TransportHooks {
   /** sign a session frame for this relay nonce and resume point */
   sessionFrame(nonce: Uint8Array, nextSeq: number, prevDigest: Uint8Array): SessionFrame;
@@ -170,12 +173,28 @@ export class RelayClient implements Transport {
     for (let i = this.sentUpTo + 1; i < this.frames.length; i++) {
       const f = this.frames[i]!;
       const skip = f.type === "event" ? f.seq <= this.resumeFloor : this.settleAcked.has(f.subject);
-      if (!skip) this.ws!.send(JSON.stringify(f));
+      if (!skip) {
+        if (f.type === "settle" && this.stripLeaves) this.stripSettle(f);
+        let payload = JSON.stringify(f);
+        if (payload.length > MAX_FRAME_BYTES && f.type === "settle" && f.leafMessages) {
+          this.stripSettle(f);
+          payload = JSON.stringify(f);
+        }
+        if (payload.length > MAX_FRAME_BYTES) this.h?.log(`[relay] frame ${f.type} ${f.type === "event" ? f.seq : f.subject} is ${payload.length} bytes, over the relay's limit; not sent`);
+        else this.ws!.send(payload);
+      }
       this.sentUpTo = i;
     }
   }
 
   private resumeFloor = 0;
+  /** Set once the relay closed on an oversize message: from then on settle frames go without inline leaf messages. */
+  private stripLeaves = false;
+
+  /** The relay keeps the leaf messages itself (from the event frames it checked), so dropping them from a frame loses nothing. */
+  private stripSettle(f: SettleFrame): void {
+    if (f.leafMessages) delete f.leafMessages;
+  }
 
   private connect(): void {
     if (this.stopped || !this.h) return;
@@ -200,10 +219,16 @@ export class RelayClient implements Transport {
     ws.on("error", (e) => {
       this.st = { ...this.st, state: "down", detail: e.message };
     });
-    ws.on("close", () => {
+    ws.on("close", (code) => {
       if (this.ws === ws) this.ws = null;
       this.live = false;
       if (this.stopped) return;
+      if (code === 1009) {
+        // The relay refused a message as too big: never replay the same oversize frame; drop the inline leaf messages from every settle.
+        this.stripLeaves = true;
+        for (const f of this.frames) if (f.type === "settle") this.stripSettle(f);
+        h.log("[relay] the relay closed on an oversize message; settle frames now go without inline leaf messages");
+      }
       this.st = { ...this.st, state: "down", detail: `relay unreachable; retrying in ${Math.round(this.backoff / 100) / 10} s (${this.pending().length} frames queued)` };
       this.timer = setTimeout(() => this.connect(), this.backoff);
       this.backoff = Math.min(this.backoff * 2, this.o.maxBackoffMs);

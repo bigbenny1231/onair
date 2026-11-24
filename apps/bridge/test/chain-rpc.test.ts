@@ -9,7 +9,7 @@ const addr = (n: number) => base58.encode(key(n));
 
 function call(): Uint8Array {
   const d = new Uint8Array(290); // longer than the layout the reader needs: appended fields must not matter
-  d.set(disc("Call"), 0); d.set(key(1), 8);
+  d.set(disc("Call"), 0); d.set(key(1), 8); d.set(key(3), 48);
   const v = new DataView(d.buffer);
   v.setBigInt64(89, 1_000n, true); v.setBigInt64(97, 1_010n, true); v.setBigInt64(105, 1_040n, true);
   d[242] = 0;
@@ -40,7 +40,7 @@ describe("sdkCallChain over plain RPC", () => {
   // the Call at addr(5) names stream addr(1)
   it("decodes the call, its stream and the creator's feed key", async () => {
     const c = await sdkCallChain("http://x", {}, rpc(good)).readCall(addr(5));
-    expect(c).toEqual({ stream: addr(1), mode: 1, isHouse: false, feedKey: addr(7), lockAt: 1000, watchStartsAt: 1010, watchEndsAt: 1040, outcome: 0 });
+    expect(c).toEqual({ stream: addr(1), mode: 1, isHouse: false, feedKey: addr(7), questionHash: "03".repeat(32), lockAt: 1000, watchStartsAt: 1010, watchEndsAt: 1040, outcome: 0 });
   });
   it("null for a missing call; refuses a wrong owner program or a wrong account type", async () => {
     expect(await sdkCallChain("http://x", {}, rpc({})).readCall(addr(5))).toBeNull();

@@ -3,7 +3,7 @@
  * with the exact on-chain settle message. One Bridge runs one game source and one session at a time.
  */
 import { bytesToHex, canonicalJson, pubkeyBytes, randomBytes, toBase58 } from "./bytes.ts";
-import { checkAgainstChain, type CallChain } from "./chain.ts";
+import { verifyAgainstChain, type CallChain } from "./chain.ts";
 import { MemoryLedger, type SubjectLedger } from "./ledger.ts";
 import { templateById, validateCall, type CallSpec, type SeqEvent } from "./calls.ts";
 import type { FeedKey } from "./keystore.ts";
@@ -34,6 +34,14 @@ import type { Transport } from "./transport.ts";
 
 export const BRIDGE_VERSION = "0.1.0";
 const MAX_LEAVES = 2000;
+/**
+ * A settle frame carries the leaf messages inline only while the whole frame stays under this many bytes (the relay's
+ * /bridge socket takes 256 KB per message). The relay builds its own copy of the leaf messages from the event frames it
+ * already checked, so a frame without them loses nothing; a frame the relay would reject can never be sent.
+ */
+export const MAX_SETTLE_FRAME_BYTES = 192 * 1024;
+/** How long a settle that failed (disk error and the like) waits before the next try, ms. */
+const SETTLE_RETRY_MS = 5_000;
 /** A relay clock further than this from the local one is ignored (OFF-PROOF-BRIDGE-2). */
 export const MAX_RELAY_CLOCK_SKEW_MS = 10_000;
 /** A call may not start further ahead than this, nor end in the past. */
@@ -61,6 +69,8 @@ export interface BridgeOptions {
   chain?: CallChain;
   /** Accept relay calls without a chain check (local development only). */
   trustRelayCalls?: boolean;
+  /** Settle frames above this size go without inline leaf messages (default MAX_SETTLE_FRAME_BYTES). */
+  maxSettleFrameBytes?: number;
 }
 
 interface OpenCall {
@@ -68,6 +78,10 @@ interface OpenCall {
   seq: number;
   origin: "relay" | "local";
   settled?: { outcome: Outcome; seq: number; reason: string };
+  /** A crash interrupted an earlier settle of this subject: only this outcome may be signed for it (never another). */
+  forced?: Outcome;
+  /** A failed settle is tried again after this time. */
+  retryAt?: number;
 }
 
 export interface SettleRecord {
@@ -221,7 +235,9 @@ export class Bridge {
     const err = validateCall(spec, this.game, pubkeyBytes);
     if (err) return err;
     const key = canon(spec.subject);
-    if (this.calls.has(key) || this.ledger.has(key)) return "call already open or settled";
+    if (this.calls.has(key)) return "call already open or settled";
+    // Signed before: refused, unless a crash cut that settle short (it was never recorded or sent): that one may finish, for the same outcome.
+    if (this.ledger.has(key) && this.ledger.pendingOutcome?.(key) === undefined) return "call already open or settled";
     const now = this.now();
     if (spec.watchEndsAt <= now) return "watch window already ended";
     if (spec.watchAt > now + MAX_CALL_START_AHEAD_MS) return "watch window starts too far ahead";
@@ -244,8 +260,10 @@ export class Bridge {
     this.pendingRelay.add(key);
     try {
       if (this.o.chain) {
-        const e = await checkAgainstChain(spec, this.o.chain, this.o.key.publicKeyBase58, this.now());
-        if (e) return refuse(e);
+        const v = await verifyAgainstChain(spec, this.o.chain, this.o.key.publicKeyBase58, this.now());
+        if ("error" in v) return refuse(v.error);
+        // Judge the CHAIN's window and the question the chain holds, whatever the relay said.
+        return this.openCall({ ...spec, question: v.question, watchAt: v.call.watchStartsAt * 1000, watchEndsAt: v.call.watchEndsAt * 1000 }, "relay");
       } else if (!this.o.trustRelayCalls) return refuse("no chain reader configured (set ONAIR_RPC_URL); relay calls are not signed unchecked");
       return this.openCall(spec, "relay");
     } finally {
@@ -267,12 +285,14 @@ export class Bridge {
       mode: spec.mode,
       template: spec.template,
       params: spec.params ?? {},
-      question: spec.question ?? tpl.question(spec.params ?? {}),
+      // A relay call always carries the template's own question text; a local caller may word its own.
+      question: origin === "relay" ? tpl.question(spec.params ?? {}) : (spec.question ?? tpl.question(spec.params ?? {})),
       watchAt: spec.watchAt,
       watchEndsAt: spec.watchEndsAt,
     };
     const { seq } = this.emit("call", { ...clean, origin });
-    this.calls.set(key, { spec: clean, seq, origin });
+    const forced = this.ledger.pendingOutcome?.(key) as Outcome | undefined;
+    this.calls.set(key, { spec: clean, seq, origin, ...(forced !== undefined ? { forced } : {}) });
     this.o.log(`[calls] ${origin} call ${key.slice(0, 8)}… ${clean.question} (${spec.template})`);
     return { ok: true };
   }
@@ -301,20 +321,34 @@ export class Bridge {
     const watermark = this.o.mapper.watermark();
     const maxLagMs = this.o.maxLagMs ?? 120_000;
     for (const c of this.calls.values()) {
-      if (c.settled) continue;
-      const tpl = templateById(c.spec.template)!;
-      const d = tpl.decide({ call: c.spec, events: this.gameEvents, watermark, now, maxLagMs });
-      if (!d) continue;
-      this.settle(c, d.outcome, d.reason, d.leaves, { watermark, now, maxLagMs });
+      if (c.settled || (c.retryAt !== undefined && now < c.retryAt)) continue;
+      try {
+        const tpl = templateById(c.spec.template)!;
+        const d = tpl.decide({ call: c.spec, events: this.gameEvents, watermark, now, maxLagMs });
+        if (!d) continue;
+        this.settle(c, d.outcome, d.reason, d.leaves, { watermark, now, maxLagMs });
+      } catch (err) {
+        // A disk error (the ledger cannot be written) or any other failure: the call stays open and is tried again later.
+        // Nothing is signed that the ledger does not hold, so an unwritable data dir never costs a double signature.
+        c.retryAt = now + SETTLE_RETRY_MS;
+        this.o.log(`[calls] could not settle ${c.spec.subject.slice(0, 8)}…: ${(err as Error).message}; keeping the call open`);
+      }
     }
   }
 
   private settle(c: OpenCall, outcome: Outcome, reason: string, decided: number[], j: { watermark: number; now: number; maxLagMs: number }): void {
+    if (c.forced !== undefined && c.forced !== outcome) {
+      // An earlier settle of this subject was cut short by a crash with another outcome: never sign a different one.
+      c.settled = { outcome: c.forced, seq: 0, reason: "refused" };
+      this.o.log(`[calls] ${c.spec.subject.slice(0, 8)}… was being settled as ${c.forced} before a restart; this session judges ${outcome}; signing nothing`);
+      return;
+    }
     let leaves = [c.seq, ...[...new Set(decided)].filter((s) => s !== c.seq).sort((a, b) => a - b)];
     if (leaves.length > MAX_LEAVES) leaves = [c.seq, ...leaves.slice(-(MAX_LEAVES - 1))];
     const root = evidenceRoot(leaves.map((s) => this.messages.get(s)!));
     // Durable first: once the ledger holds the subject, no restart or other spelling can get a second signature.
     this.ledger.add(c.spec.subject, { outcome, sessionId: this.sessionHex, atMs: j.now });
+    c.forced = outcome; // a retry after a failure from here on may only sign this outcome
     const sm = settleMessage({ programId: this.programId, grade: GRADE.F, mode: c.spec.mode, subject: pubkeyBytes(c.spec.subject), outcome, evidenceRoot: root, drandRound: 0n });
     const sig = this.o.key.sign(sm);
     const rootHex = bytesToHex(root);
@@ -344,11 +378,14 @@ export class Bridge {
       settleMsg: smHex,
       settleSig: bytesToHex(sig),
       ed25519Ix: bytesToHex(ed25519InstructionData(this.o.key.publicKey, sig, sm)),
-      leafMessages: leaves.map((q) => bytesToHex(this.messages.get(q)!)),
     };
+    const withLeaves: SettleFrame = { ...frame, leafMessages: leaves.map((q) => bytesToHex(this.messages.get(q)!)) };
+    // Inline leaf messages only while the frame fits the relay's limit (it holds the same messages from the event frames).
+    const out = JSON.stringify(withLeaves).length <= (this.o.maxSettleFrameBytes ?? MAX_SETTLE_FRAME_BYTES) ? withLeaves : frame;
     this.o.recorder?.write({ t: "settle", seq, subject: c.spec.subject, settleMsg: smHex, settleSig: frame.settleSig, ed25519Ix: frame.ed25519Ix, leaves });
-    this.o.transport.send(frame);
-    const rec: SettleRecord = { subject: c.spec.subject, outcome, reason, seq, frame };
+    this.o.transport.send(out);
+    this.ledger.markSent?.(c.spec.subject);
+    const rec: SettleRecord = { subject: c.spec.subject, outcome, reason, seq, frame: out };
     this.settles.push(rec);
     this.o.log(`[calls] settled ${c.spec.subject.slice(0, 8)}… ${outcome === 1 ? "YES" : outcome === 2 ? "NO" : "VOID"}: ${reason}`);
     for (const cb of this.onSettleCbs) cb(rec);

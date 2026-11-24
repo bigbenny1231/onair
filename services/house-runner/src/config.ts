@@ -14,7 +14,10 @@ export interface RunnerConfig {
   headlineModels: [string, string];
   /** Daily headline game start, "HH:MM" UTC; empty disables it. */
   headlineUtc: string;
-  /** HEADLINE_WINDOWS=true: open calls on LLM headline games too (the model's moves are operator-trusted; off by default). */
+  /**
+   * Calls on LLM headline games (default on, set HEADLINE_WINDOWS=false to cut them): honoured on Play-mode streams only,
+   * where the model's moves are operator-trusted and labelled so. A Real-mode stream never opens a call on a headline game.
+   */
   headlineWindows: boolean;
   /** Windows per Botball match before a fresh kickoff. */
   botballMatchWindows: number;
@@ -60,7 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     coachModel: env.COACH_MODEL ?? "claude-haiku-5-5",
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
-    headlineWindows: env.HEADLINE_WINDOWS === "true",
+    headlineWindows: env.HEADLINE_WINDOWS !== "false",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),
     channels: channels as RunnerConfig["channels"],
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,
