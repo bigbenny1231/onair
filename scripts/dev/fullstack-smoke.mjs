@@ -7,7 +7,9 @@
  *   3. The Play burner connects from the header balance chip (airdrop for fees, daily points).
  *   4. A Play call goes through the call sheet; the call locks and settles on chain and the app claims it.
  *   5. The wallet page (the header chip's link) shows the settled call with its result, and on a win the
- *      payout. If a call loses, it calls again on later windows (up to SMOKE_TRIES) to see a payout.
+ *      payout. If a call loses or voids, it calls again on later windows (up to SMOKE_TRIES) to see a payout.
+ *      A house window voids (everyone refunded) when the validator's clock fixes a different drand round than
+ *      the runner's; on a loaded machine the test validator's clock lags by a second or two, so some do.
  * Prints one JSON report and exits non-zero when a required step fails.
  */
 import fs from "node:fs";
@@ -15,7 +17,7 @@ import { chromium } from "playwright";
 
 const env = JSON.parse(fs.readFileSync(process.env.FS_ENV ?? "target/fullstack/env.json", "utf8"));
 const out = process.env.FS_OUT ?? "target/fullstack/smoke";
-const TRIES = Number(process.env.SMOKE_TRIES ?? 4);
+const TRIES = Number(process.env.SMOKE_TRIES ?? 8);
 fs.mkdirSync(out, { recursive: true });
 const report = { steps: [], errors: [] };
 const t0 = Date.now();
@@ -34,6 +36,8 @@ await ctx.addInitScript(() => localStorage.setItem("onair.onboarded", "1"));
 const page = await ctx.newPage();
 page.on("pageerror", (e) => report.errors.push(`pageerror: ${e.message}`));
 page.on("console", (m) => { if (m.type() === "error") report.errors.push(`console: ${m.text().slice(0, 300)}`); });
+/** The app routes on the URL hash (#/live/botball). */
+const go = (path) => page.evaluate((p) => { location.hash = `#${p}`; }, path);
 const shot = (name) => page.screenshot({ path: `${out}/${name}.png` }).catch(() => undefined);
 const botball = env.streams.botball;
 /** The header balance chip: connects the wallet when none is connected, else links to the wallet page. */
@@ -45,13 +49,13 @@ const must = (name, ok, detail) => { step(name, !!ok, detail); if (!ok) failed =
 try {
   // 1. Home
   await page.goto(env.web + "/", { waitUntil: "domcontentloaded" });
-  const home = await page.getByText("Botball").first().waitFor({ timeout: 60_000 }).then(() => true, () => false);
+  const home = await page.getByText("Botball").locator("visible=true").first().waitFor({ timeout: 60_000 }).then(() => true, () => false);
   await shot("1-home");
   const catalog = await ix("/v1/catalog");
   must("home renders; indexer catalog maps the house streams", home && catalog?.streams?.some((s) => s.id === "botball" && s.play === botball), { streams: catalog?.streams?.map((s) => s.id) });
 
   // 2. Live Botball call, opened on chain by the house runner
-  await page.goto(env.web + "/live/botball", { waitUntil: "domcontentloaded" });
+  await go("/live/botball");
   const live = await until(async () => { const c = await ix(`/v1/streams/${botball}/call`); return c && (c.status === "open" || c.status === "watch" || c.status === "closed") ? c : undefined; }, 120_000);
   const feedLive = await until(async () => { const s = await (await fetch(env.relay + "/status")).json(); return s.house?.upstream ? s.house : undefined; }, 30_000);
   await shot("2-room");
@@ -59,9 +63,9 @@ try {
 
   // 3. Connect the Play burner from the header balance chip
   await chip().click();
-  const funded = await until(async () => { const t = await chip().innerText(); return /[1-9][\d,]*\s*pts/.test(t) ? t : undefined; }, 90_000, 1000);
+  const funded = await until(async () => { const t = await chip().locator("[aria-label]").last().getAttribute("aria-label"); return /^[1-9][\d,]*\s*pts/.test(t ?? "") ? t : undefined; }, 90_000, 1000);
   must("burner wallet connected and holds daily Play points", funded, funded?.replace(/\s+/g, " "));
-  if (page.url() !== env.web + "/live/botball") await page.goto(env.web + "/live/botball", { waitUntil: "domcontentloaded" });
+  if (!page.url().endsWith("#/live/botball")) await go("/live/botball");
 
   let settledWin;
   let lastSettled;
@@ -69,9 +73,9 @@ try {
     // a fresh open window with time to spare
     const open = await until(async () => { const c = await ix(`/v1/streams/${botball}/call`); return c && c.status === "open" && c.lockAt - Date.now() > 6_000 ? c : undefined; }, 90_000, 400);
     if (!must(`attempt ${attempt}: an open Botball call with time left`, open, open ? { call: open.id, locksIn: `${Math.round((open.lockAt - Date.now()) / 1000)}s` } : undefined)) break;
-    const yesBtn = page.getByRole("button", { name: /^Yes \d+¢/ }).first();
-    const ready = await until(async () => (await yesBtn.isEnabled()) || undefined, 8_000, 250);
-    if (!ready) { step(`attempt ${attempt}: Yes button enabled in the room`, false); continue; }
+    const yesBtn = page.getByRole("button", { name: /^Yes \d+¢\s*Y$/ }).first(); // the call panel (its Y hotkey hint), not a market row
+    const ready = await until(async () => (await yesBtn.isVisible()) && (await yesBtn.isEnabled()) || undefined, 10_000, 250);
+    if (!ready) { await shot(`3-no-button-${attempt}`); step(`attempt ${attempt}: Yes button enabled in the room`, false); continue; }
     await yesBtn.click();
     await page.getByRole("button", { name: /^50$/ }).first().click().catch(() => undefined);
     await sleep(300);
@@ -89,6 +93,7 @@ try {
     // 4. Settlement on chain
     const settled = await until(async () => { const c = await ix(`/v1/calls/${open.id}`); return c && c.status === "resolved" ? c : undefined; }, 120_000, 1000);
     if (!must(`attempt ${attempt}: call settled on chain`, settled, settled ? { outcome: settled.outcome ?? (settled.voided ? "void" : "?") } : undefined)) break;
+    if (settled.voided) continue;
     lastSettled = settled;
     if (settled.outcome === "YES") settledWin = settled;
   }
@@ -101,7 +106,7 @@ try {
     await shot("5-wallet");
     if (settledWin) must("wallet page shows the won call with its payout", row, { row, url: page.url() });
     else must("wallet page shows the settled call (lost on every try, no payout to show)", row, { row, url: page.url() });
-  }
+  } else if (!failed) must("a call settled with an outcome (every try voided)", false);
 } catch (e) {
   must("smoke run", false, String(e?.stack ?? e));
 } finally {

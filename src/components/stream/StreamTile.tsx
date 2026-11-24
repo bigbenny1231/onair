@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { Stream } from "@/data/types";
-import { api, compact, useLiveCall } from "@/data";
+import { api, compact, useLiveCall, yesShare } from "@/data";
 import { StreamVideo } from "../media/StreamVideo";
 import { LiveBadge } from "../ui";
 import { CountdownRing, phaseLine } from "../broadcast";
@@ -18,7 +18,7 @@ export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "m
   const mobile = useIsMobile();
   const call = useLiveCall(s.id);
   const c = api.streams.creator(s.creatorId)!;
-  const yes = call ? (call.yesPool / (call.yesPool + call.noPool)) * 100 : 50;
+  const yes = call ? yesShare(call) : 50;
   return (
     <Link to={`/live/${s.id}`} className={cn("group block focus-visible:outline-none", className)} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
       <motion.div layoutId={`media-${s.id}`} transition={spring.layout} className="vid-shade relative aspect-video overflow-hidden rounded-[18px] bg-ink-2 ring-1 ring-white/[.06] transition-shadow duration-300 group-hover:ring-white/20 group-focus-visible:ring-2 group-focus-visible:ring-tally">

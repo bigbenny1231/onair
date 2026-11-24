@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, copy, money, multiplier, streams, useLiveCall, useWallet } from "@/data";
+import { api, copy, money, multiplier, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -34,7 +34,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   useHotkeys({ enter: () => confirmRef.current?.() }, []);
   if (!call) return null;
   const mult = multiplier(call, side);
-  const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
+  const yes = yesShare(call);
   const price = side === "YES" ? yes : 100 - yes;
   const insufficient = w.balance[mode] < amt;
 

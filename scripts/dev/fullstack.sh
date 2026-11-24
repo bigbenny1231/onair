@@ -17,7 +17,7 @@
 #   agents                 AGENTS_CHAIN=solana with dev keys, AI through the dry-run gateway :$BASE+789
 #   proof-worker           PROOF_CHAIN=solana                                             :$BASE+791
 #   relay                  house fan-out, chat with gateway moderation                    :$BASE+795
-#   vite                   the app, VITE_DATA=solana, burner wallet on localnet           :$BASE+173
+#   web                    the app built with VITE_DATA=solana (burner wallet on localnet), vite preview :$BASE+173
 #
 # Needs: Docker with the two images above, node 22, the program .so files in target/deploy
 # (copy the prebuilt ones or run scripts/chain/build.sh), and node_modules in the root, packages/house-sim,
@@ -40,7 +40,8 @@ PIDS=()
 log() { printf '[fullstack %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 cleanup() {
   log "stopping"
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  # each service runs in its own process group (setsid), so npx and its children stop too
+  for p in "${PIDS[@]}"; do kill -- "-$p" 2>/dev/null || kill "$p" 2>/dev/null || true; done
   docker rm -f "$VAL" "$PG" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -52,7 +53,7 @@ wait_for() { # url seconds
 start() { # name dir env... -- cmd...
   local name=$1 dir=$2; shift 2
   local envs=(); while [ "$1" != "--" ]; do envs+=("$1"); shift; done; shift
-  (cd "$dir" && exec env "${envs[@]}" "$@") >"$LOGS/$name.log" 2>&1 &
+  (cd "$dir" && exec setsid env "${envs[@]}" "$@") >"$LOGS/$name.log" 2>&1 &
   PIDS+=($!)
   log "$name started (log: target/fullstack/logs/$name.log)"
 }
@@ -116,10 +117,16 @@ start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://1
   GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=gateway RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" -- node src/main.ts
 wait_for "http://127.0.0.1:$RELAY_PORT/health" 30
 
-# ---- the app in solana mode
-start web . VITE_DATA=solana VITE_CLUSTER=localnet VITE_RPC_URL="$RPC" VITE_RPC_WS="$RPC_WS" VITE_INDEXER_URL="http://127.0.0.1:$IDX_PORT" \
-  VITE_RELAY_URL="http://127.0.0.1:$RELAY_PORT" VITE_PROOF_URL="http://127.0.0.1:$PROOF_PORT" VITE_AGENTS_URL="http://127.0.0.1:$AGENTS_PORT" VITE_SESSION_KEYS=off \
-  -- npx vite --port $WEB_PORT --strictPort --host 127.0.0.1
+# ---- the app in solana mode: a production build served by vite preview (FS_WEB=dev for the dev server)
+VITE_ENV=(VITE_DATA=solana VITE_CLUSTER=localnet VITE_RPC_URL="$RPC" VITE_RPC_WS="$RPC_WS" VITE_INDEXER_URL="http://127.0.0.1:$IDX_PORT"
+  VITE_RELAY_URL="http://127.0.0.1:$RELAY_PORT" VITE_PROOF_URL="http://127.0.0.1:$PROOF_PORT" VITE_AGENTS_URL="http://127.0.0.1:$AGENTS_PORT" VITE_SESSION_KEYS=off)
+if [ "${FS_WEB:-build}" = dev ]; then
+  start web . "${VITE_ENV[@]}" -- npx vite --port $WEB_PORT --strictPort --host 127.0.0.1
+else
+  log "building the app (VITE_DATA=solana)"
+  env "${VITE_ENV[@]}" npx vite build --outDir "$RUN/web" --emptyOutDir >"$LOGS/web-build.log" 2>&1
+  start web . -- npx vite preview --outDir "$RUN/web" --port $WEB_PORT --strictPort --host 127.0.0.1
+fi
 wait_for "http://127.0.0.1:$WEB_PORT/" 60
 cat >"$RUN/env.json" <<EOF
 { "web": "http://127.0.0.1:$WEB_PORT", "rpc": "$RPC", "indexer": "http://127.0.0.1:$IDX_PORT", "relay": "http://127.0.0.1:$RELAY_PORT", "house": "http://127.0.0.1:$HOUSE_PORT", "streams": $(j "JSON.stringify(c.houseStreams)") }

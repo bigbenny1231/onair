@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coins, compact, copy, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark } from "@/data";
+import { api, coins, compact, copy, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -111,7 +111,7 @@ function HeroCall({ s }: { s: Stream }) {
   const call = useLiveCall(s.id);
   const open = useUI((x) => x.open);
   if (!call) return <div className="glass hidden h-[250px] rounded-[24px] lg:block" />;
-  const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
+  const yes = yesShare(call);
   return (
     <motion.div key={s.id} initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.4 }} className="glass hidden rounded-[24px] p-5 shadow-float lg:block">
       <div className="flex items-center justify-between"><LiveBadge label="LIVE CALL" /><span className="num text-[12px] text-fg-3">{call.id}</span></div>
