@@ -9,7 +9,6 @@ import { redactUrl } from "../src/config.ts";
 import { ipKey, parseTarget } from "../src/net.ts";
 import type { Db } from "../src/db.ts";
 
-const A = (c: string) => c.repeat(32).slice(0, 32);
 const raw = (port: number, line: string) =>
   new Promise<string>((resolve) => {
     const s = net.connect(port, "127.0.0.1");
