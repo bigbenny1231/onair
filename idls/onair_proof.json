@@ -1995,7 +1995,9 @@
       "name": "rule_dispute",
       "docs": [
         "Rule on a dispute once its panel closes. A majority of all seats against the verdict overturns it: status OVERTURNED,",
-        "creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool.",
+        "creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool: the bond",
+        "(capped at the slash) for a call, whose wronged side claims the rest through onair_calls; the whole slash for a",
+        "market, where nothing else would ever pay it out (wave 1h).",
         "Otherwise the verdict stands FINAL and the disputer's bond goes to the dispute pool."
       ],
       "discriminator": [
@@ -4206,6 +4208,14 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "market_subject",
+            "docs": [
+              "The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool",
+              "(holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer."
+            ],
+            "type": "bool"
           }
         ]
       }

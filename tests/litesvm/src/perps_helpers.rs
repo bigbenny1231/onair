@@ -41,6 +41,8 @@ pub const COMPUTE_BUDGET: &str = "ComputeBudget111111111111111111111111111111";
 pub const START_TS: i64 = 1_800_000_000;
 pub const UNIT: u64 = 1_000_000; // 1 point (6 decimals)
 /// The house creator's Play bond in these tests (wave 1g: market exposure needs bond cover).
+/// Default Oracle liquidity behind a test perp (wave 1h: open interest is capped from the pool depth).
+pub const PERP_LIQUIDITY: u64 = 200_000 * UNIT;
 pub const CREATOR_BOND: u64 = 10_000_000 * UNIT;
 
 pub fn pk(s: &str) -> Pubkey {
@@ -802,11 +804,19 @@ impl Env {
         (ix, PerpKeys { perp, escrow, m: *m })
     }
 
-    /// Market + liquidity + perp. The pm-AMM market ends in `secs`, the perp cuts at end - 30 s.
+    /// Market + liquidity + perp. The pm-AMM market ends in `secs`; the perp cuts at the latest cut allowed
+    /// (wave 1h: end - max(300 s, secs / 4)).
     pub fn setup_perp(&mut self, market_id: u64, kind: u8, is_house: bool, borrow_bps_hour: u16, secs: i64) -> PerpKeys {
+        self.setup_perp_with(market_id, kind, is_house, borrow_bps_hour, secs, PERP_LIQUIDITY)
+    }
+
+    /// `setup_perp` with a chosen Oracle liquidity (wave 1h: open interest is capped at 1% of the pool depth at
+    /// the cut, so the default is deep enough for the tests' positions; real-swap tests pick a shallower pool).
+    pub fn setup_perp_with(&mut self, market_id: u64, kind: u8, is_house: bool, borrow_bps_hour: u16, secs: i64, liquidity: u64) -> PerpKeys {
         let m = self.create_market(market_id, secs, 5000);
-        self.deposit(&m, 10_000 * UNIT);
-        let cut = self.now() + secs - 30;
+        self.deposit(&m, liquidity);
+        let now = self.now();
+        let cut = onair_perps::latest_cut(now, now + secs);
         let (ix, keys) = self.create_perp_ix(&m, kind, cut, is_house, borrow_bps_hour);
         let a = self.admin.insecure_clone();
         self.ok(&[ix], &a, &[]);
@@ -832,23 +842,34 @@ impl Env {
         self.ok(&[ix], &kp, &[])
     }
 
+    /// The perp's open-notional cap for `side` at the current mark (wave 1h).
+    pub fn oi_room(&self, k: &PerpKeys, side: u8) -> u64 {
+        let p = self.perp(k);
+        let price = if side == 0 { p.last_mark } else { 1_000_000 - p.last_mark };
+        let cap = (p.oi_cap as u128 * 2 * price as u128 / 1_000_000) as u64;
+        cap.saturating_sub(if side == 0 { p.oi_long } else { p.oi_short })
+    }
+
     /// Put the pool at Phi(z) and make the 15 s average equal to it. Wave 1g: a sample moves at most 10 points
     /// from the one before and counts for at most 5 s, so poke once a second until the recorded spot reaches
     /// Phi(z), then every 5 s for a whole window.
     pub fn settle_mark_at_z(&mut self, k: &PerpKeys, z_micro: i64) -> u64 {
+        // Wave 1h: a sample moves at most 10 points from the mark one window (15 s) earlier, so poke every 5 s
+        // until the average sits on Phi(z) over a whole window.
         let target = onair_math::perps::normal_cdf_ppm(z_micro);
-        for i in 0..12 {
+        let mut at_target = 0;
+        for i in 0..400 {
             if i > 0 {
-                self.warp(1);
+                self.warp(5);
             }
             self.set_pm_z(&k.m, z_micro);
             self.poke(k);
             let p = self.perp(k);
-            if p.ring[p.ring_head as usize].spot as u64 == target {
+            at_target = if p.last_mark == target && p.ring[p.ring_head as usize].spot as u64 == target { at_target + 1 } else { 0 };
+            if at_target >= 4 {
                 break;
             }
         }
-        self.hold_z(k, z_micro, 15);
         let mark = self.perp(k).last_mark;
         assert_eq!(mark, target);
         mark
@@ -867,7 +888,8 @@ impl Env {
     }
 
     /// Hold Phi(z) with a poke every 5 s up to one second before the perp's cut, so the average at the cut
-    /// covers its whole window (wave 1g: no poke at or after the cut).
+    /// covers its whole window (wave 1g: no poke at or after the cut; wave 1h: start at least CUT_TWAP_SECS
+    /// before the cut).
     pub fn hold_z_to_cut(&mut self, k: &PerpKeys, z_micro: i64) {
         let cut = self.perp(k).cut_ts;
         let secs = cut - 1 - self.now();
@@ -943,8 +965,9 @@ impl Env {
             "close" => (accounts.to_account_metas(None), onair_perps::instruction::Close {}.data()),
             "knockout" => (accounts.to_account_metas(None), onair_perps::instruction::Knockout {}.data()),
             "settle_cut" => (accounts.to_account_metas(None), onair_perps::instruction::SettleCut {}.data()),
-            "settle_outcome" => {
-                let verdict = self.verdict_of(&k.m.link);
+            "settle_outcome" | "settle_outcome_no_verdict" => {
+                // Wave 1h: the verdict is optional (a voided market settles without one).
+                let verdict = (which == "settle_outcome").then(|| self.verdict_of(&k.m.link));
                 (
                     onair_perps::accounts::SettleOutcome { exit: accounts, verdict, market_link: k.m.link }.to_account_metas(None),
                     onair_perps::instruction::SettleOutcome {}.data(),

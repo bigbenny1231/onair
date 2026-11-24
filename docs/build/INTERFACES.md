@@ -329,6 +329,54 @@ creator) needs a bond covering market liquidity; add a refund UI (`refund_void`)
 `void_at`/`VoidRefunded`; perps keepers poke every 5 s and stop at the cut; creator-call verdict writers wait
 for the watch end.
 
+## Changes in wave 1h
+Sixth round of security fixes. IDL changes are in onair_perps and onair_proof (onair_calls copies `Dispute`);
+onair_markets changed doc text only.
+
+onair_perps IDL and account changes:
+- `PerpMarket._pad: [u8; 8]` is now `oi_cap: u64` (same offset and size; no migration). It is set at
+  `create_market` to OI_CAP_BPS (1%) of the pm-AMM depth at the cut, `(l_zero >> 48) * isqrt(end_ts - cut_ts)`.
+- `settle_outcome.verdict` is now optional (pass the program id for None): a market voided with no verdict
+  account (onair_markets `void_stale`) settles without one.
+- Errors appended: `MarkLagging` 6031, `OpenInterestCap` 6032. `BadCut` (6005) message changed.
+- Public constants (not in the IDL): `MIN_CUT_GAP_SECS` 300, `CUT_GAP_DIVISOR` 4, `CUT_TWAP_SECS` 120,
+  `CUT_GRACE_SECS` 3,600, `OI_CAP_BPS` 100; helpers `latest_cut(now, end_ts)`, `oi_cap_for`, `oi_fits`.
+
+onair_proof IDL and account changes:
+- `Dispute` appends `market_subject: bool` (+1 byte, INIT_SPACE grows). Disputes are short-lived; open ones from
+  before this wave are not migrated (devnet).
+
+Behaviour:
+- Item 1, void drain: `collect_liquidity` on a void market resolves pm-AMM to the side the escrow holds in
+  excess (on a tie, the larger supply) and claims it for the escrow before the stage goes back to the Oracle.
+  Every escrow token then pays at least the 0.5 it cost, so the Oracle gets back at least half a unit per LP
+  token it held at the void, whatever order holders refund, swap or collect in. Late holders who skipped the
+  7-day refund window and hold the other side get 0; late holders of the winning side get 1.
+- Item 2, cut mark: `create_market` needs `cut_ts <= latest_cut(now, end_ts)` = end minus max(300 s, a quarter of
+  the time left). pm-AMM depth scales with sqrt(time left), so a 300 s gap keeps at least about 17x the depth
+  of the old 1 s gap, and the quarter rule keeps at least half the depth of the creation time for long markets.
+  Each sample is clamped to 10 points of the anchor (the mark one 15 s window earlier), not of the previous
+  sample, so pokes in quick succession cannot walk it; `open` and `close` refuse with `MarkLagging` while the
+  newest spot is a full step from its anchor. `settle_cut` averages the 120 s before the cut. `open` refuses
+  with `OpenInterestCap` when a side's notional, valued at that side's price, passes 2 x `oi_cap` x price.
+  The reviewer's attack (push, hold, sell after the cut) now loses at every push size (test
+  `perp_cut_walk_attack_loses_money`: from -2.6 at 100 pushed to -1,063 at 10,000).
+- Item 3, terminal states: `settle_cut` takes a partial-weight average once `CUT_GRACE_SECS` have passed after
+  the cut (before that it still needs fresh pokes and a full 120 s, `StaleMark`); `settle_outcome` with no
+  verdict latches VOID when the MarketLink is VOID (or collected after a void), returning collateral and the
+  reserve. Every perp reaches CUT, a verdict outcome or VOID.
+- Item 4: an overturned market verdict pays the whole slash to the disputer (bond back plus slash), since
+  nothing pays a market's wronged side from the core dispute pool. Calls are unchanged (bond.min(slash), the
+  rest claimed by the wronged side).
+- Item 5: `lapse_review` already closed its snapshot to the payer; now tested to return the rent.
+- Item 6, silent seats: after item 1 a VOID no longer drains the Oracle, and forcing VOID through silence needs
+  3 of 5 seats, a majority that could decide the outcome outright. Not exploitable beyond that; unchanged.
+
+Client impact: perps keepers poke every 5 s for at least the 120 s before the cut (a full-weight mark needs it)
+and retry `open`/`close` after `MarkLagging`; perp creators pick `cut_ts <= latest_cut`; show `oi_cap` and
+remaining room per side; pass `verdict` as None to `settle_outcome` for a void with no verdict; decode
+`Dispute.market_subject`; tell market holders a void pays only through the refund window (late losers get 0).
+
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).
 - Programs: LiteSVM tests in `tests/litesvm/tests/<program>.rs`, loading `target/deploy/*.so`

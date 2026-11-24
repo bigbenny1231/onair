@@ -62,6 +62,56 @@ pub const BUCKET_SECS: u32 = 30;
 pub const CLOSE_ONLY_SECS: u32 = 60;
 /// A single freeze can reach at most this far ahead (one watch window plus slack).
 pub const MAX_FREEZE_SECS: i64 = 120;
+/// Wave 1h: the cut sits at least this long before the pm-AMM end (pm-AMM's own minimum duration), and at least
+/// a quarter of the time left at listing (`CUT_GAP_DIVISOR`). pm-AMM depth is L0 x sqrt(T - t), so at the cut the
+/// pool keeps at least half the depth it had when the perp was listed, instead of the near-zero depth of the last
+/// seconds that made a push cheap.
+pub const MIN_CUT_GAP_SECS: i64 = 300;
+pub const CUT_GAP_DIVISOR: i64 = 4;
+/// Wave 1h: the settlement mark averages this long before the cut (eight 15 s windows), from samples clamped to
+/// within `MAX_SPOT_STEP_PPM` of the mark one window earlier, so moving it means holding a pushed pool for minutes.
+pub const CUT_TWAP_SECS: u32 = 120;
+/// Wave 1h: after this long past the cut, settle_cut takes a partial-weight average (any weight) so one missed
+/// poke never strands a perp.
+pub const CUT_GRACE_SECS: i64 = 3_600;
+/// Wave 1h: open notional per side is capped at this share (bps) of the pm-AMM pool's depth at the cut
+/// (L0 x sqrt(end - cut), in collateral units), scaled by the side's entry price (`oi_fits`). Measured on the real
+/// pm-AMM (pool fees about 2% each way): holding a push that moves the cut mark costs more than it gains on any
+/// notional under about 2.6% of that depth at a 50% price, so 1% leaves a margin of more than 2.5x.
+pub const OI_CAP_BPS: u64 = 100;
+
+/// Wave 1h: the cap from the pool depth at the cut (l_zero is an I80F48 bit pattern in collateral base units).
+pub fn oi_cap_for(l_zero_bits: u128, end_ts: i64, cut_ts: i64) -> u64 {
+    let secs = end_ts.saturating_sub(cut_ts).max(0) as u128;
+    let root = {
+        // integer square root
+        let mut x = secs;
+        let mut y = (x + 1) / 2;
+        while y < x {
+            x = y;
+            y = (x + secs / x) / 2;
+        }
+        x
+    };
+    let depth = (l_zero_bits >> 48).saturating_mul(root);
+    (depth.saturating_mul(OI_CAP_BPS as u128) / 10_000).min(u64::MAX as u128) as u64
+}
+
+/// Wave 1h: a side's open notional fits the cap at the current entry. The gain from a mark move is the move over
+/// the entry price of the side (YES price for longs, NO price for shorts), so the cap shrinks with it and a 50%
+/// price is the most a side may carry.
+pub fn oi_fits(side_oi: u64, oi_cap: u64, side: Side, entry: u64) -> bool {
+    let price = match side {
+        Side::Long => entry,
+        Side::Short => pm::ONE.saturating_sub(entry),
+    };
+    (side_oi as u128) * (pm::ONE as u128) <= (oi_cap as u128) * 2 * (price as u128)
+}
+
+/// Latest cut a perp listed at `now` on a market ending at `end_ts` may use (wave 1h).
+pub fn latest_cut(now: i64, end_ts: i64) -> i64 {
+    end_ts.saturating_sub(MIN_CUT_GAP_SECS.max(end_ts.saturating_sub(now) / CUT_GAP_DIVISOR))
+}
 const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
 #[zero_copy]
@@ -128,7 +178,8 @@ pub struct PerpMarket {
     /// Seconds of the TWAP window the last mark covered (wave 1c; carved from the old padding).
     /// Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
     pub mark_weight_secs: u32,
-    pub _pad: [u8; 8],
+    /// Wave 1h (was padding): open notional cap per side at a 50% price, `OI_CAP_BPS` of the pool depth at the cut.
+    pub oi_cap: u64,
     pub ring: [MarkSample; RING_LEN],
     pub buckets: [MarkBucket; BUCKETS],
 }
@@ -142,24 +193,40 @@ impl PerpMarket {
         (0..len).map(move |i| &self.ring[(head + RING_LEN - i) % RING_LEN])
     }
 
-    /// Record a spot sample; a second sample in the same second overwrites the first. Wave 1g: a sample
-    /// moves at most `MAX_SPOT_STEP_PPM` from the sample before it (a same-second overwrite is clamped against
-    /// that earlier sample, so repeating it in one second gains nothing).
-    fn push_spot(&mut self, now: i64, spot: u32) {
-        let step = pm::MAX_SPOT_STEP_PPM;
-        if self.ring_len > 0 && self.ring[self.ring_head as usize].ts == now {
-            if self.ring_len < 2 {
-                return; // the creation sample: nothing earlier to clamp against, and it has no weight yet
+    /// Wave 1h: the mark one averaging window before `now` (the newest sample at least a window old, else the
+    /// oldest kept): every sample in the window is clamped to within `MAX_SPOT_STEP_PPM` of it, so pushing the pool
+    /// moves the mark at most 10 points per window however often it is poked.
+    fn anchor(&self, now: i64) -> Option<u64> {
+        let edge = now - self.twap_window_secs as i64;
+        let mut last = None;
+        for s in self.newest_first() {
+            last = Some(s.mark as u64);
+            if s.ts <= edge {
+                return last;
             }
-            let prev = self.ring[(self.ring_head as usize + RING_LEN - 1) % RING_LEN].spot;
-            self.ring[self.ring_head as usize].spot = pm::clamp_step(prev as u64, spot as u64, step) as u32;
-            return;
         }
-        let spot = if self.ring_len > 0 {
-            pm::clamp_step(self.ring[self.ring_head as usize].spot as u64, spot as u64, step) as u32
-        } else {
-            spot
+        last
+    }
+
+    /// Record a spot sample; a second sample in the same second overwrites the first. Wave 1h: clamped to within
+    /// `MAX_SPOT_STEP_PPM` of the window's anchor mark (not the previous sample). Gives back whether it was clamped.
+    fn push_spot(&mut self, now: i64, spot: u32) -> bool {
+        let step = pm::MAX_SPOT_STEP_PPM;
+        let same_second = self.ring_len > 0 && self.ring[self.ring_head as usize].ts == now;
+        if same_second && self.ring_len < 2 {
+            return false; // the creation sample: nothing earlier to clamp against, and it has no weight yet
+        }
+        let (spot, clamped) = match self.anchor(now) {
+            Some(a) if !(same_second && self.ring_len < 2) => {
+                let c = pm::clamp_step(a, spot as u64, step) as u32;
+                (c, c != spot)
+            }
+            _ => (spot, false),
         };
+        if same_second {
+            self.ring[self.ring_head as usize].spot = spot;
+            return clamped;
+        }
         if self.ring_len > 0 {
             self.ring_head = ((self.ring_head as usize + 1) % RING_LEN) as u16;
         }
@@ -167,12 +234,32 @@ impl PerpMarket {
             self.ring_len += 1;
         }
         self.ring[self.ring_head as usize] = MarkSample { ts: now, spot, mark: spot };
+        clamped
     }
 
     /// Wave 1g: each sample is believed for at most a third of the window, so one sample never carries it.
     fn twap(&self, now: i64) -> Option<(u64, u64)> {
-        let w = self.twap_window_secs as i64;
-        pm::twap_capped(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, w, pm::max_sample_hold(w))
+        self.twap_over(now, self.twap_window_secs as i64)
+    }
+
+    /// Average over `window` seconds before `now`; each sample still counts for at most a third of the normal
+    /// window, so a longer average needs pokes as often (wave 1h: the cut averages `CUT_TWAP_SECS`).
+    fn twap_over(&self, now: i64, window: i64) -> Option<(u64, u64)> {
+        let hold = pm::max_sample_hold(self.twap_window_secs as i64);
+        pm::twap_capped(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, window, hold)
+    }
+
+    /// Wave 1h: the newest sample sits on the clamp's edge, so the pool is away from the mark and the mark is
+    /// still catching up: no open or close trades at it until a poke lands inside the band.
+    fn lagging(&self) -> bool {
+        if self.ring_len < 2 {
+            return false;
+        }
+        let head = &self.ring[self.ring_head as usize];
+        match self.anchor(head.ts) {
+            Some(a) => (head.spot as u64).abs_diff(a) >= pm::MAX_SPOT_STEP_PPM,
+            None => false,
+        }
     }
 
     fn record_mark(&mut self, now: i64, mark: u32) {
@@ -210,6 +297,7 @@ impl PerpMarket {
     /// A fresh mark that also covers its whole window: what opens trade at.
     fn warm_mark(&self, now: i64) -> Result<u64> {
         let mark = self.fresh_mark(now)?;
+        require!(!self.lagging(), PerpsError::MarkLagging);
         let need = (self.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
         require!(self.mark_weight_secs as u64 >= need, PerpsError::MarkWarmingUp);
         Ok(mark)
@@ -340,7 +428,7 @@ pub enum PerpsError {
     WrongMint,
     #[msg("market link does not match")]
     WrongLink,
-    #[msg("cut time must be in the future and no later than the pm-AMM end")]
+    #[msg("cut time must be in the future and leave the gap before the pm-AMM end (latest_cut)")]
     BadCut,
     #[msg("pm-AMM market has no live price")]
     MarkUnavailable,
@@ -392,6 +480,10 @@ pub enum PerpsError {
     WrongVerdict,
     #[msg("the average mark does not cover its window yet; poke again later")]
     MarkWarmingUp,
+    #[msg("the pool is away from the mark and the mark is still catching up; poke again later")]
+    MarkLagging,
+    #[msg("open interest on this side is at its cap for the pool's depth")]
+    OpenInterestCap,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -540,7 +632,10 @@ pub mod onair_perps {
         let link = &ctx.accounts.market_link;
         require_keys_eq!(link.mint, mint, PerpsError::WrongMint);
         require!(link.mode == args.mode, PerpsError::WrongLink);
-        require!(args.cut_ts > now && args.cut_ts <= link.end_ts, PerpsError::BadCut);
+        require!(args.cut_ts > now && args.cut_ts <= latest_cut(now, link.end_ts), PerpsError::BadCut);
+        // Wave 1h: open interest is sized from the pool's depth at the cut; none means no price to trade on.
+        let oi_cap = oi_cap_for(ctx.accounts.pm_market.l_zero, ctx.accounts.pm_market.end_ts, args.cut_ts);
+        require!(oi_cap > 0, PerpsError::MarkUnavailable);
         let (max_lev, k) = match args.kind {
             kind::CONTINUOUS => (pm::MAX_LEVERAGE, pm::K_CONTINUOUS),
             kind::MOMENT => (pm::MOMENT_MAX_LEVERAGE, pm::K_MOMENT),
@@ -555,6 +650,7 @@ pub mod onair_perps {
         m.market_link = link.key();
         m.subject = link.key();
         m.cut_ts = args.cut_ts;
+        m.oi_cap = oi_cap;
         m.twap_window_secs = TWAP_WINDOW_SECS;
         m.max_staleness_secs = MAX_STALENESS_SECS;
         m.bucket_secs = BUCKET_SECS;
@@ -596,8 +692,8 @@ pub mod onair_perps {
 
     /// Read the pm-AMM pool, record a spot sample and update the 15 s average mark.
     /// Permissionless; clients bundle it in front of open and close. Wave 1g: refused at or after the cut
-    /// (`PastCut`); each sample moves at most 10 points from the one before and counts for at most 5 s of the
-    /// 15 s average, so a full-weight mark needs a poke at least every 5 s.
+    /// (`PastCut`); each sample counts for at most 5 s of the 15 s average, so a full-weight mark needs a poke at
+    /// least every 5 s. Wave 1h: each sample moves at most 10 points from the mark one window (15 s) earlier.
     pub fn poke_mark(ctx: Context<PokeMark>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let pmk = &ctx.accounts.pm_market;
@@ -698,6 +794,9 @@ pub mod onair_perps {
                 Side::Long => m.oi_long = m.oi_long.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
                 Side::Short => m.oi_short = m.oi_short.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
             }
+            // Wave 1h: the side's open notional stays within the cap set from the pool's depth.
+            let side_oi = if side_e == Side::Long { m.oi_long } else { m.oi_short };
+            require!(oi_fits(side_oi, m.oi_cap, side_e, entry), PerpsError::OpenInterestCap);
             m.open_positions += 1;
             m.next_position_id += 1;
             m.fees_collected = m.fees_collected.saturating_add(quote.fee);
@@ -750,6 +849,8 @@ pub mod onair_perps {
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
         require!(now < m.cut_ts, PerpsError::PastCut);
         let mark = m.fresh_mark(now)?;
+        // Wave 1h: no close at a mark that is still catching up with the pool (either way).
+        require!(!m.lagging(), PerpsError::MarkLagging);
         let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
         let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
         let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
@@ -796,8 +897,8 @@ pub mod onair_perps {
 
     /// After the scheduled cut: latch the average mark at the cut (if nothing settled the perp yet) and
     /// settle one position at the latched result. Permissionless. Wave 1g: the average is taken at `cut_ts` from
-    /// the samples poked before it and must cover its whole window (`StaleMark` otherwise; the perp then settles
-    /// on the market's verdict through settle_outcome).
+    /// the samples poked before it. Wave 1h: over `CUT_TWAP_SECS`, covering it all (`StaleMark` otherwise) until
+    /// `CUT_GRACE_SECS` after the cut, then at any weight; the market's outcome or void can settle it first.
     pub fn settle_cut(ctx: Context<Exit>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let perp_key = ctx.accounts.perp_market.key();
@@ -806,16 +907,22 @@ pub mod onair_perps {
         let mut m = ctx.accounts.perp_market.load_mut()?;
         if m.settle_kind == settle_kind::NONE {
             require!(now >= m.cut_ts, PerpsError::BeforeCut);
-            require!(
-                m.last_mark_ts > 0 && m.last_mark_ts >= m.cut_ts - m.max_staleness_secs as i64,
-                PerpsError::StaleMark
-            );
             // Wave 1g: latch the average AT the cut from the samples taken before it (poke refuses any at or
-            // after the cut), and only when it covers its whole window, like an open.
+            // after the cut). Wave 1h: over `CUT_TWAP_SECS`, and it must cover that whole window, unless
+            // `CUT_GRACE_SECS` have passed since the cut: then any weight will do, so a missed poke never strands
+            // the perp (with no sample at all in the window, settle_outcome decides).
             let cut = m.cut_ts;
-            let (mark, weight) = m.twap(cut).ok_or(PerpsError::StaleMark)?;
-            let need = (m.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
-            require!(weight >= need, PerpsError::StaleMark);
+            let (mark, weight) = m.twap_over(cut, CUT_TWAP_SECS as i64).ok_or(PerpsError::StaleMark)?;
+            let grace_over = now >= cut.checked_add(CUT_GRACE_SECS).ok_or(PerpsError::Overflow)?;
+            if grace_over {
+                require!(weight > 0, PerpsError::StaleMark);
+            } else {
+                require!(
+                    m.last_mark_ts > 0 && m.last_mark_ts >= cut - m.max_staleness_secs as i64,
+                    PerpsError::StaleMark
+                );
+                require!(weight >= CUT_TWAP_SECS as u64, PerpsError::StaleMark);
+            }
             m.settle_kind = settle_kind::CUT;
             m.settle_mark = mark;
             m.settled_at = now;
@@ -835,25 +942,16 @@ pub mod onair_perps {
         let x = ctx.accounts.exit.exit_accounts(ctx.bumps.exit.grantee_auth);
         let mut m = ctx.accounts.exit.perp_market.load_mut()?;
         if m.settle_kind == settle_kind::NONE {
-            let v = &ctx.accounts.verdict;
-            require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
             let link = &ctx.accounts.market_link;
-            require_keys_eq!(v.creator, onair_markets::creator_pda(&link.creator), PerpsError::WrongVerdict);
-            // Only a verdict past its dispute window (FINAL) or overturned latches. A wrong mode (onair_proof
-            // refuses one when the link is passed; this is a backstop) then voids (collateral back).
-            require!(
-                v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
-                PerpsError::VerdictNotReady
-            );
-            // A verdict written before the market's end never latches (onair_proof refuses one when the link is
-            // passed; this is a backstop): the perp then settles at its cut on the average mark instead.
-            require!(v.settled_at >= link.end_ts, PerpsError::VerdictNotReady);
-            let outcome = if v.mode != m.mode { onair_proof::outcome::VOID } else { v.outcome };
-            let (k, mark) = match outcome {
-                onair_proof::outcome::YES => (settle_kind::OUTCOME, pm::ONE),
-                onair_proof::outcome::NO => (settle_kind::OUTCOME, 0),
-                onair_proof::outcome::VOID => (settle_kind::VOID, 0),
-                _ => return err!(PerpsError::VerdictNotReady),
+            // Wave 1h: a voided market (a void verdict, an early or wrong-mode verdict, or onair_markets void_stale
+            // with no verdict at all) voids the perp, verdict or not, so no perp is ever left without a way out.
+            let link_void = link.outcome == onair_proof::outcome::VOID
+                && (link.status == onair_markets::status::VOID || link.status == onair_markets::status::COLLECTED);
+            let (k, mark) = if link_void {
+                (settle_kind::VOID, 0)
+            } else {
+                let v = ctx.accounts.verdict.as_ref().ok_or(PerpsError::VerdictNotReady)?;
+                latch_verdict(v, link, &m)?
             };
             m.settle_kind = k;
             m.settle_mark = mark;
@@ -861,6 +959,28 @@ pub mod onair_perps {
             emit!(PerpSettled { perp: perp_key, kind: k, settle_mark: mark, at: now });
         }
         settle_latched(&x, &mut m, &p)
+    }
+}
+
+/// What a market verdict latches: 1.0 for Yes, 0 for No, or void (a wrong mode voids).
+fn latch_verdict(v: &Verdict, link: &MarketLink, m: &PerpMarket) -> Result<(u8, u64)> {
+    require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
+    require_keys_eq!(v.creator, onair_markets::creator_pda(&link.creator), PerpsError::WrongVerdict);
+    // Only a verdict past its dispute window (FINAL) or overturned latches. A wrong mode (onair_proof
+    // refuses one when the link is passed; this is a backstop) then voids (collateral back).
+    require!(
+        v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+        PerpsError::VerdictNotReady
+    );
+    // A verdict written before the market's end never latches (onair_proof refuses one when the link is
+    // passed; this is a backstop): the perp then settles at its cut on the average mark instead.
+    require!(v.settled_at >= link.end_ts, PerpsError::VerdictNotReady);
+    let outcome = if v.mode != m.mode { onair_proof::outcome::VOID } else { v.outcome };
+    match outcome {
+        onair_proof::outcome::YES => Ok((settle_kind::OUTCOME, pm::ONE)),
+        onair_proof::outcome::NO => Ok((settle_kind::OUTCOME, 0)),
+        onair_proof::outcome::VOID => Ok((settle_kind::VOID, 0)),
+        _ => err!(PerpsError::VerdictNotReady),
     }
 }
 
@@ -986,8 +1106,9 @@ impl<'info> Exit<'info> {
 #[derive(Accounts)]
 pub struct SettleOutcome<'info> {
     pub exit: Exit<'info>,
+    /// The market's verdict; optional (wave 1h): a voided market settles without one.
     #[account(seeds = [onair_proof::seeds::VERDICT, verdict.creator.as_ref(), exit.perp_market.load()?.subject.as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
-    pub verdict: Box<Account<'info, Verdict>>,
+    pub verdict: Option<Box<Account<'info, Verdict>>>,
     /// The perp's market link: its creator's onair_core Creator PDA must have written the verdict.
     #[account(address = exit.perp_market.load()?.market_link @ PerpsError::WrongLink)]
     pub market_link: Box<Account<'info, MarketLink>>,

@@ -641,6 +641,10 @@ pub struct Dispute {
     pub slashed: u64,
     pub reward: u64,
     pub bump: u8,
+    // ---- appended in wave 1h ----
+    /// The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool
+    /// (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
+    pub market_subject: bool,
 }
 
 fn now() -> Result<i64> {
@@ -1293,6 +1297,7 @@ pub mod onair_proof {
         // The amount at stake sizes the bond. A market (MarketLink owned by onair_markets, which never delegates)
         // uses its Oracle liquidity; a Call (onair_calls, or the delegation program while on the ER) its pools, so
         // a losing caller cannot hold a call up behind the minimum bond. Any other subject needs its pot recorded.
+        let is_market = *ctx.accounts.subject.owner == MARKETS_PROGRAM_ID;
         let stake = {
             let subj = &ctx.accounts.subject;
             let data = subj.try_borrow_data()?;
@@ -1360,6 +1365,7 @@ pub mod onair_proof {
         d.opened_at = t;
         d.status = dispute_status::OPEN;
         d.bump = ctx.bumps.dispute;
+        d.market_subject = is_market;
         let panel_slot = commit_panel_slot()?;
         ctx.accounts.verdict.status = status::DISPUTED;
         ctx.accounts.verdict.panel_slot = panel_slot;
@@ -1377,7 +1383,9 @@ pub mod onair_proof {
     }
 
     /// Rule on a dispute once its panel closes. A majority of all seats against the verdict overturns it: status OVERTURNED,
-    /// creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool.
+    /// creator bond slashed into the dispute pool, disputer gets the bond back plus a reward from the pool: the bond
+    /// (capped at the slash) for a call, whose wronged side claims the rest through onair_calls; the whole slash for a
+    /// market, where nothing else would ever pay it out (wave 1h).
     /// Otherwise the verdict stands FINAL and the disputer's bond goes to the dispute pool.
     pub fn rule_dispute(ctx: Context<RuleDispute>) -> Result<()> {
         let t = now()?;
@@ -1438,8 +1446,9 @@ pub mod onair_proof {
                 ),
                 bond,
             )?;
-            // Reward (equal to the bond, capped at what was slashed) from the dispute pool.
-            let reward = bond.min(slash);
+            // Reward from the dispute pool: the bond (capped at the slash) when the rest is claimed by the wronged side
+            // (calls), the whole slash for a market, so none of it is stranded in the pool.
+            let reward = if ctx.accounts.dispute.market_subject { slash } else { bond.min(slash) };
             if reward > 0 {
                 onair_core::cpi::dispute_payout(
                     CpiContext::new_with_signer(

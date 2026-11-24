@@ -380,87 +380,172 @@ fn d_perp_round_trip_on_real_tempo_and_pm_amm_mark() {
     env.check_vaults();
 }
 
-/// Wave 1g item 2 (the proven attack): after the cut a same-transaction "buy 3000 YES, poke, sell back", then a
-/// poke 16 s later, carried the pushed spot over the whole window and settled a 10x long at the pushed mark (500000
-/// to 792593, 100 collateral paid 400). Now no poke lands at or after the cut and settle_cut averages the samples
-/// taken before it; before the cut one pushed sample moves at most 10 points and counts for at most 5 of the 15 s;
-/// and a lone pushed sample with nobody poking after it never makes a settlement mark.
+/// Wave 1g item 2 (after the cut) and wave 1h item 2 (walking the mark before it). The cut used to be allowed 30 s
+/// before the pm-AMM end, where the pool is almost empty, and each sample could move 10 points from the one
+/// before, so 15 one-second pokes after a push walked the mark: 300 units pushed netted +281 on a 20x long. Now
+/// the cut leaves at least max(300 s, a quarter of the time left) before the end; each sample moves at most 10
+/// points from the mark one window earlier; the cut averages 120 s; and open interest per side is capped at 1% of
+/// the pool depth at the cut. The strongest version of the attack (push early, hold the pool pushed until the cut
+/// with the keeper poking every 5 s, then sell back) now loses money at every push size, and still nothing lands
+/// at or after the cut.
 #[test]
-fn perp_cut_mark_manipulation_refused() {
+fn perp_cut_walk_attack_loses_money() {
     use onair_markets::pm_amm::types::SwapDirection;
     let mut env = PerpEnv::new();
-    let (a, atok) = env.user(50_000 * UNIT);
-    // the attacker's same-second round trip: how many YES 3000 buys, probed on a copy of the chain
-    let round_trip = |env: &mut PerpEnv, k: &ph::PerpKeys, ay: Pubkey, an: Pubkey| -> Vec<Instruction> {
-        let buy = env.swap_ix(&k.m, &a.pubkey(), atok, ay, an, true, 3_000 * UNIT);
-        let saved = env.svm.clone();
-        let before = env.balance(&ay);
-        env.ok(&[buy.clone()], &a, &[]);
-        let got = env.balance(&ay) - before;
-        env.svm = saved;
-        let sell = env.swap_dir_ix(&k.m, &a.pubkey(), atok, ay, an, SwapDirection::YesToUsdc, got);
-        vec![buy, env.poke_ix(k), sell]
-    };
-    let poke_every_5s_until = |env: &mut PerpEnv, k: &ph::PerpKeys, t: i64| {
-        while env.now() + 5 <= t {
-            env.warp(5);
-            env.poke(k);
-        }
-        let d = t - env.now();
-        if d > 0 {
-            env.warp(d);
-        }
-    };
+    // The reviewer's setup: 10,000 liquidity, cut 30 s before the end: refused now.
+    let m = env.create_market(70, 600, 5000);
+    env.deposit(&m, 10_000 * UNIT);
+    let now = env.now();
+    let end = now + 600;
+    let admin = env.admin.insecure_clone();
+    let (ix, _) = env.create_perp_ix(&m, onair_perps::kind::CONTINUOUS, end - 30, false, 0);
+    env.fails(&[ix], &admin, &[], "BadCut");
+    let (ix, _) = env.create_perp_ix(&m, onair_perps::kind::CONTINUOUS, onair_perps::latest_cut(now, end) + 1, false, 0);
+    env.fails(&[ix], &admin, &[], "BadCut");
+    assert_eq!(onair_perps::latest_cut(now, end), end - onair_perps::MIN_CUT_GAP_SECS);
+    assert_eq!(onair_perps::latest_cut(now, now + 4_000), now + 3_000, "a quarter of the time left");
 
-    // Perp 1: honest keeper, attack before and after the cut.
-    let k = env.setup_perp(43, onair_perps::kind::CONTINUOUS, false, 0, 600); // cut at +570 s
-    let (ay, an) = env.trader_accounts(&a.pubkey(), &k.m);
+    for (id, secs) in [(71u64, 600i64), (72, 3_600)] {
+        let k = env.setup_perp_with(id, onair_perps::kind::CONTINUOUS, false, 0, secs, 10_000 * UNIT);
+        keep_mark_live(&mut env, &k, 0, 15);
+        let honest = env.perp(&k).last_mark;
+        // The attacker takes all the room the cap leaves, at 20x.
+        let room = env.oi_room(&k, 0);
+        let (u, ut) = env.user(10_000 * UNIT);
+        let collateral = room / 20;
+        let (ix, _) = env.open_ix(&k, &u.pubkey(), ut, 0, collateral + 1, 20, 1_000_000);
+        env.fails(&[ix], &u, &[], "OpenInterestCap");
+        let u0 = env.balance(&ut);
+        let (pos, _) = env.open(&k, &u, ut, 0, collateral, 20);
+        let cut = env.perp(&k).cut_ts;
+        let saved = env.svm.clone();
+        for push in [100u64, 300, 1_000, 3_000, 10_000] {
+            env.svm = saved.clone();
+            let (a, atok) = env.user(100_000 * UNIT);
+            let (ay, an) = env.trader_accounts(&a.pubkey(), &k.m);
+            // push early (the whole cut window then sees the pushed pool) and hold it
+            while env.now() + 5 <= cut - 250 {
+                env.warp(5);
+                env.poke(&k);
+            }
+            let a0 = env.balance(&atok);
+            let ix = env.swap_ix(&k.m, &a.pubkey(), atok, ay, an, true, push * UNIT);
+            env.ok(&[ix], &a, &[]);
+            if push == 300 {
+                // the reviewer's walk: 15 one-second pokes now move the mark at most 10 points from its anchor
+                for _ in 0..15 {
+                    env.warp(1);
+                    env.poke(&k);
+                }
+                let p = env.perp(&k);
+                assert!(p.last_mark <= honest + onair_math::perps::MAX_SPOT_STEP_PPM, "walked {} from {honest}", p.last_mark);
+            }
+            if env.perp(&k).ring[env.perp(&k).ring_head as usize].spot as u64 >= honest + onair_math::perps::MAX_SPOT_STEP_PPM {
+                // the mark is catching up: no open or close trades at it
+                let (u2, ut2) = env.user(1_000 * UNIT);
+                let (ix, _) = env.open_ix(&k, &u2.pubkey(), ut2, 1, UNIT, 2, 0);
+                env.fails(&[ix], &u2, &[], "MarkLagging");
+                let ix = env.exit_ix(&k, "close", &u.pubkey(), &pos, &u.pubkey(), ut);
+                env.fails(&[ix], &u, &[], "MarkLagging");
+            }
+            while env.now() + 5 <= cut - 1 {
+                env.warp(5);
+                env.poke(&k);
+            }
+            let d = cut - 1 - env.now();
+            if d > 0 {
+                env.warp(d);
+            }
+            env.poke(&k);
+            env.warp(2);
+            // after the cut: no poke, and the attacker sells back
+            env.fails(&[env.poke_ix(&k)], &a, &[], "PastCut");
+            let got = env.balance(&ay);
+            let ix = env.swap_dir_ix(&k.m, &a.pubkey(), atok, ay, an, SwapDirection::YesToUsdc, got);
+            env.ok(&[ix], &a, &[]);
+            let swap_cost = a0 as i128 - env.balance(&atok) as i128;
+            let cranker = env.keeper.insecure_clone();
+            let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &pos, &u.pubkey(), ut);
+            let cl = ph::events::<onair_perps::PositionClosed>(&env.ok(&[ix], &cranker, &[]).logs).pop().unwrap();
+            let perp_result = env.balance(&ut) as i128 - u0 as i128; // payout minus collateral and fee
+            let net = perp_result - swap_cost;
+            println!(
+                "secs {secs} push {push}: notional {} settle mark {} perp {} pool cost {} net {}",
+                room, cl.mark, perp_result as f64 / UNIT as f64, swap_cost as f64 / UNIT as f64, net as f64 / UNIT as f64
+            );
+            assert!(net < 0, "secs {secs} push {push}: the walk loses money now, net {net}");
+            env.check_vaults();
+        }
+        env.svm = saved;
+        // close the honest way to keep the env tidy for the next market
+        keep_mark_live(&mut env, &k, 0, 15);
+        let ix = env.exit_ix(&k, "close", &u.pubkey(), &pos, &u.pubkey(), ut);
+        env.ok(&[ix], &u, &[]);
+    }
+}
+
+/// Wave 1h item 3: a perp can always reach a terminal state. A cut average one missed poke short no longer strands
+/// it: settle_cut takes the partial average after CUT_GRACE_SECS; and a market voided with no verdict at all
+/// (onair_markets void_stale) voids the perp through settle_outcome without a verdict account.
+#[test]
+fn perp_with_a_short_cut_average_and_a_stale_void_still_settles() {
+    let mut env = PerpEnv::new();
+    let k = env.setup_perp(73, onair_perps::kind::CONTINUOUS, false, 0, 600);
     keep_mark_live(&mut env, &k, 0, 15);
-    let honest = env.perp(&k).last_mark;
     let (u, ut) = env.user(1_000 * UNIT);
-    let (pos, _) = env.open(&k, &u, ut, 0, 100 * UNIT, 10);
+    let u0 = env.balance(&ut);
+    let (pos, op) = env.open(&k, &u, ut, 0, 100 * UNIT, 10);
+    let op = ph::events::<onair_perps::PositionOpened>(&op.logs).pop().unwrap();
+    let (u2, ut2) = env.user(1_000 * UNIT);
+    let (pos2, _) = env.open(&k, &u2, ut2, 1, 50 * UNIT, 4);
     let cut = env.perp(&k).cut_ts;
-    poke_every_5s_until(&mut env, &k, cut - 16);
-    env.poke(&k);
-    // before the cut: the round trip lands, but the sample it records is clamped to +10 points
-    let ixs = round_trip(&mut env, &k, ay, an);
-    let meta = env.ok(&ixs, &a, &[]);
-    let pushed = ph::events::<onair_perps::MarkPoked>(&meta.logs).pop().unwrap();
-    assert!(pushed.spot > honest + onair_math::perps::MAX_SPOT_STEP_PPM, "the swap pushed the pool spot far: {}", pushed.spot);
-    let p = env.perp(&k);
-    assert!(p.ring[p.ring_head as usize].spot as u64 <= honest + onair_math::perps::MAX_SPOT_STEP_PPM + 2_000, "recorded sample clamped");
-    // the keeper keeps poking every 5 s up to the cut
-    poke_every_5s_until(&mut env, &k, cut - 1);
-    env.poke(&k);
-    // after the cut: the same round trip (and a poke alone) is refused
+    // the keeper pokes every 5 s but misses one poke inside the cut window
+    while env.now() + 5 <= cut - 40 {
+        env.warp(5);
+        env.poke(&k);
+    }
+    env.warp(15);
+    while env.now() + 5 <= cut - 1 {
+        env.warp(5);
+        env.poke(&k);
+    }
     env.warp(cut - env.now() + 1);
-    let ixs = round_trip(&mut env, &k, ay, an);
-    env.fails(&ixs, &a, &[], "PastCut");
-    env.warp(16);
-    env.fails(&[env.poke_ix(&k)], &a, &[], "PastCut");
     let cranker = env.keeper.insecure_clone();
     let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &pos, &u.pubkey(), ut);
-    let cl = ph::events::<onair_perps::PositionClosed>(&env.ok(&[ix], &cranker, &[]).logs).pop().unwrap();
-    // one clamped sample for at most 5 of the 15 s: at most a third of 10 points (plus the pool's own drift)
-    println!("honest {honest} pushed spot {} settle mark {} payout {}", pushed.spot, cl.mark, cl.payout);
-    let moved = (cl.mark as i64 - honest as i64).unsigned_abs();
-    assert!(moved <= onair_math::perps::MAX_SPOT_STEP_PPM / 3 + 2_000, "settle mark {} vs honest {honest}", cl.mark);
-    assert!(cl.payout < 200 * UNIT, "a 10x long on 100 no longer settles near 400: {}", cl.payout);
+    env.fails(&[ix.clone()], &cranker, &[], "StaleMark");
+    let ix_close = env.exit_ix(&k, "close", &u.pubkey(), &pos, &u.pubkey(), ut);
+    env.fails(&[ix_close], &u, &[], "PastCut");
+    // no verdict: settle_outcome without one is refused while the market is open
+    let ix_out = env.exit_ix(&k, "settle_outcome_no_verdict", &cranker.pubkey(), &pos, &u.pubkey(), ut);
+    env.fails(&[ix_out.clone()], &cranker, &[], "VerdictNotReady");
 
-    // Perp 2: nobody pokes after the pushed sample: no settlement mark at the cut (settle_outcome decides).
-    let k2 = env.setup_perp(44, onair_perps::kind::CONTINUOUS, false, 0, 600);
-    let (by, bn) = env.trader_accounts(&a.pubkey(), &k2.m);
-    keep_mark_live(&mut env, &k2, 0, 15);
-    let (u2, ut2) = env.user(1_000 * UNIT);
-    let (pos2, _) = env.open(&k2, &u2, ut2, 0, 100 * UNIT, 10);
-    let cut2 = env.perp(&k2).cut_ts;
-    poke_every_5s_until(&mut env, &k2, cut2 - 16);
-    let ixs = round_trip(&mut env, &k2, by, bn);
-    env.ok(&ixs, &a, &[]);
-    env.warp(cut2 - env.now() + 1);
-    let ix = env.exit_ix(&k2, "settle_cut", &cranker.pubkey(), &pos2, &u2.pubkey(), ut2);
-    env.fails(&[ix], &cranker, &[], "StaleMark");
-    assert_eq!(env.perp(&k2).settle_kind, onair_perps::settle_kind::NONE);
+    // Path 1: the market voids with no verdict (void_stale): the perp voids, collateral back, reserve to Tempo.
+    let saved = env.svm.clone();
+    let link: onair_markets::MarketLink = env.get_anchor(&k.m.link);
+    let now = env.now();
+    env.warp(link.end_ts + onair_markets::MARKET_STALE_SECS - now);
+    env.ok(&[env.void_stale_ix(&k.m, &cranker.pubkey())], &cranker, &[]);
+    let cl = ph::events::<onair_perps::PositionClosed>(&env.ok(&[ix_out], &cranker, &[]).logs).pop().unwrap();
+    assert_eq!((cl.reason, cl.payout), (onair_perps::exit::VOID, 100 * UNIT));
+    assert_eq!(env.balance(&ut), u0 - op.open_fee, "collateral back, only the open fee kept");
+    let ix2 = env.exit_ix(&k, "settle_outcome_no_verdict", &cranker.pubkey(), &pos2, &u2.pubkey(), ut2);
+    env.ok(&[ix2], &cranker, &[]);
+    assert_eq!(env.perp(&k).open_positions, 0);
+    assert_eq!(env.balance(&k.escrow), 0);
+    env.check_vaults();
+
+    // Path 2: nobody resolves the market yet: after the grace the partial average settles it.
+    env.svm = saved;
+    env.warp(cut + onair_perps::CUT_GRACE_SECS - env.now() - 1);
+    env.fails(&[ix.clone()], &cranker, &[], "StaleMark");
+    env.warp(1);
+    let cl = ph::events::<onair_perps::PositionClosed>(&env.ok(&[ix], &cranker, &[]).logs).pop().unwrap();
+    assert_eq!(cl.reason, onair_perps::exit::CUT);
+    let ix2 = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &pos2, &u2.pubkey(), ut2);
+    env.ok(&[ix2], &cranker, &[]);
+    assert_eq!(env.perp(&k).open_positions, 0);
+    assert_eq!(env.balance(&k.escrow), 0);
+    env.check_vaults();
 }
 
 fn resolve_ix(env: &PerpEnv, k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
@@ -603,3 +688,4 @@ fn event_names_are_unique_across_programs() {
     }
     assert!(seen.len() > 50, "found {} events", seen.len());
 }
+
