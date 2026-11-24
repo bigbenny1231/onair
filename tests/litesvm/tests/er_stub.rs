@@ -153,3 +153,54 @@ fn p1_13_session_key_delegates_the_owners_position() {
     ok(env.send(&[delegate_ix(&kp(&sess), &stream, &pos, 4, Some(s))], &sess, &[]));
     assert_eq!(env.svm.get_account(&pos).unwrap().owner, DLP);
 }
+
+/// RT-A-6: inside the ER only the stream's runner commits (or undelegates) the stream; a stranger naming it as a remaining
+/// account is refused, and the runner's own commit reaches the magic program.
+#[test]
+fn p1_13_only_the_runner_commits_the_stream() {
+    let mut env = er_env();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    env.svm.set_account(MAGIC_CONTEXT, solana_account::Account { lamports: 1_000_000, data: vec![0; 8], owner: MAGIC, executable: false, rent_epoch: 0 }).unwrap();
+    let commit = |who: &solana_keypair::Keypair| {
+        let mut i = calls_ix(
+            onair_calls::accounts::CommitState { signer: kp(who), config: config_pda(), stream, magic_program: MAGIC, magic_context: MAGIC_CONTEXT },
+            onair_calls::instruction::CommitState {},
+        );
+        i.accounts.push(solana_instruction::AccountMeta::new(stream, false));
+        i
+    };
+    let stranger = h::funded(&mut env.svm);
+    assert_err(env.send(&[commit(&stranger)], &stranger, &[]), E::Unauthorized);
+    let meta = ok(env.send(&[commit(&c)], &c, &[]));
+    assert!(meta.logs.iter().any(|l| l.contains("magic-ix")));
+}
+
+/// RT-A-5: a call delegated to the ER keeps its delegation-time pools (0) on the base layer, and its verdict must still be
+/// disputable: open_dispute accepts it at the minimum bond.
+#[test]
+fn p1_13_a_delegated_call_stays_disputable_at_the_minimum_bond() {
+    let mut env = er_env();
+    let c = env.creator(false);
+    let stream = env.create_stream(&c, 1, None);
+    let args = env.args(&stream);
+    let call = env.open(&c, &stream, args);
+    env.warp(12);
+    ok(env.lock(&call));
+    let cc = env.call(&call);
+    env.set_time(cc.watch_ends_at);
+    // as the base layer sees it after delegation: the Call account belongs to the delegation program, pools as delegated (0)
+    let mut cs: onair_calls::state::Call = env.get(&call);
+    cs.yes_pool = 0;
+    cs.no_pool = 0;
+    env.put(&call, &DLP, &cs);
+    for _ in 0..5 {
+        let r = env.stack.resolver(&mut env.svm);
+        env.resolvers.push(r);
+    }
+    h::ok(env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, 1, 0));
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &call, &kp(&c), 0, 2, 100 * UNIT);
+    h::ok(r);
+    let paid = 100 * UNIT - h::token_balance(&env.svm, &dtoken);
+    assert_eq!(paid, 5 * UNIT, "the minimum dispute bond");
+}

@@ -555,7 +555,8 @@ pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
 pub fn subject_metas(svm: &LiteSVM, subject: &Pubkey) -> Vec<solana_instruction::AccountMeta> {
     let mut v = vec![solana_instruction::AccountMeta::new_readonly(*subject, false)];
     if let Some(a) = svm.get_account(subject) {
-        if a.owner == CALLS_ID && a.data.len() >= 40 {
+        // (a Call delegated to the ER belongs to the delegation program but is still read the same way)
+        if (a.owner == CALLS_ID || a.owner == onair_proof::DELEGATION_PROGRAM_ID) && a.data.len() >= 40 && a.data[..8] == onair_proof::account_discriminator(b"Call") {
             let stream = Pubkey::try_from(&a.data[8..40]).unwrap();
             v.push(solana_instruction::AccountMeta::new_readonly(stream, false));
         }
