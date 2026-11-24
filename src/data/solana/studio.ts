@@ -5,7 +5,9 @@
  *
  * Studio requests to the proof worker and the agents are signed by the creator's wallet (signMessage over a
  * JSON message with a domain, action, authority and timestamp), so neither service needs a shared secret in
- * the browser. See docs/build/STUDIO.md.
+ * the browser. The routes and message format are documented in services/proof-worker/src/studio.ts and
+ * services/agents/src/studio.ts; the Bridge status this reads is GET {relay}/bridges/:feedKey ->
+ * { connected, game?, lastEventAt? }.
  */
 import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
