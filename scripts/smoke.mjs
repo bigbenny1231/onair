@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 const base = process.env.BASE || "http://localhost:4173";
 const out = process.argv[2] || "review/smoke";
 import fs from "node:fs"; fs.mkdirSync(out, { recursive: true });
-const routes = (process.env.ROUTES || "/,/live,/live/fruit-machine,/markets,/markets/TABLE-BIG,/coins,/coins/NOVA,/portfolio,/studio,/studio/launch").split(",");
+const routes = (process.env.ROUTES || "/,/live,/live/botball,/markets,/markets/BOTS-SWEEP,/coins,/coins/NOVA,/portfolio,/studio,/studio/launch").split(",");
 let browser;
 try { browser = await chromium.launch(); } catch { browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome" }); }
 const errs = [];
