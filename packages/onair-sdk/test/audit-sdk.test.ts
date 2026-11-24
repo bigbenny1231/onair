@@ -34,15 +34,18 @@ describe("OFFSDK-3: perp close without an existing owner token account", () => {
 });
 
 describe("OFFSDK-6: dispute rulings with the disputer's token account closed", () => {
-  it("ruleDisputeIx and lapseDisputeIx include an idempotent create of the disputer's ATA", async () => {
+  // Since the round-2 program fix, rule_dispute / lapse_dispute recreate the disputer's ATA on chain (paid by the
+  // cranker), so the SDK passes the ATA program, the disputer, the mint and the payer instead of a separate create.
+  it("ruleDisputeIx and lapseDisputeIx pass what the program needs to recreate the disputer's ATA", async () => {
     const verdict = await pda.proof.verdict(B, A);
     const snapshot = await pda.proof.snapshot(verdict);
     const dispute = await pda.proof.dispute(verdict);
     const read = fakeReader({ [verdict]: { mode: 1, creator: B, subject: A }, [snapshot]: { payer: A }, [dispute]: { owner: PROGRAM_IDS.proof, disputer: A, mode: 1 } });
-    const rule = asList(await actions.proof.ruleDisputeIx(read, verdict, createNoopSigner(A)));
-    const lapse = asList(await actions.proof.lapseDisputeIx(read, { verdict, payer: createNoopSigner(A) }));
-    expect(rule.some(isCreateAtaIdempotent)).toBe(true);
-    expect(lapse.some(isCreateAtaIdempotent)).toBe(true);
+    const payer = await generateKeyPairSigner();
+    for (const out of [asList(await actions.proof.ruleDisputeIx(read, verdict, payer)), asList(await actions.proof.lapseDisputeIx(read, { verdict, payer }))]) {
+      const keys = out.flatMap((i) => (i.accounts ?? []).map((a) => a.address as string));
+      expect(out.some(isCreateAtaIdempotent) || (keys.includes(ATA_PROGRAM) && keys.includes(payer.address) && keys.includes(A))).toBe(true);
+    }
   });
 });
 

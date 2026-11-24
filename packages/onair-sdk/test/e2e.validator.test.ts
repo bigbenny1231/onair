@@ -375,7 +375,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await new Promise((r) => setTimeout(r, 1500));
     const tokBefore = await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT));
     // the buy moved the spot; close is refused MarkLagging until pokes bring the anchor within a step
-    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000));
+    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...(await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position }))], trader, 600_000));
     const closed = findEvent<{ payout?: bigint; pnl?: bigint }>(ct.events, "PositionClosed")!;
     expect(closed).toBeTruthy();
     const got = (await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT))) - tokBefore;
