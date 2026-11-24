@@ -1,0 +1,36 @@
+# Public entry point. Caddy gets and renews TLS certificates for ONAIR_DOMAIN by itself
+# (ports 80 and 443 must reach the box and the DNS A record must point at it).
+# The AI gateway and the agents are internal only and are never proxied here.
+{
+	email {$ACME_EMAIL}
+}
+
+{$ONAIR_DOMAIN} {
+	encode zstd gzip
+
+	# Indexer read API (wave 2).
+	handle_path /api/* {
+		reverse_proxy indexer:8080
+	}
+
+	# House runner live feed (wave 2): Botball, Engine Room, Higher or Lower.
+	handle /live/* {
+		reverse_proxy house-runner:8090
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	# The web app is hosted separately; everything else is not served from this box.
+	handle {
+		respond "Not found" 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

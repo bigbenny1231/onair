@@ -1,0 +1,320 @@
+import { randomUUID } from "node:crypto";
+import { Ajv, type ValidateFunction } from "ajv";
+import { activeRoute, type LoadedConfig } from "./config.js";
+import { canonicalJson, sha256Hex } from "./canonical.js";
+import { moderationAction, parseGuardOutput, policyFallback } from "./fallbacks.js";
+import { costOf, type Ledger, type Reservation } from "./ledger.js";
+import { silentLogger, type Logger } from "./log.js";
+import { buildUser, SYSTEM_PROMPTS } from "./prompts.js";
+import { RefusalError } from "./providers/anthropic.js";
+import { SCHEMAS, semanticCheck, toWireSchema } from "./schemas.js";
+import {
+  JOB_NAMES,
+  type Attempt,
+  type JobName,
+  type ModelSpec,
+  type Price,
+  type Provider,
+  type ProviderKind,
+  type RunResult,
+  type Usage,
+} from "./types.js";
+
+export class InputError extends Error {}
+export class UnknownJobError extends Error {}
+
+export interface GatewayDeps {
+  config: LoadedConfig;
+  ledger: Ledger;
+  providers: Partial<Record<ProviderKind, Provider>>;
+  logger?: Logger;
+  now?: () => Date;
+  dryRun?: boolean;
+}
+
+export interface RunOptions {
+  requestId?: string;
+  /** A caller may tighten (never extend) the job deadline. */
+  deadlineMs?: number;
+}
+
+const IMAGE_TOKENS = 1600;
+
+/** Worst-case dollar cost of a call before it is made: full-price prompt plus max_tokens. */
+export function estimateCost(price: Price, promptChars: number, images: number, maxTokens: number): number {
+  const inputTokens = Math.ceil(promptChars / 3) + images * IMAGE_TOKENS + 64;
+  let input = price.input;
+  let output = price.output;
+  if (price.longContext && inputTokens > price.longContext.thresholdTokens) {
+    input = price.longContext.input;
+    output = price.longContext.output;
+  }
+  return (inputTokens * input + maxTokens * output) / 1_000_000;
+}
+
+function isAbort(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: string }).name ?? "";
+  return name === "AbortError" || name === "APIUserAbortError" || name === "APIConnectionTimeoutError" || name === "TimeoutError";
+}
+
+export class Gateway {
+  private ajv = new Ajv({ allErrors: false, strict: false });
+  private inputValidators = new Map<JobName, ValidateFunction>();
+  private outputValidators = new Map<JobName, ValidateFunction>();
+  private wireSchemas = new Map<JobName, Record<string, unknown>>();
+  private logger: Logger;
+  private now: () => Date;
+
+  constructor(private readonly deps: GatewayDeps) {
+    this.logger = deps.logger ?? silentLogger;
+    this.now = deps.now ?? (() => new Date());
+    for (const job of JOB_NAMES) {
+      this.inputValidators.set(job, this.ajv.compile(SCHEMAS[job].input));
+      this.outputValidators.set(job, this.ajv.compile(SCHEMAS[job].output));
+      this.wireSchemas.set(job, toWireSchema(SCHEMAS[job].output));
+    }
+  }
+
+  get ledger(): Ledger {
+    return this.deps.ledger;
+  }
+
+  get dryRun(): boolean {
+    return Boolean(this.deps.dryRun);
+  }
+
+  get config(): LoadedConfig {
+    return this.deps.config;
+  }
+
+  /**
+   * Fingerprint of everything that shapes AI behaviour: routes, model ids, prompts and schemas.
+   * The house runner includes it in the config root it posts before air.
+   */
+  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string> } {
+    const models = Object.fromEntries(Object.values(this.deps.config.models).map((m) => [m.alias, m.id]));
+    const prompts = Object.fromEntries(JOB_NAMES.map((j) => [j, sha256Hex(SYSTEM_PROMPTS[j])]));
+    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS }));
+    return { hash, models, prompts };
+  }
+
+  async run(job: string, input: unknown, opts: RunOptions = {}): Promise<RunResult> {
+    if (!JOB_NAMES.includes(job as JobName)) throw new UnknownJobError(`unknown job ${job}`);
+    const j = job as JobName;
+    const validateIn = this.inputValidators.get(j)!;
+    if (!validateIn(input)) {
+      throw new InputError(`invalid input for ${j}: ${this.ajv.errorsText(validateIn.errors)}`);
+    }
+    const requestId = opts.requestId ?? randomUUID();
+    const started = Date.now();
+    const route = activeRoute(this.deps.config, j, this.now());
+    const deadline = started + Math.min(route.deadlineMs, opts.deadlineMs ?? Number.POSITIVE_INFINITY);
+    const attempts: Attempt[] = [];
+    let capped = false;
+    let totalCost = 0;
+    let escalated: { output: unknown; model: ModelSpec } | null = null;
+
+    for (const step of route.steps) {
+      const model = this.deps.config.models[step.model]!;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms: 0, costUsd: 0, detail: "job deadline passed" });
+        break;
+      }
+      const provider = this.deps.providers[model.provider];
+      if (!model.id || !provider) {
+        attempts.push({
+          model: model.alias,
+          provider: model.provider,
+          outcome: "unconfigured",
+          ms: 0,
+          costUsd: 0,
+          detail: !model.id ? "no model id" : `no ${model.provider} provider (missing key)`,
+        });
+        continue;
+      }
+
+      const textMode = SCHEMAS[j].textOnProviders?.includes(model.provider) ?? false;
+      const prompt = buildUser(j, input, model.provider);
+      const system = SYSTEM_PROMPTS[j];
+      const maxTokens = step.maxTokens ?? 512;
+      const paid = model.price.input > 0 || model.price.output > 0;
+
+      let reservation: Reservation | null = null;
+      let reserveUsd = 0;
+      if (paid) {
+        reserveUsd = estimateCost(model.price, system.length + prompt.userText.length, prompt.images.length, maxTokens);
+        reservation = this.deps.ledger.reserve(reserveUsd);
+        if (!reservation) {
+          capped = true;
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0 });
+          continue;
+        }
+      }
+
+      const timeoutMs = Math.max(1, Math.min(step.timeoutMs ?? remaining, remaining));
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new DOMException("deadline", "TimeoutError")), timeoutMs);
+      const t0 = Date.now();
+      let usage: Usage | null = null;
+      try {
+        const res = await Promise.race([
+          this.deps.providers[model.provider]!.call({
+            job: j,
+            model,
+            system,
+            cacheSystem: true,
+            userText: prompt.userText,
+            images: prompt.images,
+            schema: textMode ? null : this.wireSchemas.get(j)!,
+            maxTokens,
+            effort: step.effort,
+            thinking: step.thinking,
+            signal: controller.signal,
+            timeoutMs,
+            input,
+          }),
+          // A provider that ignores its abort signal still cannot hold the job past its deadline.
+          new Promise<never>((_, reject) =>
+            controller.signal.addEventListener("abort", () => reject(new DOMException("deadline", "AbortError")), { once: true }),
+          ),
+        ]);
+        usage = res.usage;
+        const ms = Date.now() - t0;
+        const cost = costOf(model.price, res.usage);
+        totalCost += cost;
+        this.deps.ledger.record(
+          {
+            requestId,
+            job: j,
+            model: model.alias,
+            provider: model.provider,
+            outcome: "ok",
+            ...res.usage,
+            costUsd: cost,
+            estimated: false,
+            latencyMs: ms,
+            tokensPerSecond: res.tokensPerSecond,
+          },
+          reservation ?? undefined,
+        );
+        reservation = null;
+
+        let output: any;
+        try {
+          output = textMode && j === "chat_moderation" ? parseGuardOutput(res.text) : JSON.parse(res.text);
+        } catch (e) {
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "invalid_output", ms, costUsd: cost, detail: "unparseable" });
+          continue;
+        }
+        const validateOut = this.outputValidators.get(j)!;
+        const problem = !validateOut(output) ? this.ajv.errorsText(validateOut.errors) : semanticCheck(j, input, output);
+        if (problem) {
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "invalid_output", ms, costUsd: cost, detail: problem });
+          continue;
+        }
+        const esc = route.escalateWhen;
+        const isLast = step === route.steps[route.steps.length - 1];
+        if (esc && !isLast && output?.[esc.field] === esc.equals) {
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "escalated", ms, costUsd: cost });
+          escalated = { output, model };
+          continue;
+        }
+        attempts.push({ model: model.alias, provider: model.provider, outcome: "ok", ms, costUsd: cost });
+        return this.finish({ status: "ok", job: j, output: decorate(j, output), model: model.alias, provider: model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+      } catch (err) {
+        const ms = Date.now() - t0;
+        if (err instanceof RefusalError) {
+          const u = ((err as any).usage as Usage | undefined) ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+          const cost = costOf(model.price, u);
+          totalCost += cost;
+          this.deps.ledger.record(
+            { requestId, job: j, model: model.alias, provider: model.provider, outcome: "refusal", ...u, costUsd: cost, estimated: false, latencyMs: ms },
+            reservation ?? undefined,
+          );
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "refusal", ms, costUsd: cost });
+        } else if (isAbort(err) || controller.signal.aborted) {
+          // The provider may have billed work we never saw: charge the full reservation.
+          if (reservation && !usage) {
+            totalCost += reserveUsd;
+            this.deps.ledger.record(
+              {
+                requestId,
+                job: j,
+                model: model.alias,
+                provider: model.provider,
+                outcome: "timeout",
+                inputTokens: 0,
+                outputTokens: 0,
+                cacheReadTokens: 0,
+                cacheWriteTokens: 0,
+                costUsd: reserveUsd,
+                estimated: true,
+                latencyMs: ms,
+              },
+              reservation,
+            );
+          } else if (!paid) {
+            this.deps.ledger.record({
+              requestId,
+              job: j,
+              model: model.alias,
+              provider: model.provider,
+              outcome: "timeout",
+              inputTokens: 0,
+              outputTokens: 0,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0,
+              estimated: false,
+              latencyMs: ms,
+            });
+          }
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms, costUsd: reservation ? reserveUsd : 0 });
+        } else {
+          // Request errors (HTTP 4xx/5xx, connection refused) are not billed.
+          if (reservation) this.deps.ledger.release(reservation);
+          attempts.push({
+            model: model.alias,
+            provider: model.provider,
+            outcome: "error",
+            ms,
+            costUsd: 0,
+            detail: err instanceof Error ? err.message.slice(0, 200) : "error",
+          });
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    if (escalated && !capped) {
+      // Every later step failed; keep the escalated answer (a controversial message is held).
+      return this.finish({ status: "ok", job: j, output: decorate(j, escalated.output), model: escalated.model.alias, provider: escalated.model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+    }
+    const fb = policyFallback(j, route.onCap, input);
+    return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+  }
+
+  private finish(r: Omit<RunResult, "dryRun">): RunResult {
+    const result: RunResult = { ...r, dryRun: Boolean(this.deps.dryRun) };
+    this.logger.log("info", "job", {
+      requestId: r.requestId,
+      job: r.job,
+      status: r.status,
+      model: r.model,
+      capped: r.capped,
+      costUsd: Number(r.costUsd.toFixed(6)),
+      latencyMs: r.latencyMs,
+      attempts: r.attempts.map((a) => `${a.model}:${a.outcome}:${a.ms}ms`),
+      dryRun: result.dryRun,
+    });
+    return result;
+  }
+}
+
+function decorate(job: JobName, output: any): unknown {
+  if (job === "chat_moderation") return { ...output, action: moderationAction(output.verdict) };
+  return output;
+}

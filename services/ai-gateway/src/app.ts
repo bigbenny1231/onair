@@ -1,0 +1,60 @@
+import { resolve } from "node:path";
+import { loadConfig, DEFAULT_ROUTES_PATH, type Env } from "./config.js";
+import { Gateway } from "./gateway.js";
+import { Ledger } from "./ledger.js";
+import { JsonLogger, type Logger } from "./log.js";
+import { AnthropicProvider } from "./providers/anthropic.js";
+import { GeminiProvider } from "./providers/gemini.js";
+import { OllamaProvider } from "./providers/ollama.js";
+import { StubProvider } from "./providers/stub.js";
+import type { Provider, ProviderKind } from "./types.js";
+
+function bool(v: string | undefined, dflt: boolean): boolean {
+  if (v === undefined || v === "") return dflt;
+  return ["1", "true", "yes", "on"].includes(v.toLowerCase());
+}
+
+/**
+ * Build a gateway from environment variables. API keys are read here and nowhere else, are passed
+ * straight to their provider clients, and are registered with the logger so no log line can carry
+ * them.
+ */
+export function buildFromEnv(env: Env = process.env, logger?: Logger) {
+  const anthropicKey = env.ANTHROPIC_API_KEY?.trim() || undefined;
+  const geminiKey = env.GEMINI_API_KEY?.trim() || undefined;
+  const token = env.GATEWAY_TOKEN?.trim() || null;
+  const log = logger ?? new JsonLogger([anthropicKey, geminiKey, token ?? undefined]);
+  const dryRun = bool(env.GATEWAY_DRY_RUN, false);
+  const config = loadConfig(env.GATEWAY_ROUTES_PATH ? resolve(env.GATEWAY_ROUTES_PATH) : DEFAULT_ROUTES_PATH, env);
+  const dataDir = env.GATEWAY_DATA_DIR ?? resolve(process.cwd(), "data");
+  const ledgerPath = env.GATEWAY_LEDGER_PATH ?? resolve(dataDir, dryRun ? "usage.dryrun.jsonl" : "usage.jsonl");
+  const ledger = new Ledger(config.monthlyCapUsd, ledgerPath === "none" ? null : ledgerPath, undefined, dryRun);
+
+  const providers: Partial<Record<ProviderKind, Provider>> = {};
+  if (dryRun) {
+    const delay = Number(env.GATEWAY_DRY_RUN_DELAY_MS ?? 0) || 0;
+    providers.anthropic = new StubProvider("anthropic", delay);
+    providers.ollama = new StubProvider("ollama", delay);
+    providers.gemini = new StubProvider("gemini", delay);
+  } else {
+    if (anthropicKey) providers.anthropic = new AnthropicProvider(anthropicKey, env.ANTHROPIC_BASE_URL || undefined);
+    if (geminiKey) providers.gemini = new GeminiProvider({ apiKey: geminiKey, baseUrl: env.GEMINI_BASE_URL || undefined });
+    providers.ollama = new OllamaProvider({
+      baseUrl: env.OLLAMA_URL ?? "http://ollama:11434",
+      numThread: Number(env.OLLAMA_NUM_THREAD ?? 2) || 2,
+      keepAlive: {
+        // The guard model screens every chat line, so it stays loaded; the host model only runs
+        // when a pack is committed and can unload to free memory for the sims.
+        [config.models["qwen3guard-0.6b"]?.id ?? ""]: env.OLLAMA_GUARD_KEEP_ALIVE ?? "24h",
+        [config.models["gemma4-e2b"]?.id ?? ""]: env.OLLAMA_HOST_KEEP_ALIVE ?? "10m",
+      },
+    });
+  }
+  const gateway = new Gateway({ config, ledger, providers, logger: log, dryRun });
+  const missing = [
+    !dryRun && !anthropicKey ? "ANTHROPIC_API_KEY (Claude jobs will use their cap policy)" : null,
+    !dryRun && !geminiKey ? "GEMINI_API_KEY (second vision model off: grade M goes to the panel)" : null,
+    !config.models["gemini-vision"]?.id ? "GEMINI_VISION_MODEL" : null,
+  ].filter(Boolean);
+  return { gateway, token, logger: log, dryRun, missing };
+}

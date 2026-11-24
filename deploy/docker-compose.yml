@@ -1,0 +1,194 @@
+# Onair on one Hetzner CX33 (4 vCPU, 8 GB RAM, 80 GB disk), Ubuntu 24.04.
+#   docker compose --env-file .env up -d                    # gateway, agents, Ollama, Caddy
+#   docker compose --env-file .env --profile wave2 up -d    # adds house runner, indexer, Postgres
+# Only Caddy publishes ports. Everything else talks on the internal network.
+name: onair
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+services:
+  caddy:
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ONAIR_DOMAIN: ${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge, internal]
+    cpus: 0.5
+    mem_limit: 128m
+    logging: *logging
+
+  ollama:
+    image: ollama/ollama:0.40.17
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    environment:
+      OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
+      OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      OLLAMA_GUARD_KEEP_ALIVE: ${OLLAMA_GUARD_KEEP_ALIVE:-24h}
+      # One request at a time per model on 2 vCPU; both models may be loaded together.
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-2048}
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ./ollama/entrypoint.sh:/entrypoint.sh:ro
+      - ollama_models:/root/.ollama
+    # egress only for pulling models; no port is published.
+    networks: [internal, egress]
+    # Planned: 2 vCPU and 3 GB. Gemma 4 E2B alone is about 4.5 GB on disk, so 3 GB fits only the
+    # guard model. The default is 5g so both run locally; set OLLAMA_MEM_LIMIT=3g with
+    # OLLAMA_HOST_MODEL=none to keep the planned cap (host lines then go to Haiku). See README.
+    cpus: ${OLLAMA_CPUS:-2}
+    mem_limit: ${OLLAMA_MEM_LIMIT:-5g}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 30m
+    logging: *logging
+
+  ai-gateway:
+    build: ../services/ai-gateway
+    image: onair/ai-gateway:local
+    restart: unless-stopped
+    # Each service gets only its own variables, so the API keys live in this container alone.
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_VISION_MODEL: ${GEMINI_VISION_MODEL:-}
+      GEMINI_PRICE_INPUT_PER_M: ${GEMINI_PRICE_INPUT_PER_M:-}
+      GEMINI_PRICE_OUTPUT_PER_M: ${GEMINI_PRICE_OUTPUT_PER_M:-}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      GATEWAY_MONTHLY_CAP_USD: ${GATEWAY_MONTHLY_CAP_USD:-30}
+      GATEWAY_DRY_RUN: ${GATEWAY_DRY_RUN:-false}
+      GATEWAY_JUDGING_WEEK: ${GATEWAY_JUDGING_WEEK:-auto}
+      OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
+      OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      OLLAMA_GUARD_KEEP_ALIVE: ${OLLAMA_GUARD_KEEP_ALIVE:-24h}
+      OLLAMA_HOST_KEEP_ALIVE: ${OLLAMA_HOST_KEEP_ALIVE:-10m}
+      OLLAMA_NUM_THREAD: ${OLLAMA_NUM_THREAD:-2}
+      OLLAMA_URL: http://ollama:11434
+      GATEWAY_DATA_DIR: /data
+      PORT: "8787"
+    volumes:
+      - gateway_data:/data
+    networks: [internal, egress]
+    depends_on:
+      ollama: { condition: service_started }
+    cpus: 0.5
+    mem_limit: 256m
+    logging: *logging
+
+  agents:
+    build: ../services/agents
+    image: onair/agents:local
+    restart: unless-stopped
+    environment:
+      AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      AGENTS_CHAIN: ${AGENTS_CHAIN:-logging}
+      AGENT_DEV_KEYS: ${AGENT_DEV_KEYS:-false}
+      VERDICT_MIN_CONFIDENCE: ${VERDICT_MIN_CONFIDENCE:-0.7}
+      VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-accept}
+      HOST_CONCURRENCY: ${HOST_CONCURRENCY:-1}
+      SCREENING_EXTRA_TERMS_FILE: ${SCREENING_EXTRA_TERMS_FILE:-}
+      AGENTS_POLICY_PATH: ${AGENTS_POLICY_PATH:-}
+      GATEWAY_URL: http://ai-gateway:8787
+      AGENT_KEYS_DIR: /keys
+      PORT: "8788"
+    volumes:
+      # One Solana keypair file per role (sentinel.json, oracle.json, ...). Created on the box,
+      # readable by uid 1000 only, never committed.
+      - ./keys:/keys:ro
+    # Internal only while chain writes use the logging adapter; add egress with the Solana adapter.
+    networks: [internal]
+    depends_on:
+      ai-gateway: { condition: service_healthy }
+    cpus: 0.5
+    mem_limit: 256m
+    logging: *logging
+
+  # ---- Wave 2 placeholders: the services land in their own worktrees. ----
+
+  house-runner:
+    profiles: [wave2]
+    build: ../services/house-runner
+    image: onair/house-runner:local
+    restart: unless-stopped
+    environment:
+      AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      AGENTS_URL: http://agents:8788
+      GATEWAY_URL: http://ai-gateway:8787
+      PORT: "8090"
+    networks: [internal, egress]
+    cpus: 1.5
+    mem_limit: 1g
+    logging: *logging
+
+  indexer:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    environment:
+      AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      DATABASE_URL: postgres://onair:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/onair
+      AGENTS_URL: http://agents:8788
+      PORT: "8080"
+    networks: [internal, egress]
+    depends_on:
+      postgres: { condition: service_healthy }
+    cpus: 0.5
+    mem_limit: 512m
+    logging: *logging
+
+  postgres:
+    profiles: [wave2]
+    image: postgres:17.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: onair
+      POSTGRES_DB: onair
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U onair -d onair"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    cpus: 0.5
+    mem_limit: 768m
+    logging: *logging
+
+networks:
+  # Public side: only Caddy.
+  edge: {}
+  # Service to service. No route out.
+  internal:
+    internal: true
+  # Outbound only, for services that call Anthropic, Gemini, RPC or the house feeds.
+  egress: {}
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  ollama_models: {}
+  gateway_data: {}
+  postgres_data: {}
