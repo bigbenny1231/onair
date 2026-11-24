@@ -91,13 +91,28 @@ fn house_lock_records_drand_round() {
     assert!(c.watch_starts_at >= lock_at + 2 && c.watch_starts_at < lock_at + 5);
     assert_eq!(c.watch_ends_at, c.watch_starts_at + 30);
     assert_eq!(c.reveal_deadline, c.watch_ends_at + m::REVEAL_GRACE_SECS);
-    assert_eq!(c.secret_hash, [9u8; 32]);
-    // a verdict naming another drand round is refused
+    assert_eq!(c.secret_hash, window_hash(&call));
+    // the window was sealed on onair_proof when the call opened
+    let w: onair_proof::Commitment = env.get(&stack::h::p::commit(&call, onair_proof::commit_kind::WINDOW));
+    assert_eq!((w.hash, w.revealed), (c.secret_hash, false));
+    assert!(w.committed_at <= c.lock_at);
+    // a verdict naming another drand round is refused (Grade F from the house feed naming round + 1)
     env.set_verdict(&call, outcome::NO, status::PROVISIONAL, round + 1);
     env.set_time(c.watch_ends_at);
     assert_err(env.settle(&call), E::DrandMismatch);
-    env.set_verdict(&call, outcome::NO, status::PROVISIONAL, round);
-    ok(env.settle(&call));
+
+    // the next call settles on a Grade R verdict: window revealed for its own lock round
+    let args = env.args(&stream);
+    let call2 = env.open(&house, &stream, args);
+    let c2 = env.call(&call2);
+    env.set_time(c2.lock_at);
+    ok(env.lock(&call2));
+    let c2 = env.call(&call2);
+    env.set_time(c2.watch_ends_at);
+    env.set_verdict(&call2, outcome::NO, status::PROVISIONAL, c2.drand_round);
+    let v: onair_proof::Verdict = env.get(&verdict_pda(&call2));
+    assert_eq!((v.grade, v.drand_round), (onair_proof::grade::REPLAY, c2.drand_round));
+    ok(env.settle(&call2));
 }
 
 #[test]
@@ -683,7 +698,7 @@ fn compute_units_hot_paths() {
     let (ix, hcall) = env.ix_open(&kp(&keeper), &hstream, args);
     report.push(("open_call (house, seed draw CPI, rung)", ok(env.send(&[ix], &keeper, &[])).compute_units_consumed));
     env.calls.push(hcall);
-    env.sentinel_net += 0;
+    env.seal_window(&hcall);
     ok(env.place(&n, &hcall, YES, 10 * UNIT));
     let c = env.call(&hcall);
     env.set_time(c.lock_at);
@@ -696,7 +711,9 @@ fn compute_units_hot_paths() {
     report.push(("cash_out", ok(env.cash_out(&y, &ride)).compute_units_consumed));
     for (name, cu) in &report {
         eprintln!("CU {name}: {cu}");
-        assert!(*cu < 60_000, "{name} uses {cu} CU");
+        // Paths with real quorum_vaults draw / repay and onair_proof record_pot CPIs run near 75-110k.
+        let budget = if name.contains("CPI") || name.starts_with("settle") { 140_000 } else { 60_000 };
+        assert!(*cu < budget, "{name} uses {cu} CU");
     }
 }
 
