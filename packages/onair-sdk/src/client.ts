@@ -149,7 +149,7 @@ export class OnairClient {
   async tokenBalance(a: Address): Promise<bigint> {
     try { return BigInt((await this.rpc.getTokenAccountBalance(a, { commitment: this.commitment }).send()).value.amount); } catch (e) {
       // Only a missing account is a zero balance; a rate limit or an RPC outage must not read as "empty".
-      if (/could not find account|account not found|AccountNotFound/i.test(String((e as Error)?.message ?? e) + String(((e as { cause?: Error })?.cause)?.message ?? ""))) return 0n;
+      if (isMissingAccount(e)) return 0n;
       throw e;
     }
   }
@@ -160,6 +160,17 @@ export class OnairClient {
     const t = await this.rpc.getBlockTime(slot).send();
     return Number(t ?? BigInt(Math.floor(Date.now() / 1000)));
   }
+}
+
+/** "Invalid param: could not find account": the RPC's way of saying the token account does not exist (a Solana error keeps the text in context.__serverMessage, not in the message). */
+function isMissingAccount(e: unknown): boolean {
+  const texts: string[] = [];
+  for (let cur: unknown = e, i = 0; cur && i < 4; i++) {
+    const c = cur as { message?: string; context?: { __serverMessage?: string }; cause?: unknown };
+    texts.push(String(c.message ?? ""), String(c.context?.__serverMessage ?? ""));
+    cur = c.cause;
+  }
+  return /could not find account|account not found|AccountNotFound/i.test(texts.join(" "));
 }
 
 const bigintJson = (_k: string, v: unknown) => (typeof v === "bigint" ? v.toString() : v);

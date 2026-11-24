@@ -38,3 +38,18 @@ describe("OnairClient.simulate", () => {
     expect(r.accounts[1]).toBeNull();
   });
 });
+
+describe("tokenBalance with a Solana error", () => {
+  it("reads a missing account as 0 when only context.__serverMessage says so (the message itself is a bare error number)", async () => {
+    const c = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+    const err = Object.assign(new Error("Solana error #-32602; Decode this error by running `npx @solana/errors decode`"), { context: { __code: -32602, __serverMessage: "Invalid param: could not find account" } });
+    (c as unknown as { rpc: unknown }).rpc = { getTokenAccountBalance: () => ({ send: async () => { throw err; } }) };
+    expect(await c.tokenBalance(B)).toBe(0n);
+  });
+  it("still rethrows a Solana error that is not about a missing account", async () => {
+    const c = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+    const err = Object.assign(new Error("Solana error #-32005"), { context: { __serverMessage: "Node is behind by 100 slots" } });
+    (c as unknown as { rpc: unknown }).rpc = { getTokenAccountBalance: () => ({ send: async () => { throw err; } }) };
+    await expect(c.tokenBalance(B)).rejects.toThrow(/32005/);
+  });
+});
