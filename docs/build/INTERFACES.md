@@ -92,9 +92,10 @@ These hold across all seven programs and are asserted by `tests/litesvm/tests/e2
 - Proof needs the pot size to size dispute bonds (`clamp(pot * 10%, 5 units, 50 units)`). Calls `settle_call`
   CPIs proof `record_pot(mode, pot)` signed by its caller PDA when the verdict has no pot yet, is PROVISIONAL and
   the call's pot is non-zero. `record_call_pot` is the permissionless crank for the same CPI (any non-OPEN call).
-- `open_dispute` on a subject owned by the calls program is refused while `verdict.pot == 0`
-  (`PotNotRecorded`): crank `record_call_pot` first, so the bond is sized on the real pot. Market subjects keep
-  the 5-unit floor (no pot is recorded for them).
+- `open_dispute` is refused while `verdict.pot == 0` (`PotNotRecorded`) for every subject except a MarketLink
+  owned by onair_markets: crank `record_call_pot` first, so the bond is sized on the real pot. A call delegated
+  to the ER must be undelegated before its pot can be recorded. Market bonds are sized from the link's
+  `lp_deposited` (wave 1d).
 - `settle_feed` (+ Ed25519 precompile) and `settle_call` may share one transaction: the verdict PDA is known
   before it exists.
 
@@ -166,6 +167,49 @@ Errors (appended, existing codes unchanged):
 - onair_perps: WrongVerdict 6029, MarkWarmingUp 6030.
 
 Off-chain: proof-worker `framesPda(creator, subject)`; signed settle / commitment messages are unchanged.
+
+## Changes in wave 1d
+Second round of security fixes. Every item below that names an account, instruction, type or error changes an
+IDL; nothing existing was reordered or renumbered.
+
+Behaviour:
+- N1 onair_calls `settle_call`: on a house stream the `window` account (still optional in the IDL, now an
+  unchecked PDA [b"commit", stream.creator, call, [WINDOW]] under onair_proof) must be passed, or the call fails
+  `WindowRequired`. A commitment missing at that PDA is proven on chain and still voids an expired house call;
+  a missing account never does. Clients should always pass the PDA (non-house streams ignore it).
+- N2 a verdict written under the wrong mode voids the subject instead of blocking it: calls `settle_call`
+  voids with `void_reason::BAD_VERDICT` (6); markets `resolve` marks the link VOID; perps `settle_outcome`
+  latches VOID. A wrong mode cannot be refused when the verdict is written (settle_feed / reveal /
+  post_ai_verdict take no subject account and the subject may be in another program), so the subject voids.
+- markets `resolve` and perps `settle_outcome` accept OVERTURNED verdicts (they carry the panel's outcome);
+  before, an overturned market could never resolve.
+- N3 panel draws read a `DrawSnapshot` frozen at slot commit (SIGNED_MESSAGES.md section 4).
+- N4 `lapse_review` / `lapse_dispute` after `LAPSE_SECS` (6 h) with no panel drawn: the original verdict stands
+  (bond refunded); a PENDING Grade M verdict becomes FINAL VOID. Calls then settle or void normally.
+- N5 pot guard by subject kind, not owner; market bonds from Oracle liquidity (section "Pot recording").
+
+Accounts (appended):
+- onair_proof `post_ai_verdict`: + `registry`, + `snapshot` (optional; init [b"snapshot", verdict], payer
+  `verdict_key`; required exactly when the verdict goes PENDING, else `BadSnapshot`).
+- onair_proof `open_dispute`: + `registry`, + `snapshot` (init, payer `disputer`).
+- onair_proof `recommit_panel_slot`: + `registry`, + `snapshot` (mut; refilled from the registry).
+- onair_proof `draw_panel`: + `snapshot` (mut, closed), + `snapshot_payer` (mut, = `snapshot.payer`).
+
+Instructions, types, events:
+- onair_proof + `lapse_review()` (accounts `verdict` mut, `panel` (empty review Panel PDA), `snapshot` mut,
+  `snapshot_payer` mut).
+- onair_proof + `lapse_dispute()` (accounts `proof_config`, `verdict` mut, `dispute` mut, `panel` (empty
+  dispute Panel PDA), `snapshot` mut, `snapshot_payer` mut, `core_config`, `creator` mut, `proof_caller`,
+  `proof_auth`, `escrow` mut, `disputer_token` mut, `core_program`, `token_program`).
+- onair_proof + account `DrawSnapshot { verdict, payer, panel_slot, barred: [Pubkey; 3], entries:
+  Vec<SnapEntry { wallet, weight }> (max 64), bump }`; + event `VerdictLapsed { verdict, kind, outcome }`;
+  `dispute_status::LAPSED = 3`; `params::LAPSE_SECS = 21_600`; `params::MARKET_LINK_LP_OFFSET = 264`.
+- onair_calls: `void_reason::BAD_VERDICT = 6`. The calls IDL no longer lists the `Commitment` type (the
+  `window` account is unchecked).
+
+Errors (appended):
+- onair_proof: BadSnapshot 6044, LapseTooEarly 6045, PanelDrawn 6046.
+- onair_calls: WindowRequired 6043.
 
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).
