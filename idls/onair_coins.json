@@ -316,6 +316,374 @@
       ]
     },
     {
+      "name": "claim_migration_fee",
+      "docs": [
+        "Claims the partner's migration fee from DBC into the holder fund (withdraw_migration_fee, flag 0).",
+        "Signed by this program's fee-claimer PDA. Anyone may call."
+      ],
+      "discriminator": [
+        220,
+        135,
+        158,
+        108,
+        138,
+        185,
+        28,
+        37
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_authority",
+          "address": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM"
+        },
+        {
+          "name": "dbc_config"
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "holder_fund",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "dbc_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "dbc_program",
+          "address": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_partner_surplus",
+      "docs": [
+        "Claims the pool's partner surplus quote tokens (after migration) from DBC into the holder fund.",
+        "Signed by this program's fee-claimer PDA. Anyone may call."
+      ],
+      "discriminator": [
+        88,
+        48,
+        210,
+        241,
+        182,
+        188,
+        75,
+        118
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_authority",
+          "address": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM"
+        },
+        {
+          "name": "dbc_config"
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "holder_fund",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "dbc_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "dbc_program",
+          "address": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "claim_pool_fees",
       "docs": [
         "Claims the pool's partner trading fees from DBC into the holder fund. Onair's DBC configs set",
@@ -1141,9 +1509,94 @@
       "args": []
     },
     {
+      "name": "holder_base_spend",
+      "docs": [
+        "Pays a passed HolderBaseSpend vote: `vote.amount` base tokens (any base-side DBC fees) from the",
+        "holder base account to `vote.target`."
+      ],
+      "discriminator": [
+        200,
+        72,
+        158,
+        248,
+        82,
+        243,
+        196,
+        100
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vote",
+          "writable": true
+        },
+        {
+          "name": "holder_base",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114,
+                  95,
+                  98,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "destination",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "init_config",
       "docs": [
-        "One-time setup; the signer becomes admin."
+        "One-time setup; the signer, who must be the program's upgrade authority, becomes admin.",
+        "remaining_accounts: [Play DBC config, Real DBC config]."
       ],
       "discriminator": [
         23,
@@ -1189,6 +1642,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
+          ],
+          "address": "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
+        },
+        {
+          "name": "program_data"
         }
       ],
       "args": [
@@ -1687,7 +2150,8 @@
     {
       "name": "set_config",
       "docs": [
-        "Admin only. Existing coins keep the ladder they were registered with."
+        "Admin only. Existing coins keep the ladder they were registered with.",
+        "remaining_accounts: [Play DBC config, Real DBC config]."
       ],
       "discriminator": [
         108,
@@ -2021,6 +2485,19 @@
       ]
     },
     {
+      "name": "HolderBaseSpent",
+      "discriminator": [
+        128,
+        92,
+        90,
+        178,
+        106,
+        189,
+        171,
+        6
+      ]
+    },
+    {
       "name": "HolderFundDeposited",
       "discriminator": [
         45,
@@ -2290,6 +2767,16 @@
       "code": 6032,
       "name": "BadDeadline",
       "msg": "Deadline out of range"
+    },
+    {
+      "code": 6033,
+      "name": "VoteTooEarly",
+      "msg": "Milestone vote opened before the fund closed or before the last release"
+    },
+    {
+      "code": 6034,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
     }
   ],
   "types": [
@@ -2910,6 +3397,14 @@
           {
             "name": "vault_bump",
             "type": "u8"
+          },
+          {
+            "name": "last_release_at",
+            "docs": [
+              "Deadline at creation, then the time of the last milestone release: the next milestone's vote must",
+              "start at or after it, and the stall refund clock runs from it."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -2986,6 +3481,30 @@
           },
           {
             "name": "refund_base",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderBaseSpent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
             "type": "u64"
           }
         ]
@@ -3297,6 +3816,13 @@
           {
             "name": "escrow_bump",
             "type": "u8"
+          },
+          {
+            "name": "quorum_floor",
+            "docs": [
+              "Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest."
+            ],
+            "type": "u64"
           }
         ]
       }
