@@ -83,14 +83,14 @@ export const ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT = 0x178f; // 6031
 export const ONAIR_COINS_ERROR__BAD_DEADLINE = 0x1790; // 6032
 /** VoteTooEarly: Milestone vote opened before the fund closed or before the last release */
 export const ONAIR_COINS_ERROR__VOTE_TOO_EARLY = 0x1791; // 6033
-/** VoteTooLate: A money vote cannot be pushed past its maximum length by a last-minute yes vote */
-export const ONAIR_COINS_ERROR__VOTE_TOO_LATE = 0x1792; // 6034
-/** SpendCap: The holder fund's spend limit for this period is used up */
-export const ONAIR_COINS_ERROR__SPEND_CAP = 0x1793; // 6035
-/** PayeeBar: A spend to the creator or the proposer needs a larger yes vote */
-export const ONAIR_COINS_ERROR__PAYEE_BAR = 0x1794; // 6036
 /** NotUpgradeAuthority: Not the program's upgrade authority */
-export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1795; // 6037
+export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1792; // 6034
+/** VoteTooLate: A money vote cannot be pushed past its maximum length by a last-minute yes vote */
+export const ONAIR_COINS_ERROR__VOTE_TOO_LATE = 0x1793; // 6035
+/** SpendCap: The holder fund's spend limit for this period is used up */
+export const ONAIR_COINS_ERROR__SPEND_CAP = 0x1794; // 6036
+/** PayeeBar: A spend to the creator or the proposer needs a larger yes vote */
+export const ONAIR_COINS_ERROR__PAYEE_BAR = 0x1795; // 6037
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BAD_ACTION
