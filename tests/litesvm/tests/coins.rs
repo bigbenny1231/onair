@@ -224,13 +224,51 @@ fn params(t_screener: Pubkey, keeper: Pubkey, dbc_cfg: [Pubkey; 2], pts: Pubkey)
     }
 }
 
+/// onair_core initialize (real calls / proof IDs) and register_creator for `creator`. Gives core's points mint.
+fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair) -> Pubkey {
+    use onair_core::{accounts as oa, instruction as oi};
+    let core = ONAIR_CORE_ID;
+    let config = pda(&[b"config"], &core);
+    let pts = pda(&[b"pts_mint"], &core);
+    env.ok(
+        &[ix(
+            core,
+            oa::Initialize {
+                admin: admin.pubkey(),
+                config,
+                mint_auth: pda(&[b"mint_auth"], &core),
+                pts_mint: pts,
+                token_program: TOKEN,
+                system_program: SYS,
+            },
+            oi::Initialize { calls_program: onair_calls::ID, proof_program: onair_proof::ID, exposure_cap_bps: 8000 },
+        )],
+        &[admin],
+    );
+    env.ok(
+        &[ix(
+            core,
+            oa::RegisterCreator {
+                authority: creator.pubkey(),
+                config,
+                creator: pda(&[b"creator", creator.pubkey().as_ref()], &core),
+                system_program: SYS,
+            },
+            oi::RegisterCreator { feed_key: Keypair::new().pubkey() },
+        )],
+        &[creator],
+    );
+    pts
+}
+
 fn setup() -> T {
-    let mut env = Env::new(&[("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID)]);
+    let mut env = Env::new(&[("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)]);
     let admin = env.funded();
     let screener = env.funded();
     let keeper = env.funded();
     let creator = env.funded();
-    let pts = env.create_mint(&admin.pubkey(), 6);
+    // onair_core for real: its points mint is the Play quote, and the creator registers through it.
+    let pts = core_init_and_register(&mut env, &admin, &creator);
     let j = load_script_config();
     let r = create_dbc_config(&mut env, dbc_params(&j, "play"), pts);
     let play = LAST_CFG.with(|c| *c.borrow());
@@ -248,19 +286,8 @@ fn setup() -> T {
         &[&admin],
     );
     assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
-    // the creator's onair_core profile (frozen struct, written directly; onair_core is not under test)
-    let (creator_pda, bump) = Pubkey::find_program_address(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID);
-    let prof = onair_core::Creator {
-        authority: creator.pubkey(),
-        feed_key: creator.pubkey(),
-        is_house: false,
-        bond: [0; 2],
-        exposure: [0; 2],
-        slashed: [0; 2],
-        rep: 0,
-        bump,
-    };
-    env.put_anchor(creator_pda, ONAIR_CORE_ID, &prof, 8 + 200);
+    let prof: onair_core::Creator = env.fetch(&pda(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID));
+    assert_eq!(prof.authority, creator.pubkey());
     T { env, admin, screener, keeper, creator, pts, dbc_cfg }
 }
 

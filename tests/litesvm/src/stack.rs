@@ -214,6 +214,50 @@ impl Stack {
         send(svm, &[ix(PROOF_ID, pa::Finalize { verdict: p::verdict(subject) }, pi::Finalize {})], &payer, &[])
     }
 
+    /// Brings the verdict on `subject` to `status` through real onair_proof instructions:
+    /// PENDING = post_ai_verdict with the models disagreeing; PROVISIONAL = settle_feed Grade F by the
+    /// creator's feed key, or, when a PENDING verdict exists, a review panel of staked resolvers (made on
+    /// demand into `resolvers`) all voting `out`, then tally_panel; FINAL = PROVISIONAL, the clock moves
+    /// to the end of the dispute window and finalize runs. Gives the verdict address.
+    pub fn make_verdict(&self, svm: &mut LiteSVM, resolvers: &mut Vec<Keypair>, creator_auth: &Pubkey, subject: &Pubkey, mode: u8, out: u8, status: u8) -> Pubkey {
+        use onair_proof::{outcome as o, status as st, Verdict};
+        let v = p::verdict(subject);
+        match status {
+            st::PENDING => {
+                let o2 = if out == o::NONE { o::YES } else { out };
+                ok(self.ai_verdict(svm, creator_auth, subject, mode, o2, false, 5_000));
+            }
+            st::PROVISIONAL | st::FINAL => {
+                if exists(svm, &v) {
+                    let cur: Verdict = fetch(svm, &v);
+                    if cur.status == st::PENDING {
+                        while resolvers.len() < 3 {
+                            let r = self.resolver(svm);
+                            resolvers.push(r);
+                        }
+                        ok(self.draw_panel(svm, subject, creator_auth, panel_kind::REVIEW));
+                        self.vote_all(svm, subject, panel_kind::REVIEW, resolvers, |_| out);
+                        ok(self.tally_review(svm, subject));
+                    }
+                } else {
+                    ok(self.settle_feed(svm, creator_auth, subject, grade::FEED, mode, out, 0));
+                }
+                if status == st::FINAL {
+                    let cur: Verdict = fetch(svm, &v);
+                    if cur.status != st::FINAL {
+                        if now(svm) < cur.dispute_ends_at {
+                            set_time(svm, cur.dispute_ends_at);
+                        }
+                        ok(self.finalize(svm, subject));
+                    }
+                }
+            }
+            _ => panic!("make_verdict: unsupported status {status}"),
+        }
+        assert_eq!(fetch::<Verdict>(svm, &v).status, status);
+        v
+    }
+
     // -------------------------------------------------------------- resolvers and disputes
 
     /// A Silver, pass-holding wallet with the resolver stake, staked through stake_resolver.

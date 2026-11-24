@@ -35,8 +35,14 @@ fn route_ix(env: &Env, k: &MarketKeys, cranker: &Pubkey, creator_token: Pubkey) 
             authority: k.authority,
             fee_account: k.fees,
             creator_token,
+            collateral_mint: env.pts_mint,
+            ret: k.ret,
             oracle_vault: env.oracle_vault,
+            allowance: allowance(&env.oracle_vault, &onair_markets::ID),
             oracle_treasury: env.oracle_treasury,
+            grantee_auth: grantee(&onair_markets::ID),
+            quorum_vaults_program: quorum_vaults::ID,
+            system_program: system(),
             token_program: spl_token(),
         }
         .to_account_metas(None),
@@ -182,7 +188,8 @@ fn create_market_guards() {
 #[test]
 fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let mut env = Env::new();
-    let k = env.create_market(9_010, 600, 5000);
+    // ends in 1200 s: the verdict's 600 s dispute window closes before the market does
+    let k = env.create_market(9_010, 1_200, 5000);
     // Oracle vault liquidity through the grantee draw, deposited by the market authority
     let meta = env.deposit(&k, 1_000 * UNIT);
     println!("deposit_liquidity CU {}", meta.compute_units_consumed);
@@ -230,6 +237,7 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
     env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "NotEnded");
     env.warp(601);
+    let ot_before_collect = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
     println!("resolve CU {}", meta.compute_units_consumed);
     let ev = events::<MarketResolved>(&meta.logs).pop().unwrap();
@@ -252,9 +260,13 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     assert_eq!(ev.principal, 1_000 * UNIT);
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert!(ev.returned > 0);
-    // principal-part sits in the grantee-owned return account for the vault to pull; any gain
-    // went straight to the treasury
-    assert_eq!(env.balance(&k.ret), ev.principal - ev.loss);
+    assert_eq!(env.balance(&env.oracle_treasury.clone()), ot_before_collect + ev.returned);
+    // everything returned went back to the Oracle treasury: repay closed the principal draw
+    // (returned principal + written-off loss) and book_gain took the rest
+    assert_eq!(env.balance(&k.ret), 0);
+    let ov = env.oracle.state(&env.svm);
+    assert_eq!(ov.outstanding, 0, "the market's draw is fully closed");
+    env.check_vaults();
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!(link.status, status::COLLECTED);
     // the pm-AMM vault still covers every outstanding winning token

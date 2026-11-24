@@ -178,8 +178,6 @@ fn leverage_limits_near_edges() {
     let (user, token) = env.user(10_000 * UNIT);
     let try_open = |env: &mut Env, side: u8, lev: u8, needle: Option<&str>| {
         let (ix, _) = env.open_ix(&k, &user.pubkey(), token, side, 10 * UNIT, lev, if side == LONG { ONE } else { 0 });
-        let tt = env.tempo_treasury;
-        env.simulate_draw(&tt, &k.escrow.clone(), 300 * UNIT);
         match needle {
             Some(n) => env.fails(&[ix], &user, &[], n),
             None => {
@@ -372,9 +370,10 @@ fn guards_excluded_stale_slippage_owner_paused() {
     env.fails(&[ix], &u, &[], "StaleMark");
     env.set_pm_z(&k.m, 0);
     env.poke(&k);
-    // escrow must hold collateral + reserve (vault draw missing)
-    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, ONE);
-    env.fails(&[ix], &u, &[], "EscrowShort");
+    // the reserve comes from a real Tempo draw: past the allowance's outstanding cap quorum_vaults refuses it
+    let (whale, wt) = env.user(2_000_000 * UNIT);
+    let (ix, _) = env.open_ix(&k, &whale.pubkey(), wt, LONG, 1_500_000 * UNIT, 2, ONE);
+    env.fails(&[ix], &whale, &[], "");
     // a stranger cannot close someone else's position
     let (pos, _) = env.open(&k, &u, t, LONG, UNIT, 2);
     let (s, st) = env.user(0);
@@ -382,9 +381,7 @@ fn guards_excluded_stale_slippage_owner_paused() {
     env.fails(&[ix], &s, &[], "NotOwner");
     let _ = st;
     // paused
-    let mut cfg: onair_core::Config = env.get_anchor(&core_config());
-    cfg.paused = true;
-    env.set_anchor(core_config(), onair_core::ID, &cfg, 8 + <onair_core::Config as anchor_lang::Space>::INIT_SPACE);
+    env.set_paused(true);
     let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, ONE);
     env.fails(&[ix], &u, &[], "Paused");
 }
@@ -452,7 +449,6 @@ fn vault_exposure_invariant_randomized() {
     };
     let start = tracked(&env);
     let mut open: Vec<(usize, Pubkey, PositionOpened)> = Vec::new();
-    let mut repaid_left_in_escrow: u64 = 0;
     let keeper = env.keeper.insecure_clone();
     for step in 0..60 {
         // move the pool somewhere between 8c and 92c and let the average catch up
@@ -494,13 +490,16 @@ fn vault_exposure_invariant_randomized() {
             assert!(c.pnl >= -(ev.collateral as i64), "step {step}: lost more than collateral");
             assert!(c.vault_loss <= ev.reserve, "step {step}: vault owed more than it reserved");
             assert_eq!(c.payout + c.vault_repaid + c.vault_income, ev.collateral + ev.reserve);
-            repaid_left_in_escrow += c.vault_repaid;
         }
         let p = env.perp(&k);
         let sum_c: u64 = open.iter().map(|o| o.2.collateral).sum();
         let sum_r: u64 = open.iter().map(|o| o.2.reserve).sum();
         assert_eq!((p.total_collateral, p.total_reserved), (sum_c, sum_r), "step {step}: totals track positions");
-        assert_eq!(env.balance(&k.escrow), sum_c + sum_r + repaid_left_in_escrow, "step {step}: escrow covers every position exactly");
+        // repay and book_gain move the vault's share out at once, so escrow is exactly the open book
+        assert_eq!(env.balance(&k.escrow), sum_c + sum_r, "step {step}: escrow covers every position exactly");
+        let tempo_al: quorum_vaults::Allowance = env.get_anchor(&env.tempo.allowance(&onair_perps::ID));
+        assert_eq!(tempo_al.outstanding, sum_r, "step {step}: Tempo outstanding is exactly the open reserves");
+        env.check_vaults();
         assert_eq!(tracked(&env), start, "step {step}: tokens conserved");
     }
 }
