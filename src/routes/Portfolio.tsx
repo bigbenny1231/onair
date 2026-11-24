@@ -137,7 +137,7 @@ function VaultsTab() {
   const { items: list } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
   return (
     <div className="mt-6">
-      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged on Solana devnet.</p></div></div>
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged {onChain ? "on chain" : "(demo log)"}.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {list.map((v, i) => (
           <motion.button key={v.id} data-vault={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
