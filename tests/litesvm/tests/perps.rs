@@ -1,0 +1,505 @@
+//! onair_perps LiteSVM tests. pm-AMM is the real program (built from source); for exact marks
+//! the tests write the pool's reserves directly (perps read only reserves, l_zero, end_ts and
+//! resolved). quorum_vaults draw/repay are CPI'd for real; while their bodies are stubs the
+//! reserve draw is simulated with a direct token move, and repaid amounts stay in escrow
+//! (tracked exactly through PositionClosed.vault_repaid).
+#[path = "../src/perps_helpers.rs"]
+mod perps_helpers;
+use perps_helpers::*;
+
+use onair_math::perps::{self as pm, Side, ONE};
+use onair_perps::{exit, kind, PositionClosed, PositionOpened};
+use solana_keypair::Keypair;
+use solana_signer::Signer;
+
+const LONG: u8 = 0;
+const SHORT: u8 = 1;
+
+fn closed(meta: &litesvm::types::TransactionMetadata) -> PositionClosed {
+    let ev = events::<PositionClosed>(&meta.logs);
+    assert_eq!(ev.len(), 1, "one PositionClosed");
+    ev.into_iter().next().unwrap()
+}
+
+/// Exact expected pnl, written out independently of the library: gains floor, losses ceil,
+/// clamped to [-collateral, reserve].
+fn expect_pnl(side: u8, entry: u64, mark: u64, c: u64, lev: u64, reserve: u64) -> i128 {
+    let (e, now) = if side == LONG { (entry as i128, mark as i128) } else { ((ONE - entry) as i128, (ONE - mark) as i128) };
+    let num = c as i128 * lev as i128 * (now - e);
+    let raw = if num >= 0 { num / e } else { -((-num + e - 1) / e) };
+    raw.clamp(-(c as i128), reserve as i128)
+}
+
+struct Opened {
+    pos: Pubkey,
+    user: Keypair,
+    token: Pubkey,
+}
+use anchor_lang::prelude::Pubkey;
+
+fn open_user(env: &mut Env, k: &PerpKeys, side: u8, c: u64, lev: u8) -> (Opened, PositionOpened) {
+    let (user, token) = env.user(10_000 * UNIT);
+    let (pos, meta) = env.open(k, &user, token, side, c, lev);
+    let ev = events::<PositionOpened>(&meta.logs).pop().unwrap();
+    (Opened { pos, user, token }, ev)
+}
+
+fn close(env: &mut Env, k: &PerpKeys, o: &Opened) -> litesvm::types::TransactionMetadata {
+    let ix = env.exit_ix(k, "close", &o.user.pubkey(), &o.pos, &o.user.pubkey(), o.token);
+    let u = o.user.insecure_clone();
+    env.ok(&[env.poke_ix(k), ix], &u, &[])
+}
+
+fn assert_flat(env: &Env, k: &PerpKeys) {
+    let p = env.perp(k);
+    assert_eq!(p.total_collateral, 0);
+    assert_eq!(p.total_reserved, 0);
+    assert_eq!(p.open_positions, 0);
+    assert_eq!(p.oi_long + p.oi_short, 0);
+}
+
+#[test]
+fn open_and_close_long_exact_pnl() {
+    let mut env = Env::new();
+    let k = env.setup_perp(11, kind::CONTINUOUS, false, 0, 3_600);
+    let entry = env.settle_mark_at_z(&k, 0);
+    assert_eq!(entry, 500_000);
+    let t0 = env.balance(&env.tempo_treasury.clone());
+    let (o, ev) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
+    // notional 1,000, fee 1 point, reserve min(3 x 100, 1000 x 0.5/0.5) = 300, knock-out 45c
+    assert_eq!(ev.notional, 1_000 * UNIT);
+    assert_eq!(ev.open_fee, UNIT);
+    assert_eq!(ev.reserve, 300 * UNIT);
+    assert_eq!(ev.ko_yes, 450_000);
+    assert_eq!(ev.entry, 500_000);
+    assert_eq!(env.balance(&o.token), 10_000 * UNIT - 101 * UNIT);
+    assert_eq!(env.balance(&env.tempo_treasury.clone()), t0 - 300 * UNIT + UNIT, "fee in, reserve drawn");
+    assert_eq!(env.balance(&k.escrow), 400 * UNIT);
+    let p = env.perp(&k);
+    assert_eq!((p.total_collateral, p.total_reserved, p.oi_long, p.open_positions), (100 * UNIT, 300 * UNIT, 1_000 * UNIT, 1));
+
+    let exit = env.settle_mark_at_z(&k, 260_000); // Phi(0.26)
+    let meta = close(&mut env, &k, &o);
+    println!("close CU {}", meta.compute_units_consumed);
+    let c = closed(&meta);
+    let pnl = expect_pnl(LONG, 500_000, exit, 100 * UNIT, 10, 300 * UNIT);
+    assert!(pnl > 0);
+    assert_eq!(c.reason, exit::CLOSE);
+    assert_eq!(c.payout as i128, 100 * UNIT as i128 + pnl);
+    assert_eq!(c.pnl as i128, pnl);
+    assert_eq!(env.balance(&o.token), 10_000 * UNIT - 101 * UNIT + c.payout);
+    // vault: reserve back minus the trader's gain, no income
+    assert_eq!(c.vault_loss as i128, pnl);
+    assert_eq!(c.vault_repaid + c.vault_loss, 300 * UNIT);
+    assert_eq!(c.vault_income, 0);
+    assert!(!env.exists(&o.pos), "position closed");
+    assert_flat(&env, &k);
+}
+
+#[test]
+fn open_and_close_short_pnl_on_no_price() {
+    let mut env = Env::new();
+    let k = env.setup_perp(12, kind::MOMENT, false, 0, 3_600);
+    let entry = env.settle_mark_at_z(&k, z_for_mark(600_000));
+    let (o, ev) = open_user(&mut env, &k, SHORT, 200 * UNIT, 5);
+    // short knock-out: NO falls to 80% of its entry, i.e. YES = 1 - 0.8 (1 - entry)
+    assert_eq!(ev.ko_yes, ONE - (ONE - entry) * 4 / 5);
+    let exit = env.settle_mark_at_z(&k, 0); // back to 50c: NO rose from ~40 to 50
+    let c = closed(&close(&mut env, &k, &o));
+    let pnl = expect_pnl(SHORT, entry, exit, 200 * UNIT, 5, ev.reserve);
+    assert_eq!(c.payout as i128, 200 * UNIT as i128 + pnl);
+    // the mock's bug divided by the YES entry: 200 x 5 x (entry - exit) / entry
+    let buggy = 200 * UNIT as i128 * 5 * (entry as i128 - exit as i128) / entry as i128;
+    assert_ne!(pnl, buggy);
+    assert!(pnl > buggy, "NO-price pnl is larger when NO is the cheaper side");
+    assert_flat(&env, &k);
+}
+
+#[test]
+fn knockout_by_keeper_and_history_evidence() {
+    let mut env = Env::new();
+    let k = env.setup_perp(13, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (a, ev) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
+    let (b, _) = open_user(&mut env, &k, LONG, 50 * UNIT, 10);
+    assert_eq!(ev.ko_yes, 450_000);
+    let keeper = env.keeper.insecure_clone();
+    // not knocked yet
+    let ix = env.exit_ix(&k, "knockout", &keeper.pubkey(), &a.pos, &a.user.pubkey(), a.token);
+    env.fails(&[env.poke_ix(&k), ix], &keeper, &[], "NotKnocked");
+    // the average dips to ~44c, then recovers to 50c
+    env.settle_mark_at_z(&k, z_for_mark(440_000));
+    env.warp(40);
+    env.settle_mark_at_z(&k, 0);
+    // keeper still knocks out A from the mark history
+    let ix = env.exit_ix(&k, "knockout", &keeper.pubkey(), &a.pos, &a.user.pubkey(), a.token);
+    let meta = env.ok(&[ix], &keeper, &[]);
+    println!("knockout CU {}", meta.compute_units_consumed);
+    let c = closed(&meta);
+    assert_eq!((c.reason, c.payout), (exit::KNOCKOUT, 0));
+    assert_eq!(c.vault_repaid, 300 * UNIT);
+    assert_eq!(c.vault_income, 100 * UNIT, "lost collateral goes to Tempo");
+    assert_eq!(c.pnl, -(100 * UNIT as i64));
+    // B tries to close at 50c after the dip: it was knocked too, so it gets nothing
+    let c = closed(&close(&mut env, &k, &b));
+    assert_eq!((c.reason, c.payout), (exit::KNOCKOUT, 0));
+    assert_eq!(env.balance(&b.token), 10_000 * UNIT - 50 * UNIT - UNIT / 2);
+    assert_flat(&env, &k);
+}
+
+#[test]
+fn gain_cap_is_k_times_collateral() {
+    let mut env = Env::new();
+    let k = env.setup_perp(14, kind::MOMENT, false, 0, 3_600);
+    // plan worked example: moment market, long at ~60, 100 collateral, 5x
+    let entry = env.settle_mark_at_z(&k, z_for_mark(600_000));
+    let (o, ev) = open_user(&mut env, &k, LONG, 100 * UNIT, 5);
+    assert_eq!(ev.reserve, 200 * UNIT, "K = 2 on moment markets");
+    assert_eq!(ev.ko_yes, entry * 4 / 5);
+    // odds jump to ~90: linear gain ~250, capped at 200, close pays 300
+    env.settle_mark_at_z(&k, z_for_mark(900_000));
+    let c = closed(&close(&mut env, &k, &o));
+    assert_eq!(c.payout, 300 * UNIT);
+    assert_eq!((c.vault_repaid, c.vault_loss), (0, 200 * UNIT));
+    // continuous market: K = 3
+    let k2 = env.setup_perp(15, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k2, 0);
+    let (o2, ev2) = open_user(&mut env, &k2, LONG, 100 * UNIT, 20);
+    assert_eq!(ev2.reserve, 300 * UNIT);
+    env.settle_mark_at_z(&k2, z_for_mark(990_000));
+    assert_eq!(closed(&close(&mut env, &k2, &o2)).payout, 400 * UNIT);
+}
+
+#[test]
+fn leverage_limits_near_edges() {
+    let mut env = Env::new();
+    let k = env.setup_perp(16, kind::CONTINUOUS, false, 0, 3_600);
+    let (user, token) = env.user(10_000 * UNIT);
+    let try_open = |env: &mut Env, side: u8, lev: u8, needle: Option<&str>| {
+        let (ix, _) = env.open_ix(&k, &user.pubkey(), token, side, 10 * UNIT, lev, if side == LONG { ONE } else { 0 });
+        let tt = env.tempo_treasury;
+        env.simulate_draw(&tt, &k.escrow.clone(), 300 * UNIT);
+        match needle {
+            Some(n) => env.fails(&[ix], &user, &[], n),
+            None => {
+                env.ok(&[ix], &user, &[]);
+            }
+        }
+    };
+    // at 15 cents (and 85 cents) the curve allows 5x
+    let m = env.settle_mark_at_z(&k, z_for_mark(150_000));
+    assert!(m >= 150_000 && m < 151_000);
+    assert_eq!(pm::max_leverage_at(m), 5);
+    try_open(&mut env, LONG, 6, Some("LeverageTooHighHere"));
+    try_open(&mut env, SHORT, 6, Some("LeverageTooHighHere"));
+    try_open(&mut env, LONG, 5, None);
+    let m = env.settle_mark_at_z(&k, z_for_mark(850_000));
+    assert_eq!(pm::max_leverage_at(m), 5);
+    try_open(&mut env, SHORT, 6, Some("LeverageTooHighHere"));
+    try_open(&mut env, SHORT, 5, None);
+    // inside 2 cents of an edge nothing opens
+    env.settle_mark_at_z(&k, z_for_mark(10_000));
+    try_open(&mut env, LONG, 1, Some("LeverageTooHighHere"));
+    // at 50c: 20x ok, 21x out of range
+    env.settle_mark_at_z(&k, 0);
+    try_open(&mut env, LONG, 21, Some("BadLeverage"));
+    try_open(&mut env, LONG, 0, Some("BadLeverage"));
+    try_open(&mut env, LONG, 20, None);
+    // moment markets cap at 5x even at 50c
+    let km = env.setup_perp(17, kind::MOMENT, false, 0, 3_600);
+    env.settle_mark_at_z(&km, 0);
+    let (ix, _) = env.open_ix(&km, &user.pubkey(), token, LONG, 10 * UNIT, 6, ONE);
+    env.fails(&[ix], &user, &[], "BadLeverage");
+}
+
+#[test]
+fn borrow_fee_accrues_with_time() {
+    let mut env = Env::new();
+    let k = env.setup_perp(18, kind::CONTINUOUS, false, 10, 4 * 3_600); // 0.10% of notional per hour
+    env.settle_mark_at_z(&k, 0);
+    let (o, ev) = open_user(&mut env, &k, LONG, 100 * UNIT, 5);
+    let opened_at = env.now();
+    env.warp(2 * 3_600);
+    env.set_pm_z(&k.m, 0);
+    let meta = close(&mut env, &k, &o);
+    let c = closed(&meta);
+    let elapsed = (env.now() - opened_at) as u64;
+    let due = pm::borrow_fee(ev.notional, 10, elapsed).unwrap();
+    // two hours on 500 notional at 0.10%/h is about 1 point
+    assert!(due >= UNIT && due < UNIT + UNIT / 100);
+    assert_eq!(c.borrow_fee, due);
+    assert_eq!(c.payout, 100 * UNIT - due);
+    assert_eq!(c.vault_income, due);
+    assert_eq!(c.vault_repaid, ev.reserve);
+}
+
+#[test]
+fn freeze_moment_blocks_opens_not_closes() {
+    let mut env = Env::new();
+    let k = env.setup_perp(19, kind::MOMENT, true, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (o, _) = open_user(&mut env, &k, LONG, 100 * UNIT, 5);
+    let keeper = env.keeper.insecure_clone();
+    let now = env.now();
+    // only the keeper, only on house perps, only one window ahead
+    let (stranger, _) = env.user(0);
+    env.fails(&[env.freeze_ix(&k, &stranger.pubkey(), now + 30)], &stranger, &[], "NotKeeper");
+    env.fails(&[env.freeze_ix(&k, &keeper.pubkey(), now + 500)], &keeper, &[], "FreezeTooLong");
+    env.ok(&[env.freeze_ix(&k, &keeper.pubkey(), now + 30)], &keeper, &[]);
+    assert_eq!(env.perp(&k).frozen_until, now + 30);
+    // opening during the watch window fails
+    let (user, token) = env.user(1_000 * UNIT);
+    let (ix, _) = env.open_ix(&k, &user.pubkey(), token, LONG, 10 * UNIT, 2, ONE);
+    env.fails(&[env.poke_ix(&k), ix], &user, &[], "CloseOnly");
+    // closing is still allowed
+    let c = closed(&close(&mut env, &k, &o));
+    assert_eq!(c.reason, exit::CLOSE);
+    // after the window, opens work again
+    env.warp(31);
+    env.set_pm_z(&k.m, 0);
+    env.poke(&k);
+    env.open(&k, &user, token, LONG, 10 * UNIT, 2);
+    // a non-house perp cannot be frozen
+    let k2 = env.setup_perp(20, kind::MOMENT, false, 0, 3_600);
+    let now = env.now();
+    env.fails(&[env.freeze_ix(&k2, &keeper.pubkey(), now + 30)], &keeper, &[], "NotHouse");
+}
+
+#[test]
+fn settle_cut_at_average_mark() {
+    let mut env = Env::new();
+    let k = env.setup_perp(21, kind::CONTINUOUS, false, 0, 600); // cut at +570 s
+    env.settle_mark_at_z(&k, 0);
+    let (l, lev) = open_user(&mut env, &k, LONG, 100 * UNIT, 4);
+    let (s, sev) = open_user(&mut env, &k, SHORT, 100 * UNIT, 4);
+    let cut = env.perp(&k).cut_ts;
+    // close-only in the last minute before the cut
+    env.warp(cut - env.now() - 50);
+    let mark = env.settle_mark_at_z(&k, z_for_mark(550_000));
+    let (u, t) = env.user(100 * UNIT);
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 1, ONE);
+    env.fails(&[ix], &u, &[], "CloseOnly");
+    // before the cut, settle_cut is refused
+    let cranker = env.keeper.insecure_clone();
+    let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    env.fails(&[ix], &cranker, &[], "BeforeCut");
+    // past the cut: close is refused, settle_cut latches the average and pays both
+    env.warp(cut - env.now() + 1);
+    let ix = env.exit_ix(&k, "close", &l.user.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    let lu = l.user.insecure_clone();
+    env.fails(&[ix], &lu, &[], "PastCut");
+    env.set_pm_z(&k.m, z_for_mark(550_000));
+    env.poke(&k);
+    let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    let cl = closed(&env.ok(&[ix], &cranker, &[]));
+    let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &s.pos, &s.user.pubkey(), s.token);
+    let cs = closed(&env.ok(&[ix], &cranker, &[]));
+    assert_eq!((cl.reason, cl.mark), (exit::CUT, mark));
+    assert_eq!(cl.payout as i128, 100 * UNIT as i128 + expect_pnl(LONG, 500_000, mark, 100 * UNIT, 4, lev.reserve));
+    assert_eq!(cs.payout as i128, 100 * UNIT as i128 + expect_pnl(SHORT, 500_000, mark, 100 * UNIT, 4, sev.reserve));
+    assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::CUT);
+    assert_flat(&env, &k);
+    // nothing opens after settlement
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 1, ONE);
+    env.fails(&[ix], &u, &[], "AlreadySettled");
+}
+
+#[test]
+fn settle_outcome_yes_no_and_void() {
+    let mut env = Env::new();
+    let k = env.setup_perp(22, kind::MOMENT, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let (l, lev) = open_user(&mut env, &k, LONG, 100 * UNIT, 3);
+    let (s, _) = open_user(&mut env, &k, SHORT, 100 * UNIT, 3);
+    let cranker = env.keeper.insecure_clone();
+    // pending verdict is not usable
+    env.set_verdict(k.m.link, onair_proof::outcome::YES, onair_proof::status::PENDING);
+    let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    env.fails(&[ix], &cranker, &[], "VerdictNotReady");
+    // provisional Yes: long settles at 1.0 (capped at 2x), short loses its collateral
+    env.set_verdict(k.m.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
+    let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
+    let meta = env.ok(&[ix], &cranker, &[]);
+    println!("settle_outcome CU {}", meta.compute_units_consumed);
+    let cl = closed(&meta);
+    assert_eq!((cl.reason, cl.mark), (exit::OUTCOME, ONE));
+    assert_eq!(cl.payout, 100 * UNIT + lev.reserve);
+    assert_eq!(lev.reserve, 200 * UNIT);
+    let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &s.pos, &s.user.pubkey(), s.token);
+    let cs = closed(&env.ok(&[ix], &cranker, &[]));
+    assert_eq!(cs.payout, 0);
+    assert_flat(&env, &k);
+
+    // void: collateral back, reserve back to the vault
+    let k2 = env.setup_perp(23, kind::CONTINUOUS, false, 50, 3_600);
+    env.settle_mark_at_z(&k2, 0);
+    let (v, vev) = open_user(&mut env, &k2, LONG, 100 * UNIT, 10);
+    env.warp(600);
+    env.set_verdict(k2.m.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
+    let ix = env.exit_ix(&k2, "settle_outcome", &cranker.pubkey(), &v.pos, &v.user.pubkey(), v.token);
+    let cv = closed(&env.ok(&[ix], &cranker, &[]));
+    assert_eq!((cv.reason, cv.payout, cv.borrow_fee), (exit::VOID, 100 * UNIT, 0));
+    assert_eq!((cv.vault_repaid, cv.vault_loss, cv.vault_income), (vev.reserve, 0, 0));
+    // No outcome on a third market: long loses
+    let k3 = env.setup_perp(24, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k3, 0);
+    let (n, _) = open_user(&mut env, &k3, LONG, 100 * UNIT, 2);
+    env.set_verdict(k3.m.link, onair_proof::outcome::NO, onair_proof::status::FINAL);
+    let ix = env.exit_ix(&k3, "settle_outcome", &cranker.pubkey(), &n.pos, &n.user.pubkey(), n.token);
+    assert_eq!(closed(&env.ok(&[ix], &cranker, &[])).payout, 0);
+}
+
+#[test]
+fn guards_excluded_stale_slippage_owner_paused() {
+    let mut env = Env::new();
+    let k = env.setup_perp(25, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    // excluded wallet
+    let (bad, bt) = env.user(1_000 * UNIT);
+    env.exclude(&bad.pubkey());
+    let (ix, _) = env.open_ix(&k, &bad.pubkey(), bt, LONG, UNIT, 2, ONE);
+    env.fails(&[ix], &bad, &[], "Excluded");
+    // slippage
+    let (u, t) = env.user(1_000 * UNIT);
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, 499_999);
+    env.fails(&[ix], &u, &[], "Slippage");
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, SHORT, UNIT, 2, 500_001);
+    env.fails(&[ix], &u, &[], "Slippage");
+    // stale mark
+    env.warp(31);
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, ONE);
+    env.fails(&[ix], &u, &[], "StaleMark");
+    env.set_pm_z(&k.m, 0);
+    env.poke(&k);
+    // escrow must hold collateral + reserve (vault draw missing)
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, ONE);
+    env.fails(&[ix], &u, &[], "EscrowShort");
+    // a stranger cannot close someone else's position
+    let (pos, _) = env.open(&k, &u, t, LONG, UNIT, 2);
+    let (s, st) = env.user(0);
+    let ix = env.exit_ix(&k, "close", &s.pubkey(), &pos, &u.pubkey(), t);
+    env.fails(&[ix], &s, &[], "NotOwner");
+    let _ = st;
+    // paused
+    let mut cfg: onair_core::Config = env.get_anchor(&core_config());
+    cfg.paused = true;
+    env.set_anchor(core_config(), onair_core::ID, &cfg, 8 + <onair_core::Config as anchor_lang::Space>::INIT_SPACE);
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 2, ONE);
+    env.fails(&[ix], &u, &[], "Paused");
+}
+
+#[test]
+fn real_pm_amm_swaps_move_the_mark() {
+    let mut env = Env::new();
+    let k = env.setup_perp(26, kind::CONTINUOUS, false, 0, 3_600);
+    let meta = env.poke(&k);
+    println!("poke CU {}", meta.compute_units_consumed);
+    assert!((env.perp(&k).last_mark as i64 - 500_000).abs() <= 2);
+    // a trader buys YES through pm-AMM itself (fees to the DAO and our fee account)
+    let (t, tok) = env.user(5_000 * UNIT);
+    let (y, n) = env.trader_accounts(&t.pubkey(), &k.m);
+    let ix = env.swap_ix(&k.m, &t.pubkey(), tok, y, n, true, 2_000 * UNIT);
+    env.ok(&[ix], &t, &[]);
+    env.poke(&k);
+    let spot = env.perp(&k).ring[env.perp(&k).ring_head as usize].spot as f64 / 1e6;
+    // cross-check our integer pricing against the float formula P = Phi((y - x) / (L0 sqrt(T - t)))
+    let m = env.pm_market(&k.m);
+    let f = |b: u128| b as f64 / (1u128 << 48) as f64;
+    let leff = f(m.l_zero) * ((m.end_ts - env.now()) as f64).sqrt();
+    let z = (f(m.reserve_no) - f(m.reserve_yes)) / leff;
+    let expected = 0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2));
+    assert!(spot > 0.5, "buying YES raises the mark");
+    assert!((spot - expected).abs() < 2e-5, "spot {spot} vs float {expected}");
+    // the fee account collected the authority's 1%
+    assert_eq!(env.balance(&k.m.fees), 20 * UNIT);
+}
+
+/// erf via Abramowitz-Stegun 7.1.26 refined by one Newton step on a series; plenty for 2e-5.
+fn erf(x: f64) -> f64 {
+    // Taylor series converges fast for |x| < 3
+    let mut sum = x;
+    let mut term = x;
+    let x2 = x * x;
+    for n in 1..200 {
+        term *= -x2 / n as f64;
+        sum += term / (2 * n + 1) as f64;
+    }
+    2.0 / std::f64::consts::PI.sqrt() * sum
+}
+
+/// Randomized trade sequence: after every step the escrow holds every open position's
+/// collateral plus reserved gain (plus exactly the repayments the stub vault left behind),
+/// no position pays more than collateral + reserve, nobody loses more than collateral, and
+/// tokens are conserved across traders, escrow and the Tempo treasury.
+#[test]
+fn vault_exposure_invariant_randomized() {
+    let mut env = Env::new();
+    let k = env.setup_perp(27, kind::CONTINUOUS, false, 5, 7_200);
+    env.settle_mark_at_z(&k, 0);
+    let mut seed: u64 = 0x5eed_0f_0a1;
+    let mut rnd = move |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let users: Vec<(Keypair, Pubkey)> = (0..6).map(|_| env.user(100_000 * UNIT)).collect();
+    let tracked = |env: &Env| -> u128 {
+        let mut s = env.balance(&env.tempo_treasury) as u128 + env.balance(&k.escrow) as u128;
+        for (_, t) in users.iter() {
+            s += env.balance(t) as u128;
+        }
+        s
+    };
+    let start = tracked(&env);
+    let mut open: Vec<(usize, Pubkey, PositionOpened)> = Vec::new();
+    let mut repaid_left_in_escrow: u64 = 0;
+    let keeper = env.keeper.insecure_clone();
+    for step in 0..60 {
+        // move the pool somewhere between 8c and 92c and let the average catch up
+        let target = 80_000 + rnd(840_000);
+        env.set_pm_z(&k.m, z_for_mark(target));
+        env.poke(&k);
+        env.warp(1 + rnd(20) as i64);
+        env.set_pm_z(&k.m, z_for_mark(target));
+        env.poke(&k);
+        let mark = env.perp(&k).last_mark;
+        let action = rnd(3);
+        if action < 2 || open.is_empty() {
+            let ui = rnd(users.len() as u64) as usize;
+            let side = rnd(2) as u8;
+            let maxl = pm::max_leverage_at(mark).min(20);
+            if maxl == 0 {
+                continue;
+            }
+            let lev = 1 + rnd(maxl as u64) as u8;
+            let c = (1 + rnd(500)) * UNIT;
+            let (u, t) = (users[ui].0.insecure_clone(), users[ui].1);
+            let (pos, meta) = env.open(&k, &u, t, side, c, lev);
+            open.push((ui, pos, events::<PositionOpened>(&meta.logs).pop().unwrap()));
+        } else {
+            let i = rnd(open.len() as u64) as usize;
+            let (ui, pos, ev) = open.remove(i);
+            let (u, t) = (users[ui].0.insecure_clone(), users[ui].1);
+            let side = Side::from_u8(ev.side).unwrap();
+            let ko_now = pm::is_knocked(side, ev.ko_yes, mark);
+            let meta = if ko_now && rnd(2) == 0 {
+                let ix = env.exit_ix(&k, "knockout", &keeper.pubkey(), &pos, &u.pubkey(), t);
+                env.ok(&[ix], &keeper, &[])
+            } else {
+                let ix = env.exit_ix(&k, "close", &u.pubkey(), &pos, &u.pubkey(), t);
+                env.ok(&[ix], &u, &[])
+            };
+            let c = closed(&meta);
+            assert!(c.payout <= ev.collateral + ev.reserve, "step {step}: paid more than collateral + reserve");
+            assert!(c.pnl >= -(ev.collateral as i64), "step {step}: lost more than collateral");
+            assert!(c.vault_loss <= ev.reserve, "step {step}: vault owed more than it reserved");
+            assert_eq!(c.payout + c.vault_repaid + c.vault_income, ev.collateral + ev.reserve);
+            repaid_left_in_escrow += c.vault_repaid;
+        }
+        let p = env.perp(&k);
+        let sum_c: u64 = open.iter().map(|o| o.2.collateral).sum();
+        let sum_r: u64 = open.iter().map(|o| o.2.reserve).sum();
+        assert_eq!((p.total_collateral, p.total_reserved), (sum_c, sum_r), "step {step}: totals track positions");
+        assert_eq!(env.balance(&k.escrow), sum_c + sum_r + repaid_left_in_escrow, "step {step}: escrow covers every position exactly");
+        assert_eq!(tracked(&env), start, "step {step}: tokens conserved");
+    }
+}

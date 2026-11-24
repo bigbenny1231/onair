@@ -2070,8 +2070,10 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "onair-core",
  "onair-math",
  "onair-proof",
+ "quorum-vaults",
 ]
 
 [[package]]
@@ -2087,6 +2089,8 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "bytemuck",
+ "onair-core",
  "onair-markets",
  "onair-math",
  "onair-proof",

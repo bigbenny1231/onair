@@ -1,0 +1,18 @@
+# Test-only stand-in for the Metaplex Token Metadata program (metaqbxx...).
+# pm-AMM's initialize_market CPIs CreateMetadataAccountV3 for wallet display only and never
+# reads the metadata back, so LiteSVM tests deploy this no-op at the Metaplex address.
+# Never deployed to a cluster.
+[package]
+name = "mpl-noop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true

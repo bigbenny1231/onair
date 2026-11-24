@@ -1,12 +1,682 @@
+//! onair_markets: a thin wrapper over pm-AMM (sparkfun-labs/pm-amm, program
+//! GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y) that links each market to a stream and segment,
+//! owns the market authority (one PDA per market), seeds liquidity from the Oracle vault,
+//! resolves from an onair_proof Verdict, and routes the authority half of the 2% swap fee
+//! (0.5% to the creator, 0.5% to the Oracle vault). Trading itself goes straight to pm-AMM.
 use anchor_lang::prelude::*;
+use anchor_lang::system_program;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 
 declare_id!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+
+declare_program!(pm_amm);
+use pm_amm::accounts::Market as PmMarket;
+use pm_amm::program::PmAmm;
+
+use onair_core::{Config as CoreConfig, Creator as CoreCreator};
+use onair_proof::Verdict;
+use quorum_vaults::{Allowance, Vault};
+
+pub mod seeds {
+    pub const LINK: &[u8] = b"link";
+    /// Per-market pm-AMM authority (system-owned PDA that also pays pm-AMM rent).
+    pub const AUTH: &[u8] = b"pm_auth";
+    /// Token account (owned by the market authority) that receives the authority's 1% swap fee.
+    pub const FEES: &[u8] = b"fees";
+    /// Token account (owned by the market authority) that stages Oracle liquidity and payouts.
+    pub const STAGE: &[u8] = b"stage";
+    pub const LP_YES: &[u8] = b"lp_yes";
+    pub const LP_NO: &[u8] = b"lp_no";
+    /// Grantee-owned token account the Oracle vault pulls repayments from.
+    pub const RET: &[u8] = b"ret";
+    /// pm-AMM's own seeds.
+    pub const PM_MARKET: &[u8] = b"market";
+    pub const PM_LP: &[u8] = b"lp";
+}
+
+pub mod kind {
+    pub const SEGMENT: u8 = 0;
+    pub const STREAM: u8 = 1;
+    pub const SEASON: u8 = 2;
+}
+
+pub mod status {
+    pub const OPEN: u8 = 0;
+    pub const RESOLVED: u8 = 1;
+    /// Verdict was void: pm-AMM is left unresolved (it has no void side); holders and LPs
+    /// redeem YES+NO pairs at 1 each.
+    pub const VOID: u8 = 2;
+    /// Resolved and the Oracle vault's LP position was collected back.
+    pub const COLLECTED: u8 = 3;
+}
+
+/// pm-AMM minimum duration is "end_ts > now + 300".
+pub const MIN_DURATION_SECS: i64 = 300;
+/// Lamports reserved per Metaplex metadata account pm-AMM creates (rent for 679 bytes plus
+/// headroom for Metaplex's creation fee).
+pub const METADATA_ALLOWANCE: u64 = 25_000_000;
+pub const PM_MARKET_LEN: usize = 443;
+pub const PM_LP_LEN: usize = 8 + 32 + 32 + 16 + 8 + 16 + 16 + 1 + 16;
+pub const MINT_LEN: usize = 82;
+pub const TOKEN_ACCOUNT_LEN: usize = 165;
+/// Wrapped SOL, the Real-mode mint.
+pub const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
+
+/// One per pm-AMM market. Verdict subject for resolution is this account's key.
+/// PDA seeds: [LINK, pm_market].
+#[account]
+#[derive(InitSpace)]
+pub struct MarketLink {
+    pub pm_market: Pubkey,
+    pub pm_market_id: u64,
+    /// onair_calls Stream this market belongs to.
+    pub stream: Pubkey,
+    pub segment: u32,
+    pub kind: u8,
+    pub mode: u8,
+    pub status: u8,
+    /// onair_proof outcome once resolved (1 yes, 2 no, 3 void).
+    pub outcome: u8,
+    /// Creator wallet that receives 0.5% of volume.
+    pub creator: Pubkey,
+    pub mint: Pubkey,
+    pub authority: Pubkey,
+    pub fee_account: Pubkey,
+    pub stage: Pubkey,
+    pub end_ts: i64,
+    pub created_at: i64,
+    pub lp_deposited: u64,
+    pub lp_returned: u64,
+    pub fees_to_creator: u64,
+    pub fees_to_oracle: u64,
+    pub auth_bump: u8,
+    pub bump: u8,
+}
+
+#[event]
+pub struct MarketCreated {
+    pub link: Pubkey,
+    pub pm_market: Pubkey,
+    pub pm_market_id: u64,
+    pub stream: Pubkey,
+    pub segment: u32,
+    pub kind: u8,
+    pub mode: u8,
+    pub creator: Pubkey,
+    pub end_ts: i64,
+    pub initial_price_bps: u16,
+}
+#[event]
+pub struct LiquidityDeposited {
+    pub link: Pubkey,
+    pub amount: u64,
+    pub total: u64,
+}
+#[event]
+pub struct MarketResolved {
+    pub link: Pubkey,
+    pub pm_market: Pubkey,
+    pub outcome: u8,
+    pub verdict: Pubkey,
+}
+#[event]
+pub struct FeesRouted {
+    pub link: Pubkey,
+    pub to_creator: u64,
+    pub to_oracle: u64,
+}
+#[event]
+pub struct LiquidityCollected {
+    pub link: Pubkey,
+    pub returned: u64,
+    pub principal: u64,
+    pub loss: u64,
+    pub gain: u64,
+}
+
+#[error_code]
+pub enum MarketsError {
+    #[msg("end time must be more than 300 s out")]
+    EndTooSoon,
+    #[msg("unknown market kind")]
+    BadKind,
+    #[msg("unknown mode")]
+    BadMode,
+    #[msg("collateral mint does not match the mode")]
+    WrongMint,
+    #[msg("pm-AMM market address does not match the market id")]
+    WrongPmMarket,
+    #[msg("market is not open")]
+    NotOpen,
+    #[msg("market is not resolved")]
+    NotResolved,
+    #[msg("verdict is not final")]
+    VerdictNotFinal,
+    #[msg("verdict has no outcome")]
+    NoOutcome,
+    #[msg("market has not reached its end time")]
+    NotEnded,
+    #[msg("only the Onair admin may do this")]
+    NotAdmin,
+    #[msg("vault does not match")]
+    WrongVault,
+    #[msg("token account does not match")]
+    WrongTokenAccount,
+    #[msg("liquidity draw did not arrive")]
+    DrawShort,
+    #[msg("zero amount")]
+    ZeroAmount,
+    #[msg("nothing to route")]
+    NothingToRoute,
+    #[msg("math overflow")]
+    Overflow,
+}
+
+fn mode_mint(config: &CoreConfig, mode: u8) -> Result<Pubkey> {
+    match mode {
+        0 => Ok(config.pts_mint),
+        1 => Ok(NATIVE_MINT),
+        _ => err!(MarketsError::BadMode),
+    }
+}
+
+/// Make sure a system-owned PDA holds at least `target` lamports, paid by `payer`.
+fn top_up<'info>(
+    system: &Program<'info, System>,
+    payer: &AccountInfo<'info>,
+    pda: &AccountInfo<'info>,
+    target: u64,
+) -> Result<()> {
+    let have = pda.lamports();
+    if have < target {
+        system_program::transfer(
+            CpiContext::new(system.key(), system_program::Transfer { from: payer.clone(), to: pda.clone() }),
+            target - have,
+        )?;
+    }
+    Ok(())
+}
+
+/// Plain token transfer signed by a market authority.
+fn auth_transfer<'info>(
+    token_program: &Program<'info, Token>,
+    from: AccountInfo<'info>,
+    to: AccountInfo<'info>,
+    authority: AccountInfo<'info>,
+    signer: &[&[&[u8]]],
+    amount: u64,
+) -> Result<()> {
+    if amount == 0 {
+        return Ok(());
+    }
+    token::transfer(
+        CpiContext::new_with_signer(token_program.key(), Transfer { from, to, authority }, signer),
+        amount,
+    )
+}
 
 #[program]
 pub mod onair_markets {
     use super::*;
-    pub fn ping(_ctx: Context<Ping>) -> Result<()> { Ok(()) }
+
+    /// Create a pm-AMM binary market with this program's per-market PDA as authority, linked to
+    /// a stream and segment. The signer must be a registered creator (house included).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_market(
+        ctx: Context<CreateMarket>,
+        market_id: u64,
+        end_ts: i64,
+        name: String,
+        initial_price_bps: u16,
+        kind: u8,
+        mode: u8,
+        stream: Pubkey,
+        segment: u32,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(end_ts > now.checked_add(MIN_DURATION_SECS).ok_or(MarketsError::Overflow)?, MarketsError::EndTooSoon);
+        require!(kind <= kind::SEASON, MarketsError::BadKind);
+        require_keys_eq!(ctx.accounts.collateral_mint.key(), mode_mint(&ctx.accounts.core_config, mode)?, MarketsError::WrongMint);
+        let (expected, _) = Pubkey::find_program_address(&[seeds::PM_MARKET, &market_id.to_le_bytes()], &pm_amm::ID);
+        require_keys_eq!(ctx.accounts.pm_market.key(), expected, MarketsError::WrongPmMarket);
+
+        // The authority PDA is pm-AMM's payer: fund rent for the market, two mints, the vault
+        // and two metadata accounts, and keep it rent-exempt as a bare system account.
+        let rent = Rent::get()?;
+        let need = rent.minimum_balance(PM_MARKET_LEN)
+            + 2 * rent.minimum_balance(MINT_LEN)
+            + rent.minimum_balance(TOKEN_ACCOUNT_LEN)
+            + 2 * METADATA_ALLOWANCE
+            + rent.minimum_balance(0);
+        top_up(&ctx.accounts.system_program, &ctx.accounts.creator.to_account_info(), &ctx.accounts.authority.to_account_info(), need)?;
+
+        let pm_key = ctx.accounts.pm_market.key();
+        let auth_bump = ctx.bumps.authority;
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[auth_bump]]];
+        pm_amm::cpi::initialize_market(
+            CpiContext::new_with_signer(
+                ctx.accounts.pm_amm_program.key(),
+                pm_amm::cpi::accounts::InitializeMarket {
+                    authority: ctx.accounts.authority.to_account_info(),
+                    market: ctx.accounts.pm_market.to_account_info(),
+                    collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
+                    yes_mint: ctx.accounts.yes_mint.to_account_info(),
+                    no_mint: ctx.accounts.no_mint.to_account_info(),
+                    vault: ctx.accounts.pm_vault.to_account_info(),
+                    yes_metadata: ctx.accounts.yes_metadata.to_account_info(),
+                    no_metadata: ctx.accounts.no_metadata.to_account_info(),
+                    token_metadata_program: ctx.accounts.token_metadata_program.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                    rent: ctx.accounts.rent.to_account_info(),
+                },
+                signer,
+            ),
+            market_id,
+            end_ts,
+            name,
+            initial_price_bps,
+        )?;
+
+        let link = &mut ctx.accounts.link;
+        link.pm_market = pm_key;
+        link.pm_market_id = market_id;
+        link.stream = stream;
+        link.segment = segment;
+        link.kind = kind;
+        link.mode = mode;
+        link.status = status::OPEN;
+        link.outcome = 0;
+        link.creator = ctx.accounts.creator.key();
+        link.mint = ctx.accounts.collateral_mint.key();
+        link.authority = ctx.accounts.authority.key();
+        link.fee_account = ctx.accounts.fee_account.key();
+        link.stage = ctx.accounts.stage.key();
+        link.end_ts = end_ts;
+        link.created_at = now;
+        link.auth_bump = auth_bump;
+        link.bump = ctx.bumps.link;
+        emit!(MarketCreated {
+            link: link.key(),
+            pm_market: pm_key,
+            pm_market_id: market_id,
+            stream,
+            segment,
+            kind,
+            mode,
+            creator: link.creator,
+            end_ts,
+            initial_price_bps,
+        });
+        Ok(())
+    }
+
+    /// Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)
+    /// into the market's stage account, then deposit as the market authority. The LP position
+    /// belongs to the authority and comes back to the vault through `collect_liquidity`.
+    pub fn deposit_liquidity(ctx: Context<DepositLiquidity>, amount: u64) -> Result<()> {
+        require!(amount > 0, MarketsError::ZeroAmount);
+        require!(ctx.accounts.link.status == status::OPEN, MarketsError::NotOpen);
+        let grantee_bump = ctx.bumps.grantee_auth;
+        let gsigner: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[grantee_bump]]];
+        quorum_vaults::cpi::draw(
+            CpiContext::new_with_signer(
+                ctx.accounts.quorum_vaults_program.key(),
+                quorum_vaults::cpi::accounts::Draw {
+                    vault: ctx.accounts.oracle_vault.to_account_info(),
+                    allowance: ctx.accounts.allowance.to_account_info(),
+                    treasury: ctx.accounts.oracle_treasury.to_account_info(),
+                    destination: ctx.accounts.stage.to_account_info(),
+                    grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                },
+                gsigner,
+            ),
+            amount,
+        )?;
+        ctx.accounts.stage.reload()?;
+        require!(ctx.accounts.stage.amount >= amount, MarketsError::DrawShort);
+
+        let rent = Rent::get()?;
+        let need = rent.minimum_balance(PM_LP_LEN) + rent.minimum_balance(0);
+        top_up(&ctx.accounts.system_program, &ctx.accounts.admin.to_account_info(), &ctx.accounts.authority.to_account_info(), need)?;
+
+        let pm_key = ctx.accounts.pm_market.key();
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[ctx.accounts.link.auth_bump]]];
+        pm_amm::cpi::deposit_liquidity(
+            CpiContext::new_with_signer(
+                ctx.accounts.pm_amm_program.key(),
+                pm_amm::cpi::accounts::DepositLiquidity {
+                    signer: ctx.accounts.authority.to_account_info(),
+                    market: ctx.accounts.pm_market.to_account_info(),
+                    collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
+                    vault: ctx.accounts.pm_vault.to_account_info(),
+                    user_collateral: ctx.accounts.stage.to_account_info(),
+                    lp_position: ctx.accounts.lp_position.to_account_info(),
+                    system_program: ctx.accounts.system_program.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                },
+                signer,
+            ),
+            amount,
+        )?;
+        let link = &mut ctx.accounts.link;
+        link.lp_deposited = link.lp_deposited.checked_add(amount).ok_or(MarketsError::Overflow)?;
+        emit!(LiquidityDeposited { link: link.key(), amount, total: link.lp_deposited });
+        Ok(())
+    }
+
+    /// Resolve from a final onair_proof Verdict whose subject is this link. Yes/No resolves
+    /// pm-AMM (it requires end time reached); Void leaves pm-AMM unresolved and marks the link.
+    pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
+        let link = &mut ctx.accounts.link;
+        require!(link.status == status::OPEN, MarketsError::NotOpen);
+        let v = &ctx.accounts.verdict;
+        require!(v.status == onair_proof::status::FINAL, MarketsError::VerdictNotFinal);
+        let side = match v.outcome {
+            onair_proof::outcome::YES => Some(pm_amm::types::Side::Yes),
+            onair_proof::outcome::NO => Some(pm_amm::types::Side::No),
+            onair_proof::outcome::VOID => None,
+            _ => return err!(MarketsError::NoOutcome),
+        };
+        if let Some(side) = side {
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= link.end_ts, MarketsError::NotEnded);
+            let pm_key = link.pm_market;
+            let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[link.auth_bump]]];
+            pm_amm::cpi::resolve_market(
+                CpiContext::new_with_signer(
+                    ctx.accounts.pm_amm_program.key(),
+                    pm_amm::cpi::accounts::ResolveMarket {
+                        signer: ctx.accounts.authority.to_account_info(),
+                        market: ctx.accounts.pm_market.to_account_info(),
+                    },
+                    signer,
+                ),
+                side,
+            )?;
+            link.status = status::RESOLVED;
+        } else {
+            link.status = status::VOID;
+        }
+        link.outcome = v.outcome;
+        emit!(MarketResolved { link: link.key(), pm_market: link.pm_market, outcome: v.outcome, verdict: v.key() });
+        Ok(())
+    }
+
+    /// Split the authority's 1% swap fee: half to the creator (0.5% of volume), half to the
+    /// Oracle vault treasury (0.5%). Permissionless.
+    pub fn route_fees(ctx: Context<RouteFees>) -> Result<()> {
+        let amount = ctx.accounts.fee_account.amount;
+        require!(amount > 0, MarketsError::NothingToRoute);
+        let to_creator = amount / 2;
+        let to_oracle = amount - to_creator;
+        let link = &ctx.accounts.link;
+        let pm_key = link.pm_market;
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[link.auth_bump]]];
+        let tp = &ctx.accounts.token_program;
+        let auth = ctx.accounts.authority.to_account_info();
+        auth_transfer(tp, ctx.accounts.fee_account.to_account_info(), ctx.accounts.creator_token.to_account_info(), auth.clone(), signer, to_creator)?;
+        auth_transfer(tp, ctx.accounts.fee_account.to_account_info(), ctx.accounts.oracle_treasury.to_account_info(), auth, signer, to_oracle)?;
+        let link = &mut ctx.accounts.link;
+        link.fees_to_creator = link.fees_to_creator.checked_add(to_creator).ok_or(MarketsError::Overflow)?;
+        link.fees_to_oracle = link.fees_to_oracle.checked_add(to_oracle).ok_or(MarketsError::Overflow)?;
+        emit!(FeesRouted { link: link.key(), to_creator, to_oracle });
+        Ok(())
+    }
+
+    /// After resolution: claim the authority's LP residuals and winnings from pm-AMM, then hand
+    /// everything back to the Oracle vault. `repay(principal - loss, loss)` closes the drawn
+    /// principal exactly (amount + loss == principal); anything above principal is a plain
+    /// transfer to the treasury. Permissionless.
+    pub fn collect_liquidity(ctx: Context<CollectLiquidity>) -> Result<()> {
+        require!(ctx.accounts.link.status == status::RESOLVED, MarketsError::NotResolved);
+        let pm_key = ctx.accounts.pm_market.key();
+        let auth_bump = ctx.accounts.link.auth_bump;
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[auth_bump]]];
+        let before = ctx.accounts.stage.amount;
+        if ctx.accounts.lp_position.data_len() > 0 {
+            pm_amm::cpi::claim_lp_residuals(CpiContext::new_with_signer(
+                ctx.accounts.pm_amm_program.key(),
+                pm_amm::cpi::accounts::ClaimLpResiduals {
+                    signer: ctx.accounts.authority.to_account_info(),
+                    market: ctx.accounts.pm_market.to_account_info(),
+                    yes_mint: ctx.accounts.yes_mint.to_account_info(),
+                    no_mint: ctx.accounts.no_mint.to_account_info(),
+                    lp_position: ctx.accounts.lp_position.to_account_info(),
+                    user_yes: ctx.accounts.lp_yes.to_account_info(),
+                    user_no: ctx.accounts.lp_no.to_account_info(),
+                    token_program: ctx.accounts.token_program.to_account_info(),
+                },
+                signer,
+            ))?;
+        }
+        ctx.accounts.lp_yes.reload()?;
+        ctx.accounts.lp_no.reload()?;
+        if ctx.accounts.lp_yes.amount > 0 || ctx.accounts.lp_no.amount > 0 {
+            pm_amm::cpi::claim_winnings(
+                CpiContext::new_with_signer(
+                    ctx.accounts.pm_amm_program.key(),
+                    pm_amm::cpi::accounts::ClaimWinnings {
+                        signer: ctx.accounts.authority.to_account_info(),
+                        market: ctx.accounts.pm_market.to_account_info(),
+                        collateral_mint: ctx.accounts.collateral_mint.to_account_info(),
+                        yes_mint: ctx.accounts.yes_mint.to_account_info(),
+                        no_mint: ctx.accounts.no_mint.to_account_info(),
+                        vault: ctx.accounts.pm_vault.to_account_info(),
+                        user_yes: ctx.accounts.lp_yes.to_account_info(),
+                        user_no: ctx.accounts.lp_no.to_account_info(),
+                        user_collateral: ctx.accounts.stage.to_account_info(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                    },
+                    signer,
+                ),
+                0,
+            )?;
+        }
+        ctx.accounts.stage.reload()?;
+        let returned = ctx.accounts.stage.amount.checked_sub(before).ok_or(MarketsError::Overflow)?;
+        let principal = ctx.accounts.link.lp_deposited;
+        let back = core::cmp::min(returned, principal);
+        let loss = principal - back;
+        let gain = returned - back;
+
+        let grantee_bump = ctx.bumps.grantee_auth;
+        let gsigner: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[grantee_bump]]];
+        // The vault pulls repayments from a grantee-owned source; the stage belongs to the
+        // market authority (pm-AMM needs the payout owner to be the signer), so hop once.
+        let tp = &ctx.accounts.token_program;
+        auth_transfer(tp, ctx.accounts.stage.to_account_info(), ctx.accounts.ret.to_account_info(), ctx.accounts.authority.to_account_info(), signer, back)?;
+        if principal > 0 {
+            quorum_vaults::cpi::repay(
+                CpiContext::new_with_signer(
+                    ctx.accounts.quorum_vaults_program.key(),
+                    quorum_vaults::cpi::accounts::Repay {
+                        vault: ctx.accounts.oracle_vault.to_account_info(),
+                        allowance: ctx.accounts.allowance.to_account_info(),
+                        source: ctx.accounts.ret.to_account_info(),
+                        treasury: ctx.accounts.oracle_treasury.to_account_info(),
+                        grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                    },
+                    gsigner,
+                ),
+                back,
+                loss,
+            )?;
+        }
+        auth_transfer(tp, ctx.accounts.stage.to_account_info(), ctx.accounts.oracle_treasury.to_account_info(), ctx.accounts.authority.to_account_info(), signer, gain)?;
+        let link = &mut ctx.accounts.link;
+        link.lp_returned = returned;
+        link.status = status::COLLECTED;
+        emit!(LiquidityCollected { link: link.key(), returned, principal, loss, gain });
+        Ok(())
+    }
 }
 
 #[derive(Accounts)]
-pub struct Ping {}
+#[instruction(market_id: u64)]
+pub struct CreateMarket<'info> {
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CREATOR, creator.key().as_ref()], bump = core_creator.bump, seeds::program = onair_core::ID)]
+    pub core_creator: Box<Account<'info, CoreCreator>>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(init, payer = creator, space = 8 + MarketLink::INIT_SPACE, seeds = [seeds::LINK, pm_market.key().as_ref()], bump)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: per-market pm-AMM authority, a bare system account PDA of this program.
+    #[account(mut, seeds = [seeds::AUTH, pm_market.key().as_ref()], bump)]
+    pub authority: SystemAccount<'info>,
+    /// CHECK: created by pm-AMM; address checked against market_id in the handler.
+    #[account(mut)]
+    pub pm_market: UncheckedAccount<'info>,
+    pub collateral_mint: Box<Account<'info, Mint>>,
+    /// CHECK: created and checked by pm-AMM (PDA of pm-AMM).
+    #[account(mut)]
+    pub yes_mint: UncheckedAccount<'info>,
+    /// CHECK: created and checked by pm-AMM.
+    #[account(mut)]
+    pub no_mint: UncheckedAccount<'info>,
+    /// CHECK: created and checked by pm-AMM.
+    #[account(mut)]
+    pub pm_vault: UncheckedAccount<'info>,
+    /// CHECK: Metaplex metadata, created by pm-AMM's CPI.
+    #[account(mut)]
+    pub yes_metadata: UncheckedAccount<'info>,
+    /// CHECK: Metaplex metadata, created by pm-AMM's CPI.
+    #[account(mut)]
+    pub no_metadata: UncheckedAccount<'info>,
+    #[account(init, payer = creator, seeds = [seeds::FEES, link.key().as_ref()], bump, token::mint = collateral_mint, token::authority = authority)]
+    pub fee_account: Box<Account<'info, TokenAccount>>,
+    #[account(init, payer = creator, seeds = [seeds::STAGE, link.key().as_ref()], bump, token::mint = collateral_mint, token::authority = authority)]
+    pub stage: Box<Account<'info, TokenAccount>>,
+    /// CHECK: pm-AMM checks it is the Metaplex token metadata program.
+    pub token_metadata_program: UncheckedAccount<'info>,
+    pub pm_amm_program: Program<'info, PmAmm>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct DepositLiquidity<'info> {
+    #[account(mut, address = core_config.admin @ MarketsError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(mut, has_one = pm_market, has_one = authority, has_one = stage)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority.
+    #[account(mut)]
+    pub authority: SystemAccount<'info>,
+    #[account(mut)]
+    pub pm_market: Box<Account<'info, PmMarket>>,
+    #[account(address = link.mint)]
+    pub collateral_mint: Box<Account<'info, Mint>>,
+    /// CHECK: pm-AMM checks has_one vault.
+    #[account(mut)]
+    pub pm_vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub stage: Box<Account<'info, TokenAccount>>,
+    /// CHECK: pm-AMM LP position PDA [lp, market, authority], created by pm-AMM.
+    #[account(mut, seeds = [seeds::PM_LP, pm_market.key().as_ref(), authority.key().as_ref()], bump, seeds::program = pm_amm::ID)]
+    pub lp_position: UncheckedAccount<'info>,
+    #[account(mut, seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::ORACLE], &[link.mode]], bump = oracle_vault.bump, seeds::program = quorum_vaults::ID)]
+    pub oracle_vault: Box<Account<'info, Vault>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::ALLOWANCE, oracle_vault.key().as_ref(), crate::ID.as_ref()], bump = allowance.bump, seeds::program = quorum_vaults::ID)]
+    pub allowance: Box<Account<'info, Allowance>>,
+    /// CHECK: Oracle vault treasury, matched to the vault.
+    #[account(mut, address = oracle_vault.treasury @ MarketsError::WrongVault)]
+    pub oracle_treasury: UncheckedAccount<'info>,
+    /// CHECK: this program's grantee PDA, signs the draw.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
+    pub pm_amm_program: Program<'info, PmAmm>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Resolve<'info> {
+    pub cranker: Signer<'info>,
+    #[account(mut, has_one = pm_market, has_one = authority)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority; signs pm-AMM resolve.
+    pub authority: UncheckedAccount<'info>,
+    /// CHECK: pm-AMM market, matched to the link; pm-AMM checks the rest.
+    #[account(mut)]
+    pub pm_market: UncheckedAccount<'info>,
+    #[account(seeds = [onair_proof::seeds::VERDICT, link.key().as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
+    pub verdict: Box<Account<'info, Verdict>>,
+    pub pm_amm_program: Program<'info, PmAmm>,
+}
+
+#[derive(Accounts)]
+pub struct RouteFees<'info> {
+    pub cranker: Signer<'info>,
+    #[account(mut, has_one = authority, has_one = fee_account)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority.
+    pub authority: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub fee_account: Box<Account<'info, TokenAccount>>,
+    #[account(mut, constraint = creator_token.owner == link.creator @ MarketsError::WrongTokenAccount, constraint = creator_token.mint == link.mint @ MarketsError::WrongTokenAccount)]
+    pub creator_token: Box<Account<'info, TokenAccount>>,
+    #[account(seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::ORACLE], &[link.mode]], bump = oracle_vault.bump, seeds::program = quorum_vaults::ID)]
+    pub oracle_vault: Box<Account<'info, Vault>>,
+    /// CHECK: Oracle vault treasury.
+    #[account(mut, address = oracle_vault.treasury @ MarketsError::WrongVault)]
+    pub oracle_treasury: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct CollectLiquidity<'info> {
+    #[account(mut)]
+    pub cranker: Signer<'info>,
+    #[account(mut, has_one = pm_market, has_one = authority, has_one = stage)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA.
+    #[account(mut)]
+    pub authority: SystemAccount<'info>,
+    /// CHECK: pm-AMM market; pm-AMM checks mints and vault against it.
+    #[account(mut)]
+    pub pm_market: UncheckedAccount<'info>,
+    #[account(address = link.mint)]
+    pub collateral_mint: Box<Account<'info, Mint>>,
+    #[account(mut)]
+    pub yes_mint: Box<Account<'info, Mint>>,
+    #[account(mut)]
+    pub no_mint: Box<Account<'info, Mint>>,
+    /// CHECK: pm-AMM vault.
+    #[account(mut)]
+    pub pm_vault: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub stage: Box<Account<'info, TokenAccount>>,
+    #[account(init_if_needed, payer = cranker, seeds = [seeds::LP_YES, link.key().as_ref()], bump, token::mint = yes_mint, token::authority = authority)]
+    pub lp_yes: Box<Account<'info, TokenAccount>>,
+    #[account(init_if_needed, payer = cranker, seeds = [seeds::LP_NO, link.key().as_ref()], bump, token::mint = no_mint, token::authority = authority)]
+    pub lp_no: Box<Account<'info, TokenAccount>>,
+    /// Grantee-owned account the Oracle vault pulls the repayment from.
+    #[account(init_if_needed, payer = cranker, seeds = [seeds::RET, link.key().as_ref()], bump, token::mint = collateral_mint, token::authority = grantee_auth)]
+    pub ret: Box<Account<'info, TokenAccount>>,
+    /// CHECK: pm-AMM LP position of the authority.
+    #[account(mut, seeds = [seeds::PM_LP, pm_market.key().as_ref(), authority.key().as_ref()], bump, seeds::program = pm_amm::ID)]
+    pub lp_position: UncheckedAccount<'info>,
+    #[account(mut, seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::ORACLE], &[link.mode]], bump = oracle_vault.bump, seeds::program = quorum_vaults::ID)]
+    pub oracle_vault: Box<Account<'info, Vault>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::ALLOWANCE, oracle_vault.key().as_ref(), crate::ID.as_ref()], bump = allowance.bump, seeds::program = quorum_vaults::ID)]
+    pub allowance: Box<Account<'info, Allowance>>,
+    /// CHECK: Oracle vault treasury.
+    #[account(mut, address = oracle_vault.treasury @ MarketsError::WrongVault)]
+    pub oracle_treasury: UncheckedAccount<'info>,
+    /// CHECK: this program's grantee PDA.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
+    pub pm_amm_program: Program<'info, PmAmm>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
