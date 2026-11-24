@@ -33,3 +33,12 @@ License: https://mixkit.co/license/#videoFree
 React, Vite, Tailwind CSS, Framer Motion, GSAP (GreenSock standard "no charge" license), Radix UI, vaul, cmdk, zustand, canvas-confetti, and lightweight-charts by TradingView (Apache-2.0). The in-chart logo is off; every chart and the footer carry a visible "Charts by TradingView" link to https://www.tradingview.com/ as its NOTICE asks. All are under their respective licenses.
 
 Icons and marks (coins, creators, identicons, vaults) are original to this project.
+
+## House channels (packages/house-sim, services/house-runner)
+- **Stockfish 19** (GPL v3) via **stockfish.js / stockfish.wasm** 19.0.1, lite single-thread build, used as the Engine Room players and judge. Source: https://github.com/official-stockfish/Stockfish and https://github.com/nmrugg/stockfish.js. It runs as a separate engine process (Node) or Web Worker (browser) speaking UCI; the unmodified engine files ship from the `stockfish` npm package with their license.
+- **Rapier 2D** (`@dimforge/rapier2d-deterministic-compat` 0.21.0, Apache-2.0) by Dimforge, cross-platform deterministic build: https://github.com/dimforge/rapier.js
+- **chess.js** 1.4.0 (BSD-2-Clause): https://github.com/jhlywa/chess.js
+- **noble-curves / noble-hashes** 2.4.0 (MIT) by Paul Miller, for Ed25519, BLS12-381 and SHA-256: https://github.com/paulmillr/noble-curves
+- **drand quicknet** public randomness by the League of Entropy: https://drand.love. The round 123 test vector matches https://github.com/noislabs/drand-verify.
+- **ws** 8.23.0 (MIT): https://github.com/websockets/ws
+- Higher or Lower fact sets: 2020 US census city populations (US Census Bureau), mountain heights and river lengths from public reference figures.
