@@ -36,6 +36,8 @@ export interface CallSpec {
   openAt: number;
   lockAt?: number;
   watchEndsAt?: number;
+  /** The caller proved the call on chain (Studio) or is the operator (bearer token). Only these get a root posted when requireVerified is set. */
+  verified?: boolean;
 }
 
 export class InputError extends Error {}
@@ -59,6 +61,12 @@ export interface WorkerOptions {
   ffmpegPath?: string;
   /** Restart a dropped live source after this many ms (doubling to 60 s). 0 = never. */
   restartMs?: number;
+  /** Post a root only for calls registered with verified: true (the worker pays the rent; OFF-PROOF-BRIDGE-9). */
+  requireVerified?: boolean;
+  /** Open calls one stream may hold at once. */
+  maxOpenCallsPerStream?: number;
+  /** Frames not in any call are deleted after this many ms (default 10 min). */
+  frameRetentionMs?: number;
 }
 
 interface StreamState {
@@ -183,10 +191,7 @@ export class ProofWorker {
       st.recent.push(ref);
       while (st.recent.length && st.recent[0]!.ts < f.ts - RECENT_MS) st.recent.shift();
     }
-    for (const rec of this.o.calls.all()) {
-      if (rec.streamId !== streamId || rec.status !== "open") continue;
-      this.attach(rec, ref);
-    }
+    for (const rec of this.o.calls.openFor(streamId)) this.attach(rec, ref);
     return ref;
   }
 
@@ -213,12 +218,13 @@ export class ProofWorker {
     }
     if (watchEndsAt - spec.openAt > 10 * 60_000) throw new InputError("a call window longer than 10 minutes is not a call");
     const existing = this.o.calls.get(spec.callId);
+    if (!existing && this.o.calls.openCount(spec.streamId) >= (this.o.maxOpenCallsPerStream ?? 64)) throw new InputError("this stream already has the most open calls it may");
     if (existing) {
       const same = existing.streamId === spec.streamId && existing.openAt === spec.openAt && existing.watchEndsAt === watchEndsAt;
       if (!same) throw new InputError(`call ${spec.callId} is already registered with a different window`);
       return existing;
     }
-    const rec: CallRecord = { callId: spec.callId, streamId: spec.streamId, openAt: spec.openAt, lockAt, watchEndsAt, status: "open", frames: [] };
+    const rec: CallRecord = { callId: spec.callId, streamId: spec.streamId, openAt: spec.openAt, lockAt, watchEndsAt, status: "open", frames: [], verified: spec.verified === true };
     const st = this.streams.get(spec.streamId);
     for (const ref of st?.recent ?? []) this.attach(rec, ref);
     this.o.calls.save(rec);
@@ -293,6 +299,14 @@ export class ProofWorker {
   private async post(rec: CallRecord): Promise<CallRecord> {
     if (!rec.root || rec.firstTs === undefined || rec.lastTs === undefined) throw new Error("call has no root to post");
     if (rec.permanent) return rec;
+    if (this.o.requireVerified && !rec.verified) {
+      rec.status = "failed";
+      rec.permanent = true;
+      rec.lastError = "call was not verified on chain; the worker only pays rent for verified calls";
+      this.o.calls.save(rec);
+      this.log.log("warn", "root not posted: call not verified", { callId: rec.callId });
+      return rec;
+    }
     rec.status = "posting";
     this.o.calls.save(rec);
     const creator = this.streams.get(rec.streamId)?.spec.creator ?? rec.creator;
@@ -345,6 +359,14 @@ export class ProofWorker {
     const index = which.hash !== undefined ? rec.frames.findIndex((f) => f.hash === which.hash) : which.index ?? -1;
     if (index < 0 || index >= rec.frames.length) return null;
     return buildProof(rec.frames.map((f) => fromHex(f.hash)), index);
+  }
+
+  /** Deletes stored frames that no call references and that are older than the retention window. */
+  async pruneFrames(): Promise<number> {
+    const keep = new Set<string>();
+    for (const rec of this.o.calls.all()) for (const f of rec.frames) keep.add(f.hash);
+    for (const st of this.streams.values()) for (const f of st.recent) keep.add(f.hash);
+    return this.o.store.pruneFrames ? this.o.store.pruneFrames((h) => keep.has(h), this.now() - (this.o.frameRetentionMs ?? 600_000)) : 0;
   }
 
   async shutdown() {

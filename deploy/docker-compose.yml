@@ -255,7 +255,17 @@ services:
       LIVEKIT_URL: ${LIVEKIT_URL:-}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      # Must carry {streamKey}: the RTMP listener only accepts a publisher that uses that per-stream secret,
+      # e.g. rtmp://onair.example.com:{port}/live/{streamKey}
       PROOF_RTMP_PUSH_URL: ${PROOF_RTMP_PUSH_URL:-}
+      # Studio (creator browser starts its own ingest with a wallet signature). Required with PROOF_CHAIN=solana:
+      # the worker's public URL, signed by the Studio as "aud"; a dedicated PROOF_PAYER_KEYPAIR pays FrameRoot rent.
+      PROOF_STUDIO: ${PROOF_STUDIO:-}
+      PROOF_STUDIO_AUDIENCE: ${PROOF_STUDIO_AUDIENCE:-}
+      PROOF_STUDIO_RTMP_PORT_BASE: ${PROOF_STUDIO_RTMP_PORT_BASE:-1955}
+      PROOF_STUDIO_RTMP_PORTS: ${PROOF_STUDIO_RTMP_PORTS:-8}
+      ONAIR_CORE_PROGRAM_ID: ${ONAIR_CORE_PROGRAM_ID:-}
+      ONAIR_CALLS_PROGRAM_ID: ${ONAIR_CALLS_PROGRAM_ID:-}
       PROOF_PUBLIC_BASE: /proof
       PROOF_DATA_DIR: /data
       PORT: "8791"
@@ -263,8 +273,11 @@ services:
       - proof_data:/data
       # Feed keypair files (proof-feed.json, ...), readable by uid 1000 only, never committed.
       - ./keys:/keys:ro
-    # Public reads go through Caddy at /proof/*. LiveKit egress pushes RTMP to 1935+: publish
-    # those ports (or put them behind a firewall rule for LiveKit's egress IPs) when LIVEKIT_URL is set.
+    # Public reads go through Caddy at /proof/*. LiveKit egress pushes RTMP to 1935+ and Studio encoders to
+    # 1955+: publish only the ports you use, and only the range you set in PROOF_RTMP_PORTS /
+    # PROOF_STUDIO_RTMP_PORTS (no `ports:` block here on purpose). Every listener sits behind a stream-key gate,
+    # but a firewall allow-list for LiveKit's egress IPs is still the right second layer. Example:
+    #   ports: ["1955-1962:1955-1962"]
     networks: [internal, egress]
     cpus: 1.0
     mem_limit: 512m

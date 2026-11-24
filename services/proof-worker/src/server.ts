@@ -137,7 +137,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
-        if (method === "POST" && path === "/studio/calls") return json(res, 200, callView(st.openCall(await body(req)) as CallRecord, opts.publicBase));
+        if (method === "POST" && path === "/studio/calls") return json(res, 200, callView((await st.openCall(await body(req))) as CallRecord, opts.publicBase));
         const k = /^\/studio\/streams\/([A-Za-z0-9_-]{8,128})$/.exec(path);
         if (method === "GET" && k) {
           const info = st.info(k[1]!);
@@ -171,7 +171,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       if (method === "POST" && path === "/calls") {
         const b = await body(req);
         const num = (k: string) => (b[k] === undefined ? undefined : Number(b[k]));
-        const rec = worker.openCall({ callId: String(b.callId ?? ""), streamId: String(b.streamId ?? ""), openAt: num("openAt") ?? NaN, lockAt: num("lockAt"), watchEndsAt: num("watchEndsAt") });
+        const rec = worker.openCall({ callId: String(b.callId ?? ""), streamId: String(b.streamId ?? ""), openAt: num("openAt") ?? NaN, lockAt: num("lockAt"), watchEndsAt: num("watchEndsAt"), verified: true });
         return json(res, 200, callView(rec, opts.publicBase));
       }
       m = /^\/calls\/([1-9A-HJ-NP-Za-km-z]{32,44})\/close$/.exec(path);
