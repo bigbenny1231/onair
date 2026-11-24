@@ -8,6 +8,7 @@
 
 export * from "./commitment";
 export * from "./dispute";
+export * from "./drawSnapshot";
 export * from "./frameRoot";
 export * from "./panel";
 export * from "./proofConfig";

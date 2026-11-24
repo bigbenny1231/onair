@@ -17,7 +17,7 @@ import { programIds } from "./pda";
 
 export type { Call, Position as CallPosition, RideRound, RidePosition, Stream, Wallet as CallWallet, SessionToken, Treasury, CallsConfig } from "./generated/calls/accounts";
 export type { Config as CoreConfig, Creator, Profile } from "./generated/core/accounts";
-export type { Verdict, Dispute, Panel, Resolver, ResolverRegistry, ProofConfig, Commitment } from "./generated/proof/accounts";
+export type { Verdict, Dispute, Panel, Resolver, ResolverRegistry, ProofConfig, Commitment, DrawSnapshot } from "./generated/proof/accounts";
 export type { MarketLink } from "./generated/markets/accounts";
 export type { PerpMarket, PerpPosition } from "./generated/perps/accounts";
 export type { Coin, CoinsConfig, Screening } from "./generated/coins/accounts";
@@ -71,6 +71,7 @@ export function reader(rpc: RpcT) {
     resolver: (a: Address) => one(rpc, a, P.getResolverDecoder()),
     registry: (a: Address) => one(rpc, a, P.getResolverRegistryDecoder()),
     proofConfig: (a: Address) => one(rpc, a, P.getProofConfigDecoder()),
+    snapshot: (a: Address) => one(rpc, a, P.getDrawSnapshotDecoder()),
     marketLink: (a: Address) => one(rpc, a, M.getMarketLinkDecoder()),
     perpMarket: (a: Address) => one(rpc, a, R.getPerpMarketDecoder()),
     perpPosition: (a: Address) => one(rpc, a, R.getPerpPositionDecoder()),

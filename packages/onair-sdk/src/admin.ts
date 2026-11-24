@@ -172,17 +172,20 @@ export async function lockCallIx(read: Reader, call: Address): Promise<Instructi
   return callsIx.getLockCallInstruction({ stream: c.stream, call }, { programAddress: ids().calls });
 }
 
-/** Permissionless settle from the call's verdict (records the pot on the proof verdict, steps the ride, releases exposure). */
+/**
+ * Permissionless settle from the call's verdict (records the pot on the proof verdict, steps the ride, releases exposure).
+ * House streams always pass the window Commitment PDA (WindowRequired otherwise); a missing commitment at that
+ * address is read on chain as "nothing sealed". A verdict written under the wrong mode voids the call (BAD_VERDICT).
+ */
 export async function settleCallIx(read: Reader, call: Address): Promise<Instruction> {
   const c = await read.call(call);
   if (!c) throw new Error("call not found");
   const s = await read.stream(c.stream);
   if (!s) throw new Error("stream not found");
   const isRung = c.ride !== DEFAULT;
-  const windowAddr = await pda.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
-  const hasWindow = s.isHouse && (await read.ownerOf(windowAddr)) !== null;
+  const window = s.isHouse ? await pda.proof.commit(s.creator, call, COMMIT_KIND.WINDOW) : undefined;
   return callsIx.getSettleCallInstruction({
-    stream: c.stream, call, verdict: await pda.proof.verdict(s.creator, call), window: hasWindow ? windowAddr : undefined, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
+    stream: c.stream, call, verdict: await pda.proof.verdict(s.creator, call), window, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
     coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), ...(s.isHouse ? {} : { creator: s.creator, coreProgram: ids().core }),
   }, { programAddress: ids().calls });
 }
@@ -200,4 +203,4 @@ export async function endRideIx(i: { signer: TransactionSigner; stream: Address;
 
 // ------------------------------------------------------------------ verdicts (feed key)
 // Proof settlement lives in ./settle so it can be regenerated alone when onair_proof's IDL changes.
-export { ED25519_PROGRAM, settleMessage, ed25519Ix, settleFeedIxs, finalizeIx } from "./settle";
+export { ED25519_PROGRAM, settleMessage, ed25519Ix, settleFeedIxs, finalizeIx, postAiVerdictIx, drawPanelIx, recommitPanelSlotIx, lapseReviewIx, lapseDisputeIx } from "./settle";

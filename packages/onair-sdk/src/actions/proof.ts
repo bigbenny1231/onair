@@ -1,5 +1,8 @@
-/** onair_proof user actions: disputes (bond 10% of the pot, 5 to 50 units), resolver stake and votes. */
-import { address, getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+/**
+ * onair_proof user actions: disputes (bond 10% of the pot, 5 to 50 units; a market's bond from its Oracle liquidity),
+ * resolver stake and votes, and the permissionless lapse cranks (anyone may send them).
+ */
+import { getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as ix from "../generated/proof/instructions";
 import { COMMIT_KIND, PANEL_KIND, TOKEN_PROGRAM, type ModeCode } from "../constants";
 import * as pda from "../pda";
@@ -11,7 +14,9 @@ const prog = () => ({ programAddress: pda.programIds().proof });
 
 /**
  * Opens a dispute on the verdict for `subject` (a call, a market link) claiming `claimedOutcome` (1 yes, 2 no, 3 void).
- * On a call the pot must be recorded first (settle_call does it), else the program answers PotNotRecorded.
+ * On a call the pot must be recorded first (settle_call does it), else the program answers PotNotRecorded. Opening
+ * commits a panel slot and freezes the resolver registry into a DrawSnapshot whose rent the disputer pays (returned
+ * when the panel is drawn or the dispute lapses).
  */
 export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSigner; subject: Address; claimedOutcome: number; wrapLamports?: bigint; creator?: Address }): Promise<Instruction[]> {
   const verdictAddr = await pda.proof.verdict(i.creator ?? (await subjectCreator(read, i.subject)), i.subject);
@@ -23,7 +28,8 @@ export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSig
   return [...pre, ix.getOpenDisputeInstruction({
     disputer: i.disputer, proofConfig: await pda.proof.config(), verdict: verdictAddr, excluded: await pda.core.excluded(i.disputer.address),
     dispute: await pda.proof.dispute(verdictAddr), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
-    from, escrow: await pda.proof.escrow(mode), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, subject: v.subject, claimedOutcome: i.claimedOutcome,
+    from, escrow: await pda.proof.escrow(mode), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, subject: v.subject,
+    registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdictAddr), claimedOutcome: i.claimedOutcome,
   }, prog())];
 }
 
@@ -54,7 +60,6 @@ export async function voteIx(read: Reader, i: { voter: TransactionSigner; subjec
 const te = new TextEncoder();
 const ae = getAddressEncoder();
 const ad = getAddressDecoder();
-const SLOT_HASHES = address("SysvarS1otHashes111111111111111111111111111");
 async function sha256(...parts: Uint8Array[]): Promise<Uint8Array> {
   const n = parts.reduce((a, p) => a + p.length, 0);
   const buf = new Uint8Array(n); let o = 0;
@@ -93,14 +98,9 @@ export async function revealIx(i: { payer: TransactionSigner; signer: Transactio
   }, prog());
 }
 
-/** Permissionless: seat the dispute panel for a disputed verdict (after its committed panel slot). */
+/** Permissionless: seat the dispute panel for a disputed verdict (after its committed panel slot; reads the frozen DrawSnapshot). */
 export async function drawDisputePanelIx(read: Reader, i: { payer: TransactionSigner; verdict: Address }): Promise<Instruction> {
-  const v = await read.verdict(i.verdict);
-  if (!v) throw new Error("verdict not found");
-  return ix.getDrawPanelInstruction({
-    payer: i.payer, proofConfig: await pda.proof.config(), verdict: i.verdict, creator: v.creator, registry: await pda.proof.registry(), dispute: await pda.proof.dispute(i.verdict),
-    panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE), slotHashes: SLOT_HASHES, kind: PANEL_KIND.DISPUTE,
-  }, prog());
+  return drawPanelIx(read, { payer: i.payer, verdict: i.verdict, kind: PANEL_KIND.DISPUTE });
 }
 
 /** Permissionless: rule on a dispute once its panel closed (all voted or past closes_at). */
@@ -115,3 +115,7 @@ export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Ins
     escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM,
   }, prog());
 }
+
+/** Lapse cranks (permissionless; LAPSE_SECS after the panel became necessary with none drawn). */
+export { lapseReviewIx, lapseDisputeIx } from "../settle";
+import { drawPanelIx } from "../settle";

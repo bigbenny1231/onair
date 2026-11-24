@@ -7,7 +7,6 @@
  */
 
 export * from "./allowance";
-export * from "./commitment";
 export * from "./config";
 export * from "./creator";
 export * from "./dispute";

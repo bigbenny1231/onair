@@ -42,7 +42,12 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findDisputePda, findProofConfigPda, findRegistryPda } from "../pdas";
+import {
+  findDisputePda,
+  findProofConfigPda,
+  findRegistryPda,
+  findSnapshotPda,
+} from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const DRAW_PANEL_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -66,6 +71,8 @@ export type DrawPanelInstruction<
     "11111111111111111111111111111111",
   TAccountSlotHashes extends string | AccountMeta<string> =
     "SysvarS1otHashes111111111111111111111111111",
+  TAccountSnapshot extends string | AccountMeta<string> = string,
+  TAccountSnapshotPayer extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -99,6 +106,12 @@ export type DrawPanelInstruction<
       TAccountSlotHashes extends string
         ? ReadonlyAccount<TAccountSlotHashes>
         : TAccountSlotHashes,
+      TAccountSnapshot extends string
+        ? WritableAccount<TAccountSnapshot>
+        : TAccountSnapshot,
+      TAccountSnapshotPayer extends string
+        ? WritableAccount<TAccountSnapshotPayer>
+        : TAccountSnapshotPayer,
       ...TRemainingAccounts,
     ]
   >;
@@ -148,6 +161,9 @@ export type DrawPanelAsyncInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshotPayer extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   payer: TAccountPayer;
   proofConfig?: TAccountProofConfig;
@@ -158,6 +174,8 @@ export type DrawPanelAsyncInput<
   panel: TAccountPanel;
   systemProgram?: TAccountSystemProgram;
   slotHashes?: TAccountSlotHashes;
+  snapshot?: TAccountSnapshot;
+  snapshotPayer: TAccountSnapshotPayer;
   kind: DrawPanelInstructionDataArgs["kind"];
 };
 
@@ -171,6 +189,8 @@ export async function getDrawPanelInstructionAsync<
   TAccountPanel extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
+  TAccountSnapshotPayer extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: DrawPanelAsyncInput<
@@ -182,7 +202,9 @@ export async function getDrawPanelInstructionAsync<
     TAccountDispute,
     TAccountPanel,
     TAccountSystemProgram,
-    TAccountSlotHashes
+    TAccountSlotHashes,
+    TAccountSnapshot,
+    TAccountSnapshotPayer
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -225,6 +247,14 @@ export async function getDrawPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSlotHashes,
       InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshotPayer,
+      InstructionAccountInputAddress<TAccountSnapshotPayer>
     >
   >
 > {
@@ -278,6 +308,16 @@ export async function getDrawPanelInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    snapshotPayer: {
+      value: input.snapshotPayer ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -313,6 +353,17 @@ export async function getDrawPanelInstructionAsync<
     accounts.slotHashes.value =
       "SysvarS1otHashes111111111111111111111111111" as Address<"SysvarS1otHashes111111111111111111111111111">;
   }
+  if (!accounts.snapshot.value) {
+    accounts.snapshot.value = await findSnapshotPda(
+      {
+        verdict: getAddressFromResolvedInstructionAccount(
+          "verdict",
+          accounts.verdict.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
 
   return Object.freeze({
     accounts: [
@@ -325,6 +376,8 @@ export async function getDrawPanelInstructionAsync<
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("slotHashes", accounts.slotHashes),
+      getAccountMeta("snapshot", accounts.snapshot),
+      getAccountMeta("snapshotPayer", accounts.snapshotPayer),
     ],
     data: getDrawPanelInstructionDataEncoder().encode(
       args as DrawPanelInstructionDataArgs,
@@ -367,6 +420,14 @@ export async function getDrawPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSlotHashes,
       InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshotPayer,
+      InstructionAccountInputAddress<TAccountSnapshotPayer>
     >
   >);
 }
@@ -382,6 +443,9 @@ export type DrawPanelInput<
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSnapshotPayer extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   payer: TAccountPayer;
   proofConfig: TAccountProofConfig;
@@ -392,6 +456,8 @@ export type DrawPanelInput<
   panel: TAccountPanel;
   systemProgram?: TAccountSystemProgram;
   slotHashes?: TAccountSlotHashes;
+  snapshot: TAccountSnapshot;
+  snapshotPayer: TAccountSnapshotPayer;
   kind: DrawPanelInstructionDataArgs["kind"];
 };
 
@@ -405,6 +471,8 @@ export function getDrawPanelInstruction<
   TAccountPanel extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountSlotHashes extends InstructionAccountInput,
+  TAccountSnapshot extends InstructionAccountInput,
+  TAccountSnapshotPayer extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: DrawPanelInput<
@@ -416,7 +484,9 @@ export function getDrawPanelInstruction<
     TAccountDispute,
     TAccountPanel,
     TAccountSystemProgram,
-    TAccountSlotHashes
+    TAccountSlotHashes,
+    TAccountSnapshot,
+    TAccountSnapshotPayer
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -458,6 +528,14 @@ export function getDrawPanelInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSlotHashes,
     InstructionAccountInputAddress<TAccountSlotHashes>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSnapshot,
+    InstructionAccountInputAddress<TAccountSnapshot>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSnapshotPayer,
+    InstructionAccountInputAddress<TAccountSnapshotPayer>
   >
 > {
   // Program address.
@@ -510,6 +588,16 @@ export function getDrawPanelInstruction<
       isSigner: false,
       isWritable: false,
     },
+    snapshot: {
+      value: input.snapshot ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    snapshotPayer: {
+      value: input.snapshotPayer ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -540,6 +628,8 @@ export function getDrawPanelInstruction<
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("slotHashes", accounts.slotHashes),
+      getAccountMeta("snapshot", accounts.snapshot),
+      getAccountMeta("snapshotPayer", accounts.snapshotPayer),
     ],
     data: getDrawPanelInstructionDataEncoder().encode(
       args as DrawPanelInstructionDataArgs,
@@ -582,6 +672,14 @@ export function getDrawPanelInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSlotHashes,
       InstructionAccountInputAddress<TAccountSlotHashes>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshot,
+      InstructionAccountInputAddress<TAccountSnapshot>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSnapshotPayer,
+      InstructionAccountInputAddress<TAccountSnapshotPayer>
     >
   >);
 }
@@ -601,6 +699,8 @@ export type ParsedDrawPanelInstruction<
     panel: TAccountMetas[6];
     systemProgram: TAccountMetas[7];
     slotHashes: TAccountMetas[8];
+    snapshot: TAccountMetas[9];
+    snapshotPayer: TAccountMetas[10];
   };
   data: DrawPanelInstructionData;
 };
@@ -613,12 +713,12 @@ export function parseDrawPanelInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedDrawPanelInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 9) {
+  if (instruction.accounts.length < 11) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 9,
+        expectedAccountMetas: 11,
       },
     );
   }
@@ -646,6 +746,8 @@ export function parseDrawPanelInstruction<
       panel: getNextAccount(),
       systemProgram: getNextAccount(),
       slotHashes: getNextAccount(),
+      snapshot: getNextAccount(),
+      snapshotPayer: getNextAccount(),
     },
     data: getDrawPanelInstructionDataDecoder().decode(instruction.data),
   };

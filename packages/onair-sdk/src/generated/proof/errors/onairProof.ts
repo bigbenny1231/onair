@@ -103,6 +103,12 @@ export const ONAIR_PROOF_ERROR__BAD_SLOT_HASHES = 0x1799; // 6041
 export const ONAIR_PROOF_ERROR__POT_NOT_RECORDED = 0x179a; // 6042
 /** WrongSubject: Subject account does not match the verdict */
 export const ONAIR_PROOF_ERROR__WRONG_SUBJECT = 0x179b; // 6043
+/** BadSnapshot: Draw snapshot missing, unexpected or stale */
+export const ONAIR_PROOF_ERROR__BAD_SNAPSHOT = 0x179c; // 6044
+/** LapseTooEarly: Lapse deadline not reached */
+export const ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY = 0x179d; // 6045
+/** PanelDrawn: A panel was drawn; rule or tally it instead */
+export const ONAIR_PROOF_ERROR__PANEL_DRAWN = 0x179e; // 6046
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -117,6 +123,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__BAD_OUTCOME
   | typeof ONAIR_PROOF_ERROR__BAD_PARAMS
   | typeof ONAIR_PROOF_ERROR__BAD_SLOT_HASHES
+  | typeof ONAIR_PROOF_ERROR__BAD_SNAPSHOT
   | typeof ONAIR_PROOF_ERROR__BAD_STATUS
   | typeof ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH
   | typeof ONAIR_PROOF_ERROR__CORE_NOT_LINKED
@@ -124,6 +131,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN
   | typeof ONAIR_PROOF_ERROR__DRAW_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__HOUSE_ONLY
+  | typeof ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__MATH_OVERFLOW
   | typeof ONAIR_PROOF_ERROR__MISSING_FEED_SIGNATURE
   | typeof ONAIR_PROOF_ERROR__NO_DISPUTE
@@ -134,6 +142,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__NOT_RESOLVER
   | typeof ONAIR_PROOF_ERROR__NOT_VERDICT_KEY
   | typeof ONAIR_PROOF_ERROR__PANEL_CLOSED
+  | typeof ONAIR_PROOF_ERROR__PANEL_DRAWN
   | typeof ONAIR_PROOF_ERROR__PANEL_STILL_OPEN
   | typeof ONAIR_PROOF_ERROR__POT_NOT_RECORDED
   | typeof ONAIR_PROOF_ERROR__REGISTRY_FULL
@@ -165,6 +174,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__BAD_OUTCOME]: `Outcome must be YES (1), NO (2) or VOID (3)`,
     [ONAIR_PROOF_ERROR__BAD_PARAMS]: `Bad parameters`,
     [ONAIR_PROOF_ERROR__BAD_SLOT_HASHES]: `Not the SlotHashes sysvar`,
+    [ONAIR_PROOF_ERROR__BAD_SNAPSHOT]: `Draw snapshot missing, unexpected or stale`,
     [ONAIR_PROOF_ERROR__BAD_STATUS]: `Verdict status does not allow this`,
     [ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH]: `Reveal does not match the commitment`,
     [ONAIR_PROOF_ERROR__CORE_NOT_LINKED]: `onair_core config does not point at this program`,
@@ -172,6 +182,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN]: `Dispute window is still open`,
     [ONAIR_PROOF_ERROR__DRAW_TOO_EARLY]: `Panel draw slot not reached (or none committed)`,
     [ONAIR_PROOF_ERROR__HOUSE_ONLY]: `House creators only`,
+    [ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY]: `Lapse deadline not reached`,
     [ONAIR_PROOF_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_PROOF_ERROR__MISSING_FEED_SIGNATURE]: `No Ed25519 instruction in this transaction verified the canonical message under the feed key`,
     [ONAIR_PROOF_ERROR__NO_DISPUTE]: `No dispute for this verdict`,
@@ -182,6 +193,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__NOT_RESOLVER]: `Not a resolver`,
     [ONAIR_PROOF_ERROR__NOT_VERDICT_KEY]: `Signer is not the verdict service key`,
     [ONAIR_PROOF_ERROR__PANEL_CLOSED]: `Panel is closed`,
+    [ONAIR_PROOF_ERROR__PANEL_DRAWN]: `A panel was drawn; rule or tally it instead`,
     [ONAIR_PROOF_ERROR__PANEL_STILL_OPEN]: `Panel is still open`,
     [ONAIR_PROOF_ERROR__POT_NOT_RECORDED]: `Record the call's pot before disputing (onair_calls record_call_pot)`,
     [ONAIR_PROOF_ERROR__REGISTRY_FULL]: `Resolver registry is full`,

@@ -4,6 +4,10 @@
  *   Play (PTS from claim_daily): creator + bond + stream, a Ride, two wallets on opposite sides of a call
  *   (one through a session key), settle by a Grade F feed signature, claims with the 2% fee from the losing
  *   pool, Ride cash out at the stepped index, a call refused after lock.
+ *   Proof (wave 1d): a Grade M verdict that goes PENDING freezes the registry into a DrawSnapshot (verdict key
+ *   pays), a dispute on the settled call freezes another (disputer pays); with no resolvers draw_panel answers
+ *   NotEnoughResolvers and the lapses LapseTooEarly (the accounts check out; LAPSE_SECS is 6 h of real clock);
+ *   a feed verdict written under the wrong mode voids its call with BAD_VERDICT.
  *   Real (wrapped SOL): Tempo + Oracle quorum vaults, a pm-AMM market via onair_markets, a capped perp
  *   opened and closed, a market buy and sell; vault invariant free + reserved == treasury.
  * Run: ONAIR_SDK_E2E=1 npx vitest run test/e2e.validator.test.ts  (about 3 minutes)
@@ -11,7 +15,7 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError } from "../src/index";
+import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, VOID_REASON, DISPUTE_STATUS, GRADE } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
 
@@ -24,6 +28,8 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
   let o: Onair;
   let adminK: KeyPairSigner, keeper: KeyPairSigner, verdictKey: KeyPairSigner;
   let creator: KeyPairSigner, feed: KeyPairSigner, stream: Address;
+  /** The Play call settled NO by a Grade F feed (pot recorded): the dispute subject. */
+  let settledCall: Address;
   /** Compute units per transaction, keyed by the Onair events it emitted (printed after the run). */
   const cuByEvents = new Map<string, number>();
   const record = <T extends { logs: string[]; events: { name: string }[] }>(r: T) => { const k = r.events.map((e) => e.name).join("+") || "(no events)"; cuByEvents.set(k, Math.max(cuByEvents.get(k) ?? 0, txComputeUnits(r.logs))); return r; };
@@ -35,7 +41,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await waitHealthy();
     o = new Onair({ rpcUrl: RPC, pollMs: 250 });
     [adminK, keeper] = await Promise.all([funded(500), funded(10)]);
-    verdictKey = await generateKeyPairSigner();
+    verdictKey = await funded(5); // pays the DrawSnapshot of a PENDING Grade M verdict
     const recipients = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
     for (const batch of await admin.bootstrapIxs({ admin: adminK, verdictKey: verdictKey.address, keeper: keeper.address, feeRecipients: recipients.map((r) => r.address) as [Address, Address, Address] })) await send(batch, adminK);
   }, 300_000);
@@ -108,6 +114,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await send([await admin.lockCallIx(o.read, call)], keeper);
     await waitClock(c.watchEndsAt);
 
+    settledCall = call;
     const root = await sha32(`evidence:${call}`);
     await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: root }), keeper);
     const st = await send([await admin.settleCallIx(o.read, call)], keeper);
@@ -141,6 +148,70 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
 
     // withdraw back to the token account
     await send([await actions.calls.withdrawIx({ owner: b, mode: "play", amount: PTS(100) })], b);
+  }, 240_000);
+
+  it("Proof: PENDING Grade M and an open dispute each freeze a DrawSnapshot; draw and lapse accounts check out; wrong mode voids", async () => {
+    const creatorPda = await pda.core.creator(creator.address);
+    const slotPassed = async (s: bigint) => until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > s, 30_000, 300);
+
+    // Grade M on a fresh call: models disagree, so the verdict goes PENDING with a snapshot paid by the verdict key.
+    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the sauce split?") });
+    await send([opened.ix], creator);
+    const m = opened.call;
+    const posted = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: m, mode: 0, outcome: OUTCOME.YES, evidenceRoot: await sha32(`ai:${m}`), modelsAgree: false, confidenceBps: 7000 });
+    expect(posted.pending).toBe(true);
+    const ap = await send([posted.ix], verdictKey);
+    expect(findEvent<{ needsPanel: boolean }>(ap.events, "AiVerdictPosted")!.needsPanel).toBe(true);
+    const mv = await pda.proof.verdict(creatorPda, m);
+    const v = (await o.read.verdict(mv))!;
+    expect([v.grade, v.status]).toEqual([GRADE.MOMENT, VERDICT_STATUS.PENDING]);
+    const snap = (await o.read.snapshot(await pda.proof.snapshot(mv)))!;
+    expect(snap.payer).toBe(verdictKey.address);
+    expect(snap.verdict).toBe(mv);
+    expect(snap.panelSlot).toBe(v.panelSlot);
+    expect(snap.barred.slice(0, 2)).toEqual([creator.address, feed.address]);
+    expect(snap.entries).toEqual([]);
+    // A fast-path post with a snapshot, or a pending one without, is refused either way.
+    const other = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Does the lid come off?") });
+    await send([other.ix], creator);
+    const bad = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: other.call, mode: 0, outcome: OUTCOME.YES, evidenceRoot: new Uint8Array(32), modelsAgree: true, confidenceBps: 9500 });
+    const withSnap = await admin.postAiVerdictIx(o.read, { verdictKey, creator: creatorPda, subject: other.call, mode: 0, outcome: OUTCOME.YES, evidenceRoot: new Uint8Array(32), modelsAgree: true, confidenceBps: 9500, minConfidenceBps: 10_001 });
+    expect(bad.pending).toBe(false);
+    await expect(o.send([withSnap.ix], verdictKey)).rejects.toMatchObject({ code: "BadSnapshot" });
+
+    await slotPassed(v.panelSlot);
+    await expect(o.send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: mv, kind: PANEL_KIND.REVIEW })], keeper, { computeUnits: 400_000 })).rejects.toMatchObject({ code: "NotEnoughResolvers" });
+    await expect(o.send([await actions.proof.lapseReviewIx(o.read, mv)], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+
+    // Dispute on the settled Grade F call (pot recorded by settle_call): bond 10% of the 300 pt pot.
+    const disputer = await funded(5);
+    await send([await actions.core.claimDailyIx(disputer)], disputer);
+    const fv = await pda.proof.verdict(creatorPda, settledCall);
+    expect((await o.read.verdict(fv))!.pot).toBe(PTS(300));
+    const od = await send(await actions.proof.openDisputeIxs(o.read, { disputer, subject: settledCall, claimedOutcome: OUTCOME.YES }), disputer);
+    expect(findEvent<{ bond: bigint }>(od.events, "DisputeOpened")!.bond).toBe(math.disputeBond(PTS(300), PTS(1)));
+    const dv = (await o.read.verdict(fv))!;
+    expect(dv.status).toBe(VERDICT_STATUS.DISPUTED);
+    const ds = (await o.read.snapshot(await pda.proof.snapshot(fv)))!;
+    expect(ds.payer).toBe(disputer.address);
+    expect(ds.barred).toContain(disputer.address);
+    expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
+    await slotPassed(dv.panelSlot);
+    await expect(o.send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: fv, kind: PANEL_KIND.DISPUTE })], keeper, { computeUnits: 400_000 })).rejects.toMatchObject({ code: "NotEnoughResolvers" });
+    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+    // The slot hash is still available, so a recommit is refused (after its accounts check out).
+    await expect(o.send([await admin.recommitPanelSlotIx(fv)], keeper)).rejects.toMatchObject({ code: "SlotHashAvailable" });
+
+    // A Grade F verdict signed under Real mode on a Play call can never settle it: settle_call voids BAD_VERDICT.
+    const wrong = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Is the plate blue?") });
+    await send([wrong.ix], creator);
+    const wc = (await o.read.call(wrong.call))!;
+    await waitClock(wc.lockAt);
+    await send([await admin.lockCallIx(o.read, wrong.call)], keeper);
+    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: wrong.call, mode: 1, outcome: OUTCOME.YES, evidenceRoot: await sha32("wrong mode") }), keeper);
+    const vt = await send([await admin.settleCallIx(o.read, wrong.call)], keeper);
+    expect(findEvent<{ reason: number }>(vt.events, "CallVoided")!.reason).toBe(VOID_REASON.BAD_VERDICT);
+    expect((await o.read.call(wrong.call))!.phase).toBe(CALL_PHASE.VOIDED);
   }, 240_000);
 
   it("Real: quorum vaults, a pm-AMM market, a capped perp open and close, a market buy and sell", async () => {

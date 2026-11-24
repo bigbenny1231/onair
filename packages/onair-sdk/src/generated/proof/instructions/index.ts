@@ -12,6 +12,8 @@ export * from "./drawPanel";
 export * from "./finalize";
 export * from "./initEscrow";
 export * from "./initialize";
+export * from "./lapseDispute";
+export * from "./lapseReview";
 export * from "./openDispute";
 export * from "./postAiVerdict";
 export * from "./recommitPanelSlot";

@@ -11,15 +11,18 @@
  *             reveal deadline, + 15 minutes). It never voids a call whose verdict is in flight.
  *   verdicts  finalize a PROVISIONAL verdict once dispute_ends_at passes (10 minute window);
  *             draw_panel for a PENDING grade M verdict (review) or a DISPUTED one (dispute) once
- *             its committed panel slot has passed, and recommit_panel_slot if that slot's hash has
- *             aged out of SlotHashes.
+ *             its committed panel slot has passed (recommit_panel_slot, which refills the panel's
+ *             DrawSnapshot, if that slot's hash has aged out of SlotHashes); once LAPSE_SECS (6 h) have
+ *             passed since the panel became necessary (review: Verdict.settled_at; dispute:
+ *             Dispute.opened_at) and no panel could be drawn (too few resolvers), lapse_review (the
+ *             verdict becomes FINAL VOID) or lapse_dispute (the verdict stands, the bond goes back).
  *   panels    tally_panel (review) / rule_dispute (dispute) once every seat voted or the panel
  *             closed; settle_seat for every seat of a tallied panel.
  *   perps     knockout positions whose mark crossed the knock-out; settle_outcome once the perp's
  *             verdict is FINAL; settle_cut after the scheduled cut.
  */
 import type { TransactionSigner } from "@solana/kit";
-import { ChainError, OnairClient, VERDICT_STATUS, type CallAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
+import { ChainError, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { OnairIx } from "../chain/onair-ix.ts";
 
 const STALE_VOID_SECS = 15 * 60;
@@ -146,14 +149,32 @@ export class Keeper {
       const kind = v.status === VERDICT_STATUS.PENDING && v.grade === GRADE_M ? PANEL_REVIEW : v.status === VERDICT_STATUS.DISPUTED ? PANEL_DISPUTE : null;
       if (kind === null || BigInt(v.panel_slot) === 0n) continue;
       if (await this.client.fetchRaw(await this.client.pdas.proof.panel(verdict, kind))) continue;
+      // When the panel became necessary: the Grade M post (review) or the dispute's opening.
+      let since = Number(v.settled_at);
+      if (kind === PANEL_DISPUTE) {
+        const d = await this.client.account<DisputeAccount>("onair_proof", await this.client.pdas.proof.dispute(verdict), "Dispute");
+        if (!d || d.status !== DISPUTE_STATUS.OPEN) continue;
+        since = Number(d.opened_at);
+      }
+      const lapseDue = now >= since + LAPSE_SECS;
       slot ??= BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
-      if (slot <= BigInt(v.panel_slot)) continue;
-      const drawn = await this.act(kind === PANEL_REVIEW ? "draw_panel(review)" : "draw_panel(dispute)", verdict, async () => [
-        await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind, verdictCreator: v.creator }),
-      ]);
-      out.push(drawn);
-      if (!drawn.ok && drawn.error === "SlotHashUnavailable") {
-        out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
+      if (slot > BigInt(v.panel_slot)) {
+        const drawn = await this.act(kind === PANEL_REVIEW ? "draw_panel(review)" : "draw_panel(dispute)", verdict, async () => [
+          await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind, verdictCreator: v.creator }),
+        ]);
+        out.push(drawn);
+        if (drawn.ok) continue;
+        // A hash that aged out is recommitted while the lapse is not due; after that the panel lapses.
+        if (drawn.error === "SlotHashUnavailable" && !lapseDue) {
+          out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
+        }
+      }
+      if (lapseDue) {
+        out.push(
+          kind === PANEL_REVIEW
+            ? await this.act("lapse_review", verdict, async () => [await this.ixs.lapseReview(verdict)], 100_000)
+            : await this.act("lapse_dispute", verdict, async () => [await this.ixs.lapseDispute(verdict)], 200_000),
+        );
       }
     }
     return out;

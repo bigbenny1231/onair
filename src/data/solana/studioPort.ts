@@ -196,6 +196,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return out.sort((a, b) => b.openedAt - a.openedAt);
     },
     async drawPanel(verdict) { return send([await actions.proof.drawDisputePanelIx(read, { payer: signer(), verdict: A(verdict) })]); },
+    async lapseDispute(verdict) { return send([await actions.proof.lapseDisputeIx(read, { verdict: A(verdict) })]); },
     async ruleDispute(verdict) { return send([await actions.proof.ruleDisputeIx(read, A(verdict))]); },
 
     async newMint() { const k = await generateKeyPairSigner(); return { address: k.address, signer: k }; },
