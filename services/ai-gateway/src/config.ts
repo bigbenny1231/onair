@@ -24,6 +24,10 @@ export interface LoadedConfig {
   monthlyCapUsd: number;
   models: Record<string, ModelSpec>;
   judgingWeek: { start: Date; end: Date };
+  /** Job -> group name, and each group's share of the monthly cap (absent group = only the total cap). */
+  groupOf: Record<string, string>;
+  groupCeilingShare: Record<string, number>;
+  perUserPaidPerHour: Record<string, number>;
   /** "auto" follows the date window; "on"/"off" force it (GATEWAY_JUDGING_WEEK). */
   judgingWeekMode: "auto" | "on" | "off";
 }
@@ -83,9 +87,32 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
   const jw = (env.GATEWAY_JUDGING_WEEK ?? "auto").toLowerCase();
   if (!["auto", "on", "off"].includes(jw)) throw new ConfigError("GATEWAY_JUDGING_WEEK must be auto, on or off");
 
+  const groupOf: Record<string, string> = {};
+  const groupCeilingShare: Record<string, number> = {};
+  let cappedShare = 0;
+  for (const [g, spec] of Object.entries(raw.budgets?.groups ?? {})) {
+    const share = num(spec.maxShare, `budget group ${g} maxShare`);
+    if (share > 1) throw new ConfigError(`budget group ${g}: maxShare must be at most 1`);
+    for (const j of spec.jobs ?? []) {
+      if (!JOB_NAMES.includes(j)) throw new ConfigError(`budget group ${g}: unknown job ${String(j)}`);
+      if (groupOf[j]) throw new ConfigError(`job ${j} is in two budget groups`);
+      groupOf[j] = g;
+    }
+    if (share < 1) {
+      groupCeilingShare[g] = share;
+      cappedShare += share;
+    }
+  }
+  if (cappedShare >= 1) throw new ConfigError("budget groups with a ceiling must leave part of the cap unassigned (protected floor)");
+  const perUserPaidPerHour: Record<string, number> = {};
+  for (const [j, n2] of Object.entries(raw.budgets?.perUserPaidPerHour ?? {})) perUserPaidPerHour[j] = num(n2, `perUserPaidPerHour.${j}`);
+
   return {
     raw,
     monthlyCapUsd: cap,
+    groupOf,
+    groupCeilingShare,
+    perUserPaidPerHour,
     models,
     judgingWeek: { start, end },
     judgingWeekMode: jw as LoadedConfig["judgingWeekMode"],

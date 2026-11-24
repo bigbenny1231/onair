@@ -44,8 +44,8 @@ services:
     volumes:
       - ./ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama_models:/root/.ollama
-    # egress only for pulling models; no port is published.
-    networks: [internal, egress]
+    # Only the AI gateway talks to Ollama (private "llm" network); egress is for pulling models. No port is published.
+    networks: [llm, egress]
     # Planned: 2 vCPU and 3 GB. Gemma 4 E2B alone is about 4.5 GB on disk, so 3 GB fits only the
     # guard model. The default is 5g so both run locally; set OLLAMA_MEM_LIMIT=3g with
     # OLLAMA_HOST_MODEL=none to keep the planned cap (host lines then go to Haiku). See README.
@@ -72,6 +72,10 @@ services:
       GEMINI_PRICE_OUTPUT_PER_M: ${GEMINI_PRICE_OUTPUT_PER_M:-}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
       GATEWAY_MONTHLY_CAP_USD: ${GATEWAY_MONTHLY_CAP_USD:-30}
+      # Restates this month's spend if the ledger volume is lost (the cap is a soft guard; the real stop is the provider-side limit).
+      GATEWAY_MIN_SPENT_USD: ${GATEWAY_MIN_SPENT_USD:-0}
+      # Optional per-caller tokens with job allow-lists, "name:token:job1|job2,name2:token2:*" (GATEWAY_TOKEN stays full access).
+      GATEWAY_CALLER_TOKENS: ${GATEWAY_CALLER_TOKENS:-}
       GATEWAY_DRY_RUN: ${GATEWAY_DRY_RUN:-false}
       GATEWAY_JUDGING_WEEK: ${GATEWAY_JUDGING_WEEK:-auto}
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
@@ -84,7 +88,7 @@ services:
       PORT: "8787"
     volumes:
       - gateway_data:/data
-    networks: [internal, egress]
+    networks: [internal, llm, egress]
     depends_on:
       ollama: { condition: service_started }
     cpus: 0.5
@@ -106,19 +110,36 @@ services:
       SCREENING_TTL_S: ${SCREENING_TTL_S:-86400}
       AGENT_DEV_KEYS: ${AGENT_DEV_KEYS:-false}
       VERDICT_MIN_CONFIDENCE: ${VERDICT_MIN_CONFIDENCE:-0.7}
-      VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-accept}
+      # Fail closed: a grade F feed the AI could not cross-check goes to the staked panel. "accept" must be chosen on purpose.
+      VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-panel}
       HOST_CONCURRENCY: ${HOST_CONCURRENCY:-1}
       SCREENING_EXTRA_TERMS_FILE: ${SCREENING_EXTRA_TERMS_FILE:-}
       AGENTS_POLICY_PATH: ${AGENTS_POLICY_PATH:-}
       GATEWAY_URL: http://ai-gateway:8787
+      AI_GATEWAY_URL: http://ai-gateway:8787
+      # Where the agents get their events (they poll; no other service has to know them). Wave 2 services; empty = source off.
+      INDEXER_URL: ${AGENTS_INDEXER_URL:-http://indexer:8080}
+      PROOF_WORKER_URL: ${AGENTS_PROOF_URL:-http://proof-worker:8791}
+      HOUSE_URL: ${AGENTS_HOUSE_URL:-http://house-runner:8090}
+      FEEDER_ENABLED: ${FEEDER_ENABLED:-true}
+      FEED_POLL_MS: ${FEED_POLL_MS:-5000}
+      FEED_VAULT_MS: ${FEED_VAULT_MS:-15000}
+      SCREENING_FETCH_URI: ${SCREENING_FETCH_URI:-true}
+      # Studio coin screening is public (wallet-signed) at /studio/screen-coin through Caddy: page origins that may call it.
+      AGENTS_STUDIO_ORIGINS: ${AGENTS_STUDIO_ORIGINS:-}
+      STUDIO_TRUST_PROXY: "true"
       AGENT_KEYS_DIR: /keys
       PORT: "8788"
     volumes:
-      # One Solana keypair file per role (sentinel.json, oracle.json, ...). Created on the box,
+      # One Solana keypair file per role (sentinel.json, oracle.json, ...) in keys/agents/. Only this
+      # directory is mounted, so the agents never see the house, keeper or proof keys. Created on the box,
       # readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
-    # Internal only while chain writes use the logging adapter; add egress with the Solana adapter.
-    networks: [internal]
+      - ./keys/agents:/keys:ro
+      # policies.json and screening-terms.txt (see agents-config/README.md).
+      - ./agents-config:/config:ro
+    # Egress: Solana RPC (AGENTS_CHAIN=solana), coin metadata URIs and the indexer feed. The agents only
+    # fetch public https addresses (private ranges are refused in code).
+    networks: [internal, egress]
     depends_on:
       ai-gateway: { condition: service_healthy }
     cpus: 0.5
@@ -319,6 +340,9 @@ services:
 networks:
   # Public side: only Caddy.
   edge: {}
+  # AI gateway <-> Ollama only. No route out.
+  llm:
+    internal: true
   # Service to service. No route out.
   internal:
     internal: true

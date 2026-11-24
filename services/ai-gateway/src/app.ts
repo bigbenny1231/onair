@@ -28,7 +28,13 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
   const config = loadConfig(env.GATEWAY_ROUTES_PATH ? resolve(env.GATEWAY_ROUTES_PATH) : DEFAULT_ROUTES_PATH, env);
   const dataDir = env.GATEWAY_DATA_DIR ?? resolve(process.cwd(), "data");
   const ledgerPath = env.GATEWAY_LEDGER_PATH ?? resolve(dataDir, dryRun ? "usage.dryrun.jsonl" : "usage.jsonl");
-  const ledger = new Ledger(config.monthlyCapUsd, ledgerPath === "none" ? null : ledgerPath, undefined, dryRun);
+  const hasRealKey = Boolean(anthropicKey || geminiKey);
+  if (dryRun && hasRealKey) {
+    // Dry-run output is canned stub output: it must never sit next to real keys, where a forgotten flag
+    // would let stub verdicts and approvals look like real model answers.
+    throw new Error("GATEWAY_DRY_RUN=true is refused while ANTHROPIC_API_KEY or GEMINI_API_KEY is set: remove the keys or turn dry run off");
+  }
+  const ledger = new Ledger(config.monthlyCapUsd, ledgerPath === "none" ? null : ledgerPath, undefined, dryRun, undefined, Number(env.GATEWAY_MIN_SPENT_USD ?? 0) || 0);
 
   const providers: Partial<Record<ProviderKind, Provider>> = {};
   if (dryRun) {

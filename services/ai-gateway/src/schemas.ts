@@ -126,6 +126,10 @@ export const SCHEMAS: Record<JobName, JobSchemas> = {
         description: str(1000),
         creator: str(64),
         links: strArr(5, 200),
+        /** What the coin will register with: the metadata URI, the JSON fetched from it (as text) and its image. */
+        uri: str(200),
+        metadata: str(4000),
+        image: image,
         deterministic: freeObj,
       },
       ["mint", "name", "symbol", "creator"],
@@ -228,8 +232,9 @@ export function toWireSchema(schema: Schema): Schema {
 export function semanticCheck(job: JobName, input: any, output: any): string | null {
   if (job === "coach_pick" && !input.cards.includes(output.card)) return `card ${output.card} is not one of the offered cards`;
   if (job === "headline_chess" && !input.legalMoves.includes(output.move)) return `move ${output.move} is not legal`;
-  if (job === "vault_review" && output.approve && output.riskFlags.includes("exceeds_policy")) {
-    return "approval contradicts an exceeds_policy flag";
+  // An approval may not carry any risk flag: a reviewer that names a concern has not cleared the move.
+  if (job === "vault_review" && output.approve && output.riskFlags.length > 0) {
+    return `approval contradicts risk flags: ${output.riskFlags.join(",")}`;
   }
   return null;
 }

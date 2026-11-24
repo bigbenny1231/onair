@@ -64,11 +64,14 @@ export class Gateway {
   private outputValidators = new Map<JobName, ValidateFunction>();
   private wireSchemas = new Map<JobName, Record<string, unknown>>();
   private logger: Logger;
+  /** userId -> times of paid calls it caused in the last hour, per job. */
+  private paidByUser = new Map<string, number[]>();
   private now: () => Date;
 
   constructor(private readonly deps: GatewayDeps) {
     this.logger = deps.logger ?? silentLogger;
     this.now = deps.now ?? (() => new Date());
+    deps.ledger.setBudgets({ groupOf: deps.config.groupOf, ceilingShare: deps.config.groupCeilingShare });
     for (const job of JOB_NAMES) {
       this.inputValidators.set(job, this.ajv.compile(SCHEMAS[job].input));
       this.outputValidators.set(job, this.ajv.compile(SCHEMAS[job].output));
@@ -115,8 +118,15 @@ export class Gateway {
     let totalCost = 0;
     let escalated: { output: unknown; model: ModelSpec } | null = null;
 
+    // Who may cause paid calls: a userId's paid escalations are bounded per hour (anonymous = shared bucket).
+    const userKey = `${j}:${String((input as { userId?: unknown } | null)?.userId ?? "anon")}`;
     for (const step of route.steps) {
       const model = this.deps.config.models[step.model]!;
+      if (step.onlyAfterEscalation && !escalated) {
+        // The step before did not ask for a second look (it failed or is off): hold, never pay.
+        attempts.push({ model: model.alias, provider: model.provider, outcome: "unconfigured", ms: 0, costUsd: 0, detail: "step only runs after an escalation" });
+        continue;
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms: 0, costUsd: 0, detail: "job deadline passed" });
@@ -144,13 +154,20 @@ export class Gateway {
       let reservation: Reservation | null = null;
       let reserveUsd = 0;
       if (paid) {
+        const limit = this.deps.config.perUserPaidPerHour[j];
+        if (limit !== undefined && !this.userMayPay(userKey, limit)) {
+          capped = true;
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0, detail: "per-user paid limit" });
+          continue;
+        }
         reserveUsd = estimateCost(model.price, system.length + prompt.userText.length, prompt.images.length, maxTokens);
-        reservation = this.deps.ledger.reserve(reserveUsd);
+        reservation = this.deps.ledger.reserve(reserveUsd, j);
         if (!reservation) {
           capped = true;
           attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0 });
           continue;
         }
+        if (limit !== undefined) this.noteUserPaid(userKey);
       }
 
       const timeoutMs = Math.max(1, Math.min(step.timeoutMs ?? remaining, remaining));
@@ -295,6 +312,22 @@ export class Gateway {
     }
     const fb = policyFallback(j, route.onCap, input);
     return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+  }
+
+  private userMayPay(key: string, perHour: number): boolean {
+    const now = Date.now();
+    const list = (this.paidByUser.get(key) ?? []).filter((t) => now - t < 3_600_000);
+    this.paidByUser.set(key, list);
+    if (this.paidByUser.size > 20_000) {
+      for (const [k, v] of this.paidByUser) if (!v.length || now - v[v.length - 1]! >= 3_600_000) this.paidByUser.delete(k);
+    }
+    return list.length < perHour;
+  }
+
+  private noteUserPaid(key: string) {
+    const list = this.paidByUser.get(key) ?? [];
+    list.push(Date.now());
+    this.paidByUser.set(key, list);
   }
 
   private finish(r: Omit<RunResult, "dryRun">): RunResult {

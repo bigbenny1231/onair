@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildFromEnv } from "../src/app.js";
 import { JsonLogger } from "../src/log.js";
 import { createGatewayServer } from "../src/server.js";
-import { coachInput, frame } from "./helpers.js";
+import { answer, coachInput, frame, makeGateway } from "./helpers.js";
 
 const TOKEN = "test-gateway-token-123456";
 let server: Server;
@@ -145,5 +145,21 @@ describe("real Anthropic SDK request against a local fake API", () => {
     } finally {
       fake.close();
     }
+  });
+});
+
+describe("per-caller tokens (OFFAI-14)", () => {
+  it("a caller token runs only its jobs and reads nothing else", async () => {
+    const { createGatewayServer, parseCallerTokens } = await import("../src/server.js");
+    const { gateway } = makeGateway({ ollama: answer("Safety: Safe\nCategories: None") });
+    const server = createGatewayServer({ gateway, token: "full-access-token-0123456789", callers: parseCallerTokens("relay:relay-token-0123456789:chat_moderation") });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const base = `http://127.0.0.1:${(server.address() as any).port}`;
+    const post = (job: string, tok: string) => fetch(`${base}/v1/run`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${tok}` }, body: JSON.stringify({ job, input: { text: "hi" } }) });
+    expect((await post("chat_moderation", "relay-token-0123456789")).status).toBe(200);
+    expect((await post("vault_review", "relay-token-0123456789")).status).toBe(403);
+    expect((await fetch(`${base}/v1/usage`, { headers: { authorization: "Bearer relay-token-0123456789" } })).status).toBe(403);
+    expect((await post("chat_moderation", "wrong-token-0123456789")).status).toBe(401);
+    server.close();
   });
 });

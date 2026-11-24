@@ -31,6 +31,7 @@ const HEX32 = /^[0-9a-f]{64}$/;
  * swaps in the real adapter; until then this is the agents' chain in dev, dry runs and tests.
  */
 export class LoggingChainAdapter implements ChainAdapter {
+  readonly writesChain = false;
   readonly records: ChainRecord[] = [];
   private proposals = 0;
 

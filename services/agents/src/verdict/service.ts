@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { rationaleHash } from "../canonical.js";
 import { signIntent, type ChainAdapter } from "../chain/adapter.js";
-import type { AiGateway, GatewayResult } from "../gateway-client.js";
+import { dryRunForRealChain, type AiGateway, type GatewayResult } from "../gateway-client.js";
 import type { AgentKey } from "../keys.js";
 import { silentLogger, type Logger } from "../log.js";
 
@@ -42,7 +42,46 @@ export function frameHash(f: Frame): string {
   return Buffer.from(sha(Buffer.from(f.data, "base64"))).toString("hex");
 }
 
-export type Disagreement = "model_unavailable" | "outcome_mismatch" | "unclear" | "low_confidence";
+/** Merkle inclusion of one frame in the committed root (same tree rule as onair_proof: no prefix, odd node carried up). */
+export interface FrameInclusion {
+  index: number;
+  frameCount: number;
+  path: { sibling: string; position: "left" | "right" }[];
+}
+
+function proofShape(index: number, count: number): ("left" | "right")[] {
+  const shape: ("left" | "right")[] = [];
+  let i = index;
+  let n = count;
+  while (n > 1) {
+    if (i % 2 === 1) shape.push("left");
+    else if (i + 1 < n) shape.push("right");
+    i = Math.floor(i / 2);
+    n = Math.ceil(n / 2);
+  }
+  return shape;
+}
+
+/** True when the frame (by hash) sits at `index` of `frameCount` frames under `rootHex`. */
+export function verifyInclusion(frameHashHex: string, inc: FrameInclusion, rootHex: string): boolean {
+  try {
+    if (!Number.isInteger(inc.index) || !Number.isInteger(inc.frameCount) || inc.index < 0 || inc.index >= inc.frameCount) return false;
+    const shape = proofShape(inc.index, inc.frameCount);
+    if (shape.length !== inc.path.length) return false;
+    let node: Uint8Array = Buffer.from(frameHashHex, "hex");
+    for (let k = 0; k < shape.length; k++) {
+      const step = inc.path[k]!;
+      if (step.position !== shape[k] || !/^[0-9a-f]{64}$/.test(step.sibling)) return false;
+      const sib = Buffer.from(step.sibling, "hex");
+      node = step.position === "left" ? sha(Buffer.concat([sib, node])) : sha(Buffer.concat([node, sib]));
+    }
+    return Buffer.from(node).toString("hex") === rootHex.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export type Disagreement = "model_unavailable" | "outcome_mismatch" | "unclear" | "low_confidence" | "evidence_mismatch" | "dry_run";
 
 export interface Agreement {
   agreed: boolean;
@@ -67,6 +106,18 @@ export interface MomentRequest {
   question: string;
   frames: Frame[];
   context?: string;
+  /**
+   * The frame root the proof worker committed on chain (onair_proof FramesCommitted), 64 hex. When given, the frames
+   * must hash to it, otherwise the models never see them and the call goes to the panel.
+   */
+  committedRoot?: string;
+  /**
+   * One inclusion proof per frame, when the frames are a sample of the committed set. Without it the frames must be
+   * the whole committed set (their root equals committedRoot).
+   */
+  inclusion?: FrameInclusion[];
+  /** The question was written by the stream's creator (not the house): the AI may not fast-path it on its own. */
+  creatorAuthored?: boolean;
 }
 
 export interface MomentResult {
@@ -99,9 +150,16 @@ export interface FeedCheckResult {
 
 export interface VerdictOptions {
   minConfidence: number;
-  /** When the cross-check model is unavailable (cap or outage): keep the signed feed, or ask the panel. */
+  /**
+   * When the cross-check cannot run (cap, outage, unreadable board): "panel" (default, fail closed) asks the staked
+   * panel; "accept" keeps the signed feed unchecked and must be chosen explicitly (VERDICT_UNCHECKED_FEED=accept).
+   */
   uncheckedFeedPolicy: "accept" | "panel";
+  /** Cap on confidenceBps for creator-written questions, kept under the on-chain 9000 fast path so a human can still review it. */
+  creatorAuthoredMaxBps?: number;
 }
+
+export const DEFAULT_VERDICT_OPTIONS: VerdictOptions = { minConfidence: 0.7, uncheckedFeedPolicy: "panel", creatorAuthoredMaxBps: 8999 };
 
 /**
  * Verdict service. Grade M: two vision models in parallel must agree, otherwise the panel decides.
@@ -114,25 +172,50 @@ export class VerdictService {
     private readonly key: AgentKey,
     private readonly gateway: AiGateway,
     private readonly chain: ChainAdapter,
-    private readonly opts: VerdictOptions = { minConfidence: 0.7, uncheckedFeedPolicy: "accept" },
+    private readonly opts: VerdictOptions = DEFAULT_VERDICT_OPTIONS,
     private readonly logger: Logger = silentLogger,
   ) {}
 
   async gradeM(req: MomentRequest): Promise<MomentResult> {
     if (req.frames.length < 2 || req.frames.length > 4) throw new Error("grade M needs 2 to 4 frames");
+    if (req.committedRoot !== undefined && !/^[0-9a-f]{64}$/i.test(req.committedRoot)) throw new Error("committedRoot must be 64 hex characters");
     const hashes = req.frames.map(frameHash);
     const evidenceRoot = Buffer.from(merkleRoot(hashes.map((h) => Buffer.from(h, "hex")))).toString("hex");
+    // The root the frames must belong to comes from the chain itself when the adapter can read it; the operator's
+    // request is never trusted. On a real chain with no committed root (or none provable) nothing is judged.
+    let onChainRoot: string | null | undefined;
+    if (this.chain.committedFrameRoot) {
+      try {
+        onChainRoot = await this.chain.committedFrameRoot(req.subject);
+      } catch {
+        onChainRoot = null;
+      }
+    }
+    const effectiveRoot = onChainRoot !== undefined ? onChainRoot : req.committedRoot?.toLowerCase();
+    let rootMismatch = false;
+    if (effectiveRoot === null) rootMismatch = true; // not committed (or unreadable): fail closed
+    else if (effectiveRoot === undefined) rootMismatch = this.chain.writesChain !== false; // real chain, nothing to check against
+    if (effectiveRoot) {
+      if (req.committedRoot !== undefined && req.committedRoot.toLowerCase() !== effectiveRoot) rootMismatch = true;
+      const committed = effectiveRoot;
+      rootMismatch = rootMismatch || (req.inclusion
+        ? req.inclusion.length !== hashes.length || !hashes.every((h, i) => verifyInclusion(h, req.inclusion![i]!, committed))
+        : committed !== evidenceRoot);
+    }
     const input = {
       subject: req.subject,
       question: req.question,
       frames: req.frames.map((f, i) => ({ mime: f.mime, data: f.data, hash: hashes[i] })),
       ...(req.context ? { context: req.context } : {}),
     };
-    const [a, b] = await Promise.all([
-      this.gateway.run<VisionVerdict>("verdict_moment", input),
-      this.gateway.run<VisionVerdict>("verdict_moment_second", input),
-    ]);
-    const ag = agree(a, b, this.opts.minConfidence);
+    const unavailableRun = <T>(): GatewayResult<T> => ({ status: "unavailable", output: null, model: null, capped: false, costUsd: 0, requestId: null });
+    // Frames that do not hash to the committed root are not the evidence the audience can check: spend nothing, ask the panel.
+    const [a, b] = rootMismatch
+      ? [unavailableRun<VisionVerdict>(), unavailableRun<VisionVerdict>()]
+      : await Promise.all([this.gateway.run<VisionVerdict>("verdict_moment", input), this.gateway.run<VisionVerdict>("verdict_moment_second", input)]);
+    const dry = dryRunForRealChain(this.chain, a, b);
+    let ag = dry ? { agreed: false, outcome: null, reason: "dry_run" as Disagreement } : agree(a, b, this.opts.minConfidence);
+    if (rootMismatch) ag = { agreed: false, outcome: null, reason: "evidence_mismatch" };
     const rationale = {
       v: 1,
       kind: "verdict",
@@ -142,6 +225,8 @@ export class VerdictService {
       frameHashes: hashes,
       evidenceRoot,
       minConfidence: this.opts.minConfidence,
+      committedRoot: req.committedRoot ?? null,
+      creatorAuthored: Boolean(req.creatorAuthored),
       models: [a, b].map((r, i) => ({
         job: i === 0 ? "verdict_moment" : "verdict_moment_second",
         status: r.status,
@@ -153,21 +238,24 @@ export class VerdictService {
       decision: ag,
     };
     const hash = rationaleHash(rationale).hex;
+    // When the frames are proven to sit in the committed set, the verdict is tied to that committed root.
+    const postedRoot = effectiveRoot && !rootMismatch ? effectiveRoot : evidenceRoot;
     const result: MomentResult = {
       subject: req.subject,
       grade: "M",
       route: ag.agreed ? "ai_verdict" : "panel",
       outcome: ag.outcome,
       reason: ag.reason,
-      evidenceRoot,
+      evidenceRoot: postedRoot,
       rationaleHash: hash,
     };
     if (ag.agreed) {
-      const confidenceBps = Math.round(Math.min(a.output!.confidence, b.output!.confidence) * 10_000);
-      const args = { subject: req.subject, grade: "M" as const, outcome: ag.outcome!, evidenceRoot, rationaleHash: hash, confidenceBps };
+      let confidenceBps = Math.round(Math.min(a.output!.confidence, b.output!.confidence) * 10_000);
+      if (req.creatorAuthored) confidenceBps = Math.min(confidenceBps, this.opts.creatorAuthoredMaxBps ?? 8999);
+      const args = { subject: req.subject, grade: "M" as const, outcome: ag.outcome!, evidenceRoot: postedRoot, rationaleHash: hash, confidenceBps };
       result.tx = (await this.chain.postAiVerdict(args, signIntent(this.key, "postAiVerdict", args))).signature;
     } else {
-      const args = { subject: req.subject, grade: "M" as const, reason: ag.reason!, evidenceRoot, rationaleHash: hash };
+      const args = { subject: req.subject, grade: "M" as const, reason: ag.reason!, evidenceRoot: effectiveRoot || evidenceRoot, rationaleHash: hash };
       result.tx = (await this.chain.requestPanel(args, signIntent(this.key, "requestPanel", args))).signature;
     }
     this.push(result);
@@ -175,14 +263,16 @@ export class VerdictService {
   }
 
   async crossCheckFeed(req: FeedCheckRequest): Promise<FeedCheckResult> {
-    const res = await this.gateway.run<{ scoreboard: { home: number; away: number } | null; matchesFeed: boolean; confidence: number }>(
+    const res = await this.gateway.run<{ scoreboard: { home: number; away: number } | null; matchesFeed?: boolean; confidence: number }>(
       "verdict_feed_check",
       { subject: req.subject, feed: req.feed, frame: { mime: req.frame.mime, data: req.frame.data, hash: frameHash(req.frame) } },
     );
-    const o = res.status === "ok" ? res.output : null;
-    // An unreadable scoreboard is no evidence either way.
+    // A dry-run stub answer is not evidence for a real chain.
+    const o = res.status === "ok" && !dryRunForRealChain(this.chain, res) ? res.output : null;
+    // An unreadable scoreboard is no evidence either way. The comparison with the feed is done here, in code:
+    // the model's own matchesFeed flag is never trusted (a model steered by the feed label could set it freely).
     const readable = Boolean(o && o.scoreboard && o.confidence >= this.opts.minConfidence);
-    const crossCheck: FeedCheckResult["crossCheck"] = !readable ? "skipped" : o!.matchesFeed ? "confirmed" : "mismatch";
+    const crossCheck: FeedCheckResult["crossCheck"] = !readable ? "skipped" : o!.scoreboard!.home === req.feed.home && o!.scoreboard!.away === req.feed.away ? "confirmed" : "mismatch";
     const rationale = { v: 1, kind: "feed_check", subject: req.subject, feed: req.feed, frameHash: frameHash(req.frame), model: { status: res.status, model: res.model, output: o }, crossCheck };
     const hash = rationaleHash(rationale).hex;
     const result: FeedCheckResult = { subject: req.subject, grade: "F", crossCheck, rationaleHash: hash };

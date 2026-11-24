@@ -108,6 +108,18 @@ export interface PanelArgs {
  * Hashes are 32-byte values written as 64 hex characters.
  */
 export interface ChainAdapter {
+  /**
+   * False only for adapters that never write to a chain (LoggingChainAdapter). Anything else is
+   * treated as real, so gateway dry-run output is refused by it.
+   */
+  readonly writesChain?: boolean;
+  /**
+   * Why a vault move cannot become a proposal on this chain, or null when it can. The agent checks
+   * it before it pays for a review, so a move that can never execute costs nothing.
+   */
+  /** The frame root committed on chain for a subject (onair_proof FrameRoot), 64 hex, or null when none is committed yet. */
+  committedFrameRoot?(subject: string): Promise<string | null>;
+  unsupportedMove?(vault: VaultKind, move: VaultMoveWire): string | null;
   seedCall(args: SeedArgs, intent: SignedIntent): Promise<TxResult>;
   proposeMove(args: ProposeArgs, intent: SignedIntent): Promise<TxResult & { proposalId: string }>;
   approveMove(args: ApproveArgs, intent: SignedIntent): Promise<TxResult>;

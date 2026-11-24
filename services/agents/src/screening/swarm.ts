@@ -5,6 +5,7 @@ import { signIntent, type ChainAdapter } from "../chain/adapter.js";
 import type { AiGateway } from "../gateway-client.js";
 import type { AgentKey } from "../keys.js";
 import { silentLogger, type Logger } from "../log.js";
+import type { CoinMetadata, MetaFetcher } from "./metadata.js";
 
 export interface CoinSubmission {
   mint: string;
@@ -54,6 +55,31 @@ export function loadExtraTerms(path: string | undefined): string[] {
     .filter((l) => l && !l.startsWith("#"));
 }
 
+/** Cyrillic and Greek letters (lower case, after NFKC) that read as a Latin letter. */
+const CONFUSABLES: Record<string, string> = {
+  "а": "a", "в": "b", "г": "r", "е": "e", "ё": "e", "з": "3", "и": "n", "й": "n", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c", "т": "t", "у": "y", "х": "x", "ь": "b", "і": "i", "ї": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d", "ԛ": "q", "ԝ": "w", "ѵ": "v", "ү": "y",
+  "α": "a", "β": "b", "γ": "y", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w", "η": "n",
+  "ɑ": "a", "ɡ": "g", "ı": "i", "ӏ": "l", "ǀ": "l",
+};
+
+/**
+ * Text as a person would read it, for the reserved-name and promise checks: NFKC (full-width and styled letters),
+ * accents and invisible or control characters removed, look-alike Cyrillic and Greek letters folded to Latin.
+ */
+export function foldForChecks(s: string): string {
+  const base = s.normalize("NFKD").replace(/[\p{M}\p{Cf}\p{Cc}\p{Co}]/gu, "").normalize("NFKC").toLowerCase();
+  let out = "";
+  for (const ch of base) out += CONFUSABLES[ch] ?? ch;
+  // "r.o.i" and "1-0-0-x" read as the word: close up single characters separated by dots, dashes or underscores.
+  return out.replace(/(^|[^a-z0-9])((?:[a-z0-9][.\-_]){2,}[a-z0-9])(?=$|[^a-z0-9])/g, (_m, pre: string, run: string) => pre + run.replace(/[.\-_]/g, ""));
+}
+
+/** A name that mixes Latin letters with Cyrillic or Greek ones is a look-alike attempt. */
+export function mixedScript(s: string): boolean {
+  const n = s.normalize("NFKC");
+  return /\p{Script=Latin}/u.test(n) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(n);
+}
+
 function hostIsIp(host: string) {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":") || host.startsWith("[");
 }
@@ -64,7 +90,7 @@ function termRegex(t: string) {
 
 /** The deterministic part of the swarm: each check is independent and explains itself. */
 export function deterministicChecks(c: CoinSubmission, existingSymbols: Set<string>, extraTerms: string[] = []): Check[] {
-  const text = `${c.name} ${c.symbol} ${c.description ?? ""}`.toLowerCase();
+  const text = foldForChecks(`${c.name} ${c.symbol} ${c.description ?? ""}`);
   const terms = [...DEFAULT_TERMS, ...extraTerms];
   const badLinks = (c.links ?? []).filter((l) => {
     try {
@@ -74,11 +100,14 @@ export function deterministicChecks(c: CoinSubmission, existingSymbols: Set<stri
       return true;
     }
   });
-  const nameNorm = c.name.toLowerCase();
+  // Reserved names are matched with every separator removed too, so "O n a i r" and "On-air" cannot slip by.
+  const nameNorm = foldForChecks(c.name);
+  const nameSquashed = nameNorm.replace(/[^a-z0-9]/g, "");
+  const symbolFolded = foldForChecks(c.symbol).toUpperCase();
   return [
     { id: "symbol_format", pass: /^[A-Z0-9]{2,10}$/.test(c.symbol), detail: "2 to 10 capital letters or digits" },
     { id: "name_format", pass: c.name.trim().length >= 2 && c.name.length <= 32 && !/[\u0000-\u001f]|https?:\/\//i.test(c.name), detail: "2 to 32 printable characters, no links" },
-    { id: "not_reserved", pass: !RESERVED.some((r) => nameNorm.includes(r)) && !HOUSE_SYMBOLS.includes(c.symbol), detail: "does not read as Onair, a house channel or a major token" },
+    { id: "not_reserved", pass: !RESERVED.some((r) => nameNorm.includes(r) || nameSquashed.includes(r.replace(/[^a-z0-9]/g, ""))) && !HOUSE_SYMBOLS.includes(c.symbol) && !HOUSE_SYMBOLS.includes(symbolFolded) && !mixedScript(`${c.name} ${c.symbol}`), detail: "does not read as Onair, a house channel or a major token (look-alike letters and mixed scripts included)" },
     { id: "symbol_unique", pass: !existingSymbols.has(c.symbol), detail: "no other Show Coin uses this symbol" },
     { id: "creator_bonded", pass: c.creatorBonded, detail: "creator has a posted bond" },
     { id: "creator_not_excluded", pass: !c.creatorExcluded, detail: "creator wallet is not excluded" },
@@ -118,9 +147,12 @@ export class ScreeningSwarm {
     private readonly key: AgentKey,
     private readonly gateway: AiGateway,
     private readonly chain: ChainAdapter,
-    private readonly existingSymbols: () => Set<string>,
+    /** Symbols already taken by other coins (not this one), from the chain or the indexer. */
+    private readonly existingSymbols: (c: CoinSubmission) => Set<string>,
     private readonly extraTerms: string[] = [],
     private readonly logger: Logger = silentLogger,
+    /** Fetches the metadata URI the coin registers with, so the screener sees what the audience will see. */
+    private readonly fetchMeta?: MetaFetcher,
   ) {}
 
   get signer(): string {
@@ -128,9 +160,31 @@ export class ScreeningSwarm {
   }
 
   async screenCoin(c: CoinSubmission): Promise<ScreeningResult> {
-    const checks = deterministicChecks(c, this.existingSymbols(), this.extraTerms);
+    const checks = deterministicChecks(c, this.existingSymbols(c), this.extraTerms);
+    let meta: CoinMetadata | null = null;
+    let metaError: string | null = null;
+    if (this.fetchMeta && c.uri) {
+      try {
+        meta = await this.fetchMeta(c.uri);
+        const sameName = !meta.json.name || foldForChecks(meta.json.name) === foldForChecks(c.name);
+        const sameSymbol = !meta.json.symbol || meta.json.symbol.toUpperCase() === c.symbol;
+        checks.push({ id: "metadata_matches", pass: sameName && sameSymbol, detail: "the fetched metadata names the same coin" });
+        if (meta.json.image && !meta.image) {
+          metaError = meta.imageNote ?? "image missing";
+        }
+      } catch (e) {
+        metaError = e instanceof Error ? e.message : String(e);
+      }
+    }
     const hardPass = checks.every((x) => x.pass);
     let model: ScreeningResult["model"] = null;
+    if (hardPass && metaError) {
+      // The audience will see something the screener could not look at: hold, attest nothing.
+      this.logger.log("warn", "coin metadata could not be screened", { mint: c.mint, error: metaError });
+      const held: ScreeningResult = { mint: c.mint, status: "held", checks: [...checks, { id: "metadata_screenable", pass: false, detail: metaError.slice(0, 160) }], model: null, resultHash: rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, held: metaError }).hex };
+      this.results.push(held);
+      return held;
+    }
     if (hardPass) {
       const res = await this.gateway.run<{ pass: boolean; reasons: string[]; riskFlags: string[] }>("coin_screening", {
         mint: c.mint,
@@ -139,13 +193,26 @@ export class ScreeningSwarm {
         description: c.description ?? "",
         creator: c.creator,
         links: c.links ?? [],
+        ...(c.uri ? { uri: c.uri } : {}),
+        ...(meta ? { metadata: meta.text } : {}),
+        ...(meta?.image ? { image: { mime: meta.image.mime, data: meta.image.data } } : {}),
         deterministic: Object.fromEntries(checks.map((x) => [x.id, x.pass])),
       });
       const o = res.status === "ok" ? res.output : null;
       model = { status: res.status, model: res.model, pass: o ? o.pass : null, reasons: o?.reasons ?? [], riskFlags: o?.riskFlags ?? [] };
     }
     const status: ScreeningResult["status"] = !hardPass ? "failed" : model?.pass === null ? "held" : model?.pass ? "passed" : "failed";
-    const hash = rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, symbol: c.symbol, checks, model, status }).hex;
+    // The result hash is posted on chain as the attestation's rationale, so it binds everything the screener judged:
+    // the description, the URI and the exact bytes of the metadata and image behind it. (meta_hash itself is fixed by
+    // register_coin to sha256(name, symbol, uri), so it cannot carry the description.)
+    const bound = {
+      description: sha(c.description ?? ""),
+      uri: c.uri ?? null,
+      metadataSha256: meta?.jsonSha256 ?? null,
+      imageSha256: meta?.image?.sha256 ?? null,
+      links: c.links ?? [],
+    };
+    const hash = rationaleHash({ v: 2, kind: "coin_screening", mint: c.mint, symbol: c.symbol, name: c.name, bound, checks, model, status }).hex;
     const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash };
     if (status !== "held") {
       const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}) };
@@ -191,6 +258,8 @@ export class ScreeningSwarm {
     return { status, checks, reasons, rewrite, resultHash };
   }
 }
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 /** onair_coins meta_hash: sha256(name || 0 || symbol || 0 || uri), as 64 hex. register_coin checks it. */
 export function metaHashHex(name: string, symbol: string, uri: string): string {

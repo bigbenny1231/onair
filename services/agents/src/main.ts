@@ -1,6 +1,9 @@
 import type { ChainAdapter } from "./chain/adapter.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
+import { SolanaChainReader } from "./chain/reader.js";
 import { SolanaChainAdapter } from "./chain/solana.js";
+import { EventFeeder } from "./feeder.js";
+import { createMetaFetcher } from "./screening/metadata.js";
 import { HttpGatewayClient } from "./gateway-client.js";
 import { JsonLogger } from "./log.js";
 import { loadPolicies } from "./policies.js";
@@ -21,6 +24,7 @@ if (!token && env.AGENTS_ALLOW_NO_AUTH !== "true") {
 const keys = loadKeys(env.AGENT_KEYS_DIR, env.AGENT_DEV_KEYS === "true");
 const chainMode = env.AGENTS_CHAIN ?? "logging";
 let chain: ChainAdapter;
+let chainReader: SolanaChainReader | undefined;
 let creatorFacts: ((a: string) => Promise<{ bonded: boolean; excluded: boolean }>) | undefined;
 if (chainMode === "logging") chain = new LoggingChainAdapter(logger);
 else if (chainMode === "solana") {
@@ -37,10 +41,26 @@ else if (chainMode === "solana") {
   });
   const sol = chain as SolanaChainAdapter;
   creatorFacts = (a) => sol.creatorFacts(a);
+  const idxUrl = env.INDEXER_URL?.trim().replace(/\/$/, "");
+  chainReader = new SolanaChainReader(
+    sol.client,
+    idxUrl
+      ? async () => {
+          const res = await fetch(`${idxUrl}/v1/disputes`, { signal: AbortSignal.timeout(8000) });
+          if (!res.ok) throw new Error(`indexer /v1/disputes HTTP ${res.status}`);
+          const rows = (await res.json()) as { status?: string }[];
+          return rows.filter((d) => d.status === undefined || d.status === "open").length;
+        }
+      : undefined,
+  );
 } else {
   logger.log("error", `AGENTS_CHAIN must be logging or solana, not ${chainMode}`);
   process.exit(1);
 }
+const indexerUrl = env.INDEXER_URL?.trim().replace(/\/$/, "") || undefined;
+// Fail closed: only the exact word "accept" keeps an unchecked feed; anything else (or nothing) asks the panel.
+const uncheckedFeedPolicy = env.VERDICT_UNCHECKED_FEED === "accept" ? "accept" : "panel";
+if (uncheckedFeedPolicy === "accept") logger.log("warn", "VERDICT_UNCHECKED_FEED=accept: a grade F feed the AI could not check is kept as signed", {});
 const runner = new Runner({
   gateway: new HttpGatewayClient(env.GATEWAY_URL ?? "http://ai-gateway:8787", gatewayToken),
   chain,
@@ -49,8 +69,19 @@ const runner = new Runner({
   logger,
   verdict: {
     minConfidence: Number(env.VERDICT_MIN_CONFIDENCE ?? 0.7),
-    uncheckedFeedPolicy: env.VERDICT_UNCHECKED_FEED === "panel" ? "panel" : "accept",
+    uncheckedFeedPolicy,
+    creatorAuthoredMaxBps: 8999,
   },
+  metaFetcher: env.SCREENING_FETCH_URI === "false" ? undefined : createMetaFetcher(),
+  symbolReservationS: env.SCREENING_TTL_S ? Number(env.SCREENING_TTL_S) : 86_400,
+  // Symbols that exist on chain come from the indexer's coin list, so uniqueness never rests on this process's memory.
+  symbolSource: indexerUrl
+    ? async () => {
+        const res = await fetch(`${indexerUrl}/v1/coins`, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`indexer /v1/coins HTTP ${res.status}`);
+        return ((await res.json()) as { sym?: string; mint?: string }[]).filter((c) => c.sym && c.mint).map((c) => ({ symbol: String(c.sym).toUpperCase(), mint: String(c.mint) }));
+      }
+    : undefined,
   extraTerms: loadExtraTerms(env.SCREENING_EXTRA_TERMS_FILE),
   hostConcurrency: Number(env.HOST_CONCURRENCY ?? 1) || 1,
 });
@@ -58,8 +89,15 @@ const runner = new Runner({
 const port = Number(env.PORT ?? 8788);
 // Studio coin screening (wallet-signed, public): AGENTS_STUDIO_ORIGINS is a comma list of page origins, or "*".
 const studioOrigins = (env.AGENTS_STUDIO_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-const server = createAgentsServer(runner, token, logger, { creatorFacts, origins: studioOrigins });
+const server = createAgentsServer(runner, token, logger, { creatorFacts, origins: studioOrigins, trustProxy: env.STUDIO_TRUST_PROXY === "true" });
+// The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the
+// proof worker, host packs from the house runner. Off when none of its sources is configured.
+const feeder = new EventFeeder(
+  { indexerUrl, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 15000) || 15000 },
+  { handle: (e) => runner.handle(e), chain: chainReader, logger },
+);
 server.listen(port, env.HOST ?? "0.0.0.0", () => {
   logger.log("info", "agents listening", { port, chain: chainMode, signers: runner.signers(), devKeys: env.AGENT_DEV_KEYS === "true" });
 });
-for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => server.close(() => process.exit(0)));
+if (env.FEEDER_ENABLED !== "false") feeder.start();
+for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => { feeder.stop(); server.close(() => process.exit(0)); });

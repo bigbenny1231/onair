@@ -1,14 +1,22 @@
 import { buildFromEnv } from "./app.js";
-import { createGatewayServer } from "./server.js";
+import { createGatewayServer, parseCallerTokens } from "./server.js";
 
-const { gateway, token, logger, dryRun, missing } = buildFromEnv();
+let built: ReturnType<typeof buildFromEnv>;
+try {
+  built = buildFromEnv();
+} catch (e) {
+  console.error(JSON.stringify({ level: "error", msg: e instanceof Error ? e.message : String(e) }));
+  process.exit(1);
+}
+const { gateway, token, logger, dryRun, missing } = built;
+if (dryRun) logger.log("warn", "DRY RUN: every answer is canned stub output. Never post it on chain.", {});
 if (!token && process.env.GATEWAY_ALLOW_NO_AUTH !== "true") {
   logger.log("error", "GATEWAY_TOKEN is required (set GATEWAY_ALLOW_NO_AUTH=true only for local development)");
   process.exit(1);
 }
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? "0.0.0.0";
-const server = createGatewayServer({ gateway, token, logger });
+const server = createGatewayServer({ gateway, token, logger, callers: parseCallerTokens(process.env.GATEWAY_CALLER_TOKENS) });
 server.listen(port, host, () => {
   logger.log("info", "ai-gateway listening", {
     port,

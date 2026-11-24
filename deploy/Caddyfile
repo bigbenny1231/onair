@@ -1,6 +1,6 @@
 # Public entry point. Caddy gets and renews TLS certificates for ONAIR_DOMAIN by itself
 # (ports 80 and 443 must reach the box and the DNS A record must point at it).
-# The AI gateway and the agents are internal only and are never proxied here.
+# The AI gateway is internal only and never proxied here. The agents expose only /studio/screen-coin.
 {
 	email {$ACME_EMAIL}
 }
@@ -33,6 +33,22 @@
 	handle @proofread {
 		uri strip_prefix /proof
 		reverse_proxy proof-worker:8791
+	}
+
+	# Studio coin screening (agents, wallet-signed, public). Only this one route is proxied: the agents' other
+	# routes stay internal. The body is capped and the client address is overwritten (never taken from the
+	# request), because the agents rate limit per address and per wallet.
+	@studio {
+		path /studio/screen-coin
+		method POST OPTIONS
+	}
+	handle @studio {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy agents:8788 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	handle /healthz {

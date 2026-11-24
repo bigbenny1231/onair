@@ -21,13 +21,80 @@ export interface StudioRequest<P> {
 }
 
 export class ReplayGuard {
+  /** Insertion order is time order (entries arrive with a rising clock), so pruning only walks the expired front. */
   private readonly seen = new Map<string, number>();
-  constructor(private readonly windowS = 300) {}
+  constructor(
+    private readonly windowS = 300,
+    /** Hard bound on memory. Evicted entries are older than any signature that still passes the clock window, unless flooded. */
+    private readonly maxEntries = 100_000,
+  ) {}
   /** False when this signature was already used inside the window. */
   use(sig: string, nowS: number): boolean {
-    for (const [k, t] of this.seen) if (t < nowS - 2 * this.windowS) this.seen.delete(k);
+    for (const [k, t] of this.seen) {
+      if (t >= nowS - 2 * this.windowS) break;
+      this.seen.delete(k);
+    }
     if (this.seen.has(sig)) return false;
     this.seen.set(sig, nowS);
+    while (this.seen.size > this.maxEntries) this.seen.delete(this.seen.keys().next().value as string);
+    return true;
+  }
+  get size() {
+    return this.seen.size;
+  }
+}
+
+/** Token bucket per key with a bounded key table. */
+export class RateLimiter {
+  private readonly buckets = new Map<string, { tokens: number; at: number }>();
+  constructor(
+    private readonly burst: number,
+    /** Seconds to earn one token back. */
+    private readonly refillS: number,
+    private readonly maxKeys = 50_000,
+  ) {}
+  /** Seconds to wait when the key is out of tokens, or 0 when the call is allowed (and counted). */
+  take(key: string, nowMs: number): number {
+    let b = this.buckets.get(key);
+    if (!b) {
+      if (this.buckets.size >= this.maxKeys) this.prune(nowMs);
+      b = { tokens: this.burst, at: nowMs };
+    } else {
+      b.tokens = Math.min(this.burst, b.tokens + (nowMs - b.at) / (this.refillS * 1000));
+      b.at = nowMs;
+    }
+    this.buckets.delete(key);
+    this.buckets.set(key, b);
+    if (b.tokens >= 1) {
+      b.tokens -= 1;
+      return 0;
+    }
+    return Math.ceil((1 - b.tokens) * this.refillS);
+  }
+  private prune(nowMs: number) {
+    for (const [k, b] of this.buckets) {
+      if (b.tokens + (nowMs - b.at) / (this.refillS * 1000) >= this.burst) this.buckets.delete(k);
+    }
+    // Still full of active keys: drop the least recently used.
+    while (this.buckets.size >= this.maxKeys) this.buckets.delete(this.buckets.keys().next().value as string);
+  }
+}
+
+/** Counts per UTC day per key (attestations per creator per day). */
+export class DailyCap {
+  private day = "";
+  private readonly counts = new Map<string, number>();
+  constructor(private readonly limit: number) {}
+  /** False when the key has used its allowance for today. */
+  take(key: string, nowMs: number): boolean {
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    if (day !== this.day) {
+      this.day = day;
+      this.counts.clear();
+    }
+    const n = this.counts.get(key) ?? 0;
+    if (n >= this.limit) return false;
+    this.counts.set(key, n + 1);
     return true;
   }
 }

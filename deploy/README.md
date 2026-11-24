@@ -65,12 +65,15 @@ never copy them anywhere else (needs the Solana CLI on the box, or generate them
 machine and copy only these files over):
 
 ```sh
-for r in sentinel oracle tempo herald screening verdict; do solana-keygen new --no-bip39-passphrase -s -o keys/$r.json; done
-sudo chown 1000:1000 keys/*.json && sudo chmod 600 keys/*.json   # the containers run as uid 1000
+mkdir -p keys/agents
+for r in sentinel oracle tempo herald screening verdict; do solana-keygen new --no-bip39-passphrase -s -o keys/agents/$r.json; done
+sudo chown -R 1000:1000 keys/agents && sudo chmod 600 keys/agents/*.json   # the containers run as uid 1000
+# Only keys/agents is mounted into the agents container; the house runner, keeper and proof worker keep their
+# own files (and should mount only those). Real mode never shares one key directory between services.
 ```
 
 Register the public keys (`curl` the agents `/signers` endpoint from inside the network, or
-`solana-keygen pubkey keys/<role>.json`) with the vault and proof programs. For a dry run without
+`solana-keygen pubkey keys/agents/<role>.json`) with the vault and proof programs. For a dry run without
 keys, set `AGENT_DEV_KEYS=true` and `GATEWAY_DRY_RUN=true`.
 
 ## 4. Start
@@ -96,6 +99,20 @@ The usage call shows the month's spend against the cap, per job and model. Once 
 reached no paid call is made until the next UTC month: chat lines are held, host lines use
 templates, coach picks are scripted, headline chess plays engine-only, vault moves are held and
 verdicts go to the panel.
+
+**The $30 cap is a soft guard, not the stop.** It is a ledger on the `gateway_data` volume: if the volume is lost
+the ledger restarts at $0 (set `GATEWAY_MIN_SPENT_USD` to the spend the provider dashboards show), and it only counts
+what this gateway sees. Set a hard spend limit at Anthropic and Google as the real stop. The cap is split into budgets
+(`config/routes.json`, `budgets`): vault reviews and verdicts have a protected floor, public jobs (chat moderation,
+question and coin checks) may use at most 15% and house content (host lines, coach picks, chess) at most 30%, so a chat
+flood cannot starve a verdict. Chat lines are held, not sent to Haiku, while the local guard is down. The gateway
+refuses `GATEWAY_DRY_RUN=true` when an API key is set. `GATEWAY_CALLER_TOKENS` gives callers their own token with a job
+allow-list (`name:token:job1|job2`); `GATEWAY_TOKEN` keeps full access.
+
+**Events for the agents.** The agents poll for what they need and need nothing posted to them: vault state from the
+chain (`AGENTS_CHAIN=solana`), grade M verdict requests from the indexer and proof worker, host packs from the house
+runner, coin symbols from the indexer. `/studio/screen-coin` (wallet-signed) is public through Caddy; set
+`AGENTS_STUDIO_ORIGINS` to the web app's origin.
 
 ## Ollama memory: why 5 GB and not the planned 3 GB
 
