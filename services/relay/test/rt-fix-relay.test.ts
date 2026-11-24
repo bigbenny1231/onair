@@ -146,6 +146,22 @@ describe("RT-C-9 fair share of the settle queue", () => {
   });
 });
 
+describe("RT-C-9 (R2): fair share of the settle queue BYTES", () => {
+  it("8 sybil keys with large parked settles cannot fill the byte budget: a small victim still gets in", () => {
+    const store = new SettleStore(undefined, { maxPending: 5000, maxPendingPerKey: 50, maxPendingBytes: 64 * 1024 * 1024, maxPendingBytesPerKey: 8 * 1024 * 1024 });
+    const big = "ab".repeat(250 * 1024); // ~500 KB per settle
+    const add = (k: string, i: number, leaf = big) => store.add({ creator: k, feedKey: k, sessionId: "s", at: 1, leafMessages: [leaf], frame: { subject: `${k}-${i}`, mode: 0, outcome: 1, evidenceRoot: "00".repeat(32), leaves: [1], settleMsg: "", settleSig: "", ed25519Ix: "", type: "settle", seq: 1 } as any });
+    for (let k = 0; k < 8; k++) for (let i = 0; i < 16; i++) add(`ATK${k}`, i);
+    // Without a byte fair share, 8 keys x 8 MB would hold the whole 64 MB; now each key stops at its share once the store is 80% full.
+    expect(store.pendingBytesTotal).toBeLessThan(60 * 1024 * 1024);
+    const victim = add("VICTIM", 0, "cd".repeat(1000));
+    expect(victim.refused).toBeUndefined();
+    expect(victim.fresh).toBe(true);
+    // a key that already holds its share is refused once the store is past the soft fraction
+    expect(add("ATK0", 99).refused).toBe("bytes_full");
+  });
+});
+
 describe("RT-C-3 call_rejected is bounded", () => {
   it("ignores refusals of calls the relay never sent and bounds the rest", async () => {
     const k = key("rejecter");

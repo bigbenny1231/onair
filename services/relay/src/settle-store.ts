@@ -43,8 +43,10 @@ export interface StoreLimits {
    */
   fairShare: number;
   softFraction: number;
+  /** R2 (RT-C-9): the same fair share for bytes. Once pending bytes pass `softFraction` of the cap, a key holding this many bytes is refused. */
+  fairShareBytes: number;
 }
-export const DEFAULT_LIMITS: StoreLimits = { maxPending: 5000, maxPendingPerKey: 50, maxDone: 5000, maxDoneBytes: 64 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024, maxPendingBytes: 64 * 1024 * 1024, maxPendingBytesPerKey: 8 * 1024 * 1024, fairShare: 5, softFraction: 0.8 };
+export const DEFAULT_LIMITS: StoreLimits = { maxPending: 5000, maxPendingPerKey: 50, maxDone: 5000, maxDoneBytes: 64 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024, maxPendingBytes: 64 * 1024 * 1024, maxPendingBytesPerKey: 8 * 1024 * 1024, fairShare: 5, softFraction: 0.8, fairShareBytes: 1024 * 1024 };
 
 export const settleKey = (feedKey: string, subject: string): string => `${feedKey}:${subject}`;
 const sizeOf = (e: SettleEntry): number => 400 + (e.delivery.leafMessages?.reduce((n, h) => n + h.length, 0) ?? 0) + e.delivery.frame.leaves.length * 8;
@@ -178,6 +180,8 @@ export class SettleStore {
     if (mine >= this.lim.maxPendingPerKey) return { fresh: false, refused: "feed_key_full" };
     // Fair share: a nearly full queue is for keys that hold little, not for the ones that already hold the most.
     if (this.pendingCount >= this.lim.maxPending * this.lim.softFraction && mine >= this.lim.fairShare) return { fresh: false, refused: "queue_full" };
+    // Byte fair share (R2): a few keys with large parked settles cannot take the whole byte budget either.
+    if (this.pendingBytes >= this.lim.maxPendingBytes * this.lim.softFraction && (this.perKeyBytes.get(d.feedKey) ?? 0) >= this.lim.fairShareBytes) return { fresh: false, refused: "bytes_full" };
     if (this.pendingBytes + bytes > this.lim.maxPendingBytes || (this.perKeyBytes.get(d.feedKey) ?? 0) + bytes > this.lim.maxPendingBytesPerKey) return { fresh: false, refused: "bytes_full" };
     this.put(entry);
     try {
@@ -233,6 +237,10 @@ export class SettleStore {
 
   pendingOf(feedKey: string): number {
     return this.perKey.get(feedKey) ?? 0;
+  }
+
+  get pendingBytesTotal(): number {
+    return this.pendingBytes;
   }
 
   get pendingTotal(): number {
