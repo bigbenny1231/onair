@@ -3,7 +3,8 @@
  * exact byte layouts verify() checks. The house runner drives it live; tests drive it offline.
  */
 import { bytesToHex } from "./bytes.ts";
-import type { BundleInitial, BundleQuestion, ReplayBundle, SignedCheckpoint, SignedInput } from "./bundle.ts";
+import type { BundleInitial, BundleQuestion, LiveCheckpoint, ReplayBundle, SignedCheckpoint, SignedInput } from "./bundle.ts";
+import type { ConfigPart } from "./config.ts";
 import type { DrandChain } from "./drand.ts";
 import {
   digest,
@@ -48,6 +49,8 @@ export interface RecorderInit {
   windowId: number;
   signer: FeedSigner;
   configRoot: Uint8Array;
+  /** The parts the config root was hashed from (published in the bundle so verify() can recompute it). */
+  configParts: ConfigPart[];
   drandChain: DrandChain;
   sim: ReplayBundle["sim"];
 }
@@ -61,7 +64,8 @@ export class WindowRecorder {
   drand?: { round: number; signature: string };
   initial?: BundleInitial;
   startTick?: number;
-  liveAnchor?: ReplayBundle["liveAnchor"];
+  liveAnchor?: LiveCheckpoint;
+  livePrefix: LiveCheckpoint[] = [];
   initialStateHash?: Uint8Array;
   checkpoints: (SignedCheckpoint & { digest: Uint8Array })[] = [];
 
@@ -92,8 +96,9 @@ export class WindowRecorder {
     this.drand = { round, signature: signatureHex.toLowerCase() };
   }
 
-  start(run: WindowRun, initial: BundleInitial, liveAnchor: ReplayBundle["liveAnchor"]): void {
+  start(run: WindowRun, initial: BundleInitial, liveAnchor: LiveCheckpoint, livePrefix: LiveCheckpoint[] = []): void {
     this.liveAnchor = liveAnchor;
+    this.livePrefix = livePrefix.map((c) => ({ ...c }));
     this.initial = structuredClone(initial);
     this.startTick = run.startTick;
     this.initialStateHash = run.initialStateHash;
@@ -128,6 +133,7 @@ export class WindowRecorder {
       windowId: this.init.windowId,
       feedKey: bytesToHex(this.init.signer.publicKey),
       configRoot: bytesToHex(this.init.configRoot),
+      configParts: this.init.configParts,
       sim: this.init.sim,
       drandChain: this.init.drandChain,
       open: this.open,
@@ -136,6 +142,7 @@ export class WindowRecorder {
       secret: bytesToHex(this.secret),
       startTick: this.startTick,
       liveAnchor: this.liveAnchor,
+      livePrefix: this.livePrefix,
       initial: this.initial,
       inputs: this.inputs,
       checkpoints: this.checkpoints.map(({ tick, stateHash, prevDigest, sig }) => ({ tick, stateHash, prevDigest, sig })),

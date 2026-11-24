@@ -27,7 +27,7 @@ export interface OpenMsg {
   windowId: number;
   openAtMs: number;
   lockAtMs: number;
-  /** Live sim tick when the window opened. With the drand round it fixes the start tick (startTickFor), before the beacon exists. */
+  /** Live sim tick when the window was sealed. Informational: the start tick comes from the chain's lock_at and the committed clock (startTickFor), not from this. */
   openTick: number;
   secretHash: Uint8Array;
   questionId: number;

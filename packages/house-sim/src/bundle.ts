@@ -11,6 +11,7 @@ import type { HiloQuestion, PackEntry } from "./hilo/pack.ts";
 import type { BotballPredicate, EnginePredicate } from "./questions.ts";
 import type { ChannelName } from "./timing.ts";
 import type { HiloState } from "./window.ts";
+import type { ConfigPart } from "./config.ts";
 
 export const BUNDLE_VERSION = 1;
 
@@ -19,6 +20,14 @@ export interface SignedInput {
   actor: number;
   payload: string;
   /** Ed25519 over encodeInput(), hex. */
+  sig: string;
+}
+
+export interface LiveCheckpoint {
+  windowId: number;
+  tick: number;
+  stateHash: string;
+  prevDigest: string;
   sig: string;
 }
 
@@ -47,6 +56,11 @@ export interface ReplayBundle {
   feedKey: string;
   /** House config root posted before air (code, sim build, tables, coach prompts, models), hex. */
   configRoot: string;
+  /**
+   * Every part hashed into configRoot (houseConfigRoot). verify() recomputes the root from them and reads the committed
+   * house clock (part `clock.<channel>`) from here; pin configRoot to the on-chain commitment.
+   */
+  configParts: ConfigPart[];
   sim: { version: string; physics?: string; engine?: string };
   drandChain: DrandChain;
   open: { openAtMs: number; lockAtMs: number; openTick: number; secretHash: string; questionId: number; questionHash: string; sig: string };
@@ -56,10 +70,15 @@ export interface ReplayBundle {
   secret: string;
   startTick: number;
   /**
-   * The last signed live checkpoint before the window (same continuous chain; checkpoint 0 links to it by prevDigest).
-   * It ties the initial snapshot to the public feed: anyone who recorded the live feed can compare it.
+   * The signed live checkpoint AT the start tick, taken before the window reseeds: its state hash is the initial
+   * snapshot's hash, and checkpoint 0 links to it by prevDigest.
    */
-  liveAnchor: { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string };
+  liveAnchor: LiveCheckpoint;
+  /**
+   * The live checkpoints before the anchor, oldest first, linked by prevDigest, the first at or before the drand round's
+   * time (signed before the beacon existed). Anyone who recorded the live feed can compare them.
+   */
+  livePrefix: LiveCheckpoint[];
   initial: BundleInitial;
   inputs: SignedInput[];
   checkpoints: SignedCheckpoint[];

@@ -4,7 +4,8 @@
  * signed inputs, every signed 2 s checkpoint, the checkpoint root, the outcome and the verdict
  * signature. Pure (no Node APIs): the "Verify replay" button runs it in the browser.
  */
-import { bytesToHex, equalBytes, hexToBytes } from "./bytes.ts";
+import { bytesToHex, concatBytes, equalBytes, hexToBytes, sha256, utf8ToBytes } from "./bytes.ts";
+import { houseConfigRoot } from "./config.ts";
 import type { ReplayBundle } from "./bundle.ts";
 import { initPhysics } from "./botball/sim.ts";
 import type { UciClient } from "./chess/uci.ts";
@@ -25,7 +26,7 @@ import {
 } from "./feed.ts";
 import { verifyPackEntry, verifyReveal } from "./hilo/pack.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS, findQuestion } from "./questions.ts";
-import { CHECKPOINT_TICKS, checkpointOffsets, startTickFor, type ChannelName } from "./timing.ts";
+import { checkpointOffsets, clockPartKey, parseClockPart, startTickFor, tickAtMs, type ChannelName } from "./timing.ts";
 import { BotballWindow, EngineWindow, HiloWindow, type WindowRun } from "./window.ts";
 
 export interface VerifyOptions {
@@ -39,7 +40,27 @@ export interface VerifyOptions {
   expectedConfigRoot?: string;
   /** Pin the Higher or Lower pack root posted on chain before air. */
   expectedPackRoot?: string;
+  /**
+   * The on-chain Call fields. With them the window's lock time, drand round, secret commitment and question are the
+   * CHAIN's, not the operator's signed claim, and the start tick (a pure function of lock_at and the committed clock)
+   * cannot be moved by re-signing anything. Without them the result says `pinned: false`.
+   */
+  /** Call.lock_at in ms (lock_at seconds x 1000). */
+  expectedLockAtMs?: number;
+  /** Call.drand_round. */
+  expectedDrandRound?: number;
+  /** Call.question_hash (hex, sha256 of the question text). */
+  expectedQuestionHash?: string;
+  /** The call's address (32 bytes) and Call.secret_hash: the window commitment sha256("ONAIR_WINDOW_V1\0" || call || secret). */
+  call?: { pubkey: Uint8Array; secretHash: string };
+  /** Block time (ms) of the config-root commit and of the call's open: the root must have been on chain first. */
+  configCommittedAtMs?: number;
+  callOpenedAtMs?: number;
 }
+
+const WINDOW_DOMAIN = utf8ToBytes("ONAIR_WINDOW_V1\0");
+/** Largest number of live checkpoints between the pre-beacon one and the anchor (START_GRACE_MS spans at most 3 cadences). */
+const MAX_LIVE_PREFIX = 4;
 
 export interface VerifyCheck {
   name: string;
@@ -53,6 +74,8 @@ export interface VerifyResult {
   finalStateHash: string | null;
   checkpointRoot: string | null;
   checks: VerifyCheck[];
+  /** True when lock_at, the drand round and the window commitment were all pinned to on-chain Call fields. */
+  pinned: boolean;
   summary?: Record<string, unknown>;
 }
 
@@ -76,12 +99,26 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     const pk = bundle.feedKey.toLowerCase();
     if (opts.expectedFeedKey) check("feed key is the pinned house key", pk === opts.expectedFeedKey.toLowerCase());
     if (opts.expectedConfigRoot) check("config root matches the on-chain root", bundle.configRoot.toLowerCase() === opts.expectedConfigRoot.toLowerCase());
+    if (opts.configCommittedAtMs !== undefined && opts.callOpenedAtMs !== undefined) check("config root was on chain before the call opened", opts.configCommittedAtMs <= opts.callOpenedAtMs, `${opts.configCommittedAtMs} vs ${opts.callOpenedAtMs}`);
+    // The committed house clock: the config root is recomputed from the published parts, so the clock is the one posted on chain.
+    check("config parts present", Array.isArray(bundle.configParts));
+    check("config root is the hash of the published parts", bytesToHex(houseConfigRoot(bundle.configParts)) === bundle.configRoot.toLowerCase());
+    const clockPart = bundle.configParts.filter((p) => p.key === clockPartKey(ch));
+    check("config carries exactly one house clock for this channel", clockPart.length === 1);
+    const clock = parseClockPart(ch, clockPart[0]!.value);
+    check("house clock part is canonical", !!clock);
 
     // 1. Open seal.
     const secret = hexToBytes(bundle.secret);
     check("secret is 32 bytes", secret.length === 32);
     check("secret matches the hash sealed at open", bytesToHex(secretHash(secret)) === bundle.open.secretHash.toLowerCase());
     check("question text matches the sealed question hash", bytesToHex(questionHash(bundle.question.text)) === bundle.open.questionHash.toLowerCase());
+    if (opts.expectedQuestionHash) check("question hash is the call's on-chain question hash", bundle.open.questionHash.toLowerCase() === opts.expectedQuestionHash.toLowerCase());
+    if (opts.call) {
+      check("window secret matches the call's on-chain commitment", bytesToHex(sha256(concatBytes(WINDOW_DOMAIN, opts.call.pubkey, secret))) === opts.call.secretHash.toLowerCase());
+    }
+    if (opts.expectedLockAtMs !== undefined) check("lock time is the call's on-chain lock_at", bundle.open.lockAtMs === opts.expectedLockAtMs, `${bundle.open.lockAtMs} vs ${opts.expectedLockAtMs}`);
+    if (opts.expectedDrandRound !== undefined) check("drand round is the call's on-chain round", bundle.drand.round === opts.expectedDrandRound, `${bundle.drand.round} vs ${opts.expectedDrandRound}`);
     check("question id matches", bundle.question.id === bundle.open.questionId);
     const openMsg = encodeOpen({
       channel: ch,
@@ -115,9 +152,11 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     check("drand chain is an accepted chain", !!chain, bundle.drandChain.hash);
     check("drand round is the first round 2 s or more after lock", lockRound(chain!, bundle.open.lockAtMs) === bundle.drand.round, `round ${bundle.drand.round}`);
     check("drand BLS signature verifies", verifyBeacon(chain!, bundle.drand.round, bundle.drand.signature));
-    // The start tick is fixed by the signed open message and the round, not by when the beacon happened to arrive.
-    const wantStart = startTickFor(ch, { openTick: bundle.open.openTick, openAtMs: bundle.open.openAtMs, roundAtMs: roundTimeMs(chain!, bundle.drand.round) });
-    check("start tick is the one fixed by the signed open and the drand round", bundle.startTick === wantStart, `${bundle.startTick} vs ${wantStart}`);
+    // The start tick is a pure function of the drand round (from the chain's lock_at) and the clock committed in the config
+    // root; nothing the operator signs after the fact (the open message's openTick/openAtMs) takes part.
+    const roundAt = roundTimeMs(chain!, bundle.drand.round);
+    const wantStart = startTickFor(ch, { clock: clock!, roundAtMs: roundAt });
+    check("start tick is the one fixed by the committed clock and the drand round", bundle.startTick === wantStart, `${bundle.startTick} vs ${wantStart}`);
     const entropy = windowEntropy(hexToBytes(bundle.drand.signature), secret);
 
     // 3. Inputs.
@@ -160,13 +199,31 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       return encodeCheckpoint({ channel: ch, windowId: bundle.windowId, tick: s.tick, stateHash: hexToBytes(s.stateHash), prevDigest: hexToBytes(s.prevDigest) });
     };
 
-    // The initial snapshot hangs off the live checkpoint chain: checkpoint 0 links to a signed live checkpoint just before the start.
+    // The initial snapshot hangs off the live checkpoint chain: a signed live checkpoint AT the start tick carries the
+    // snapshot's state hash, checkpoint 0 links to it, and the live checkpoints before it start at or before the round's
+    // time (signed before the beacon existed) and link up to it.
     const a = bundle.liveAnchor;
-    check("live anchor present", !!a);
-    const anchorMsg = encodeCheckpoint({ channel: ch, windowId: a.windowId, tick: a.tick, stateHash: hexToBytes(a.stateHash), prevDigest: hexToBytes(a.prevDigest) });
+    check("live anchor present", !!a && Array.isArray(bundle.livePrefix));
+    const liveMsg = (c: { windowId: number; tick: number; stateHash: string; prevDigest: string }) =>
+      encodeCheckpoint({ channel: ch, windowId: c.windowId, tick: c.tick, stateHash: hexToBytes(c.stateHash), prevDigest: hexToBytes(c.prevDigest) });
+    const anchorMsg = liveMsg(a);
     check("live anchor signed by the feed key", verifySig(pk, anchorMsg, a.sig));
+    check("live anchor is at the start tick", a.tick === bundle.startTick, `${a.tick} vs ${bundle.startTick}`);
+    check("live anchor state hash is the initial snapshot's", a.stateHash.toLowerCase() === bytesToHex(run.initialStateHash), `${a.stateHash.slice(0, 16)} vs ${bytesToHex(run.initialStateHash).slice(0, 16)}`);
     check("checkpoint 0 links to the live anchor", signed[0]!.prevDigest.toLowerCase() === bytesToHex(digest(anchorMsg)));
-    check("live anchor sits just before the start tick", a.tick < bundle.startTick && bundle.startTick - a.tick <= CHECKPOINT_TICKS[ch] && a.tick >= bundle.open.openTick, `${a.tick} vs ${bundle.startTick}`);
+    const prefix = bundle.livePrefix;
+    check("live checkpoints before the anchor are present", prefix.length >= 1 && prefix.length <= MAX_LIVE_PREFIX, `${prefix.length}`);
+    const preBeaconTick = tickAtMs(ch, clock!, roundAt);
+    check("first live checkpoint was signed at or before the drand round's time", prefix[0]!.tick <= preBeaconTick, `${prefix[0]!.tick} vs ${preBeaconTick}`);
+    for (let i = prefix.length - 1; i >= 0; i--) {
+      const c = prefix[i]!;
+      const m = liveMsg(c);
+      const next = i === prefix.length - 1 ? a : prefix[i + 1]!;
+      const n = prefix.length - i;
+      check(`live checkpoint -${n} signed by the feed key`, verifySig(pk, m, c.sig));
+      check(`live checkpoint -${n} precedes its successor`, c.tick <= next.tick);
+      check(`live checkpoint -${n} links to its successor`, next.prevDigest.toLowerCase() === bytesToHex(digest(m)));
+    }
 
     let ci = 0;
     const c0 = await run.begin();
@@ -200,7 +257,8 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     check("verdict signed by the feed key", verifySig(pk, verdictMsg, bundle.verdict.sig));
   } catch (e) {
     if (!(e instanceof Fail)) checks.push({ name: "replay ran", ok: false, detail: e instanceof Error ? e.message : String(e) });
-    return { ok: false, outcome, finalStateHash, checkpointRoot, checks, ...(summary ? { summary } : {}) };
+    return { ok: false, outcome, finalStateHash, checkpointRoot, checks, pinned: false, ...(summary ? { summary } : {}) };
   }
-  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, ...(summary ? { summary } : {}) };
+  const pinned = opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
+  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned, ...(summary ? { summary } : {}) };
 }
