@@ -14,28 +14,33 @@ permissions:
 concurrency: devnet-deploy
 env:
   RPC: https://api.devnet.solana.com
-  IMAGE: solanafoundation/anchor:v1.0.2
+  # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted keys are mounted into this image.
+  IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
 jobs:
   deploy:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
+    # and move DEVNET_KEY_PASSPHRASE into it, so no workflow edit alone can read the secret.
+    environment: devnet
     steps:
       - uses: actions/checkout@v4
       - name: Check program IDs match devnet/pubkeys.json
-        run: |
-          set -euo pipefail
-          for p in $PROGRAMS; do
-            want=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
-            got=$(grep -oP 'declare_id!\("\K[1-9A-HJ-NP-Za-km-z]+' "programs/$p/src/lib.rs")
-            if [ "$want" != "$got" ]; then echo "::error::$p declare_id $got does not match devnet/pubkeys.json $want"; exit 1; fi
-          done
-          echo "program IDs match"
+        # declare_id!, Anchor.toml [programs.devnet] and every hard-coded cross-program id.
+        run: scripts/chain/check-ids.sh devnet/pubkeys.json
       - name: Build programs
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD":/w -w /w "$IMAGE" bash -lc './scripts/chain/build.sh'
           ls -l target/deploy/*.so
+      - name: Run every program test before deploying
+        # Catches a broken build (e.g. stripped entrypoints from cargo feature unification) and any
+        # id mismatch the tests can see, before any key is decrypted.
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal && rustup default stable
+          NO_BUILD= scripts/chain/test-all.sh
       - name: Decrypt keys
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
