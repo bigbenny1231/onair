@@ -781,6 +781,10 @@
         {
           "name": "rent",
           "address": "SysvarRent111111111111111111111111111111111"
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
         }
       ],
       "args": [
@@ -1796,6 +1800,45 @@
       "args": []
     },
     {
+      "name": "sweep_authority",
+      "docs": [
+        "Audit PMP-8: after the liquidity is collected, whatever the market authority PDA still holds above its",
+        "rent-exempt minimum (the unspent Metaplex allowance) goes back to the market creator who paid it.",
+        "Permissionless."
+      ],
+      "discriminator": [
+        233,
+        248,
+        160,
+        45,
+        134,
+        131,
+        138,
+        225
+      ],
+      "accounts": [
+        {
+          "name": "link"
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "void_stale",
       "docs": [
         "Wave 1g: an open market with no verdict at all `MARKET_STALE_SECS` after its end voids, so its",
@@ -2043,6 +2086,16 @@
       "code": 6023,
       "name": "VerdictInFlight",
       "msg": "a verdict exists for this market; it resolves through resolve"
+    },
+    {
+      "code": 6024,
+      "name": "FundingMissing",
+      "msg": "create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market"
+    },
+    {
+      "code": 6025,
+      "name": "RefundWindowClosed",
+      "msg": "the void refund window has closed; the liquidity is collected from now"
     }
   ],
   "types": [
