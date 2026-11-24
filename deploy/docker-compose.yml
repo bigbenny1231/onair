@@ -44,8 +44,9 @@ services:
     volumes:
       - ./ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama_models:/root/.ollama
-    # Only the AI gateway talks to Ollama (private "llm" network); egress is for pulling models. No port is published.
-    networks: [llm, egress]
+    # Only the AI gateway talks to Ollama (private, internal "llm" network): Ollama itself has no route out and no
+    # neighbour but the gateway can reach it (RT-D-12). Models are pulled by the one-shot `ollama-pull` job below.
+    networks: [llm]
     # Planned: 2 vCPU and 3 GB. Gemma 4 E2B alone is about 4.5 GB on disk, so 3 GB fits only the
     # guard model. The default is 5g so both run locally; set OLLAMA_MEM_LIMIT=3g with
     # OLLAMA_HOST_MODEL=none to keep the planned cap (host lines then go to Haiku). See README.
@@ -57,6 +58,23 @@ services:
       timeout: 3s
       retries: 3
       start_period: 30m
+    logging: *logging
+
+  # One-shot job that downloads the models into the shared volume (it alone sits on the egress network):
+  #   docker compose --profile setup run --rm ollama-pull
+  # Run it once before the first start, and again after changing OLLAMA_GUARD_MODEL / OLLAMA_HOST_MODEL.
+  ollama-pull:
+    profiles: [setup]
+    image: ollama/ollama:0.40.17
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    environment:
+      OLLAMA_PULL_ONLY: "1"
+      OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
+      OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+    volumes:
+      - ./ollama/entrypoint.sh:/entrypoint.sh:ro
+      - ollama_models:/root/.ollama
+    networks: [egress]
     logging: *logging
 
   ai-gateway:
@@ -303,6 +321,8 @@ services:
       RELAY_MAX_TOTAL_BYTES: ${RELAY_MAX_TOTAL_BYTES:-100663296}
       RELAY_MAX_PENDING_SETTLES: ${RELAY_MAX_PENDING_SETTLES:-5000}
       RELAY_MAX_PENDING_SETTLES_PER_KEY: ${RELAY_MAX_PENDING_SETTLES_PER_KEY:-50}
+      RELAY_MAX_PENDING_SETTLE_BYTES: ${RELAY_MAX_PENDING_SETTLE_BYTES:-67108864}
+      RELAY_MAX_PENDING_SETTLE_BYTES_PER_KEY: ${RELAY_MAX_PENDING_SETTLE_BYTES_PER_KEY:-8388608}
       # Empty: the relay's own host and loopback only. A comma separated list of origins otherwise.
       RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
@@ -343,6 +363,10 @@ services:
       PROOF_STUDIO_AUDIENCE: ${PROOF_STUDIO_AUDIENCE:-}
       PROOF_STUDIO_RTMP_PORT_BASE: ${PROOF_STUDIO_RTMP_PORT_BASE:-1955}
       PROOF_STUDIO_RTMP_PORTS: ${PROOF_STUDIO_RTMP_PORTS:-8}
+      # Where ffmpeg binds inside the container, and the ingest URL creators are handed (the box's PUBLIC host, e.g.
+      # rtmp://onair.example.com:{port}/live). The default public URL is loopback and only works on the box itself.
+      PROOF_STUDIO_RTMP_LISTEN: ${PROOF_STUDIO_RTMP_LISTEN:-rtmp://0.0.0.0:{port}/live/{streamKey}}
+      PROOF_STUDIO_RTMP_PUBLIC: ${PROOF_STUDIO_RTMP_PUBLIC:-rtmp://127.0.0.1:{port}/live}
       ONAIR_CORE_PROGRAM_ID: ${ONAIR_CORE_PROGRAM_ID:-}
       ONAIR_CALLS_PROGRAM_ID: ${ONAIR_CALLS_PROGRAM_ID:-}
       PROOF_PUBLIC_BASE: /proof

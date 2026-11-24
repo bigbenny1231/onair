@@ -17,6 +17,15 @@
 		respond "Not found" 404
 	}
 
+	# Request targets that are not a plain path ("///", "//[", "//host:99999") are not forwarded to any service. The
+	# services answer them with 400 themselves (RT-D-1); this keeps them off the internal network as well.
+	@oddtarget {
+		path_regexp oddtarget ^/(api|relay|live|proof)//
+	}
+	handle @oddtarget {
+		respond "Bad request" 400
+	}
+
 	# Indexer read API (wave 2). Caddy sets X-Forwarded-For to the real client address (it overwrites any value the
 	# client sent: no trusted_proxies is configured), and the indexer's per-address limits use that header.
 	handle_path /api/* {
@@ -28,7 +37,9 @@
 	# House runner live feed (wave 2): Botball, Engine Room, Higher or Lower.
 	# handle_path strips /live: the runner serves /feed, /status and /bundles at its root.
 	handle_path /live/* {
-		reverse_proxy house-runner:8090
+		reverse_proxy house-runner:8090 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	# Relay (wave 2): house feed fan-out, room chat, Onair Bridge feeds. /relay/settlers is blocked above (internal only).
@@ -40,13 +51,30 @@
 
 	# Proof worker public reads (wave 2): frame lists, frame JPEGs, inclusion proofs, Verify clips.
 	# Only GET is proxied; its internal routes stay on the internal network.
+	# The wallet-signed Studio routes (start/stop a stream, open a call) are the only POSTs forwarded: exactly these
+	# three paths, a small body cap, and the client address overwritten. Every other proof-worker route stays internal.
+	@proofstudio {
+		path /proof/studio/streams /proof/studio/streams/stop /proof/studio/calls
+		method POST OPTIONS
+	}
+	handle @proofstudio {
+		request_body {
+			max_size 8KB
+		}
+		uri strip_prefix /proof
+		reverse_proxy proof-worker:8791 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
 	@proofread {
 		path /proof/*
 		method GET HEAD OPTIONS
 	}
 	handle @proofread {
 		uri strip_prefix /proof
-		reverse_proxy proof-worker:8791
+		reverse_proxy proof-worker:8791 {
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 
 	# Studio coin screening (agents, wallet-signed, public). Only this one route is proxied: the agents' other

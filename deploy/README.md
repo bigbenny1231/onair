@@ -79,10 +79,24 @@ keys, set `AGENT_DEV_KEYS=true` and `GATEWAY_DRY_RUN=true`.
 ## 4. Start
 
 ```sh
+docker compose --profile setup run --rm ollama-pull   # once: downloads both models (about 5 GB) into the shared volume
 docker compose up -d --build
-docker compose logs -f ollama      # first start pulls both models (about 5 GB), then prints nothing
-docker compose ps                  # ollama turns healthy when both models are in place
+docker compose logs -f ollama      # reports which models are present, then prints nothing
+docker compose ps                  # ollama turns healthy when the server is up
 ```
+
+Ollama runs on the internal `llm` network only (no route out, reachable by the AI gateway alone). Only the one-shot
+`ollama-pull` job has internet access, so a foothold in the proof worker or agents cannot reach or reconfigure Ollama.
+If a model is missing the gateway sends that job to Haiku until you run the pull job again.
+
+Client addresses: Caddy overwrites `X-Forwarded-For` with the connecting address on every proxied service, and the
+indexer, relay and house runner believe it only from a private-network peer and only its last element; IPv6 clients are
+limited per /64. If you put a CDN or another proxy in front of Caddy, configure Caddy's `trusted_proxies` and keep
+`header_up X-Forwarded-For {remote_host}` so one shared proxy address does not become everyone's bucket.
+
+Studio (`PROOF_STUDIO=on`): Caddy forwards `POST /proof/studio/streams`, `/proof/studio/streams/stop` and
+`/proof/studio/calls` (8 KB body cap) to the proof worker. Set `PROOF_STUDIO_RTMP_PUBLIC` to the box's public RTMP URL
+and publish only the port range you use; never publish the proof worker's HTTP port.
 
 Wave 2 services start with `docker compose --profile wave2 up -d --build` once their folders exist
 under `services/`.

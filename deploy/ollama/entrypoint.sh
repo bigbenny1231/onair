@@ -14,8 +14,14 @@ until ollama list >/dev/null 2>&1; do
   sleep 1
 done
 
+# The serving container has no route to the internet (RT-D-12): models are downloaded by the `ollama-pull` job
+# (OLLAMA_PULL_ONLY=1, on the egress network), which writes into the same volume and exits.
 for model in "$OLLAMA_GUARD_MODEL" "$OLLAMA_HOST_MODEL"; do
   case "$model" in ""|none|NONE) continue ;; esac
+  if [ "${OLLAMA_PULL_ONLY:-}" != "1" ]; then
+    if ollama show "$model" >/dev/null 2>&1; then echo "model present: $model"; else echo "model missing: $model (run: docker compose --profile setup run --rm ollama-pull); the gateway uses Haiku until it is there" >&2; fi
+    continue
+  fi
   if ollama show "$model" >/dev/null 2>&1; then
     echo "model present: $model"
   else
@@ -24,6 +30,11 @@ for model in "$OLLAMA_GUARD_MODEL" "$OLLAMA_HOST_MODEL"; do
     ollama pull "$model" || echo "pull failed: $model (the gateway falls back to Haiku)" >&2
   fi
 done
+
+if [ "${OLLAMA_PULL_ONLY:-}" = "1" ]; then
+  kill "$server" 2>/dev/null || true
+  exit 0
+fi
 
 # Load the guard model now so the first chat line is not slow. keep_alive matches the gateway.
 if [ -n "$OLLAMA_GUARD_MODEL" ] && [ "$OLLAMA_GUARD_MODEL" != "none" ]; then
