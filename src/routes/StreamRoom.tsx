@@ -157,7 +157,7 @@ function MarketRow({ m }: { m: SegmentMarket }) {
     setBusy(false);
   };
   return (
-    <div className="grid gap-3 p-4 md:grid-cols-[1fr_auto] md:items-center md:px-5">
+    <div data-market={m.id} className="grid gap-3 p-4 md:grid-cols-[1fr_auto] md:items-center md:px-5">
       <div className="min-w-0">
         <div className="flex items-center gap-2"><Chip className="h-5 text-[10.5px]">{m.kind}</Chip><span className="text-[12px] text-fg-3">{compact(m.volume)} pts traded · closes in {m.closesIn}</span></div>
         <div className="mt-1.5 text-[15px] font-semibold">{m.question}</div>

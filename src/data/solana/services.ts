@@ -301,7 +301,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const voided = !!mv && (mv.status === MARKET_VOID || (mv.status === MARKET_COLLECTED && mv.outcome === OUTCOME.VOID));
     const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : (noR / (yesR + noR)) * 100;
     marketState.set(m.id, { link, mode: md, yesR, noR, yes });
-    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
+    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, closesIn: ix?.closesIn ?? m.closesIn, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
   // ---------------------------------------------------------------- perps
