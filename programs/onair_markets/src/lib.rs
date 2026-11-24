@@ -57,6 +57,9 @@ pub mod status {
 
 /// pm-AMM minimum duration is "end_ts > now + 300".
 pub const MIN_DURATION_SECS: i64 = 300;
+/// Audit r2: floor for the Oracle's first deposit, in the collateral's base units (0.001 PTS at 6 decimals), so a
+/// market is never funded with dust (its depth, and the perp's oi_cap derived from it, would be set by the next LP).
+pub const MIN_SEED: u64 = 1_000;
 /// Wave 1g: a void market refunds YES and NO at 0.5 each for at least this long after it voided (and ended)
 /// before its liquidity can be collected.
 pub const VOID_REFUND_SECS: i64 = 7 * 24 * 3600;
@@ -233,7 +236,7 @@ fn require_funded_next(ix_sysvar: &AccountInfo, link: &Pubkey) -> Result<()> {
     require!(
         next.program_id == crate::ID
             && next.data.get(..8) == Some(disc)
-            && amount > 0
+            && amount >= MIN_SEED
             && next.accounts.get(2).map(|a| a.pubkey) == Some(*link),
         MarketsError::FundingMissing
     );
