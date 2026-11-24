@@ -18,7 +18,7 @@ export async function claimDailyIx(wallet: TransactionSigner): Promise<Instructi
 }
 
 export async function registerCreatorIx(authority: TransactionSigner, feedKey: Address): Promise<Instruction> {
-  return ix.getRegisterCreatorInstruction({ authority, config: await pda.core.config(), creator: await pda.core.creator(authority.address), feedKey }, prog());
+  return ix.getRegisterCreatorInstruction({ authority, config: await pda.core.config(), creator: await pda.core.creator(authority.address), feedKeyClaim: await pda.core.feedKeyClaim(feedKey), feedKey }, prog());
 }
 
 /** Post creator bond in a mode (Real wraps the SOL first). Exposure cap = 80% of bond. */
@@ -36,8 +36,15 @@ export async function withdrawBondIx(authority: TransactionSigner, mode: ModeNam
   return ix.getWithdrawBondInstruction({ authority, config: await pda.core.config(), creator: await pda.core.creator(authority.address), to, bondVault: await pda.core.bondVault(m), vaultAuth: await pda.core.vaultAuth(), mode: m, amount }, prog());
 }
 
-/** Point the creator's Grade F / R feed key at a new public key (the Onair Bridge's key on the streamer's PC). */
-export async function setFeedKeyIx(authority: TransactionSigner, newKey: Address): Promise<Instruction> {
+/**
+ * Point the creator's Grade F / R feed key at a new public key (the Onair Bridge's key on the streamer's PC). A feed key
+ * belongs to one creator (RT-C-8): a key already registered fails, and the claim on `currentFeedKey` (the creator's
+ * present Creator.feedKey) is closed back to the authority.
+ */
+export async function setFeedKeyIx(authority: TransactionSigner, newKey: Address, currentFeedKey: Address): Promise<Instruction> {
   const creator = await pda.core.creator(authority.address);
-  return ix.getSetFeedKeyInstruction({ authority, creator, newKeyExcluded: await pda.core.excluded(newKey), newKey }, prog());
+  return ix.getSetFeedKeyInstruction({
+    authority, creator, newKeyExcluded: await pda.core.excluded(newKey), newFeedKeyClaim: await pda.core.feedKeyClaim(newKey),
+    oldFeedKeyClaim: await pda.core.feedKeyClaim(currentFeedKey), newKey,
+  }, prog());
 }

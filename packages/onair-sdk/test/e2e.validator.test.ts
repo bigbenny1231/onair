@@ -321,10 +321,10 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect((await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) })).ok).toBe(true);
     record(await admin.openFundedMarket(o.client, { ...mkArgs, admin: adminK, amount: SOL(10) }));
     expect((await o.read.creator(await pda.core.creator(creator.address)))!.exposure[mode]).toBe(SOL(10));
-    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     // wave 1h: the cut sits at least max(300 s, a quarter of the time left) before the end; later is BadCut
     expect(cutCheck({ now: await o.now(), endTs: end, cutTs: end - 30n }).ok).toBe(false);
-    const late = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const late = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     await expect(o.send([late.ix], adminK)).rejects.toMatchObject({ code: "BadCut" });
     await send([perp.ix], adminK);
     const pm0 = (await o.read.perpMarket(perp.perpMarket))!;

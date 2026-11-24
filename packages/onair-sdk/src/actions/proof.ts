@@ -51,6 +51,26 @@ export async function stakeResolverIx(wallet: TransactionSigner): Promise<Instru
   }, prog());
 }
 
+/**
+ * Announce an exit (RT-A-4). The stake can be taken back with unstakeResolverIx EXIT_DELAY_SECS (6 h) later; the resolver
+ * stays drawable meanwhile. While a verdict is disputable the registry floor can hold an exit for at most 24 h more (RT-A-3).
+ */
+export async function requestUnstakeResolverIx(wallet: TransactionSigner): Promise<Instruction> {
+  return ix.getRequestUnstakeResolverInstruction({ wallet, resolver: await pda.proof.resolver(wallet.address) }, prog());
+}
+
+/** The disputer pulls a bond / reward the ruling parked in the escrow because their token account could not take it (RT-A-1). */
+export async function claimDisputeRefundIx(read: Reader, i: { verdict: Address; disputer: TransactionSigner; to?: Address }): Promise<Instruction> {
+  const disputeAddr = await pda.proof.dispute(i.verdict);
+  const d = await read.dispute(disputeAddr);
+  if (!d) throw new Error("no dispute on this verdict");
+  const mode = d.mode as ModeCode;
+  return ix.getClaimDisputeRefundInstruction({
+    disputer: i.disputer, proofConfig: await pda.proof.config(), dispute: disputeAddr, escrow: await pda.proof.escrow(mode), proofAuth: await pda.proof.auth(),
+    to: i.to ?? (await pda.ata(i.disputer.address, await modeMint(mode))), tokenProgram: TOKEN_PROGRAM,
+  }, prog());
+}
+
 export async function unstakeResolverIx(wallet: TransactionSigner): Promise<Instruction> {
   return ix.getUnstakeResolverInstruction({
     wallet, proofConfig: await pda.proof.config(), resolver: await pda.proof.resolver(wallet.address), registry: await pda.proof.registry(),
