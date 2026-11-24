@@ -168,8 +168,10 @@ pub struct Extreme {
 }
 
 /// Insert `(ts, mark)` into a monotone staircase: `low` keeps rising marks (the running minimum since each entry's
-/// time), else falling marks (the running maximum). Dominated entries are dropped; when full, the entry closest to
-/// its successor goes (the evidence for older opens is then off by that gap, in the trader's favour).
+/// time), else falling marks (the running maximum). Dominated entries are dropped. When full, the pair of entries
+/// closest in TIME is merged: the more extreme (earlier) mark is kept and takes the later timestamp, so the merge can
+/// only widen the window an extreme is credited for (a possible false knock-out for a position opened inside that
+/// tiny gap), never hide one, and repeated merges do not drift.
 fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32, low: bool) {
     let mut n = *len as usize;
     while n > 0 && (if low { arr[n - 1].mark >= mark } else { arr[n - 1].mark <= mark }) {
@@ -177,15 +179,17 @@ fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32
     }
     if n == EXTREMES {
         let mut best = 0usize;
-        let mut gap = u32::MAX;
+        let mut gap = i64::MAX;
         for i in 0..n - 1 {
-            let g = arr[i].mark.abs_diff(arr[i + 1].mark);
+            let g = arr[i + 1].ts.saturating_sub(arr[i].ts);
             if g < gap {
                 gap = g;
                 best = i;
             }
         }
-        for i in best..n - 1 {
+        // Entry `best` is the more extreme of the pair (staircases are monotone); it absorbs its successor's time.
+        arr[best].ts = arr[best + 1].ts;
+        for i in best + 1..n - 1 {
             arr[i] = arr[i + 1];
         }
         n -= 1;
@@ -1218,4 +1222,101 @@ pub struct FreezeMoment<'info> {
     pub keeper: Signer<'info>,
     #[account(mut)]
     pub perp_market: AccountLoader<'info, PerpMarket>,
+}
+
+#[cfg(test)]
+mod staircase_tests {
+    use super::*;
+
+    fn rng(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    /// Property: against the full history, the staircase never reports a less extreme value than the truth
+    /// (no lost breach), for random walks far longer than its 32 entries, for both directions.
+    #[test]
+    fn random_walks_never_lose_a_breach() {
+        for seed in 1..200u64 {
+            for low in [true, false] {
+                let mut st = seed * 7919;
+                let mut arr = [Extreme::default(); EXTREMES];
+                let mut len = 0u32;
+                let mut hist: Vec<(i64, u32)> = vec![];
+                let mut m: i64 = 500_000;
+                let mut t: i64 = 1000;
+                let steps = 100 + (rng(&mut st) % 700) as i64;
+                for _ in 0..steps {
+                    t += 1 + (rng(&mut st) % 40) as i64;
+                    let r = rng(&mut st) % 100;
+                    let d = if r < 60 { (rng(&mut st) % 3000) as i64 } else { (rng(&mut st) % 60000) as i64 };
+                    m += if rng(&mut st) % 2 == 0 { d } else { -d };
+                    m = m.clamp(1_000, 999_000);
+                    // Hover just above/below a trigger sometimes (the marginal breach case).
+                    if rng(&mut st) % 9 == 0 {
+                        m = if low { 400_001 } else { 600_001 };
+                    }
+                    push_extreme(&mut arr, &mut len, t, m as u32, low);
+                    hist.push((t, m as u32));
+                }
+                for &since in hist.iter().map(|(ts, _)| ts).step_by(7) {
+                    let truth = hist.iter().filter(|(ts, _)| *ts >= since).map(|(_, mk)| *mk);
+                    let truth = if low { truth.min() } else { truth.max() }.unwrap();
+                    let got = extreme_since(&arr, len, since).unwrap();
+                    if low {
+                        assert!(got <= truth, "lost low breach seed {seed} since {since}: got {got} truth {truth}");
+                    } else {
+                        assert!(got >= truth, "lost high breach seed {seed} since {since}: got {got} truth {truth}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adversarial walks: a dip, a hover just above it, then a long monotone ladder of distinct marks that
+    /// forces many evictions. The dip must stay visible to every query that could see it.
+    #[test]
+    fn ladder_after_dip_never_loses_the_dip() {
+        for seed in 1..300u64 {
+            for low in [true, false] {
+                let mut st = seed * 104729;
+                let mut arr = [Extreme::default(); EXTREMES];
+                let mut len = 0u32;
+                let (base, dip, hover): (i64, i64, i64) = if low { (500_000, 399_999, 400_001) } else { (500_000, 600_001, 599_999) };
+                let mut t = 100i64;
+                push_extreme(&mut arr, &mut len, t, base as u32, low);
+                t += 1 + (rng(&mut st) % 30) as i64;
+                let dip_t = t;
+                push_extreme(&mut arr, &mut len, t, dip as u32, low);
+                t += 1 + (rng(&mut st) % 30) as i64;
+                push_extreme(&mut arr, &mut len, t, hover as u32, low);
+                let mut m = hover;
+                for _ in 0..(40 + rng(&mut st) % 200) {
+                    t += 1 + (rng(&mut st) % 60) as i64;
+                    let step = 1 + (rng(&mut st) % 4000) as i64;
+                    m = if low { (m + step).min(999_000) } else { (m - step).max(1_000) };
+                    push_extreme(&mut arr, &mut len, t, m as u32, low);
+                }
+                let got = extreme_since(&arr, len, dip_t).unwrap();
+                if low {
+                    assert!(got <= dip as u32, "lost dip seed {seed}: {got}");
+                } else {
+                    assert!(got >= dip as u32, "lost spike seed {seed}: {got}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn judge_repro_keeps_the_breach() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        push_extreme(&mut arr, &mut len, 1, 500_000, true);
+        push_extreme(&mut arr, &mut len, 10, 399_999, true);
+        push_extreme(&mut arr, &mut len, 11, 400_001, true);
+        for i in 0..40u32 {
+            push_extreme(&mut arr, &mut len, 20 + i as i64 * 30, 420_000 + i * 20_000 / 2, true);
+        }
+        assert!(extreme_since(&arr, len, 5).unwrap() <= 399_999);
+    }
 }
