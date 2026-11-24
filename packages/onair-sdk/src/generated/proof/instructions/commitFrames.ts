@@ -49,7 +49,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findFramesPda } from "../pdas";
+import { findFramesPda, findVerdictPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const COMMIT_FRAMES_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -68,6 +68,7 @@ export type CommitFramesInstruction<
   TAccountFeed extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountFrames extends string | AccountMeta<string> = string,
+  TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -88,6 +89,9 @@ export type CommitFramesInstruction<
       TAccountFrames extends string
         ? WritableAccount<TAccountFrames>
         : TAccountFrames,
+      TAccountVerdict extends string
+        ? ReadonlyAccount<TAccountVerdict>
+        : TAccountVerdict,
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
@@ -152,6 +156,7 @@ export type CommitFramesAsyncInput<
   TAccountFeed extends InstructionSignerInput = InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountFrames extends InstructionAccountInput = InstructionAccountInput,
+  TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
@@ -159,6 +164,7 @@ export type CommitFramesAsyncInput<
   feed: TAccountFeed;
   creator: TAccountCreator;
   frames?: TAccountFrames;
+  verdict?: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
   subject: CommitFramesInstructionDataArgs["subject"];
   root: CommitFramesInstructionDataArgs["root"];
@@ -172,6 +178,7 @@ export async function getCommitFramesInstructionAsync<
   TAccountFeed extends InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountFrames extends InstructionAccountInput,
+  TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
@@ -180,6 +187,7 @@ export async function getCommitFramesInstructionAsync<
     TAccountFeed,
     TAccountCreator,
     TAccountFrames,
+    TAccountVerdict,
     TAccountSystemProgram
   >,
   config?: {
@@ -203,6 +211,10 @@ export async function getCommitFramesInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountFrames,
       InstructionAccountInputAddress<TAccountFrames>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountVerdict,
+      InstructionAccountInputAddress<TAccountVerdict>
     >,
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
@@ -231,6 +243,11 @@ export async function getCommitFramesInstructionAsync<
       isWritable: false,
     },
     frames: { value: input.frames ?? null, isSigner: false, isWritable: true },
+    verdict: {
+      value: input.verdict ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     systemProgram: {
       value: input.systemProgram ?? null,
       isSigner: false,
@@ -258,6 +275,18 @@ export async function getCommitFramesInstructionAsync<
       { programAddress },
     );
   }
+  if (!accounts.verdict.value) {
+    accounts.verdict.value = await findVerdictPda(
+      {
+        creator: getAddressFromResolvedInstructionAccount(
+          "creator",
+          accounts.creator.value,
+        ),
+        subject: getNonNullResolvedInstructionInput("subject", args.subject),
+      },
+      { programAddress },
+    );
+  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
@@ -269,6 +298,7 @@ export async function getCommitFramesInstructionAsync<
       getAccountMeta("feed", accounts.feed),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("frames", accounts.frames),
+      getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getCommitFramesInstructionDataEncoder().encode(
@@ -294,6 +324,10 @@ export async function getCommitFramesInstructionAsync<
       InstructionAccountInputAddress<TAccountFrames>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountVerdict,
+      InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -305,6 +339,7 @@ export type CommitFramesInput<
   TAccountFeed extends InstructionSignerInput = InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountFrames extends InstructionAccountInput = InstructionAccountInput,
+  TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
@@ -312,6 +347,7 @@ export type CommitFramesInput<
   feed: TAccountFeed;
   creator: TAccountCreator;
   frames: TAccountFrames;
+  verdict: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
   subject: CommitFramesInstructionDataArgs["subject"];
   root: CommitFramesInstructionDataArgs["root"];
@@ -325,6 +361,7 @@ export function getCommitFramesInstruction<
   TAccountFeed extends InstructionSignerInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountFrames extends InstructionAccountInput,
+  TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
@@ -333,6 +370,7 @@ export function getCommitFramesInstruction<
     TAccountFeed,
     TAccountCreator,
     TAccountFrames,
+    TAccountVerdict,
     TAccountSystemProgram
   >,
   config?: {
@@ -355,6 +393,10 @@ export function getCommitFramesInstruction<
   ResolvedInstructionAccountMeta<
     TAccountFrames,
     InstructionAccountInputAddress<TAccountFrames>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountVerdict,
+    InstructionAccountInputAddress<TAccountVerdict>
   >,
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
@@ -382,6 +424,11 @@ export function getCommitFramesInstruction<
       isWritable: false,
     },
     frames: { value: input.frames ?? null, isSigner: false, isWritable: true },
+    verdict: {
+      value: input.verdict ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     systemProgram: {
       value: input.systemProgram ?? null,
       isSigner: false,
@@ -408,6 +455,7 @@ export function getCommitFramesInstruction<
       getAccountMeta("feed", accounts.feed),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("frames", accounts.frames),
+      getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getCommitFramesInstructionDataEncoder().encode(
@@ -433,6 +481,10 @@ export function getCommitFramesInstruction<
       InstructionAccountInputAddress<TAccountFrames>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountVerdict,
+      InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -449,7 +501,8 @@ export type ParsedCommitFramesInstruction<
     feed: TAccountMetas[1];
     creator: TAccountMetas[2];
     frames: TAccountMetas[3];
-    systemProgram: TAccountMetas[4];
+    verdict: TAccountMetas[4];
+    systemProgram: TAccountMetas[5];
   };
   data: CommitFramesInstructionData;
 };
@@ -462,12 +515,12 @@ export function parseCommitFramesInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCommitFramesInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 5) {
+  if (instruction.accounts.length < 6) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 5,
+        expectedAccountMetas: 6,
       },
     );
   }
@@ -484,6 +537,7 @@ export function parseCommitFramesInstruction<
       feed: getNextAccount(),
       creator: getNextAccount(),
       frames: getNextAccount(),
+      verdict: getNextAccount(),
       systemProgram: getNextAccount(),
     },
     data: getCommitFramesInstructionDataDecoder().decode(instruction.data),

@@ -42,9 +42,9 @@ import {
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
+  findInitializeStakeVaultPda,
   findProofAuthPda,
   findProofConfigPda,
-  findStakeVaultPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
@@ -243,7 +243,9 @@ export async function getSweepPenaltyPoolInstructionAsync<
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
   }
   if (!accounts.stakeVault.value) {
-    accounts.stakeVault.value = await findStakeVaultPda({ programAddress });
+    accounts.stakeVault.value = await findInitializeStakeVaultPda({
+      programAddress,
+    });
   }
   if (!accounts.proofAuth.value) {
     accounts.proofAuth.value = await findProofAuthPda({ programAddress });

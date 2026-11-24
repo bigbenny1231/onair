@@ -532,14 +532,15 @@ fn real_market_opens_only_with_enough_staked_resolvers() {
     env.fails(&[real_ix(&env, None)], &c, &[], "TooFewResolvers");
     env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
     env.fails(&[real_ix(&env, Some(h::p::proof_config()))], &c, &[], "TooFewResolvers");
+    // P1-01: Real markets open against the Real (wSOL-staked) resolver registry.
     for _ in 0..onair_proof::params::REAL_MIN_RESOLVERS - 1 {
-        env.stack.resolver(&mut env.svm);
+        env.stack.resolver_real(&mut env.svm);
     }
-    env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
-    env.stack.resolver(&mut env.svm);
+    env.fails(&[real_ix(&env, Some(h::p::registry_real()))], &c, &[], "TooFewResolvers");
+    env.stack.resolver_real(&mut env.svm);
     // With enough resolvers the registry check passes and the market then wants its Oracle deposit in the same
     // tx (audit PMP-1; the Real-mode Oracle vault is not set up in this suite, so only that refusal is reached).
-    env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "FundingMissing");
+    env.fails(&[real_ix(&env, Some(h::p::registry_real()))], &c, &[], "FundingMissing");
     // Play needs neither: every other market in this suite opens in Play with no registry passed.
 }
 

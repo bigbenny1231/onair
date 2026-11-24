@@ -108,7 +108,9 @@ describe("wave 1d builders", () => {
     const read = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A } });
     const [ix] = await actions.proof.openDisputeIxs(read, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B, preflight: false });
     const keys = keysOf(ix!);
-    expect(keys.slice(-3)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict), await pda.proof.disputerLock(A)]);
+    // (+ the optional disputer Profile of P1-10: absent in Play mode, the program id stands in for it)
+    expect(keys.slice(-4, -1)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict), await pda.proof.disputerLock(A)]);
+    expect(keys.at(-1)).toBe(PROGRAM_IDS.proof);
   });
 
   it("draw_panel and the lapses close the snapshot to its payer; lapse_dispute refunds the disputer's ATA", async () => {
@@ -147,7 +149,7 @@ describe("wave 1f clients", () => {
   const entries = (n: number, w = 1n) => Promise.all(Array.from({ length: n }, async (_, i) => ({ wallet: await pda.calls.stream(B, BigInt(100 + i)), weight: w, openSeats: 0 })));
 
   it("Real open_call and create_market append the resolver registry; Play passes nothing", async () => {
-    const registry = await pda.proof.registry();
+    const registry = await pda.proof.registryReal(); // P1-01: Real opens read the wSOL-staked Real registry
     const stream = await pda.calls.stream(A, 1n);
     for (const mode of [0, 1]) {
       const read = fakeReader({ [stream]: { mode, nextCall: 3n, isHouse: false, creator: B } });
@@ -341,10 +343,14 @@ describe("math", () => {
 });
 
 describe("settle message", () => {
-  it("is 123 bytes with the domain, program id and fields at fixed offsets", () => {
+  it("is 155 bytes with the domain, program id, fields and the cluster tag at fixed offsets", () => {
     const root = new Uint8Array(32).fill(7);
-    const m = settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n });
-    expect(m.length).toBe(123);
+    const tag = new Uint8Array(32).fill(0xab);
+    const m = settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n, clusterTag: tag });
+    expect(m.length).toBe(155);
+    expect(m.slice(123, 155).every((x) => x === 0xab)).toBe(true);
+    // no tag given: zero (the default ProofConfig.cluster_tag)
+    expect(settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n }).slice(123).every((x) => x === 0)).toBe(true);
     expect(new TextDecoder().decode(m.slice(0, 15))).toBe("ONAIR_SETTLE_V1");
     expect(m[15]).toBe(0);
     expect(toHex(m.slice(16, 48))).toBe(toHex(new Uint8Array(ae.encode(PROGRAM_IDS.proof))));

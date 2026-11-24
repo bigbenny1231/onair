@@ -293,7 +293,8 @@ impl Env {
     /// A creator registered through onair_core (house: register_house_creator by the admin); creator
     /// streams post a 1,000,000-point bond so the 80% exposure cap never binds in these tests.
     pub fn creator(&mut self, is_house: bool) -> Keypair {
-        let bond = if is_house { 0 } else { 1_000_000 * UNIT };
+        // P1-03: the house creator has a bond too (house calls count exposure on it).
+        let bond = 1_000_000 * UNIT;
         self.stack.creator(&mut self.svm, is_house, bond)
     }
 
@@ -369,7 +370,7 @@ impl Env {
                 stream,
                 system_program: anchor_lang::system_program::ID,
             },
-            onair_calls::instruction::CreateStream { id, mode: 0, coin_mint: coin },
+            onair_calls::instruction::CreateStream { id, mode: 0, coin_mint: coin, label: String::new() },
         );
         ok(self.send(&[ix], creator, &[]));
         self.streams.push(stream);
@@ -424,12 +425,10 @@ impl Env {
         pda(&[quorum_vaults::seeds::TREASURY, vault_pda(0).as_ref()], &quorum_vaults::ID)
     }
 
+    /// The onair_core accounts exposure runs through. P1-03: house streams count exposure on the house bond like creator
+    /// streams do, so they pass them too.
     fn core_group(&self, stream: &st::Stream) -> (Option<Pubkey>, Option<Pubkey>, Option<Pubkey>, Option<Pubkey>) {
-        if stream.is_house {
-            (None, None, None, None)
-        } else {
-            (Some(core_config_pda()), Some(stream.creator), Some(caller_auth()), Some(onair_core::ID))
-        }
+        (Some(core_config_pda()), Some(stream.creator), Some(caller_auth()), Some(onair_core::ID))
     }
 
     // ------------------------------------------------------------ calls
@@ -441,7 +440,7 @@ impl Env {
             args.secret_hash = window_hash(&call);
         }
         let ride = if args.ride_rung && s.active_ride != Pubkey::default() { Some(s.active_ride) } else { None };
-        let core = if args.ride_rung { self.core_group(&s) } else { (None, None, None, None) };
+        let core = if args.ride_rung || s.is_house { self.core_group(&s) } else { (None, None, None, None) };
         let seeded = args.seed_each > 0;
         let vault = vault_pda(0);
         let ix = calls_ix(

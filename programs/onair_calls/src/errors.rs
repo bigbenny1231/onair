@@ -101,4 +101,25 @@ pub enum CallsError {
     BadRentReceiver,
     #[msg("Not the program's upgrade authority")]
     NotUpgradeAuthority,
+    // ---- appended (zero-residual round) ----
+    #[msg("The house creator needs a posted bond to back its calls")]
+    HouseBondRequired,
+    #[msg("This house stream voided too many calls without revealing; it reopens after the cooloff")]
+    HouseVoidRate,
+    #[msg("The Real resolver pool stakes less than the per-call pot cap")]
+    RealStakeTooLow,
+    #[msg("The call's pool would exceed the Real per-call pot cap")]
+    PotCapExceeded,
+    #[msg("The riders of the busting call have not all claimed or closed yet")]
+    RideClaimsOpen,
+    #[msg("A dispute payout or penalty has not been swept to the pool remainder yet")]
+    RemainderPending,
+    #[msg("Not a house no-reveal void, or the penalty already ran")]
+    NoPenalty,
+    #[msg("Not the pinned ER validator")]
+    BadValidator,
+    #[msg("The call is not stale on the ER yet")]
+    NotStale,
+    #[msg("Stream label is too long")]
+    LabelTooLong,
 }

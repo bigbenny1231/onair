@@ -108,6 +108,7 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, subj: &Pubkey, g: u8, mode: u8, o
         a::SettleFeed {
             payer: *payer,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(subj),
             creator: *creator,
             verdict: p::verdict(creator, subj),
             window: if window { Some(p::commit(creator, subj, commit_kind::WINDOW)) } else { None },
@@ -131,7 +132,7 @@ impl WithSubject for Instruction {
 }
 
 fn msg(g: u8, mode: u8, subj: &Pubkey, out: u8, root: &[u8; 32], round: u64) -> Vec<u8> {
-    messages::settle_message(&PROOF_ID, g, mode, subj, out, root, round).to_vec()
+    messages::settle_message(&PROOF_ID, g, mode, subj, out, root, round, &[0u8; 32]).to_vec()
 }
 
 /// Grade F settle signed by the env creator's feed key. Gives back the subject.
@@ -178,6 +179,7 @@ fn ai_ix(vk: &Pubkey, auth: &Pubkey, subj: &Pubkey, out: u8, agree: bool, conf: 
         a::PostAiVerdict {
             verdict_key: *vk,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(subj),
             creator: p::creator(auth),
             verdict: v,
             system_program: SYSTEM_ID,
@@ -198,6 +200,63 @@ fn make_resolver(env: &mut Env) -> Keypair {
     ok(send(&mut env.svm, &[rep_ix(&admin, &w.pubkey(), 600)], &env.core.admin, &[]));
     let from = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), params::RESOLVER_STAKE);
     ok(send(&mut env.svm, &[stake_ix(&w.pubkey(), &from)], &w, &[]));
+    w
+}
+
+/// P1-01: the Real-mode resolver pool (registry + wSOL stake vault), once.
+fn init_real_pool(env: &mut Env) {
+    let admin = env.core.admin.pubkey();
+    ok(send(
+        &mut env.svm,
+        &[ix(
+            PROOF_ID,
+            a::InitRealPool {
+                admin,
+                proof_config: p::proof_config(),
+                mint: NATIVE_MINT,
+                proof_auth: p::proof_auth(),
+                registry: p::registry_real(),
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::InitRealPool {},
+        )],
+        &env.core.admin,
+        &[],
+    ));
+}
+
+/// A Silver, pass-holding wallet staked into the Real pool with wSOL.
+fn make_resolver_real(env: &mut Env) -> Keypair {
+    let w = funded(&mut env.svm);
+    let admin = env.core.admin.pubkey();
+    ok(send(&mut env.svm, &[claim_ix(&w.pubkey())], &w, &[]));
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &w.pubkey())], &env.core.admin, &[]));
+    ok(send(&mut env.svm, &[rep_ix(&admin, &w.pubkey(), 600)], &env.core.admin, &[]));
+    let cfg: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
+    let from = token_account(&mut env.svm, &NATIVE_MINT, &w.pubkey(), cfg.real_resolver_stake);
+    ok(send(
+        &mut env.svm,
+        &[ix(
+            PROOF_ID,
+            a::StakeResolverReal {
+                wallet: w.pubkey(),
+                proof_config: p::proof_config(),
+                profile: p::profile(&w.pubkey()),
+                excluded: p::excluded(&w.pubkey()),
+                resolver: p::resolver_real(&w.pubkey()),
+                registry: p::registry_real(),
+                from,
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::StakeResolverReal {},
+        )],
+        &w,
+        &[],
+    ));
     w
 }
 
@@ -282,9 +341,11 @@ fn open_dispute_ix(disputer: &Pubkey, subj: &Pubkey, creator: &Pubkey, from: &Pu
             token_program: TOKEN_ID,
             system_program: SYSTEM_ID,
             subject: *subj,
-            registry: p::registry(),
+            registry: p::registry_of(mode),
             snapshot: p::snapshot(&v),
             disputer_lock: p::disputer_lock(disputer),
+            // P1-10: a Real-mode dispute names the disputer's (eligible) Profile
+            disputer_profile: (mode == 1).then(|| p::profile(disputer)),
         },
         i::OpenDispute { claimed_outcome: claimed },
     )
@@ -334,8 +395,8 @@ fn record_pot_ix(caller: &Pubkey, subj: &Pubkey, mode: u8, pot: u64) -> Instruct
 #[test]
 fn settle_message_layout_is_stable() {
     let subj = Pubkey::new_from_array([2u8; 32]);
-    let m = messages::settle_message(&PROOF_ID, 2, 1, &subj, 1, &[3u8; 32], 0x0102030405060708);
-    assert_eq!(m.len(), 123);
+    let m = messages::settle_message(&PROOF_ID, 2, 1, &subj, 1, &[3u8; 32], 0x0102030405060708, &[0xCDu8; 32]);
+    assert_eq!(m.len(), 155);
     assert_eq!(&m[0..16], b"ONAIR_SETTLE_V1\0");
     assert_eq!(&m[16..48], PROOF_ID.as_ref());
     assert_eq!((m[48], m[49]), (2, 1));
@@ -343,6 +404,8 @@ fn settle_message_layout_is_stable() {
     assert_eq!(m[82], 1);
     assert_eq!(&m[83..115], &[3u8; 32]);
     assert_eq!(&m[115..123], &[8, 7, 6, 5, 4, 3, 2, 1]);
+    // P1-14: the cluster tag closes the message.
+    assert_eq!(&m[123..155], &[0xCDu8; 32]);
     // Golden values for the TypeScript port (see docs/build/SIGNED_MESSAGES.md).
     let q = messages::question_commitment(&subj, &[4u8; 32], 2, &[5u8; 32]);
     let w = messages::window_commitment(&subj, &[6u8; 32]);
@@ -522,7 +585,7 @@ fn settle_feed_rejects_missing_forged_wrong_key_and_wrong_message() {
         msg(grade::FEED, 0, &subject(&mut env.svm), outcome::YES, &root, 0),
         msg(grade::FEED, 0, &s, outcome::YES, &[8u8; 32], 0),
         msg(grade::FEED, 0, &s, outcome::YES, &root, 5),
-        messages::settle_message(&CORE_ID, grade::FEED, 0, &s, outcome::YES, &root, 0).to_vec(),
+        messages::settle_message(&CORE_ID, grade::FEED, 0, &s, outcome::YES, &root, 0, &[0u8; 32]).to_vec(),
     ] {
         expect_code(
             send(&mut env.svm, &[ed25519_ix(&env.feed, &wrong), settle.clone()], &payer, &[]),
@@ -680,6 +743,7 @@ fn grade_c_commit_and_reveal() {
                 payer: payer.pubkey(),
                 signer,
                 proof_config: p::proof_config(),
+                floor_shard: p::floor_of(&s),
                 creator,
                 commitment: p::commit(&creator, &s, commit_kind::QUESTION),
                 verdict: p::verdict(&creator, &s),
@@ -725,7 +789,7 @@ fn commit_frames_by_feed_key_only_once() {
     let frames = |feed: Pubkey, count: u32| {
         ix(
             PROOF_ID,
-            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&creator, &s), system_program: SYSTEM_ID },
+            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&creator, &s), verdict: p::verdict(&creator, &s), system_program: SYSTEM_ID },
             i::CommitFrames { subject: s, root: [4u8; 32], frame_count: count, first_ts: T0, last_ts: T0 + 30 },
         )
     };
@@ -828,7 +892,7 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
     warp(&mut env.svm, params::EXIT_DELAY_SECS);
     ok(send(
         &mut env.svm,
-        &[ix(
+        &[with_floors(ix(
             PROOF_ID,
             a::UnstakeResolver {
                 wallet: w.pubkey(),
@@ -841,7 +905,7 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
                 token_program: TOKEN_ID,
             },
             i::UnstakeResolver {},
-        )],
+        ))],
         &w,
         &[],
     ));
@@ -886,7 +950,7 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     let panel: Panel = fetch(&env.svm, &panel_key);
     assert_eq!(panel.members.len(), 5);
     assert!(!panel.members.contains(&auth.pubkey()));
-    assert_eq!(panel.closes_at, T0 + 60);
+    assert_eq!(panel.closes_at, T0 + 60 + params::NOTICE_SECS, "the vote window opens after the notice window (P1-10)");
 
     // The draw is reproducible from the documented seed.
     let v: Verdict = fetch(&env.svm, &vkey);
@@ -913,14 +977,14 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
 
     let tally = ix(
         PROOF_ID,
-        a::TallyPanel { proof_config: p::proof_config(), panel: panel_key, verdict: vkey },
+        a::TallyPanel { proof_config: p::proof_config(), floor_shard: p::floor_of(&s), panel: panel_key, verdict: vkey },
         i::TallyPanel {},
     );
     expect_code(send(&mut env.svm, &[tally.clone()], &payer, &[]), pe(ProofError::PanelStillOpen));
 
     // Seated resolvers cannot leave before their seat settles.
     let to = token_account(&mut env.svm, &p::pts_mint(), &mem[0], 0);
-    let unstake = ix(
+    let unstake = with_floors(ix(
         PROOF_ID,
         a::UnstakeResolver {
             wallet: mem[0],
@@ -933,19 +997,19 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
             token_program: TOKEN_ID,
         },
         i::UnstakeResolver {},
-    );
+    ));
     expect_code(send(&mut env.svm, &[unstake.clone()], kp(&mem[0]), &[]), pe(ProofError::SeatOpen));
     // the exit may be announced while seated; the stake is only released once the seat settles
     ok(send(&mut env.svm, &[request_unstake_ix(&mem[0])], kp(&mem[0]), &[]));
 
-    warp(&mut env.svm, 60);
+    warp(&mut env.svm, 60 + params::NOTICE_SECS); // the panel closes the notice window plus the vote window after the draw
     expect_code(send(&mut env.svm, &[vote_ix(&mem[4], &panel_key, outcome::YES)], kp(&mem[4]), &[]), pe(ProofError::PanelClosed));
     // Seats cannot settle before the tally.
     expect_code(send(&mut env.svm, &[settle_seat_ix(&panel_key, &mem[0])], &payer, &[]), pe(ProofError::PanelStillOpen));
     ok(send(&mut env.svm, &[tally], &payer, &[]));
     let v: Verdict = fetch(&env.svm, &vkey);
     assert_eq!((v.outcome, v.status), (outcome::YES, status::PROVISIONAL));
-    assert_eq!(v.dispute_ends_at, T0 + 60 + 600);
+    assert_eq!(v.dispute_ends_at, T0 + 60 + params::NOTICE_SECS + 600);
 
     for w in &mem {
         let r = ok(send(&mut env.svm, &[settle_seat_ix(&panel_key, w)], &payer, &[]));
@@ -999,8 +1063,8 @@ fn one_seat_cannot_decide_a_panel() {
     let w = panel.members[0];
     let k = rs.iter().find(|k| k.pubkey() == w).unwrap();
     ok(send(&mut env.svm, &[vote_ix(&w, &panel_key, outcome::NO)], k, &[]));
-    warp(&mut env.svm, 60);
-    let tally = ix(PROOF_ID, a::TallyPanel { proof_config: p::proof_config(), panel: panel_key, verdict: vkey }, i::TallyPanel {});
+    warp(&mut env.svm, 60 + params::NOTICE_SECS);
+    let tally = ix(PROOF_ID, a::TallyPanel { proof_config: p::proof_config(), floor_shard: p::floor_of(&s), panel: panel_key, verdict: vkey }, i::TallyPanel {});
     ok(send(&mut env.svm, &[tally], &payer, &[]));
     let panel: Panel = fetch(&env.svm, &panel_key);
     assert!(!panel.has_majority);
@@ -1016,7 +1080,7 @@ fn one_seat_cannot_decide_a_panel() {
     ready_panel_slot(&mut d.env.svm, &vp(&d.subj));
     ok(send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]));
     vote_all(&mut d, panel_kind::DISPUTE, &[outcome::NO]);
-    warp(&mut d.env.svm, 61);
+    warp(&mut d.env.svm, 61 + params::NOTICE_SECS);
     ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey())], &payer, &[]));
     let v: Verdict = fetch(&d.env.svm, &vp(&d.subj));
     assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES), "one overturn vote of several seats does not overturn");
@@ -1155,7 +1219,7 @@ fn dispute_upheld_keeps_verdict_and_bond_funds_pool() {
         let k = d.resolvers.iter().find(|k| k.pubkey() == *w).unwrap();
         ok(send(&mut d.env.svm, &[vote_ix(w, &panel_key, c)], k, &[]));
     }
-    warp(&mut d.env.svm, 61);
+    warp(&mut d.env.svm, 61 + params::NOTICE_SECS);
     let pool_before = token_balance(&d.env.svm, &p::dispute_pool(0));
     let m = ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey())], &payer, &[]));
     println!("rule_dispute (upheld) CU: {}", m.compute_units_consumed);
@@ -1229,7 +1293,12 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     ok(send(&mut env.svm, &[set_excluded_ix(&admin, &x.pubkey(), 4)], &env.core.admin, &[]));
     expect_code(send(&mut env.svm, &[open_dispute_ix(&x.pubkey(), &s6, &creator, &xt, 0, outcome::NO)], &x, &[]), pe(ProofError::WalletExcluded));
 
-    // Real mode: bond is in wrapped SOL with the point-equivalent unit (min 5 x 0.01 SOL).
+    // Real mode: bond is in wrapped SOL with the point-equivalent unit (min 5 x 0.01 SOL). P1-01: a Real dispute is heard
+    // by the wSOL-staked pool, so the pool needs its three resolvers, and the disputer an eligibility pass (P1-10).
+    init_real_pool(&mut env);
+    for _ in 0..3 {
+        make_resolver_real(&mut env);
+    }
     bond(&mut env.svm, &env.auth, 1, SOL);
     let sr = subject(&mut env.svm);
     let root = [7u8; 32];
@@ -1242,6 +1311,8 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
         &[],
     ));
     let (w5, _t5) = fresh(&mut env);
+    ok(send(&mut env.svm, &[claim_ix(&w5.pubkey())], &w5, &[]));
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &w5.pubkey())], &env.core.admin, &[]));
     let wsol = token_account(&mut env.svm, &NATIVE_MINT, &w5.pubkey(), SOL);
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &sr, 1, 1)], &admin));
     // Using a points account for a Real verdict is refused.
@@ -1293,6 +1364,7 @@ fn another_creator_cannot_squat_a_subject_verdict() {
                 payer: payer.pubkey(),
                 signer: feed_b.pubkey(),
                 proof_config: p::proof_config(),
+                floor_shard: p::floor_of(&s2),
                 creator: b_creator,
                 commitment: p::commit(&b_creator, &s2, commit_kind::QUESTION),
                 verdict: p::verdict(&b_creator, &s2),
@@ -1425,7 +1497,7 @@ fn lapse_review_ix(subj: &Pubkey, sp: &Pubkey) -> Instruction {
 }
 
 fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
-    ix(
+    with_floors(ix(
         PROOF_ID,
         a::UnstakeResolver {
             wallet: *w,
@@ -1438,7 +1510,7 @@ fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
             token_program: TOKEN_ID,
         },
         i::UnstakeResolver {},
-    )
+    ))
 }
 
 /// N3: the draw reads the registry snapshot frozen when the panel slot was committed. Staking, unstaking

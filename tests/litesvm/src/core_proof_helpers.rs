@@ -57,6 +57,17 @@ pub mod p {
     pub fn proof_auth() -> Pubkey { pda(&[b"proof_auth"], &PROOF_ID) }
     pub fn registry() -> Pubkey { pda(&[b"resolvers"], &PROOF_ID) }
     pub fn stake_vault() -> Pubkey { pda(&[b"stake_vault"], &PROOF_ID) }
+    /// P1-01: the Real-mode (wSOL) resolver pool.
+    pub fn registry_real() -> Pubkey { pda(&[b"resolvers_real"], &PROOF_ID) }
+    pub fn stake_vault_real() -> Pubkey { pda(&[b"stake_vault_real"], &PROOF_ID) }
+    pub fn registry_of(mode: u8) -> Pubkey { if mode == 1 { registry_real() } else { registry() } }
+    pub fn resolver_real(w: &Pubkey) -> Pubkey { pda(&[b"resolver_real", w.as_ref()], &PROOF_ID) }
+    pub fn resolver_of(mode: u8, w: &Pubkey) -> Pubkey { if mode == 1 { resolver_real(w) } else { resolver(w) } }
+    pub fn stake_vault_of(mode: u8) -> Pubkey { if mode == 1 { stake_vault_real() } else { stake_vault() } }
+    /// P1-09: dispute-floor shard `idx`, and the shard a subject writes.
+    pub fn floor(idx: u8) -> Pubkey { pda(&[b"floor", &[idx]], &PROOF_ID) }
+    pub fn floor_of(subject: &Pubkey) -> Pubkey { floor(onair_proof::floor_shard_index(subject)) }
+    pub fn all_floors() -> Vec<Pubkey> { (0..16u8).map(floor).collect() }
     pub fn escrow(mode: u8) -> Pubkey { pda(&[b"escrow", &[mode]], &PROOF_ID) }
     /// Verdict PDA: [verdict, creator (onair_core Creator PDA), subject].
     pub fn verdict(creator: &Pubkey, subject: &Pubkey) -> Pubkey { pda(&[b"verdict", creator.as_ref(), subject.as_ref()], &PROOF_ID) }
@@ -544,7 +555,8 @@ pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
 pub fn subject_metas(svm: &LiteSVM, subject: &Pubkey) -> Vec<solana_instruction::AccountMeta> {
     let mut v = vec![solana_instruction::AccountMeta::new_readonly(*subject, false)];
     if let Some(a) = svm.get_account(subject) {
-        if a.owner == CALLS_ID && a.data.len() >= 40 {
+        // (a Call delegated to the ER belongs to the delegation program but is still read the same way)
+        if (a.owner == CALLS_ID || a.owner == onair_proof::DELEGATION_PROGRAM_ID) && a.data.len() >= 40 && a.data[..8] == onair_proof::account_discriminator(b"Call") {
             let stream = Pubkey::try_from(&a.data[8..40]).unwrap();
             v.push(solana_instruction::AccountMeta::new_readonly(stream, false));
         }
@@ -578,7 +590,7 @@ pub fn refresh_snapshot(svm: &mut LiteSVM, verdict: &Pubkey) {
         onair_proof::accounts::RecommitPanelSlot {
             verdict: *verdict,
             slot_hashes: p::SLOT_HASHES,
-            registry: p::registry(),
+            registry: p::registry_of(v.mode),
             snapshot: p::snapshot(verdict),
         },
         onair_proof::instruction::RecommitPanelSlot {},
@@ -601,6 +613,12 @@ pub fn ready_panel_slot(svm: &mut LiteSVM, verdict: &Pubkey) {
         svm.set_sysvar(&clock);
     }
     set_slot_hashes(svm, &[(v.panel_slot, fake_slot_hash(v.panel_slot)), (clock.slot, fake_slot_hash(clock.slot))]);
+}
+
+/// unstake_resolver takes the 16 dispute-floor shard PDAs (P1-09) as trailing accounts, so no shard can be left out.
+pub fn with_floors(mut i: Instruction) -> Instruction {
+    i.accounts.extend(p::all_floors().into_iter().map(|k| solana_instruction::AccountMeta::new_readonly(k, false)));
+    i
 }
 
 /// RT-A-4: a resolver announces its exit; the stake can be taken back `params::EXIT_DELAY_SECS` later.

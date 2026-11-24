@@ -70,6 +70,8 @@ export type Verdict = {
    * `draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it.
    */
   panelSlot: bigint;
+  /** Who paid this account's rent (the settler); `close_verdict` returns it there. */
+  rentPayer: Address;
 };
 
 export type VerdictArgs = {
@@ -102,6 +104,8 @@ export type VerdictArgs = {
    * `draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it.
    */
   panelSlot: number | bigint;
+  /** Who paid this account's rent (the settler); `close_verdict` returns it there. */
+  rentPayer: Address | HasAddress;
 };
 
 export function getVerdictEncoder(): FixedSizeEncoder<VerdictArgs> {
@@ -124,6 +128,7 @@ export function getVerdictEncoder(): FixedSizeEncoder<VerdictArgs> {
     ["originalOutcome", getU8Encoder()],
     ["settledBy", getAddressEncoder()],
     ["panelSlot", getU64Encoder()],
+    ["rentPayer", getAddressEncoder()],
   ]);
 }
 
@@ -147,6 +152,7 @@ export function getVerdictDecoder(): FixedSizeDecoder<Verdict> {
     ["originalOutcome", getU8Decoder()],
     ["settledBy", getAddressDecoder()],
     ["panelSlot", getU64Decoder()],
+    ["rentPayer", getAddressDecoder()],
   ]);
 }
 

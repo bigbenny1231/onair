@@ -49,6 +49,8 @@ export type Dispute = {
    * depends on an account the disputer controls.
    */
   refundOwed: bigint;
+  /** When the dispute was ruled or lapsed (0 while open); close_dispute waits CLAIM_GRACE_SECS after it. */
+  ruledAt: bigint;
 };
 
 export type DisputeArgs = {
@@ -73,6 +75,8 @@ export type DisputeArgs = {
    * depends on an account the disputer controls.
    */
   refundOwed: number | bigint;
+  /** When the dispute was ruled or lapsed (0 while open); close_dispute waits CLAIM_GRACE_SECS after it. */
+  ruledAt: number | bigint;
 };
 
 export function getDisputeEncoder(): FixedSizeEncoder<DisputeArgs> {
@@ -89,6 +93,7 @@ export function getDisputeEncoder(): FixedSizeEncoder<DisputeArgs> {
     ["bump", getU8Encoder()],
     ["marketSubject", getBooleanEncoder()],
     ["refundOwed", getU64Encoder()],
+    ["ruledAt", getI64Encoder()],
   ]);
 }
 
@@ -106,6 +111,7 @@ export function getDisputeDecoder(): FixedSizeDecoder<Dispute> {
     ["bump", getU8Decoder()],
     ["marketSubject", getBooleanDecoder()],
     ["refundOwed", getU64Decoder()],
+    ["ruledAt", getI64Decoder()],
   ]);
 }
 

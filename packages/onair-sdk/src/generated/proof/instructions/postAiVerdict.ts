@@ -50,12 +50,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findProofConfigPda,
-  findRegistryPda,
-  findSnapshotPda,
-  findVerdictPda,
-} from "../pdas";
+import { findProofConfigPda, findSnapshotPda, findVerdictPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const POST_AI_VERDICT_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array(
@@ -72,6 +67,7 @@ export type PostAiVerdictInstruction<
   TProgram extends string = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
   TAccountVerdictKey extends string | AccountMeta<string> = string,
   TAccountProofConfig extends string | AccountMeta<string> = string,
+  TAccountFloorShard extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
@@ -88,8 +84,11 @@ export type PostAiVerdictInstruction<
             AccountSignerMeta<TAccountVerdictKey>
         : TAccountVerdictKey,
       TAccountProofConfig extends string
-        ? WritableAccount<TAccountProofConfig>
+        ? ReadonlyAccount<TAccountProofConfig>
         : TAccountProofConfig,
+      TAccountFloorShard extends string
+        ? WritableAccount<TAccountFloorShard>
+        : TAccountFloorShard,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
         : TAccountCreator,
@@ -168,6 +167,7 @@ export function getPostAiVerdictInstructionDataCodec(): FixedSizeCodec<
 export type PostAiVerdictAsyncInput<
   TAccountVerdictKey extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
@@ -177,11 +177,16 @@ export type PostAiVerdictAsyncInput<
 > = {
   verdictKey: TAccountVerdictKey;
   proofConfig?: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   verdict?: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
-  /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
-  registry?: TAccountRegistry;
+  /**
+   * Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). The registry of
+   * the verdict's mode (P1-01: Real verdicts are heard by the Real pool).
+   */
+  registry: TAccountRegistry;
   /** Needed exactly when the verdict goes PENDING (not on the fast path). */
   snapshot?: TAccountSnapshot;
   subject: PostAiVerdictInstructionDataArgs["subject"];
@@ -195,6 +200,7 @@ export type PostAiVerdictAsyncInput<
 export async function getPostAiVerdictInstructionAsync<
   TAccountVerdictKey extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
@@ -205,6 +211,7 @@ export async function getPostAiVerdictInstructionAsync<
   input: PostAiVerdictAsyncInput<
     TAccountVerdictKey,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountVerdict,
     TAccountSystemProgram,
@@ -224,6 +231,10 @@ export async function getPostAiVerdictInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -267,6 +278,11 @@ export async function getPostAiVerdictInstructionAsync<
     },
     proofConfig: {
       value: input.proofConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -324,9 +340,6 @@ export async function getPostAiVerdictInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
-  }
   if (!accounts.snapshot.value) {
     accounts.snapshot.value = await findSnapshotPda(
       {
@@ -343,6 +356,7 @@ export async function getPostAiVerdictInstructionAsync<
     accounts: [
       getAccountMeta("verdictKey", accounts.verdictKey),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
@@ -362,6 +376,10 @@ export async function getPostAiVerdictInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -389,6 +407,7 @@ export async function getPostAiVerdictInstructionAsync<
 export type PostAiVerdictInput<
   TAccountVerdictKey extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
@@ -398,10 +417,15 @@ export type PostAiVerdictInput<
 > = {
   verdictKey: TAccountVerdictKey;
   proofConfig: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   verdict: TAccountVerdict;
   systemProgram?: TAccountSystemProgram;
-  /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
+  /**
+   * Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). The registry of
+   * the verdict's mode (P1-01: Real verdicts are heard by the Real pool).
+   */
   registry: TAccountRegistry;
   /** Needed exactly when the verdict goes PENDING (not on the fast path). */
   snapshot?: TAccountSnapshot;
@@ -416,6 +440,7 @@ export type PostAiVerdictInput<
 export function getPostAiVerdictInstruction<
   TAccountVerdictKey extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
@@ -426,6 +451,7 @@ export function getPostAiVerdictInstruction<
   input: PostAiVerdictInput<
     TAccountVerdictKey,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountVerdict,
     TAccountSystemProgram,
@@ -444,6 +470,10 @@ export function getPostAiVerdictInstruction<
   ResolvedInstructionAccountMeta<
     TAccountProofConfig,
     InstructionAccountInputAddress<TAccountProofConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFloorShard,
+    InstructionAccountInputAddress<TAccountFloorShard>
   >,
   ResolvedInstructionAccountMeta<
     TAccountCreator,
@@ -486,6 +516,11 @@ export function getPostAiVerdictInstruction<
     },
     proofConfig: {
       value: input.proofConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -533,6 +568,7 @@ export function getPostAiVerdictInstruction<
     accounts: [
       getAccountMeta("verdictKey", accounts.verdictKey),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("systemProgram", accounts.systemProgram),
@@ -552,6 +588,10 @@ export function getPostAiVerdictInstruction<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -584,13 +624,18 @@ export type ParsedPostAiVerdictInstruction<
   accounts: {
     verdictKey: TAccountMetas[0];
     proofConfig: TAccountMetas[1];
-    creator: TAccountMetas[2];
-    verdict: TAccountMetas[3];
-    systemProgram: TAccountMetas[4];
-    /** Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). */
-    registry: TAccountMetas[5];
+    /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+    floorShard: TAccountMetas[2];
+    creator: TAccountMetas[3];
+    verdict: TAccountMetas[4];
+    systemProgram: TAccountMetas[5];
+    /**
+     * Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). The registry of
+     * the verdict's mode (P1-01: Real verdicts are heard by the Real pool).
+     */
+    registry: TAccountMetas[6];
     /** Needed exactly when the verdict goes PENDING (not on the fast path). */
-    snapshot?: TAccountMetas[6] | undefined;
+    snapshot?: TAccountMetas[7] | undefined;
   };
   data: PostAiVerdictInstructionData;
 };
@@ -603,12 +648,12 @@ export function parsePostAiVerdictInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedPostAiVerdictInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 7) {
+  if (instruction.accounts.length < 8) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 7,
+        expectedAccountMetas: 8,
       },
     );
   }
@@ -629,6 +674,7 @@ export function parsePostAiVerdictInstruction<
     accounts: {
       verdictKey: getNextAccount(),
       proofConfig: getNextAccount(),
+      floorShard: getNextAccount(),
       creator: getNextAccount(),
       verdict: getNextAccount(),
       systemProgram: getNextAccount(),

@@ -25,6 +25,7 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
+  type ReadonlyAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
 } from "@solana/kit";
@@ -49,6 +50,7 @@ export function getTallyPanelDiscriminatorBytes(): ReadonlyUint8Array {
 export type TallyPanelInstruction<
   TProgram extends string = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
   TAccountProofConfig extends string | AccountMeta<string> = string,
+  TAccountFloorShard extends string | AccountMeta<string> = string,
   TAccountPanel extends string | AccountMeta<string> = string,
   TAccountVerdict extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -57,8 +59,11 @@ export type TallyPanelInstruction<
   InstructionWithAccounts<
     [
       TAccountProofConfig extends string
-        ? WritableAccount<TAccountProofConfig>
+        ? ReadonlyAccount<TAccountProofConfig>
         : TAccountProofConfig,
+      TAccountFloorShard extends string
+        ? WritableAccount<TAccountFloorShard>
+        : TAccountFloorShard,
       TAccountPanel extends string
         ? WritableAccount<TAccountPanel>
         : TAccountPanel,
@@ -98,22 +103,27 @@ export function getTallyPanelInstructionDataCodec(): FixedSizeCodec<
 
 export type TallyPanelAsyncInput<
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
 > = {
   proofConfig?: TAccountProofConfig;
+  /** P1-09: the verdict subject's dispute-floor shard (post_ai_verdict created it). */
+  floorShard: TAccountFloorShard;
   panel: TAccountPanel;
   verdict: TAccountVerdict;
 };
 
 export async function getTallyPanelInstructionAsync<
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: TallyPanelAsyncInput<
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountPanel,
     TAccountVerdict
   >,
@@ -126,6 +136,10 @@ export async function getTallyPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPanel,
@@ -153,6 +167,11 @@ export async function getTallyPanelInstructionAsync<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
+      isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
       isWritable: true,
     },
     panel: { value: input.panel ?? null, isSigner: false, isWritable: true },
@@ -175,6 +194,7 @@ export async function getTallyPanelInstructionAsync<
   return Object.freeze({
     accounts: [
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("verdict", accounts.verdict),
     ],
@@ -185,6 +205,10 @@ export async function getTallyPanelInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPanel,
@@ -199,21 +223,30 @@ export async function getTallyPanelInstructionAsync<
 
 export type TallyPanelInput<
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
 > = {
   proofConfig: TAccountProofConfig;
+  /** P1-09: the verdict subject's dispute-floor shard (post_ai_verdict created it). */
+  floorShard: TAccountFloorShard;
   panel: TAccountPanel;
   verdict: TAccountVerdict;
 };
 
 export function getTallyPanelInstruction<
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountPanel extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
-  input: TallyPanelInput<TAccountProofConfig, TAccountPanel, TAccountVerdict>,
+  input: TallyPanelInput<
+    TAccountProofConfig,
+    TAccountFloorShard,
+    TAccountPanel,
+    TAccountVerdict
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -222,6 +255,10 @@ export function getTallyPanelInstruction<
   ResolvedInstructionAccountMeta<
     TAccountProofConfig,
     InstructionAccountInputAddress<TAccountProofConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFloorShard,
+    InstructionAccountInputAddress<TAccountFloorShard>
   >,
   ResolvedInstructionAccountMeta<
     TAccountPanel,
@@ -248,6 +285,11 @@ export function getTallyPanelInstruction<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
+      isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
       isWritable: true,
     },
     panel: { value: input.panel ?? null, isSigner: false, isWritable: true },
@@ -265,6 +307,7 @@ export function getTallyPanelInstruction<
   return Object.freeze({
     accounts: [
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("panel", accounts.panel),
       getAccountMeta("verdict", accounts.verdict),
     ],
@@ -275,6 +318,10 @@ export function getTallyPanelInstruction<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountPanel,
@@ -294,8 +341,10 @@ export type ParsedTallyPanelInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     proofConfig: TAccountMetas[0];
-    panel: TAccountMetas[1];
-    verdict: TAccountMetas[2];
+    /** P1-09: the verdict subject's dispute-floor shard (post_ai_verdict created it). */
+    floorShard: TAccountMetas[1];
+    panel: TAccountMetas[2];
+    verdict: TAccountMetas[3];
   };
   data: TallyPanelInstructionData;
 };
@@ -308,12 +357,12 @@ export function parseTallyPanelInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedTallyPanelInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 3) {
+  if (instruction.accounts.length < 4) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 3,
+        expectedAccountMetas: 4,
       },
     );
   }
@@ -327,6 +376,7 @@ export function parseTallyPanelInstruction<
     programAddress: instruction.programAddress,
     accounts: {
       proofConfig: getNextAccount(),
+      floorShard: getNextAccount(),
       panel: getNextAccount(),
       verdict: getNextAccount(),
     },

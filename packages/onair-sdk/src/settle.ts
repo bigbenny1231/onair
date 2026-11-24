@@ -16,9 +16,14 @@ export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111
 
 
 const SETTLE_DOMAIN = new TextEncoder().encode("ONAIR_SETTLE_V1\0");
-/** The 123-byte message a feed key signs for settle_feed (onair_proof messages::settle_message). */
-export function settleMessage(i: { grade: number; mode: number; subject: Address; outcome: number; evidenceRoot: Uint8Array; drandRound: bigint }): Uint8Array {
-  const m = new Uint8Array(123);
+/** Length of the settle message since P1-14 (123 bytes of fields + the 32-byte cluster tag). */
+export const SETTLE_MSG_LEN = 155;
+/**
+ * The 155-byte message a feed key signs for settle_feed (onair_proof messages::settle_message). `clusterTag` is
+ * ProofConfig.cluster_tag (32 bytes; read it with `clusterTagOf`); a message signed for another tag is refused on chain.
+ */
+export function settleMessage(i: { grade: number; mode: number; subject: Address; outcome: number; evidenceRoot: Uint8Array; drandRound: bigint; clusterTag?: Uint8Array }): Uint8Array {
+  const m = new Uint8Array(SETTLE_MSG_LEN);
   m.set(SETTLE_DOMAIN, 0);
   m.set(addrBytes(ids().proof), 16);
   m[48] = i.grade; m[49] = i.mode;
@@ -26,7 +31,18 @@ export function settleMessage(i: { grade: number; mode: number; subject: Address
   m[82] = i.outcome;
   m.set(i.evidenceRoot, 83);
   new DataView(m.buffer).setBigUint64(115, i.drandRound, true);
+  if (i.clusterTag) {
+    if (i.clusterTag.length !== 32) throw new Error("cluster tag must be 32 bytes");
+    m.set(i.clusterTag, 123);
+  }
   return m;
+}
+
+/** The cluster tag the proof config binds settle messages to (zero until the admin sets one). */
+export async function clusterTagOf(read: Pick<Reader, "proofConfig">): Promise<Uint8Array> {
+  const cfg = await read.proofConfig(await pda.proof.config());
+  if (!cfg) throw new Error("proof config missing");
+  return new Uint8Array(cfg.clusterTag);
 }
 const addrEnc = getAddressEncoder();
 const addrBytes = (a: Address) => new Uint8Array(addrEnc.encode(a));
@@ -47,10 +63,13 @@ export function ed25519Ix(pubkey: Uint8Array, signature: Uint8Array, message: Ui
  * Since wave 1e the program also takes the subject (and a call's Stream) as trailing accounts and refuses a verdict
  * under the wrong mode (BadMode): pass `read` (the subject is read) or `stream` (`null` when the subject is no call).
  */
-export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPairSigner; creatorAuthority: Address; subject: Address; grade?: number; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; drandRound?: bigint; read?: Pick<Reader, "raw">; stream?: Address | null }): Promise<Instruction[]> {
+export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPairSigner; creatorAuthority: Address; subject: Address; grade?: number; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; drandRound?: bigint; read?: Pick<Reader, "raw" | "proofConfig">; stream?: Address | null; clusterTag?: Uint8Array }): Promise<Instruction[]> {
   const grade = i.grade ?? GRADE.FEED;
   const drandRound = i.drandRound ?? 0n;
-  const msg = settleMessage({ grade, mode: i.mode, subject: i.subject, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound });
+  // P1-14: the message ends with the cluster tag of the proof config: given, else read from chain, else zero (the default).
+  // (a reader that cannot read the config, or a config not created yet, signs for the zero tag: the chain refuses it if one is set)
+  const clusterTag = i.clusterTag ?? (i.read && "proofConfig" in i.read ? await clusterTagOf(i.read as Pick<Reader, "proofConfig">).catch(() => new Uint8Array(32)) : new Uint8Array(32));
+  const msg = settleMessage({ grade, mode: i.mode, subject: i.subject, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound, clusterTag });
   const sig = await signBytes(i.feed.keyPair.privateKey, msg);
   const pub = new Uint8Array(addrEnc.encode(i.feed.address));
   const creator = await pda.core.creator(i.creatorAuthority);
@@ -60,6 +79,7 @@ export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPair
     withRemaining(proofIx.getSettleFeedInstruction({
       payer: i.payer, proofConfig: await pda.proof.config(), creator, verdict: await pda.proof.verdict(creator, i.subject),
       window: grade === GRADE.REPLAY ? await pda.proof.commit(creator, i.subject, COMMIT_KIND.WINDOW) : undefined, instructions: INSTRUCTIONS_SYSVAR,
+      floorShard: await pda.proof.floorFor(i.subject),
       subject: i.subject, grade, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound,
     }, { programAddress: ids().proof }), extra),
   ];
@@ -92,7 +112,7 @@ export async function postAiVerdictIx(read: Reader | null, i: { verdictKey: Tran
   const verdict = await pda.proof.verdict(i.creator, i.subject);
   const extra = await verdictSubjectAccounts(read, i.subject, i.stream);
   const ix = withRemaining(proofIx.getPostAiVerdictInstruction({
-    verdictKey: i.verdictKey, proofConfig: await pda.proof.config(), creator: i.creator, verdict, registry: await pda.proof.registry(),
+    verdictKey: i.verdictKey, proofConfig: await pda.proof.config(), creator: i.creator, verdict, registry: await pda.proof.registryOf(i.mode), floorShard: await pda.proof.floorFor(i.subject),
     snapshot: pending ? await pda.proof.snapshot(verdict) : undefined,
     subject: i.subject, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, modelsAgree: i.modelsAgree, confidenceBps: i.confidenceBps,
   }, { programAddress: ids().proof }), extra);
@@ -117,19 +137,22 @@ export async function drawPanelIx(read: Reader, i: { payer: TransactionSigner; v
   const dispute = await pda.proof.dispute(i.verdict);
   const hasDispute = i.kind === PANEL_KIND.DISPUTE || (await read.ownerOf(dispute)) !== null;
   return proofIx.getDrawPanelInstruction({
-    payer: i.payer, proofConfig: await pda.proof.config(), verdict: i.verdict, creator: v.creator, registry: await pda.proof.registry(),
+    payer: i.payer, proofConfig: await pda.proof.config(), verdict: i.verdict, creator: v.creator, registry: await pda.proof.registryOf(v.mode),
     dispute: hasDispute ? dispute : undefined, panel: await pda.proof.panel(i.verdict, i.kind), ...(await snapshotAccounts(read, i.verdict)), kind: i.kind,
   }, { programAddress: ids().proof });
 }
 
 /** recommit_panel_slot (anyone) once the committed slot's hash aged out of SlotHashes; refills the snapshot. */
-export async function recommitPanelSlotIx(verdict: Address): Promise<Instruction> {
-  return proofIx.getRecommitPanelSlotInstruction({ verdict, registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdict) }, { programAddress: ids().proof });
+export async function recommitPanelSlotIx(verdict: Address, mode: ModeCode = 0): Promise<Instruction> {
+  // `mode` is the verdict's mode: a Real verdict's snapshot refills from the Real (wSOL) registry
+  return proofIx.getRecommitPanelSlotInstruction({ verdict, registry: await pda.proof.registryOf(mode), snapshot: await pda.proof.snapshot(verdict) }, { programAddress: ids().proof });
 }
 
 /** lapse_review (anyone, LAPSE_SECS after a Grade M verdict went PENDING with no review panel): FINAL VOID; releases the snapshot's seat locks in the registry. */
 export async function lapseReviewIx(read: Reader, verdict: Address): Promise<Instruction> {
-  return proofIx.getLapseReviewInstruction({ verdict, panel: await pda.proof.panel(verdict, PANEL_KIND.REVIEW), ...(await snapshotAccounts(read, verdict)), registry: await pda.proof.registry() }, { programAddress: ids().proof });
+  const v = await read.verdict(verdict);
+  if (!v) throw new Error("verdict not found");
+  return proofIx.getLapseReviewInstruction({ verdict, panel: await pda.proof.panel(verdict, PANEL_KIND.REVIEW), ...(await snapshotAccounts(read, verdict)), registry: await pda.proof.registryOf(v.mode) }, { programAddress: ids().proof });
 }
 
 /**
@@ -149,6 +172,6 @@ export async function lapseDisputeIx(read: Reader, i: { verdict: Address; payer:
     proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
     ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
     proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))), mint: await modeMint(mode), disputer: d.disputer, payer: i.payer,
-    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(), disputerLock: await pda.proof.disputerLock(d.disputer),
+    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registryOf(mode), disputerLock: await pda.proof.disputerLock(d.disputer),
   }, { programAddress: ids().proof });
 }

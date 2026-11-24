@@ -25,6 +25,8 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -64,6 +66,10 @@ export type CallsConfig = {
   feeRecipients: Array<Address>;
   paused: boolean;
   bump: number;
+  /** P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT). */
+  realPotCap: bigint;
+  /** P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused). */
+  erValidator: Address;
 };
 
 export type CallsConfigArgs = {
@@ -74,6 +80,10 @@ export type CallsConfigArgs = {
   feeRecipients: Array<Address | HasAddress>;
   paused: boolean;
   bump: number;
+  /** P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT). */
+  realPotCap: number | bigint;
+  /** P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused). */
+  erValidator: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link CallsConfigArgs} account data. */
@@ -86,6 +96,8 @@ export function getCallsConfigEncoder(): FixedSizeEncoder<CallsConfigArgs> {
       ["feeRecipients", getArrayEncoder(getAddressEncoder(), { size: 3 })],
       ["paused", getBooleanEncoder()],
       ["bump", getU8Encoder()],
+      ["realPotCap", getU64Encoder()],
+      ["erValidator", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: CALLS_CONFIG_DISCRIMINATOR }),
   );
@@ -100,6 +112,8 @@ export function getCallsConfigDecoder(): FixedSizeDecoder<CallsConfig> {
     ["feeRecipients", getArrayDecoder(getAddressDecoder(), { size: 3 })],
     ["paused", getBooleanDecoder()],
     ["bump", getU8Decoder()],
+    ["realPotCap", getU64Decoder()],
+    ["erValidator", getAddressDecoder()],
   ]);
 }
 
@@ -181,5 +195,5 @@ export async function fetchAllMaybeCallsConfig(
 }
 
 export function getCallsConfigSize(): number {
-  return 170;
+  return 210;
 }

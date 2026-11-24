@@ -599,14 +599,14 @@ fn rta3_verdict_stream_cannot_lock_resolver_exits_forever() {
     let auth = kp(&c);
     let to = h::token_account(&mut env.svm, &p::pts_mint(), &rs[0].pubkey(), 0);
     let unstake = |env: &mut Env, who: &Keypair, to: &Pubkey| {
-        let i = ix(
+        let i = h::with_floors(ix(
             h::PROOF_ID,
             onair_proof::accounts::UnstakeResolver {
                 wallet: who.pubkey(), proof_config: p::proof_config(), resolver: p::resolver(&who.pubkey()), registry: p::registry(),
                 to: *to, stake_vault: p::stake_vault(), proof_auth: p::proof_auth(), token_program: h::TOKEN_ID,
             },
             onair_proof::instruction::UnstakeResolver {},
-        );
+        ));
         send(&mut env.svm, &[i], who, &[])
     };
     // spam verdicts for a whole day, one per window: the floor refuses the exit every time ...
@@ -614,6 +614,10 @@ fn rta3_verdict_stream_cannot_lock_resolver_exits_forever() {
     for _ in 0..3 {
         let args = env.args(&stream);
         let call = env.open(&c, &stream, args);
+        // P1-07: a verdict over an empty pot no longer extends the floor, so the spam must put real stake in the pot
+        let (y, n) = (env.user(1000), env.user(1000));
+        ok(env.place(&y, &call, YES, 10 * UNIT));
+        ok(env.place(&n, &call, NO, 10 * UNIT));
         env.warp(12);
         ok(env.lock(&call));
         let cc = env.call(&call);
@@ -648,14 +652,14 @@ fn rta9_resolvers_cannot_leave_instantly_before_a_verdict() {
     ok(env.lock(&call));
     for r in &rs {
         let to = h::token_account(&mut env.svm, &p::pts_mint(), &r.pubkey(), 0);
-        let i = ix(
+        let i = h::with_floors(ix(
             h::PROOF_ID,
             onair_proof::accounts::UnstakeResolver {
                 wallet: r.pubkey(), proof_config: p::proof_config(), resolver: p::resolver(&r.pubkey()), registry: p::registry(),
                 to, stake_vault: p::stake_vault(), proof_auth: p::proof_auth(), token_program: h::TOKEN_ID,
             },
             onair_proof::instruction::UnstakeResolver {},
-        );
+        ));
         assert!(send(&mut env.svm, &[i.clone()], r, &[]).is_err(), "no instant exit");
         h::ok(send(&mut env.svm, &[request_unstake_ix(&r.pubkey())], r, &[]));
         assert!(send(&mut env.svm, &[i], r, &[]).is_err(), "not before the delay");

@@ -50,7 +50,16 @@ if [ -z "${NO_BUILD:-}" ]; then
     rm -rf target/vendor/pm-amm/anchor/target   # a stale dep-info cache breaks the toolchain build
     sbf './scripts/chain/build_pm_amm.sh' || { echo "pm_amm build failed"; exit 1; }
   fi
+  # P1-13: the `er` build of onair_calls (MagicBlock delegation) is a separate artifact, target/deploy-er/onair_calls.so. It is
+  # built here on every run where it is stale so the feature can never silently stop compiling.
+  er_so=target/deploy-er/onair_calls.so
+  if [ ! -s "$er_so" ] || [ -n "$(find programs/onair_calls programs/onair_core programs/onair_proof crates/onair_math -type f \( -name '*.rs' -o -name Cargo.toml \) -newer "$er_so" -print -quit)" ]; then
+    echo "== building onair_calls --features er"
+    sbf "cargo build-sbf --manifest-path programs/onair_calls/Cargo.toml --features er --sbf-out-dir target/deploy-er" >/dev/null 2>&1 || { echo "onair_calls --features er build failed"; exit 1; }
+    test -s "$er_so" || { echo "onair_calls --features er produced no .so"; exit 1; }
+  fi
   extra=()
+  [ -s "$DEPLOY/stub_dlp.so" ] && [ -z "$(find tests/litesvm/stub_dlp -name '*.rs' -newer "$DEPLOY/stub_dlp.so" -print -quit)" ] || extra+=(stub_dlp)
   [ -s "$DEPLOY/dynamic_bonding_curve.so" ] || extra+=(dbc)
   [ -s "$DEPLOY/cp_amm.so" ] || extra+=(damm)
   [ -s "$DEPLOY/mock_grantee.so" ] && [ -z "$(find tests/litesvm/mock_grantee -name '*.rs' -newer "$DEPLOY/mock_grantee.so" -print -quit)" ] || extra+=(mock_grantee)
@@ -81,10 +90,14 @@ run() {
 
 run onair-math cargo test -p onair-math
 run onair-perps-unit cargo test -p onair-perps --lib
-suites=${*:-$(ls tests/litesvm/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//')}
+# er_stub needs the `er` feature (and so its own build of the test crate): it runs last, below.
+suites=${*:-$(ls tests/litesvm/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//' | grep -vx er_stub)}
 for s in $suites; do
   run "litesvm/$s" cargo test -p onair-litesvm-tests --test "$s"
 done
+if [ -z "${*:-}" ] || [[ " $* " == *" er_stub "* ]]; then
+  run "litesvm/er_stub (--features er)" cargo test -p onair-litesvm-tests --features er --test er_stub
+fi
 
 echo
 printf '%s\n' "${summary[@]}"

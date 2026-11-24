@@ -127,6 +127,18 @@ export const ONAIR_PROOF_ERROR__EXIT_TOO_EARLY = 0x17a5; // 6053
 export const ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED = 0x17a6; // 6054
 /** NothingOwed: Nothing is owed */
 export const ONAIR_PROOF_ERROR__NOTHING_OWED = 0x17a7; // 6055
+/** VerdictTooLate: A call verdict other than VOID is too late: past watch end + reveal grace + stale-void wait */
+export const ONAIR_PROOF_ERROR__VERDICT_TOO_LATE = 0x17a8; // 6056
+/** FramesFrozen: The frame root is frozen: the window closed or a verdict exists */
+export const ONAIR_PROOF_ERROR__FRAMES_FROZEN = 0x17a9; // 6057
+/** BadFloorShards: All 16 dispute-floor shard accounts must be passed, in order */
+export const ONAIR_PROOF_ERROR__BAD_FLOOR_SHARDS = 0x17aa; // 6058
+/** NotClosable: The account cannot be closed yet */
+export const ONAIR_PROOF_ERROR__NOT_CLOSABLE = 0x17ab; // 6059
+/** SubjectStillLive: The verdict's subject could still take a verdict */
+export const ONAIR_PROOF_ERROR__SUBJECT_STILL_LIVE = 0x17ac; // 6060
+/** DisputeWindowTooLong: The dispute window is too long for the resolver exit delay */
+export const ONAIR_PROOF_ERROR__DISPUTE_WINDOW_TOO_LONG = 0x17ad; // 6061
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -134,6 +146,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_VOTED
   | typeof ONAIR_PROOF_ERROR__BAD_DRAND_ROUND
   | typeof ONAIR_PROOF_ERROR__BAD_DRAND_SIG
+  | typeof ONAIR_PROOF_ERROR__BAD_FLOOR_SHARDS
   | typeof ONAIR_PROOF_ERROR__BAD_GRADE
   | typeof ONAIR_PROOF_ERROR__BAD_INSTRUCTIONS_SYSVAR
   | typeof ONAIR_PROOF_ERROR__BAD_KIND
@@ -150,15 +163,18 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__DISPUTER_BUSY
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN
+  | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_TOO_LONG
   | typeof ONAIR_PROOF_ERROR__DRAW_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED
   | typeof ONAIR_PROOF_ERROR__EXIT_NOT_REQUESTED
   | typeof ONAIR_PROOF_ERROR__EXIT_TOO_EARLY
+  | typeof ONAIR_PROOF_ERROR__FRAMES_FROZEN
   | typeof ONAIR_PROOF_ERROR__HOUSE_ONLY
   | typeof ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY
   | typeof ONAIR_PROOF_ERROR__MATH_OVERFLOW
   | typeof ONAIR_PROOF_ERROR__MISSING_FEED_SIGNATURE
   | typeof ONAIR_PROOF_ERROR__NO_DISPUTE
+  | typeof ONAIR_PROOF_ERROR__NOT_CLOSABLE
   | typeof ONAIR_PROOF_ERROR__NOT_ELIGIBLE
   | typeof ONAIR_PROOF_ERROR__NOT_ENOUGH_RESOLVERS
   | typeof ONAIR_PROOF_ERROR__NOT_FEED_KEY
@@ -179,8 +195,10 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__SLOT_HASH_AVAILABLE
   | typeof ONAIR_PROOF_ERROR__SLOT_HASH_UNAVAILABLE
   | typeof ONAIR_PROOF_ERROR__SUBJECT_NOT_READY
+  | typeof ONAIR_PROOF_ERROR__SUBJECT_STILL_LIVE
   | typeof ONAIR_PROOF_ERROR__UNAUTHORIZED
   | typeof ONAIR_PROOF_ERROR__UNAUTHORIZED_CALLER
+  | typeof ONAIR_PROOF_ERROR__VERDICT_TOO_LATE
   | typeof ONAIR_PROOF_ERROR__WALLET_EXCLUDED
   | typeof ONAIR_PROOF_ERROR__WINDOW_NOT_REVEALED
   | typeof ONAIR_PROOF_ERROR__WRONG_CREATOR
@@ -194,6 +212,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__ALREADY_VOTED]: `Already voted`,
     [ONAIR_PROOF_ERROR__BAD_DRAND_ROUND]: `drand round is not valid here`,
     [ONAIR_PROOF_ERROR__BAD_DRAND_SIG]: `drand signature must be 48 or 96 bytes`,
+    [ONAIR_PROOF_ERROR__BAD_FLOOR_SHARDS]: `All 16 dispute-floor shard accounts must be passed, in order`,
     [ONAIR_PROOF_ERROR__BAD_GRADE]: `Grade must be F or R for settle_feed`,
     [ONAIR_PROOF_ERROR__BAD_INSTRUCTIONS_SYSVAR]: `Not the instructions sysvar`,
     [ONAIR_PROOF_ERROR__BAD_KIND]: `Unknown kind`,
@@ -210,15 +229,18 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__DISPUTER_BUSY]: `This wallet already has a dispute open`,
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED]: `Dispute window has closed`,
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN]: `Dispute window is still open`,
+    [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_TOO_LONG]: `The dispute window is too long for the resolver exit delay`,
     [ONAIR_PROOF_ERROR__DRAW_TOO_EARLY]: `Panel draw slot not reached (or none committed)`,
     [ONAIR_PROOF_ERROR__EXIT_ALREADY_REQUESTED]: `This resolver already announced its exit`,
     [ONAIR_PROOF_ERROR__EXIT_NOT_REQUESTED]: `Announce the exit first (request_unstake_resolver)`,
     [ONAIR_PROOF_ERROR__EXIT_TOO_EARLY]: `The exit was announced less than EXIT_DELAY_SECS ago`,
+    [ONAIR_PROOF_ERROR__FRAMES_FROZEN]: `The frame root is frozen: the window closed or a verdict exists`,
     [ONAIR_PROOF_ERROR__HOUSE_ONLY]: `House creators only`,
     [ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY]: `Lapse deadline not reached`,
     [ONAIR_PROOF_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_PROOF_ERROR__MISSING_FEED_SIGNATURE]: `No Ed25519 instruction in this transaction verified the canonical message under the feed key`,
     [ONAIR_PROOF_ERROR__NO_DISPUTE]: `No dispute for this verdict`,
+    [ONAIR_PROOF_ERROR__NOT_CLOSABLE]: `The account cannot be closed yet`,
     [ONAIR_PROOF_ERROR__NOT_ELIGIBLE]: `Wallet has no active eligibility pass`,
     [ONAIR_PROOF_ERROR__NOT_ENOUGH_RESOLVERS]: `Not enough eligible resolvers to draw a panel`,
     [ONAIR_PROOF_ERROR__NOT_FEED_KEY]: `Signer is not the creator's feed key`,
@@ -239,8 +261,10 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__SLOT_HASH_AVAILABLE]: `Committed panel slot hash is still available; draw the panel`,
     [ONAIR_PROOF_ERROR__SLOT_HASH_UNAVAILABLE]: `Committed panel slot hash is not in SlotHashes; recommit_panel_slot`,
     [ONAIR_PROOF_ERROR__SUBJECT_NOT_READY]: `Subject not ready for a verdict (a call before it locks, a market before it ends)`,
+    [ONAIR_PROOF_ERROR__SUBJECT_STILL_LIVE]: `The verdict's subject could still take a verdict`,
     [ONAIR_PROOF_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
     [ONAIR_PROOF_ERROR__UNAUTHORIZED_CALLER]: `Caller PDA is not the configured program's CALLER_AUTH`,
+    [ONAIR_PROOF_ERROR__VERDICT_TOO_LATE]: `A call verdict other than VOID is too late: past watch end + reveal grace + stale-void wait`,
     [ONAIR_PROOF_ERROR__WALLET_EXCLUDED]: `Wallet is on the excluded list`,
     [ONAIR_PROOF_ERROR__WINDOW_NOT_REVEALED]: `Grade R needs the window secret revealed for the same drand round`,
     [ONAIR_PROOF_ERROR__WRONG_CREATOR]: `Account belongs to another creator`,

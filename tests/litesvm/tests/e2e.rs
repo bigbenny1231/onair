@@ -162,7 +162,11 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     env.warp(12);
     ok(env.lock(&call));
     env.warp(30);
-    // Grade M: both models agree with high confidence -> PROVISIONAL at once
+    // Grade M: both models agree with high confidence -> PROVISIONAL at once. P1-15: the fast path only applies up to
+    // ai_fast_max_pot, so this scenario (a 1,200-point pot) lifts the cap; the over-cap routing is tested in zr_p1.
+    let mut pcfg: onair_proof::ProofConfig = env.get(&ch::stack::h::p::proof_config());
+    pcfg.ai_fast_max_pot = [u64::MAX; 2];
+    env.put(&ch::stack::h::p::proof_config(), &onair_proof::ID, &pcfg);
     ch::stack::h::ok(env.stack.ai_verdict(&mut env.svm, &auth, &call, 0, outcome::YES, true, 9_500));
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.grade, v.status, v.outcome), (grade::MOMENT, status::PROVISIONAL, outcome::YES));

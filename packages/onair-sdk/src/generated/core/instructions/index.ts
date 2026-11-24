@@ -24,6 +24,7 @@ export * from "./setDisputeHold";
 export * from "./setExcluded";
 export * from "./setFeedKey";
 export * from "./slashBond";
+export * from "./slashHouseBond";
 export * from "./sweepDisputePool";
 export * from "./updateConfig";
 export * from "./updateReputation";

@@ -8,6 +8,37 @@
   },
   "instructions": [
     {
+      "name": "cancel_unstake_resolver",
+      "docs": [
+        "P1-07: take an announced exit back. The resolver stays staked and drawable (an announced exit never made them",
+        "undrawable), and may announce again later."
+      ],
+      "discriminator": [
+        91,
+        125,
+        210,
+        222,
+        25,
+        17,
+        229,
+        82
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "signer": true,
+          "relations": [
+            "resolver"
+          ]
+        },
+        {
+          "name": "resolver",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "claim_dispute_refund",
       "docs": [
         "The disputer pulls the bond (and overturn reward) that a ruling parked in the escrow because their",
@@ -119,9 +150,201 @@
       "args": []
     },
     {
+      "name": "close_dispute",
+      "docs": [
+        "P1-11: permissionless. Closes a ruled or lapsed dispute `DISPUTE_CLOSE_GRACE_SECS` (120 days) after it was ruled (the",
+        "wronged side's claims on onair_calls read it until then) once the disputer has pulled any parked refund; the rent goes",
+        "back to the disputer, who paid it."
+      ],
+      "discriminator": [
+        60,
+        18,
+        92,
+        170,
+        100,
+        195,
+        146,
+        196
+      ],
+      "accounts": [
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "dispute.verdict",
+                "account": "Dispute"
+              }
+            ]
+          }
+        },
+        {
+          "name": "disputer",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_panel",
+      "docs": [
+        "P1-11: permissionless. Closes a tallied panel whose every seat is settled, once its verdict is FINAL or OVERTURNED",
+        "and `CLAIM_GRACE_SECS` passed since the panel closed; the rent goes back to whoever drew it."
+      ],
+      "discriminator": [
+        190,
+        56,
+        162,
+        180,
+        74,
+        67,
+        155,
+        170
+      ],
+      "accounts": [
+        {
+          "name": "panel",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_verdict",
+      "docs": [
+        "P1-11: permissionless. Closes a FINAL or OVERTURNED verdict `CLAIM_GRACE_SECS` after it settled and returns the",
+        "rent to whoever paid it (the settler), so a settler is not out of pocket for ever. Refused while a dispute account",
+        "still exists (close it first), and while the subject could still take a verdict (a call that is not yet SETTLED or",
+        "VOIDED, a market): once the subject is gone or finished nothing can write a new verdict on it."
+      ],
+      "discriminator": [
+        105,
+        250,
+        152,
+        110,
+        199,
+        98,
+        195,
+        40
+      ],
+      "accounts": [
+        {
+          "name": "verdict",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
+                "path": "verdict.subject",
+                "account": "Verdict"
+              }
+            ]
+          }
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "subject"
+        },
+        {
+          "name": "dispute",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "commit_frames",
       "docs": [
-        "The creator's feed key posts the Merkle root of a call's frame hashes."
+        "The creator's feed key posts the Merkle root of a call's frame hashes. P1-12: the feed key may replace the",
+        "root (same account, `revision` counts the commits) until the subject's window has ended `FRAME_REPLACE_GRACE_SECS`",
+        "ago or a verdict exists on it; after that the root is frozen. A replacement passes the subject (and, for a Call,",
+        "its Stream) as trailing accounts, like the verdict writers, so the window can be read off it."
       ],
       "discriminator": [
         7,
@@ -160,6 +383,33 @@
                   109,
                   101,
                   115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
+                "kind": "arg",
+                "path": "subject"
+              }
+            ]
+          }
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
                 ]
               },
               {
@@ -347,25 +597,7 @@
         },
         {
           "name": "registry",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "dispute",
@@ -633,6 +865,144 @@
           "type": "u8"
         }
       ]
+    },
+    {
+      "name": "init_real_pool",
+      "docs": [
+        "Admin: create the Real-mode resolver pool (P1-01): the Real registry (mode 1) and its wSOL stake vault."
+      ],
+      "discriminator": [
+        121,
+        7,
+        203,
+        15,
+        148,
+        88,
+        216,
+        215
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "address": "So11111111111111111111111111111111111111112"
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "initialize",
@@ -1110,25 +1480,7 @@
           "docs": [
             "Releases the snapshot's pending-draw locks."
           ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "disputer_lock",
@@ -1243,25 +1595,7 @@
           "docs": [
             "Releases the snapshot's pending-draw locks."
           ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         }
       ],
       "args": []
@@ -1535,25 +1869,7 @@
         },
         {
           "name": "registry",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "snapshot",
@@ -1604,6 +1920,70 @@
               }
             ]
           }
+        },
+        {
+          "name": "disputer_profile",
+          "docs": [
+            "P1-10: the disputer's onair_core Profile; required for a Real-mode verdict (it must be `eligible`)."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "disputer"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
         }
       ],
       "args": [
@@ -1639,7 +2019,6 @@
         },
         {
           "name": "proof_config",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -1661,6 +2040,13 @@
               }
             ]
           }
+        },
+        {
+          "name": "floor_shard",
+          "docs": [
+            "P1-09: this subject's dispute-floor shard (created by the first verdict that hits it)."
+          ],
+          "writable": true
         },
         {
           "name": "creator"
@@ -1700,27 +2086,10 @@
         {
           "name": "registry",
           "docs": [
-            "Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse)."
+            "Writable: a PENDING verdict's snapshot locks the drawable resolvers until the draw (or lapse). The registry of",
+            "the verdict's mode (P1-01: Real verdicts are heard by the Real pool)."
           ],
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "snapshot",
@@ -1837,25 +2206,7 @@
         },
         {
           "name": "registry",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "snapshot",
@@ -2031,28 +2382,7 @@
         },
         {
           "name": "resolver",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "wallet"
-              }
-            ]
-          }
+          "writable": true
         }
       ],
       "args": []
@@ -2086,7 +2416,6 @@
         },
         {
           "name": "proof_config",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2108,6 +2437,13 @@
               }
             ]
           }
+        },
+        {
+          "name": "floor_shard",
+          "docs": [
+            "P1-09: this subject's dispute-floor shard (created by the first verdict that hits it)."
+          ],
+          "writable": true
         },
         {
           "name": "creator"
@@ -2609,7 +2945,6 @@
         },
         {
           "name": "proof_config",
-          "writable": true,
           "pda": {
             "seeds": [
               {
@@ -2631,6 +2966,13 @@
               }
             ]
           }
+        },
+        {
+          "name": "floor_shard",
+          "docs": [
+            "P1-09: this subject's dispute-floor shard (created by the first verdict that hits it)."
+          ],
+          "writable": true
         },
         {
           "name": "creator"
@@ -2759,51 +3101,11 @@
         },
         {
           "name": "registry",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "resolver",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "resolver.wallet",
-                "account": "Resolver"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "profile",
@@ -3206,6 +3508,276 @@
       "args": []
     },
     {
+      "name": "stake_resolver_real",
+      "docs": [
+        "P1-01: join the Real-mode resolver pool. Same gate as `stake_resolver` (Silver rep, an eligibility pass, not",
+        "excluded) but the stake is wSOL (at least `proof_config.real_resolver_stake`, 0.5 SOL by default) held in the",
+        "Real stake vault, so a resolver's risk scales with the SOL pots it hears. Real panels are drawn from this",
+        "pool only; penalties are taken off this stake in wSOL."
+      ],
+      "discriminator": [
+        204,
+        15,
+        28,
+        80,
+        9,
+        7,
+        0,
+        85
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "profile",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  102,
+                  105,
+                  108,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "excluded",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  120,
+                  99,
+                  108,
+                  117,
+                  100,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "resolver",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  115,
+                  111,
+                  108,
+                  118,
+                  101,
+                  114,
+                  115,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "sweep_penalty_pool",
       "docs": [
         "Admin: move resolver penalties (`penalty_pool`, held in the stake vault and owed to nobody) to `to`. Bounded by",
@@ -3317,24 +3889,25 @@
       ]
     },
     {
-      "name": "tally_panel",
+      "name": "sweep_penalty_pool_real",
       "docs": [
-        "Close a Grade M review panel: a majority of all seats sets the outcome and the verdict becomes PROVISIONAL",
-        "with a fresh dispute window. Wave 1g: with no majority of all seats (seats that stay silent count against",
-        "every outcome) the result is VOID, still PROVISIONAL and disputable: everyone is refunded rather than a few",
-        "seats deciding, and a re-draw is not offered because a silent minority could then stall the subject forever."
+        "Admin: the Real-mode twin of `sweep_penalty_pool` (P1-01): wSOL penalties off Real resolvers' stake."
       ],
       "discriminator": [
-        37,
-        0,
-        235,
-        210,
-        182,
-        178,
-        214,
-        142
+        163,
+        144,
+        76,
+        250,
+        1,
+        134,
+        101,
+        148
       ],
       "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
         {
           "name": "proof_config",
           "writable": true,
@@ -3359,6 +3932,126 @@
               }
             ]
           }
+        },
+        {
+          "name": "stake_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  114,
+                  101,
+                  97,
+                  108
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "proof_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "to",
+          "docs": [
+            "The treasury token account that receives the swept penalties (wSOL)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "tally_panel",
+      "docs": [
+        "Close a Grade M review panel: a majority of all seats sets the outcome and the verdict becomes PROVISIONAL",
+        "with a fresh dispute window. Wave 1g: with no majority of all seats (seats that stay silent count against",
+        "every outcome) the result is VOID, still PROVISIONAL and disputable: everyone is refunded rather than a few",
+        "seats deciding, and a re-draw is not offered because a silent minority could then stall the subject forever."
+      ],
+      "discriminator": [
+        37,
+        0,
+        235,
+        210,
+        182,
+        178,
+        214,
+        142
+      ],
+      "accounts": [
+        {
+          "name": "proof_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "floor_shard",
+          "docs": [
+            "P1-09: the verdict subject's dispute-floor shard (post_ai_verdict created it)."
+          ],
+          "writable": true
         },
         {
           "name": "panel",
@@ -3425,78 +4118,22 @@
         },
         {
           "name": "resolver",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "wallet"
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "registry",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  114,
-                  101,
-                  115,
-                  111,
-                  108,
-                  118,
-                  101,
-                  114,
-                  115
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "to",
+          "docs": [
+            "A token account of the pool's mint (PTS for Play, wSOL for Real)."
+          ],
           "writable": true
         },
         {
           "name": "stake_vault",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  115,
-                  116,
-                  97,
-                  107,
-                  101,
-                  95,
-                  118,
-                  97,
-                  117,
-                  108,
-                  116
-                ]
-              }
-            ]
-          }
+          "writable": true
         },
         {
           "name": "proof_auth",
@@ -3526,6 +4163,138 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "update_extra_params",
+      "docs": [
+        "Admin: the zero-residual round's tunables (kept apart from `update_params` so its signature stays): the Real",
+        "resolver stake (P1-01), the notice window (P1-10), the AI fast-path pot ceilings (P1-15) and the cluster tag",
+        "the settle message ends with (P1-14: the cluster's genesis hash)."
+      ],
+      "discriminator": [
+        0,
+        244,
+        165,
+        193,
+        110,
+        138,
+        153,
+        94
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "real_resolver_stake",
+          "type": "u64"
+        },
+        {
+          "name": "notice_secs",
+          "type": "i64"
+        },
+        {
+          "name": "ai_fast_max_pot",
+          "type": {
+            "array": [
+              "u64",
+              2
+            ]
+          }
+        },
+        {
+          "name": "cluster_tag",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "update_params",
@@ -3717,6 +4486,19 @@
       ]
     },
     {
+      "name": "DisputeFloorShard",
+      "discriminator": [
+        217,
+        102,
+        81,
+        203,
+        23,
+        89,
+        208,
+        68
+      ]
+    },
+    {
       "name": "DisputerLock",
       "discriminator": [
         76,
@@ -3901,6 +4683,19 @@
       ]
     },
     {
+      "name": "ExtraParamsUpdated",
+      "discriminator": [
+        68,
+        11,
+        213,
+        179,
+        223,
+        129,
+        185,
+        111
+      ]
+    },
+    {
       "name": "FramesCommitted",
       "discriminator": [
         190,
@@ -3992,6 +4787,19 @@
       ]
     },
     {
+      "name": "ProofAccountClosed",
+      "discriminator": [
+        213,
+        187,
+        162,
+        241,
+        247,
+        124,
+        59,
+        112
+      ]
+    },
+    {
       "name": "ProofInitialized",
       "discriminator": [
         93,
@@ -4002,6 +4810,32 @@
         198,
         112,
         250
+      ]
+    },
+    {
+      "name": "RealPoolCreated",
+      "discriminator": [
+        17,
+        91,
+        247,
+        154,
+        228,
+        18,
+        129,
+        112
+      ]
+    },
+    {
+      "name": "ResolverExitCancelled",
+      "discriminator": [
+        215,
+        51,
+        98,
+        4,
+        10,
+        57,
+        179,
+        60
       ]
     },
     {
@@ -4415,6 +5249,36 @@
       "code": 6055,
       "name": "NothingOwed",
       "msg": "Nothing is owed"
+    },
+    {
+      "code": 6056,
+      "name": "VerdictTooLate",
+      "msg": "A call verdict other than VOID is too late: past watch end + reveal grace + stale-void wait"
+    },
+    {
+      "code": 6057,
+      "name": "FramesFrozen",
+      "msg": "The frame root is frozen: the window closed or a verdict exists"
+    },
+    {
+      "code": 6058,
+      "name": "BadFloorShards",
+      "msg": "All 16 dispute-floor shard accounts must be passed, in order"
+    },
+    {
+      "code": 6059,
+      "name": "NotClosable",
+      "msg": "The account cannot be closed yet"
+    },
+    {
+      "code": 6060,
+      "name": "SubjectStillLive",
+      "msg": "The verdict's subject could still take a verdict"
+    },
+    {
+      "code": 6061,
+      "name": "DisputeWindowTooLong",
+      "msg": "The dispute window is too long for the resolver exit delay"
     }
   ],
   "types": [
@@ -4801,6 +5665,34 @@
               "depends on an account the disputer controls."
             ],
             "type": "u64"
+          },
+          {
+            "name": "ruled_at",
+            "docs": [
+              "When the dispute was ruled or lapsed (0 while open); close_dispute waits CLAIM_GRACE_SECS after it."
+            ],
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeFloorShard",
+      "docs": [
+        "P1-09: one of FLOOR_SHARDS shards of the dispute floor (the latest `dispute_ends_at` of any PROVISIONAL verdict",
+        "whose subject hashes to this shard), so verdict writers on different subjects do not write the same account.",
+        "PDA [FLOOR, [index]]. Created by the first verdict writer that hits it (init_if_needed)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "until",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }
@@ -4981,6 +5873,40 @@
       }
     },
     {
+      "name": "ExtraParamsUpdated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "real_resolver_stake",
+            "type": "u64"
+          },
+          {
+            "name": "notice_secs",
+            "type": "i64"
+          },
+          {
+            "name": "ai_fast_max_pot",
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "cluster_tag",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "FrameRoot",
       "docs": [
         "Merkle root of a call's frame hashes (video streams, one frame every 2 s)."
@@ -5024,6 +5950,13 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "revision",
+            "docs": [
+              "How many times the feed key committed this root (1 = the first commit; replaced until the window closes)."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -5134,6 +6067,20 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "P1-01: the mode of the verdict (and so of the registry) the panel was drawn from."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "P1-11: who paid this account's rent (the drawer); `close_panel` returns it there."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -5337,6 +6284,29 @@
       }
     },
     {
+      "name": "ProofAccountClosed",
+      "docs": [
+        "kind: 0 verdict, 1 panel, 2 dispute."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "account",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "rent_to",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "ProofConfig",
       "type": {
         "kind": "struct",
@@ -5413,9 +6383,55 @@
             "docs": [
               "Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not",
               "unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after",
-              "the creator authority, feed key and disputer are barred)."
+              "the creator authority, feed key and disputer are barred).",
+              "Deprecated (P1-09): the floor now lives in 16 DisputeFloorShard PDAs; this field stays 0."
             ],
             "type": "i64"
+          },
+          {
+            "name": "real_resolver_stake",
+            "docs": [
+              "P1-01: minimum Real-mode resolver stake (wSOL base units)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "penalty_pool_real",
+            "docs": [
+              "P1-01: Real-mode resolver penalties held in the wSOL stake vault, not owed to any resolver."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "notice_secs",
+            "docs": [
+              "P1-10: seconds a seated resolver is given before the vote window counts (panel closes notice + vote_window after the draw)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "ai_fast_max_pot",
+            "docs": [
+              "P1-15: per mode, the largest pot a Grade M verdict may take the fast path on."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
+          },
+          {
+            "name": "cluster_tag",
+            "docs": [
+              "P1-14: the cluster's genesis hash; closes the settle message."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -5435,6 +6451,22 @@
           },
           {
             "name": "pts_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RealPoolCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "registry",
+            "type": "pubkey"
+          },
+          {
+            "name": "stake_vault",
             "type": "pubkey"
           }
         ]
@@ -5505,6 +6537,25 @@
               "When the resolver announced its exit (0 = not leaving)."
             ],
             "type": "i64"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 = Play (PTS stake), 1 = Real (wSOL stake)."
+            ],
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ResolverExitCancelled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
           }
         ]
       }
@@ -5543,6 +6594,20 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "mode",
+            "docs": [
+              "0 = Play (PTS stake), 1 = Real (wSOL stake). A Real call or market opens against the Real registry only."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "total_stake",
+            "docs": [
+              "Sum of the stake of every entry, in the mode's mint (the capacity a Real open checks)."
+            ],
+            "type": "u64"
           }
         ]
       }
@@ -5770,6 +6835,13 @@
               "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
             ],
             "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the settler); `close_verdict` returns it there."
+            ],
+            "type": "pubkey"
           }
         ]
       }

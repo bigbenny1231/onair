@@ -43,10 +43,10 @@ import {
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
+  findInitializeRegistryPda,
+  findInitializeStakeVaultPda,
   findProofConfigPda,
-  findRegistryPda,
   findResolverPda,
-  findStakeVaultPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
@@ -353,10 +353,14 @@ export async function getStakeResolverInstructionAsync<
     );
   }
   if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
+    accounts.registry.value = await findInitializeRegistryPda({
+      programAddress,
+    });
   }
   if (!accounts.stakeVault.value) {
-    accounts.stakeVault.value = await findStakeVaultPda({ programAddress });
+    accounts.stakeVault.value = await findInitializeStakeVaultPda({
+      programAddress,
+    });
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =

@@ -38,6 +38,11 @@ export const programData = async (program: Address): Promise<Address> => {
 
 const m = (mode: ModeCode) => ({ u8: mode });
 
+/** onair_proof params::FLOOR_SHARDS. */
+export const FLOOR_SHARDS = 16;
+/** Which dispute-floor shard a subject writes (onair_proof floor_shard_index: first byte of the subject key mod 16). */
+export const floorIndex = (subject: Address): number => ae.encode(subject)[0] % FLOOR_SHARDS;
+
 // ------------------------------------------------------------------ onair_core
 export const core = {
   config: () => pda(ids.core, ["config"]),
@@ -81,6 +86,19 @@ export const proof = {
   auth: () => pda(ids.proof, ["proof_auth"]),
   registry: () => pda(ids.proof, ["resolvers"]),
   stakeVault: () => pda(ids.proof, ["stake_vault"]),
+  /** P1-01: the Real-mode resolver pool (wSOL stake) is a second registry / stake vault; resolvers have a PDA in each. */
+  registryReal: () => pda(ids.proof, ["resolvers_real"]),
+  stakeVaultReal: () => pda(ids.proof, ["stake_vault_real"]),
+  resolverReal: (wallet: Address) => pda(ids.proof, ["resolver_real", wallet]),
+  /** Registry / resolver / stake vault of `mode`'s pool (0 Play PTS, 1 Real wSOL). */
+  registryOf: (mode: number) => (mode === 1 ? pda(ids.proof, ["resolvers_real"]) : pda(ids.proof, ["resolvers"])),
+  resolverOf: (mode: number, wallet: Address) => (mode === 1 ? pda(ids.proof, ["resolver_real", wallet]) : pda(ids.proof, ["resolver", wallet])),
+  stakeVaultOf: (mode: number) => (mode === 1 ? pda(ids.proof, ["stake_vault_real"]) : pda(ids.proof, ["stake_vault"])),
+  /** P1-09: the dispute floor lives in FLOOR_SHARDS shards; a subject writes shard `subject[0] % 16`. */
+  floor: (index: number) => pda(ids.proof, ["floor", { u8: index }]),
+  floorFor: (subject: Address) => pda(ids.proof, ["floor", { u8: floorIndex(subject) }]),
+  /** All 16 shards in index order (the trailing accounts of unstake_resolver). */
+  floors: () => Promise.all(Array.from({ length: FLOOR_SHARDS }, (_, i) => pda(ids.proof, ["floor", { u8: i }]))),
   escrow: (mode: ModeCode) => pda(ids.proof, ["escrow", m(mode)]),
   /** `creator` is the subject owner's Creator PDA: stream.creator for a call, core.creator(link.creator) for a market or perp. */
   verdict: (creator: Address, subject: Address) => pda(ids.proof, ["verdict", creator, subject]),

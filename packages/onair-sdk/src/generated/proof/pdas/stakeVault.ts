@@ -29,7 +29,10 @@ export async function findStakeVaultPda(
     programAddress,
     seeds: [
       getBytesEncoder().encode(
-        new Uint8Array([115, 116, 97, 107, 101, 95, 118, 97, 117, 108, 116]),
+        new Uint8Array([
+          115, 116, 97, 107, 101, 95, 118, 97, 117, 108, 116, 95, 114, 101, 97,
+          108,
+        ]),
       ),
     ],
   });

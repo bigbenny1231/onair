@@ -547,31 +547,17 @@ pub mod onair_core {
 
     /// Only onair_proof's CALLER_AUTH PDA. Moves up to `amount` (capped at the bond) into the dispute pool.
     pub fn slash_bond(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
-        let config = &ctx.accounts.config;
-        require_keys_eq!(ctx.accounts.caller_auth.key(), config.proof_caller, CoreError::UnauthorizedCaller);
-        let m = mode_index(mode)?;
-        let take = amount.min(ctx.accounts.creator.bond[m]);
-        if take > 0 {
-            let bump = [config.vault_auth_bump];
-            let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
-            token::transfer(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.key(),
-                    token::Transfer {
-                        from: ctx.accounts.bond_vault.to_account_info(),
-                        to: ctx.accounts.dispute_pool.to_account_info(),
-                        authority: ctx.accounts.vault_auth.to_account_info(),
-                    },
-                    signer,
-                ),
-                take,
-            )?;
-        }
-        let c = &mut ctx.accounts.creator;
-        c.bond[m] -= take;
-        c.slashed[m] = c.slashed[m].checked_add(take).ok_or(CoreError::MathOverflow)?;
-        emit!(BondSlashed { creator: c.key(), mode, requested: amount, slashed: take, bond: c.bond[m] });
-        Ok(())
+        require_keys_eq!(ctx.accounts.caller_auth.key(), ctx.accounts.config.proof_caller, CoreError::UnauthorizedCaller);
+        slash_inner(ctx, mode, amount)
+    }
+
+    /// Only onair_calls' CALLER_AUTH PDA, and only against the HOUSE creator's bond (P1-04): a house call whose
+    /// operator never revealed voids at no cost to the operator, so the void is priced by moving a slice of the house
+    /// bond into the dispute pool, where that call's players claim it. Same effect as `slash_bond`.
+    pub fn slash_house_bond(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
+        require_keys_eq!(ctx.accounts.caller_auth.key(), ctx.accounts.config.calls_caller, CoreError::UnauthorizedCaller);
+        require!(ctx.accounts.creator.is_house, CoreError::HouseOnly);
+        slash_inner(ctx, mode, amount)
     }
 
     /// Only onair_proof: count an open dispute against a creator (blocks bond withdrawal) or close one.
@@ -619,12 +605,13 @@ pub mod onair_core {
         Ok(())
     }
 
-    /// Only onair_proof: an upheld dispute's bond moved from its escrow into the dispute pool; nothing owes it
-    /// to anyone, so the admin may sweep it (`sweep_dispute_pool`).
+    /// onair_proof (an upheld dispute's bond moved from its escrow into the dispute pool) or onair_calls (a call's
+    /// unclaimed dispute remainder, P1-11): nothing owes it to anyone, so the admin may sweep it (`sweep_dispute_pool`).
     pub fn record_forfeit(ctx: Context<RecordForfeit>, mode: u8, amount: u64) -> Result<()> {
         let m = mode_index(mode)?;
         let config = &mut ctx.accounts.config;
-        require_keys_eq!(ctx.accounts.caller_auth.key(), config.proof_caller, CoreError::UnauthorizedCaller);
+        let caller = ctx.accounts.caller_auth.key();
+        require!(caller == config.proof_caller || caller == config.calls_caller, CoreError::UnauthorizedCaller);
         config.dispute_forfeited[m] = config.dispute_forfeited[m].checked_add(amount).ok_or(CoreError::MathOverflow)?;
         emit!(DisputeForfeited { mode, amount, forfeited: config.dispute_forfeited[m] });
         Ok(())
@@ -729,6 +716,35 @@ pub mod onair_core {
 fn mode_index(mode: u8) -> Result<usize> {
     require!(mode <= constants::MODE_REAL, CoreError::BadMode);
     Ok(mode as usize)
+}
+
+/// Moves up to `amount` (capped at the bond) from the bond vault into the dispute pool. The caller has checked
+/// which program may slash.
+fn slash_inner(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
+    let config = &ctx.accounts.config;
+    let m = mode_index(mode)?;
+    let take = amount.min(ctx.accounts.creator.bond[m]);
+    if take > 0 {
+        let bump = [config.vault_auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.bond_vault.to_account_info(),
+                    to: ctx.accounts.dispute_pool.to_account_info(),
+                    authority: ctx.accounts.vault_auth.to_account_info(),
+                },
+                signer,
+            ),
+            take,
+        )?;
+    }
+    let c = &mut ctx.accounts.creator;
+    c.bond[m] -= take;
+    c.slashed[m] = c.slashed[m].checked_add(take).ok_or(CoreError::MathOverflow)?;
+    emit!(BondSlashed { creator: c.key(), mode, requested: amount, slashed: take, bond: c.bond[m] });
+    Ok(())
 }
 
 // ---------------------------------------------------------------- accounts
@@ -1296,4 +1312,6 @@ pub enum CoreError {
     CooldownBelowDisputeWindow,
     #[msg("Sweep is larger than the forfeited dispute bonds the pool holds")]
     SweepExceedsFree,
+    #[msg("House creator only")]
+    HouseOnly,
 }

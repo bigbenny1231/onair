@@ -70,6 +70,7 @@ import {
   getSetExcludedInstructionAsync,
   getSetFeedKeyInstructionAsync,
   getSlashBondInstructionAsync,
+  getSlashHouseBondInstructionAsync,
   getSweepDisputePoolInstructionAsync,
   getUpdateConfigInstructionAsync,
   getUpdateReputationInstructionAsync,
@@ -92,6 +93,7 @@ import {
   parseSetExcludedInstruction,
   parseSetFeedKeyInstruction,
   parseSlashBondInstruction,
+  parseSlashHouseBondInstruction,
   parseSweepDisputePoolInstruction,
   parseUpdateConfigInstruction,
   parseUpdateReputationInstruction,
@@ -122,6 +124,7 @@ import {
   type ParsedSetExcludedInstruction,
   type ParsedSetFeedKeyInstruction,
   type ParsedSlashBondInstruction,
+  type ParsedSlashHouseBondInstruction,
   type ParsedSweepDisputePoolInstruction,
   type ParsedUpdateConfigInstruction,
   type ParsedUpdateReputationInstruction,
@@ -136,6 +139,7 @@ import {
   type SetExcludedAsyncInput,
   type SetFeedKeyAsyncInput,
   type SlashBondAsyncInput,
+  type SlashHouseBondAsyncInput,
   type SweepDisputePoolAsyncInput,
   type UpdateConfigAsyncInput,
   type UpdateReputationAsyncInput,
@@ -505,6 +509,7 @@ export enum OnairCoreInstruction {
   SetExcluded,
   SetFeedKey,
   SlashBond,
+  SlashHouseBond,
   SweepDisputePool,
   UpdateConfig,
   UpdateReputation,
@@ -717,6 +722,17 @@ export function identifyOnairCoreInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([65, 88, 181, 223, 103, 107, 235, 58]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.SlashHouseBond;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([156, 114, 47, 133, 127, 244, 190, 135]),
       ),
       0,
@@ -820,6 +836,9 @@ export type ParsedOnairCoreInstruction<
   | ({
       instructionType: OnairCoreInstruction.SlashBond;
     } & ParsedSlashBondInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoreInstruction.SlashHouseBond;
+    } & ParsedSlashHouseBondInstruction<TProgram>)
   | ({
       instructionType: OnairCoreInstruction.SweepDisputePool;
     } & ParsedSweepDisputePoolInstruction<TProgram>)
@@ -962,6 +981,13 @@ export function parseOnairCoreInstruction<TProgram extends string>(
       return {
         instructionType: OnairCoreInstruction.SlashBond,
         ...parseSlashBondInstruction(instruction),
+      };
+    }
+    case OnairCoreInstruction.SlashHouseBond: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.SlashHouseBond,
+        ...parseSlashHouseBondInstruction(instruction),
       };
     }
     case OnairCoreInstruction.SweepDisputePool: {
@@ -1115,6 +1141,11 @@ export type OnairCorePluginInstructions = {
     input: SlashBondAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSlashBondInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  slashHouseBond: (
+    input: SlashHouseBondAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSlashHouseBondInstructionAsync> &
     SelfPlanAndSendFunctions;
   sweepDisputePool: (
     input: SweepDisputePoolAsyncInput,
@@ -1317,6 +1348,14 @@ export function onairCoreProgram(
             addSelfPlanAndSendFunctions(
               client,
               getSlashBondInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          slashHouseBond: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSlashHouseBondInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

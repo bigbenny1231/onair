@@ -73,7 +73,7 @@ export type CloseRidePositionInstruction<
         ? WritableAccount<TAccountRentReceiver>
         : TAccountRentReceiver,
       TAccountBustCall extends string
-        ? ReadonlyAccount<TAccountBustCall>
+        ? WritableAccount<TAccountBustCall>
         : TAccountBustCall,
       TAccountVerdict extends string
         ? ReadonlyAccount<TAccountVerdict>
@@ -127,6 +127,7 @@ export type CloseRidePositionInput<
   /**
    * rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
    * was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+   * Writable: the rider's close counts down the call's open ride claims (P1-05).
    */
   bustCall?: TAccountBustCall;
   verdict?: TAccountVerdict;
@@ -203,7 +204,7 @@ export function getCloseRidePositionInstruction<
     bustCall: {
       value: input.bustCall ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     verdict: {
       value: input.verdict ?? null,
@@ -269,6 +270,7 @@ export type ParsedCloseRidePositionInstruction<
     /**
      * rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
      * was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+     * Writable: the rider's close counts down the call's open ride claims (P1-05).
      */
     bustCall?: TAccountMetas[4] | undefined;
     verdict?: TAccountMetas[5] | undefined;

@@ -2549,6 +2549,7 @@ dependencies = [
  "onair-math",
  "onair-proof",
  "quorum-vaults",
+ "solana-sha256-hasher 3.1.0",
 ]
 
 [[package]]

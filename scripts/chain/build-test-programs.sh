@@ -3,6 +3,7 @@
 #   dynamic_bonding_curve.so  Meteora DBC built from its public source at a pinned commit
 #   cp_amm.so                 Meteora DAMM v2 (where DBC pools migrate to), built from its public source at a pinned commit
 #   mock_grantee.so           test-only grantee that CPIs quorum_vaults draw / repay
+#   stub_dlp.so               test-only stand-in for the MagicBlock delegation + magic programs (P1-13 ER tests)
 # Run inside the toolchain image: scripts/chain/docker.sh './scripts/chain/build-test-programs.sh'
 set -euo pipefail
 [ -n "${SSL_CERT_FILE:-}" ] && export GIT_SSL_CAINFO="$SSL_CERT_FILE"
@@ -11,7 +12,7 @@ DBC_REPO=https://github.com/MeteoraAg/dynamic-bonding-curve.git
 DBC_COMMIT=3bde880   # main on 2026-11-24 (program v0.2.3; IDL from @meteora-ag/dynamic-bonding-curve-sdk 2.0.0 matches)
 DAMM_REPO=https://github.com/MeteoraAg/damm-v2.git
 DAMM_COMMIT=8ea1d74d92ea843f0348d6875654ee7fbe765dc5   # main on 2026-11-19 (cp-amm v0.2.6)
-what=${*:-dbc mock_grantee}
+what=${*:-dbc mock_grantee stub_dlp}
 mkdir -p target/deploy target/ext
 for w in $what; do
   case $w in
@@ -35,6 +36,10 @@ for w in $what; do
       echo "== mock_grantee"
       cargo build-sbf --manifest-path tests/litesvm/mock_grantee/Cargo.toml --sbf-out-dir target/deploy 2>&1 | grep -E "^error|Finished" || true
       test -s target/deploy/mock_grantee.so ;;
+    stub_dlp)
+      echo "== stub_dlp"
+      cargo build-sbf --manifest-path tests/litesvm/stub_dlp/Cargo.toml --sbf-out-dir target/deploy 2>&1 | grep -E "^error|Finished" || true
+      test -s target/deploy/stub_dlp.so ;;
   esac
 done
 ls -la target/deploy/*.so

@@ -21,11 +21,15 @@ Signed with Ed25519 by the creator's `feed_key` (the key stored on the onair_cor
 | 82 | 1 | outcome (1 YES, 2 NO, 3 VOID; 0 NONE refused) |
 | 83 | 32 | evidence_root (Merkle root of frame hashes or equivalent) |
 | 115 | 8 | drand_round, u64 LE (0 for Grade F) |
+| 123 | 32 | cluster_tag (P1-14): the 32 bytes in `ProofConfig.cluster_tag`, zero until the admin sets one with `update_extra_params` |
 
-Total 123 bytes. Rust: `messages::settle_message(program_id, grade, mode, subject, outcome, evidence_root, drand_round)`.
+Total 155 bytes. Rust: `messages::settle_message(program_id, grade, mode, subject, outcome, evidence_root, drand_round, cluster_tag)`.
 
 The program id and mode are inside the message so a signature cannot be replayed on another deployment or
-against the other mode's bond.
+against the other mode's bond. The cluster tag (P1-14) closes the last gap: the same program id on devnet and mainnet (or a
+fork) would otherwise accept one signature on both, so the admin sets a per-cluster tag (for example the genesis hash)
+and the feed service signs it into every message; a mismatch makes `settle_feed` refuse. Services read the tag from the
+ProofConfig account at start-up.
 
 ### How the signature reaches the program
 
@@ -45,9 +49,9 @@ u16 signature_instruction_index -> 0xFFFF
 u16 public_key_offset           -> 16
 u16 public_key_instruction_index-> 0xFFFF
 u16 message_data_offset         -> 112
-u16 message_data_size           -> 123
+u16 message_data_size           -> 155
 u16 message_instruction_index   -> 0xFFFF
-[32] public key | [64] signature | [123] message
+[32] public key | [64] signature | [155] message
 ```
 
 All three instruction indexes must be `0xFFFF` (data inside the precompile instruction itself). Entries
