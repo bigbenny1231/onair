@@ -4153,6 +4153,14 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "market_subject",
+            "docs": [
+              "The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool",
+              "(holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer."
+            ],
+            "type": "bool"
           }
         ]
       }

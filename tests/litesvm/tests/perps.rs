@@ -283,14 +283,17 @@ fn freeze_moment_blocks_opens_not_closes() {
 #[test]
 fn settle_cut_at_average_mark() {
     let mut env = Env::new();
-    let k = env.setup_perp(21, kind::CONTINUOUS, false, 0, 600); // cut at +570 s
+    let k = env.setup_perp(21, kind::CONTINUOUS, false, 0, 600); // cut at +300 s (wave 1h: 300 s before the end)
     env.settle_mark_at_z(&k, 0);
     let (l, lev) = open_user(&mut env, &k, LONG, 100 * UNIT, 4);
     let (s, sev) = open_user(&mut env, &k, SHORT, 100 * UNIT, 4);
     let cut = env.perp(&k).cut_ts;
-    // close-only in the last minute before the cut
-    env.warp(cut - env.now() - 50);
+    // the cut averages the last CUT_TWAP_SECS (wave 1h): move the pool well before it
+    env.warp(cut - env.now() - 150);
     let mark = env.settle_mark_at_z(&k, z_for_mark(550_000));
+    // close-only in the last minute before the cut
+    let left = cut - 55 - env.now();
+    env.hold_z(&k, z_for_mark(550_000), left);
     let (u, t) = env.user(100 * UNIT);
     let (ix, _) = env.open_ix(&k, &u.pubkey(), t, LONG, UNIT, 1, ONE);
     env.fails(&[ix], &u, &[], "CloseOnly");
@@ -463,7 +466,7 @@ fn erf(x: f64) -> f64 {
 #[test]
 fn vault_exposure_invariant_randomized() {
     let mut env = Env::new();
-    let k = env.setup_perp(27, kind::CONTINUOUS, false, 5, 7_200);
+    let k = env.setup_perp(27, kind::CONTINUOUS, false, 5, 14_400);
     env.settle_mark_at_z(&k, 0);
     let mut seed: u64 = 0x5eed_0f_0a1;
     let mut rnd = move |n: u64| {
@@ -500,7 +503,11 @@ fn vault_exposure_invariant_randomized() {
                 continue;
             }
             let lev = 1 + rnd(maxl as u64) as u8;
-            let c = (1 + rnd(500)) * UNIT;
+            // Wave 1h: stay within the side's open-interest cap (refused above it, see open_interest_cap test).
+            let c = ((1 + rnd(500)) * UNIT).min(env.oi_room(&k, side) / lev as u64 * 99 / 100);
+            if c < UNIT {
+                continue;
+            }
             let (u, t) = (users[ui].0.insecure_clone(), users[ui].1);
             let (pos, meta) = env.open(&k, &u, t, side, c, lev);
             open.push((ui, pos, events::<PositionOpened>(&meta.logs).pop().unwrap()));
@@ -730,4 +737,32 @@ fn verdict_before_the_market_end_never_latches_the_perp() {
     let ix = env.exit_ix(&k, "settle_cut", &cranker.pubkey(), &l.pos, &l.user.pubkey(), l.token);
     assert_eq!(closed(&env.ok(&[ix], &cranker, &[])).reason, exit::CUT);
     assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::CUT);
+}
+
+/// Wave 1h item 2: open interest per side is capped against the pm-AMM depth left at the cut (OI_CAP_BPS of
+/// L_eff), so the cost of pushing the cut mark grows with the size it could move. The cap counts a side's
+/// notional at that side's price, so at extreme prices (where the pool is thin for that side) the room shrinks.
+#[test]
+fn open_interest_cap_follows_pool_depth_and_price() {
+    let l_zero_bits: u128 = (10_000u128 * 1_000_000) << 48;
+    let cap = onair_perps::oi_cap_for(l_zero_bits, 3_600, 3_000);
+    assert_eq!(cap, 10_000 * 1_000_000 * 24 * onair_perps::OI_CAP_BPS / 10_000, "1% of L * sqrt(600)");
+    assert!(onair_perps::oi_cap_for(l_zero_bits, 3_600, 3_600 - 30) < cap / 4, "a cut near the end has little room");
+    assert!(onair_perps::oi_fits(cap, cap, Side::Long, ONE / 2));
+    assert!(!onair_perps::oi_fits(cap + 1, cap, Side::Long, ONE / 2));
+    assert!(!onair_perps::oi_fits(cap, cap, Side::Long, ONE / 10), "a cheap side has less room");
+    assert!(onair_perps::oi_fits(cap / 5, cap, Side::Long, ONE / 10));
+    assert!(!onair_perps::oi_fits(cap, cap, Side::Short, ONE * 9 / 10), "the short side uses the NO price");
+
+    // on chain: the cap is set at create and enforced at open
+    let mut env = Env::new();
+    let k = env.setup_perp(74, kind::CONTINUOUS, false, 0, 3_600);
+    env.settle_mark_at_z(&k, 0);
+    let p = env.perp(&k);
+    assert!(p.oi_cap > 0);
+    let room = env.oi_room(&k, 0);
+    let (u, ut) = env.user(1_000_000 * UNIT);
+    let (ix, _) = env.open_ix(&k, &u.pubkey(), ut, 0, room / 10 + 1, 10, 1_000_000);
+    env.fails(&[ix], &u, &[], "OpenInterestCap");
+    env.open(&k, &u, ut, 0, room / 10, 10);
 }
