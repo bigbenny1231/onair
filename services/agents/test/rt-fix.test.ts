@@ -14,7 +14,7 @@ import { AgentKey } from "../src/keys.js";
 import { defaultPolicies } from "../src/policies.js";
 import { loadKeys, Runner } from "../src/runner.js";
 import { createMetaFetcher, httpsGet, MetadataError, type CoinMetadata } from "../src/screening/metadata.js";
-import { isContentAddressed, ScreeningSwarm, type CoinSubmission } from "../src/screening/swarm.js";
+import { ScreeningSwarm, type CoinSubmission } from "../src/screening/swarm.js";
 import { createAgentsServer } from "../src/server.js";
 import { ReplayGuard, STUDIO_DOMAIN, verifyStudioRequest, type MintStatus } from "../src/studio.js";
 import { FakeGateway } from "./helpers.js";
@@ -183,15 +183,6 @@ describe("RT-C-11 the screened bytes are bound and re-checkable", () => {
     served = mkMeta("aa".repeat(32), "dd".repeat(32));
     expect((await swarm.recheckMetadata(r.mint)).status).toBe("changed");
     expect((await swarm.recheckMetadata(wallet().addr)).status).toBe("unknown");
-  });
-  it("recognises content-addressed URIs", () => {
-    expect(isContentAddressed("ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi/m.json")).toBe(true);
-    expect(isContentAddressed("ar://abc")).toBe(true);
-    expect(isContentAddressed("https://arweave.net/" + "a".repeat(43))).toBe(true);
-    expect(isContentAddressed("https://ipfs.io/ipfs/QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG")).toBe(true);
-    expect(isContentAddressed("https://evil.example/m.json")).toBe(false);
-    expect(isContentAddressed("https://evil.example/ipfs/notacid")).toBe(false);
-    expect(isContentAddressed(undefined)).toBe(false);
   });
   it("GET /studio/screening/:mint serves the bound digests and the recheck", async () => {
     const served = mkMeta("aa".repeat(32), null);

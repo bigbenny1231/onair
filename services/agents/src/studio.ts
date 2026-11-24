@@ -195,3 +195,14 @@ export function corsHeaders(origin: string | undefined, allowed: string[]): Reco
   if (!allowed.includes("*") && !allowed.includes(origin)) return {};
   return { "access-control-allow-origin": allowed.includes("*") ? "*" : origin, "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type", vary: "origin" };
 }
+
+/**
+ * R2 (RT-D-15): the audience a Studio request must be signed for. With AGENTS_CHAIN=solana it is required: without it a signed
+ * message captured for another deployment is accepted here, so the service refuses to start. Logging mode (dry runs) only warns.
+ */
+export function resolveStudioAudience(env: Record<string, string | undefined>, chainMode: string): { audience?: string; error?: string; warn?: string } {
+  const audience = env.AGENTS_STUDIO_AUDIENCE?.trim() || undefined;
+  if (audience) return { audience };
+  if (chainMode === "solana") return { error: "AGENTS_CHAIN=solana needs AGENTS_STUDIO_AUDIENCE (this service's public URL, e.g. https://<domain>/studio; the web build signs the same value as VITE_AGENTS_STUDIO_AUDIENCE)" };
+  return { warn: "AGENTS_STUDIO_AUDIENCE is not set: a signed Studio message is accepted whatever audience it names (set it to this service's public URL)" };
+}
