@@ -353,6 +353,12 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "pm_market",
+          "docs": [
+            "The link's pm-AMM market: seeds the mark at creation."
+          ]
         }
       ],
       "args": [
@@ -1149,8 +1155,9 @@
     {
       "name": "settle_outcome",
       "docs": [
-        "When the market's Verdict (subject = market link) is provisional or final: latch 1.0 for",
-        "Yes, 0 for No, or void (collateral back), then settle one position. Permissionless."
+        "When the market's Verdict (subject = market link, written under the market creator) is",
+        "FINAL (past its dispute window, like onair_markets resolve): latch 1.0 for Yes, 0 for No, or",
+        "void (collateral back), then settle one position. Permissionless."
       ],
       "discriminator": [
         204,
@@ -1352,6 +1359,11 @@
               },
               {
                 "kind": "account",
+                "path": "verdict.creator",
+                "account": "Verdict"
+              },
+              {
+                "kind": "account",
                 "path": "exit.perp_market",
                 "account": "Exit"
               }
@@ -1394,6 +1406,12 @@
               ]
             }
           }
+        },
+        {
+          "name": "market_link",
+          "docs": [
+            "The perp's market link: its creator's onair_core Creator PDA must have written the verdict."
+          ]
         }
       ],
       "args": []
@@ -1652,6 +1670,16 @@
       "code": 6028,
       "name": "Overflow",
       "msg": "math overflow"
+    },
+    {
+      "code": 6029,
+      "name": "WrongVerdict",
+      "msg": "verdict was not written by the market creator, or is for another mode"
+    },
+    {
+      "code": 6030,
+      "name": "MarkWarmingUp",
+      "msg": "the average mark does not cover its window yet; poke again later"
     }
   ],
   "types": [
@@ -2337,11 +2365,19 @@
             "type": "u8"
           },
           {
+            "name": "mark_weight_secs",
+            "docs": [
+              "Seconds of the TWAP window the last mark covered (wave 1c; carved from the old padding).",
+              "Opens need it at the full window, so a fresh or same-second mark cannot price a trade."
+            ],
+            "type": "u32"
+          },
+          {
             "name": "_pad",
             "type": {
               "array": [
                 "u8",
-                12
+                8
               ]
             }
           },
@@ -2826,8 +2862,10 @@
     {
       "name": "Verdict",
       "docs": [
-        "FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).",
-        "PDA seeds: [VERDICT, subject.as_ref()]."
+        "FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a",
+        "market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA",
+        "that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive",
+        "the PDA from the subject's real owner, so a verdict written by any other creator lands at another address."
       ],
       "type": {
         "kind": "struct",
@@ -2925,6 +2963,14 @@
               "Key whose signature (or post) settled this verdict."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "panel_slot",
+            "docs": [
+              "Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).",
+              "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
+            ],
+            "type": "u64"
           }
         ]
       }

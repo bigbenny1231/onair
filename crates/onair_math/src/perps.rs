@@ -273,10 +273,12 @@ pub fn settle_void(collateral: u64, reserve: u64) -> Option<Settlement> {
 }
 
 /// Time-weighted average over `[now - window, now]` of a step series given newest first as
-/// `(ts, price)`. Each price holds from its ts until the next newer sample (or `now`).
-/// A sample stamped `now` has zero weight, so a same-second spot move cannot move the mark.
-/// Falls back to the newest price when the series carries no weight yet.
-pub fn twap<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, window: i64) -> Option<u64> {
+/// `(ts, price)`, together with the seconds of the window the series covers (its weight, at most
+/// `window`). Each price holds from its ts until the next newer sample (or `now`). A sample
+/// stamped `now` has zero weight, so a same-second spot move cannot move the mark. With no weight
+/// yet (every sample stamped `now`) the mark falls back to the newest price with weight 0: callers
+/// that price a trade must refuse it until the weight reaches the window ([`MIN_MARK_WEIGHT_SECS`]).
+pub fn twap_weighted<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, window: i64) -> Option<(u64, u64)> {
     let start = now.checked_sub(window)?;
     let mut seg_end = now;
     let mut acc: u128 = 0;
@@ -301,10 +303,19 @@ pub fn twap<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, windo
         seg_end = ts;
     }
     if wsum == 0 {
-        return newest;
+        return newest.map(|p| (p, 0));
     }
-    u64::try_from(acc / wsum).ok()
+    Some((u64::try_from(acc / wsum).ok()?, u64::try_from(wsum).ok()?))
 }
+
+/// The mark alone (see [`twap_weighted`]).
+pub fn twap<I: IntoIterator<Item = (i64, u64)>>(newest_first: I, now: i64, window: i64) -> Option<u64> {
+    twap_weighted(newest_first, now, window).map(|(m, _)| m)
+}
+
+/// Opens need the average mark to cover its whole 15 s window: one same-transaction swap and
+/// poke can then move the mark by at most (seconds it held) / window of the move.
+pub const MIN_MARK_WEIGHT_SECS: u64 = 15;
 
 // ---------------------------------------------------------------------------------------------
 // pm-AMM spot price: P = Phi((y - x) / (L0 * sqrt(T - t)))
@@ -499,6 +510,10 @@ mod tests {
         // Single sample at now falls back to it.
         assert_eq!(twap([(100, 420_000)], 100, 15).unwrap(), 420_000);
         assert_eq!(twap(core::iter::empty(), 100, 15), None);
+        // weights: a lone same-second sample has none; an old sample covers the whole window
+        assert_eq!(twap_weighted([(100, 420_000)], 100, 15), Some((420_000, 0)));
+        assert_eq!(twap_weighted([(100, 1), (90, 500_000)], 100, 15), Some((500_000, 10)));
+        assert_eq!(twap_weighted([(100, 1), (80, 500_000)], 100, 15), Some((500_000, 15)));
     }
 
     #[test]
@@ -601,6 +616,41 @@ mod tests {
             let mn = prices.iter().map(|x| x.1).min().unwrap();
             let mx = prices.iter().map(|x| x.1).max().unwrap();
             prop_assert!(t >= mn && t <= mx);
+        }
+
+        /// The weight never passes the window, and a full-weight mark stays inside the range of the
+        /// samples that held during the window.
+        #[test]
+        fn twap_weight_bounded(prices in proptest::collection::vec((0i64..30, 0u64..=ONE), 1..40), window in 1i64..120) {
+            let mut ts = 1_000i64;
+            let mut series = std::vec::Vec::new();
+            for (gap, p) in prices.iter() { series.push((ts, *p)); ts -= gap; }
+            let (m, w) = twap_weighted(series.iter().copied(), 1_000, window).unwrap();
+            prop_assert!(w <= window as u64);
+            let mn = prices.iter().map(|x| x.1).min().unwrap();
+            let mx = prices.iter().map(|x| x.1).max().unwrap();
+            prop_assert!(m >= mn && m <= mx);
+            if series.iter().all(|s| s.0 == 1_000) { prop_assert_eq!(w, 0); }
+        }
+
+        /// Manipulation bound: from a settled history at `base` covering the full window, a trader
+        /// who pushes the spot to `pushed` at `now - d` (and pokes again at `now`, same second or
+        /// not) moves the mark by at most |pushed - base| * d / window. A same-second swap and poke
+        /// (d = 0) cannot move it at all.
+        #[test]
+        fn twap_same_tx_push_bounded(base in 0u64..=ONE, pushed in 0u64..=ONE, d in 0i64..15, extra in 0usize..5) {
+            let window = MIN_MARK_WEIGHT_SECS as i64;
+            let now = 10_000i64;
+            // settled samples once per second for well over a window, then the pushed sample
+            let mut series = std::vec::Vec::new();
+            series.push((now - d, pushed));
+            for k in 0..(window as usize + 10 + extra) { series.push((now - d - 1 - k as i64, base)); }
+            let (m, w) = twap_weighted(series.iter().copied(), now, window).unwrap();
+            prop_assert_eq!(w, window as u64);
+            let moved = if m > base { m - base } else { base - m };
+            let full = if pushed > base { pushed - base } else { base - pushed };
+            prop_assert!((moved as u128) * (window as u128) <= (full as u128) * (d as u128) + window as u128);
+            if d == 0 { prop_assert_eq!(m, base); }
         }
 
         #[test]

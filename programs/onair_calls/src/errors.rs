@@ -84,4 +84,8 @@ pub enum CallsError {
     NotOverturned,
     #[msg("Nothing owed to this position from the dispute pool")]
     NothingOwed,
+    #[msg("House calls settle only on a Grade R verdict")]
+    HouseNeedsReplay,
+    #[msg("A verdict exists for this call; it cannot void as stale")]
+    VerdictInFlight,
 }

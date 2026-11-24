@@ -21,7 +21,7 @@ sign state checkpoints in the house runner instead.
    posted. A window with no frames commits nothing (`no_frames`).
 5. **Post.** `commit_frames(subject = callId, root, frame_count, first_ts, last_ts)`. Retries with
    exponential backoff (0.5 s doubling to 30 s, 8 tries, then every `PROOF_REPOST_INTERVAL_MS`). Idempotent:
-   the adapter reads `FrameRoot` [b"frames", subject] first; the same root means "already", a different
+   the adapter reads `FrameRoot` [b"frames", creator, subject] first (creator = the onair_core Creator PDA); the same root means "already", a different
    root is a permanent refusal (FrameRoot is init-once). Call state survives restarts (`/data/calls/*.json`).
 
 ## Merkle rule (shared with onair_proof and the verdict service)

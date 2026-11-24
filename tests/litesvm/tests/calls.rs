@@ -5,6 +5,7 @@
 mod calls_helpers;
 
 use anchor_lang::prelude::Pubkey;
+use calls_helpers::stack::h;
 use calls_helpers::*;
 use onair_calls::errors::CallsError as E;
 use onair_calls::events;
@@ -93,13 +94,13 @@ fn house_lock_records_drand_round() {
     assert_eq!(c.reveal_deadline, c.watch_ends_at + m::REVEAL_GRACE_SECS);
     assert_eq!(c.secret_hash, window_hash(&call));
     // the window was sealed on onair_proof when the call opened
-    let w: onair_proof::Commitment = env.get(&stack::h::p::commit(&call, onair_proof::commit_kind::WINDOW));
+    let w: onair_proof::Commitment = env.get(&env.wpda(&call));
     assert_eq!((w.hash, w.revealed), (c.secret_hash, false));
     assert!(w.committed_at <= c.lock_at);
-    // a verdict naming another drand round is refused (Grade F from the house feed naming round + 1)
+    // a Grade F verdict from the house feed is refused (house calls need Grade R on the lock round)
     env.set_verdict(&call, outcome::NO, status::PROVISIONAL, round + 1);
     env.set_time(c.watch_ends_at);
-    assert_err(env.settle(&call), E::DrandMismatch);
+    assert_err(env.settle(&call), E::HouseNeedsReplay);
 
     // the next call settles on a Grade R verdict: window revealed for its own lock round
     let args = env.args(&stream);
@@ -110,7 +111,7 @@ fn house_lock_records_drand_round() {
     let c2 = env.call(&call2);
     env.set_time(c2.watch_ends_at);
     env.set_verdict(&call2, outcome::NO, status::PROVISIONAL, c2.drand_round);
-    let v: onair_proof::Verdict = env.get(&verdict_pda(&call2));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call2));
     assert_eq!((v.grade, v.drand_round), (onair_proof::grade::REPLAY, c2.drand_round));
     ok(env.settle(&call2));
 }
@@ -305,18 +306,19 @@ fn void_paths() {
     assert_eq!(env.balance(&kp(&n)), 1000 * UNIT);
     assert_eq!(env.stream(&stream).protocol_fees, 0);
 
-    // 2) disputed verdict waits
+    // 2) no verdict ever lands: stale void after the deadline only
     let args = env.args(&stream);
     let call2 = env.open(&creator, &stream, args);
     ok(env.place(&y, &call2, YES, 10 * UNIT));
     ok(env.place(&n, &call2, NO, 10 * UNIT));
     env.warp(42);
     ok(env.lock(&call2));
-    env.set_verdict(&call2, outcome::YES, status::DISPUTED, 0);
     assert_err(env.settle(&call2), E::VerdictNotReady);
-    // a stranger cannot void before the stale deadline; the creator cannot void after lock
+    // a stranger cannot void before the stale deadline; neither the creator nor the keeper can void after lock
+    let keeper = env.keeper.insecure_clone();
     assert_err(env.void_forward(&stranger, &call2), E::Unauthorized);
     assert_err(env.void_forward(&creator, &call2), E::Unauthorized);
+    assert_err(env.void_forward(&keeper, &call2), E::Unauthorized);
     env.warp(m::STALE_VOID_SECS + 1);
     ok(env.void_forward(&stranger, &call2));
     assert_eq!(env.call(&call2).phase, phase::VOIDED);
@@ -826,4 +828,201 @@ fn randomized_flows_keep_invariants() {
     }
     eprintln!("randomized: {placements} placements, {rides_seen} busted rides");
     assert!(placements >= 300, "{placements}");
+}
+
+// ------------------------------------------------------------------ wave 1c regressions
+
+/// Finding 1 (reviewer test a): another creator's verdict for this call, by settle_feed or by
+/// commit_questions + reveal, cannot settle it; nor can a Grade F house verdict on drand round 0.
+#[test]
+fn settle_rejects_other_creators_verdict_and_house_grade_f() {
+    use onair_proof::{commit_kind, grade, messages};
+    let mut env = Env::new();
+    let (creator, stream) = creator_setup(&mut env);
+    let intruder = env.creator(false);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call, YES, 10 * UNIT));
+    ok(env.place(&n, &call, NO, 10 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    env.warp(30);
+
+    // The intruder writes a VOID verdict for this call through settle_feed: it lands at the intruder's PDA.
+    h::ok(env.stack.settle_feed(&mut env.svm, &kp(&intruder), &call, grade::FEED, 0, outcome::VOID, 0));
+    let bogus = verdict_pda(&creator_pda(&kp(&intruder)), &call);
+    assert_eq!(env.get::<onair_proof::Verdict>(&bogus).subject, call);
+    assert!(!env.exists(&env.vpda(&call)), "the stream creator's verdict address is untouched");
+    let mut ix = env.ix_settle(&call);
+    ix.accounts[2].pubkey = bogus;
+    assert!(env.send(&[ix.clone()], &kp_clone(&env.keeper), &[]).is_err(), "a verdict at another creator's PDA is refused");
+    assert_err(env.settle(&call), E::VerdictNotReady);
+
+    // Same through commit_questions + reveal (Grade C) on a second call.
+    let args = env.args(&stream);
+    let call2 = env.open(&creator, &stream, args);
+    ok(env.place(&y, &call2, YES, 10 * UNIT));
+    ok(env.place(&n, &call2, NO, 10 * UNIT));
+    let feed = env.stack.feed(&kp(&intruder));
+    let icreator = creator_pda(&kp(&intruder));
+    let (q, salt) = ([3u8; 32], [9u8; 32]);
+    let hash = messages::question_commitment(&call2, &q, outcome::NO, &salt);
+    let payer = h::funded(&mut env.svm);
+    let commit = h::ix(
+        onair_proof::ID,
+        onair_proof::accounts::CommitQuestions {
+            payer: kp(&payer),
+            signer: kp(&feed),
+            creator: icreator,
+            commitment: h::p::commit(&icreator, &call2, commit_kind::QUESTION),
+            system_program: anchor_lang::system_program::ID,
+        },
+        onair_proof::instruction::CommitQuestions { subject: call2, kind: commit_kind::QUESTION, hash },
+    );
+    h::ok(h::send(&mut env.svm, &[commit], &payer, &[&feed]));
+    env.warp(42);
+    ok(env.lock(&call2));
+    let reveal = h::ix(
+        onair_proof::ID,
+        onair_proof::accounts::Reveal {
+            payer: kp(&payer),
+            signer: kp(&feed),
+            proof_config: h::p::proof_config(),
+            creator: icreator,
+            commitment: h::p::commit(&icreator, &call2, commit_kind::QUESTION),
+            verdict: verdict_pda(&icreator, &call2),
+            system_program: anchor_lang::system_program::ID,
+        },
+        onair_proof::instruction::Reveal { subject: call2, mode: 0, question_hash: q, answer: outcome::NO, salt },
+    );
+    h::ok(h::send(&mut env.svm, &[reveal], &payer, &[&feed]));
+    let mut ix2 = env.ix_settle(&call2);
+    ix2.accounts[2].pubkey = verdict_pda(&icreator, &call2);
+    assert!(env.send(&[ix2], &kp_clone(&env.keeper), &[]).is_err());
+    assert_err(env.settle(&call2), E::VerdictNotReady);
+
+    // The real creator's verdicts settle both.
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
+    ok(env.settle(&call));
+    env.set_verdict(&call2, outcome::NO, status::PROVISIONAL, 0);
+    ok(env.settle(&call2));
+
+    // House: a Grade F verdict with drand round 0 from the house feed never settles a house call, and
+    // once the reveal deadline has passed and the verdict can no longer change, the call voids.
+    let (house, hstream) = house_setup(&mut env);
+    let args = env.args(&hstream);
+    let hcall = env.open(&house, &hstream, args);
+    ok(env.place(&y, &hcall, YES, 10 * UNIT));
+    ok(env.place(&n, &hcall, NO, 10 * UNIT));
+    env.warp(12);
+    ok(env.lock(&hcall));
+    let c = env.call(&hcall);
+    env.set_time(c.watch_ends_at);
+    env.set_verdict(&hcall, outcome::YES, status::PROVISIONAL, 0);
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&hcall)).grade, grade::FEED);
+    assert_err(env.settle(&hcall), E::HouseNeedsReplay);
+    env.set_time(c.reveal_deadline + 1);
+    // Still disputable (PROVISIONAL): it could still be overturned, so no void yet.
+    assert_err(env.settle(&hcall), E::HouseNeedsReplay);
+    let v: onair_proof::Verdict = env.get(&env.vpda(&hcall));
+    env.set_time(v.dispute_ends_at);
+    h::ok(env.stack.finalize(&mut env.svm, &hcall));
+    let meta = ok(env.settle(&hcall));
+    assert_eq!(events::<events::CallVoided>(&meta.logs)[0].reason, onair_calls::state::void_reason::NO_REVEAL);
+    for c in [call, call2, hcall] {
+        ok(env.claim(&c, &kp(&y)));
+        ok(env.claim(&c, &kp(&n)));
+    }
+    env.check_conservation();
+}
+
+fn kp_clone(k: &solana_keypair::Keypair) -> solana_keypair::Keypair {
+    k.insecure_clone()
+}
+
+/// Finding 2 (reviewer test b): a dispute opened on a house call before settle keeps the call from
+/// voiding through the reveal deadline and the stale window; it settles once the dispute is ruled.
+/// The dispute needs the pot recorded first (so the bond is sized on it).
+#[test]
+fn house_call_disputed_before_settle_never_voids() {
+    use onair_proof::panel_kind;
+    let mut env = Env::new();
+    let (house, stream) = house_setup(&mut env);
+    for _ in 0..5 {
+        let r = env.stack.resolver(&mut env.svm);
+        env.resolvers.push(r);
+    }
+    let (y, n) = (env.user(1000), env.user(1000));
+    let stranger = env.user(0);
+    let keeper = env.keeper.insecure_clone();
+    let args = env.args(&stream);
+    let call = env.open(&house, &stream, args);
+    ok(env.place(&y, &call, YES, 100 * UNIT));
+    ok(env.place(&n, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at);
+    env.set_verdict(&call, outcome::YES, status::PROVISIONAL, c.drand_round);
+    let hauth = kp(&house);
+
+    // No pot recorded yet: a dispute on a calls subject is refused (the bond would be the 5-point floor).
+    let (_, _, r) = env.stack.open_dispute(&mut env.svm, &call, &hauth, 0, outcome::NO, 100 * UNIT);
+    assert_eq!(err_code(&r), Some(u32::from(onair_proof::ProofError::PotNotRecorded)));
+    ok(env.record_pot(&call));
+    let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &call, &hauth, 0, outcome::NO, 100 * UNIT);
+    h::ok(r);
+    let disp: onair_proof::Dispute = env.get(&h::p::dispute(&env.vpda(&call)));
+    assert_eq!(disp.bond, 20 * UNIT, "10% of the 200-point pot");
+
+    // Past the reveal deadline and the stale window: neither settle nor anyone's void ends the call.
+    env.set_time(c.reveal_deadline + m::STALE_VOID_SECS + 10);
+    assert_err(env.settle(&call), E::VerdictNotReady);
+    assert_err(env.void_forward(&stranger, &call), E::VerdictInFlight);
+    assert_err(env.void_forward(&keeper, &call), E::VerdictInFlight);
+    assert_err(env.void_forward(&house, &call), E::VerdictInFlight);
+    assert_eq!(env.call(&call).phase, phase::LOCKED);
+
+    // The dispute panel overturns to NO; the call then settles on the corrected outcome.
+    h::ok(env.stack.draw_panel(&mut env.svm, &call, &hauth, panel_kind::DISPUTE));
+    let rs: Vec<solana_keypair::Keypair> = env.resolvers.iter().map(|k| k.insecure_clone()).collect();
+    env.stack.vote_all(&mut env.svm, &call, panel_kind::DISPUTE, &rs, |_| outcome::NO);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call, &hauth, 0, &dtoken));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
+    assert_eq!((v.status, v.outcome), (status::OVERTURNED, outcome::NO));
+    ok(env.settle(&call));
+    assert_eq!(env.call(&call).phase, phase::SETTLED);
+    ok(env.claim(&call, &kp(&y)));
+    ok(env.claim(&call, &kp(&n)));
+    env.check_conservation();
+}
+
+/// Finding 2: settle_feed and settle_call go through in one transaction (the verdict PDA is known
+/// before it exists, and settle records the pot in the same breath).
+#[test]
+fn settle_feed_and_settle_call_in_one_transaction() {
+    use onair_proof::grade;
+    let mut env = Env::new();
+    let (house, stream) = house_setup(&mut env);
+    let (y, n) = (env.user(1000), env.user(1000));
+    let args = env.args(&stream);
+    let call = env.open(&house, &stream, args);
+    ok(env.place(&y, &call, YES, 30 * UNIT));
+    ok(env.place(&n, &call, NO, 20 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at);
+    h::ok(env.stack.reveal_window(&mut env.svm, &kp(&house), &call, window_secret(&call), c.drand_round));
+    let keeper = env.keeper.insecure_clone();
+    let mut ixs = env.stack.settle_feed_ixs(&kp(&keeper), &kp(&house), &call, grade::REPLAY, 0, outcome::NO, c.drand_round);
+    // window must be passed now that the commitment exists (ix_settle checks existence)
+    ixs.push(env.ix_settle(&call));
+    ok(env.send(&ixs, &keeper, &[]));
+    assert_eq!(env.call(&call).phase, phase::SETTLED);
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
+    assert_eq!((v.outcome, v.pot), (outcome::NO, 50 * UNIT));
+    ok(env.claim(&call, &kp(&n)));
+    env.check_conservation();
 }

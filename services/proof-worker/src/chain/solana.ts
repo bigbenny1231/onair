@@ -98,14 +98,14 @@ export class SolanaChainAdapter implements ChainAdapter {
   }
 
   /** The FrameRoot on chain for a subject, or null. */
-  async readFrameRoot(subject: string) {
-    const pda = await framesPda(subject, this.programId);
+  async readFrameRoot(creator: string, subject: string) {
+    const pda = await framesPda(creator, subject, this.programId);
     const acc = await fetchEncodedAccount(this.rpc, pda, { commitment: this.commitment });
     return acc.exists ? this.codec.decodeFrameRoot(acc.data) : null;
   }
 
-  private async existing(args: CommitFramesArgs): Promise<CommitResult | null> {
-    const fr = await this.readFrameRoot(args.subject);
+  private async existing(creator: string, args: CommitFramesArgs): Promise<CommitResult | null> {
+    const fr = await this.readFrameRoot(creator, args.subject);
     if (!fr) return null;
     if (fr.root === args.root && fr.frameCount === args.frameCount) return { status: "already" };
     throw new PermanentChainError(`a different frame root (${fr.root}, ${fr.frameCount} frames) is already committed for ${args.subject}`);
@@ -115,12 +115,12 @@ export class SolanaChainAdapter implements ChainAdapter {
     checkCommitArgs(args);
     const creator = args.creator ?? this.o.defaultCreator;
     if (!creator) throw new PermanentChainError("no creator account given and no default configured");
-    const done = await this.existing(args);
+    const done = await this.existing(creator, args);
     if (done) return done;
 
     const feed = await this.feedSignerFor(creator);
     const payer = this.o.payer ?? feed;
-    const frames = await framesPda(args.subject, this.programId);
+    const frames = await framesPda(creator, args.subject, this.programId);
     const signerFor = new Map<string, KeyPairSigner>([
       [payer.address, payer],
       [feed.address, feed],
@@ -147,7 +147,7 @@ export class SolanaChainAdapter implements ChainAdapter {
       return { status: "posted", signature, slot };
     } catch (err) {
       // Whatever went wrong, the account may now hold our root (lost confirmation, a race).
-      const again = await this.existing(args).catch((e) => {
+      const again = await this.existing(creator, args).catch((e) => {
         if (e instanceof PermanentChainError) throw e;
         return null;
       });
