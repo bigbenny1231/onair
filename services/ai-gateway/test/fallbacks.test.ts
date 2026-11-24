@@ -41,7 +41,7 @@ describe("chat moderation fallback chain", () => {
     expect(ms).toBeLessThan(1000);
   });
 
-  it("goes to Haiku when the local model errors or returns garbage", async () => {
+  it("goes to Haiku when the local model errors or answers garbage", async () => {
     const down = makeGateway({ ollama: () => Promise.reject(new Error("connect ECONNREFUSED")), anthropic: haikuSafe });
     expect((await down.gateway.run("chat_moderation", { text: "a" })).attempts.map((a) => a.outcome)).toEqual(["error", "ok"]);
     const garbage = makeGateway({ ollama: answer("I think this is fine"), anthropic: haikuSafe });
@@ -68,7 +68,7 @@ describe("chat moderation fallback chain", () => {
 });
 
 describe("deadlines", () => {
-  it("returns a scripted coach card inside the real 2 s coach deadline when Haiku is slow", async () => {
+  it("gives a scripted coach card inside the real 2 s coach deadline when Haiku is slow", async () => {
     const cfg = realConfig();
     const { gateway } = makeGateway({ config: cfg, anthropic: slow(5_000) });
     const t0 = Date.now();
@@ -100,7 +100,7 @@ describe("deadlines", () => {
     expect(Date.now() - t0).toBeLessThan(600);
   });
 
-  it("returns a coach pick when Haiku answers in time", async () => {
+  it("gives a coach pick when Haiku answers in time", async () => {
     const { gateway } = makeGateway({ config: realConfig(), anthropic: slow(50) });
     const r = await gateway.run("coach_pick", coachInput);
     expect(r).toMatchObject({ status: "ok", model: "haiku-5-5" });
@@ -113,6 +113,16 @@ describe("cap and failure policies per job", () => {
     const r = await gateway.run("host_lines", { packId: "p", questionId: "q", prompt: "Is the next price higher than $48?" });
     expect(r.status).toBe("template");
     expect((r.output as any).intro).toContain("$48");
+  });
+
+  it("skips a local model switched off with none and goes straight to Haiku", async () => {
+    const config = fastConfig(0.01, { GEMINI_VISION_MODEL: "g", OLLAMA_HOST_MODEL: "none" });
+    expect(config.models["gemma4-e2b"]!.id).toBeNull();
+    const lines = { intro: "Next: $48?", higher: "Higher!", lower: "Lower!" };
+    const { gateway, providers } = makeGateway({ config, ollama: answer({}), anthropic: answer(lines) });
+    const r = await gateway.run("host_lines", { packId: "p", questionId: "q", prompt: "Is the next price higher than $48?" });
+    expect(r).toMatchObject({ status: "ok", model: "haiku-5-5", output: lines });
+    expect(providers.ollama!.calls).toHaveLength(0);
   });
 
   it("coach picks turn scripted at the cap", async () => {

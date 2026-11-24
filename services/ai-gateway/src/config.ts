@@ -54,7 +54,9 @@ export function parseConfig(raw: RoutesConfig, env: Env = process.env): LoadedCo
       throw new ConfigError(`model ${alias}: unknown provider ${String(m.provider)}`);
     }
     const fromEnv = m.idEnv ? env[m.idEnv] : undefined;
-    const id = fromEnv && fromEnv.trim() !== "" ? fromEnv.trim() : (m.id ?? null);
+    // "none" switches a model off: its route steps are skipped and the next step answers.
+    const off = fromEnv?.trim().toLowerCase() === "none";
+    const id = off ? null : fromEnv && fromEnv.trim() !== "" ? fromEnv.trim() : (m.id ?? null);
     const price = { ...m.price };
     for (const k of ["input", "output", "cacheRead", "cacheWrite"] as const) num(price[k], `model ${alias} price.${k}`);
     if (m.provider === "gemini") {
