@@ -611,10 +611,11 @@ fn closed_owner_token_account_cannot_block_settlement() {
 
 // ------------------------------------------------------------------ wave 1d regressions
 
-/// N2: a wrong-mode verdict latches VOID (collateral back) instead of failing forever, and an overturned
-/// verdict settles on the panel's outcome like a FINAL one.
+/// Wave 1e item 1: a wrong-mode verdict is refused at write time (onair_proof reads the MarketLink mode).
+/// Backstop for one that still lands: it cannot latch while PROVISIONAL (no free option for the creator) and
+/// latches VOID (collateral back) only once FINAL. An overturned verdict settles on the panel's outcome.
 #[test]
-fn wrong_mode_verdict_voids_and_overturned_verdict_settles() {
+fn wrong_mode_verdict_voids_only_once_final_and_overturned_verdict_settles() {
     use onair_proof::{outcome, panel_kind, status as vs};
     let mut env = Env::new();
     let cranker = env.keeper.insecure_clone();
@@ -624,8 +625,19 @@ fn wrong_mode_verdict_voids_and_overturned_verdict_settles() {
     env.settle_mark_at_z(&k, 0);
     let (v, vev) = open_user(&mut env, &k, LONG, 100 * UNIT, 10);
     env.warp(600);
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &k.m.link, onair_proof::grade::FEED, 1, outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::BadMode));
+    // Backstop: the link is unreadable while the verdict is written (simulated).
+    let saved = env.svm.get_account(&k.m.link).unwrap();
+    env.svm.set_account(k.m.link, solana_account::Account::default()).unwrap();
     h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.m.link, onair_proof::grade::FEED, 1, outcome::YES, 0));
+    env.svm.set_account(k.m.link, saved).unwrap();
     let ix = env.exit_ix(&k, "settle_outcome", &cranker.pubkey(), &v.pos, &v.user.pubkey(), v.token);
+    env.fails(&[ix.clone()], &cranker, &[], "VerdictNotReady");
+    assert_eq!(env.perp(&k).settle_kind, onair_perps::settle_kind::NONE);
+    let ver: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.m.link));
+    h::set_time(&mut env.svm, ver.dispute_ends_at);
+    h::ok(env.stack.finalize(&mut env.svm, &k.m.link));
     let cv = closed(&env.ok(&[ix], &cranker, &[]));
     assert_eq!((cv.reason, cv.payout), (exit::VOID, 100 * UNIT));
     assert_eq!(cv.vault_repaid, vev.reserve);
