@@ -63,12 +63,17 @@ export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN = 0x1785; // 6021
 export const ONAIR_MARKETS_ERROR__NOT_STALE = 0x1786; // 6022
 /** VerdictInFlight: a verdict exists for this market; it resolves through resolve */
 export const ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT = 0x1787; // 6023
+/** FundingMissing: create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market */
+export const ONAIR_MARKETS_ERROR__FUNDING_MISSING = 0x1788; // 6024
+/** RefundWindowClosed: the void refund window has closed; the liquidity is collected from now */
+export const ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED = 0x1789; // 6025
 
 export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__BAD_KIND
   | typeof ONAIR_MARKETS_ERROR__BAD_MODE
   | typeof ONAIR_MARKETS_ERROR__DRAW_SHORT
   | typeof ONAIR_MARKETS_ERROR__END_TOO_SOON
+  | typeof ONAIR_MARKETS_ERROR__FUNDING_MISSING
   | typeof ONAIR_MARKETS_ERROR__NO_OUTCOME
   | typeof ONAIR_MARKETS_ERROR__NOT_ADMIN
   | typeof ONAIR_MARKETS_ERROR__NOT_ENDED
@@ -78,6 +83,7 @@ export type OnairMarketsError =
   | typeof ONAIR_MARKETS_ERROR__NOT_STALE
   | typeof ONAIR_MARKETS_ERROR__OVERFLOW
   | typeof ONAIR_MARKETS_ERROR__REFUND_NOT_READY
+  | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED
   | typeof ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN
   | typeof ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS
   | typeof ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT
@@ -97,6 +103,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__BAD_MODE]: `unknown mode`,
     [ONAIR_MARKETS_ERROR__DRAW_SHORT]: `liquidity draw did not arrive`,
     [ONAIR_MARKETS_ERROR__END_TOO_SOON]: `end time must be more than 300 s out`,
+    [ONAIR_MARKETS_ERROR__FUNDING_MISSING]: `create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market`,
     [ONAIR_MARKETS_ERROR__NO_OUTCOME]: `verdict has no outcome`,
     [ONAIR_MARKETS_ERROR__NOT_ADMIN]: `only the Onair admin may do this`,
     [ONAIR_MARKETS_ERROR__NOT_ENDED]: `market has not reached its end time`,
@@ -106,6 +113,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_MARKETS_ERROR__NOT_STALE]: `the market is not stale yet`,
     [ONAIR_MARKETS_ERROR__OVERFLOW]: `math overflow`,
     [ONAIR_MARKETS_ERROR__REFUND_NOT_READY]: `not enough paired collateral yet to refund this much; try a smaller amount or later`,
+    [ONAIR_MARKETS_ERROR__REFUND_WINDOW_CLOSED]: `the void refund window has closed; the liquidity is collected from now`,
     [ONAIR_MARKETS_ERROR__REFUND_WINDOW_OPEN]: `the void refund window is still open`,
     [ONAIR_MARKETS_ERROR__TOO_FEW_RESOLVERS]: `Real-mode markets need the onair_proof resolver registry with enough staked resolvers`,
     [ONAIR_MARKETS_ERROR__VERDICT_IN_FLIGHT]: `a verdict exists for this market; it resolves through resolve`,

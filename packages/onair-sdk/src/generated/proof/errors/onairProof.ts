@@ -111,6 +111,14 @@ export const ONAIR_PROOF_ERROR__LAPSE_TOO_EARLY = 0x179d; // 6045
 export const ONAIR_PROOF_ERROR__PANEL_DRAWN = 0x179e; // 6046
 /** SubjectNotReady: Subject not ready for a verdict (a call before it locks, a market before it ends) */
 export const ONAIR_PROOF_ERROR__SUBJECT_NOT_READY = 0x179f; // 6047
+/** CommitTooLate: Grade C answers must be committed before the call locks (or the market ends) */
+export const ONAIR_PROOF_ERROR__COMMIT_TOO_LATE = 0x17a0; // 6048
+/** ResolversNeeded: Too few drawable resolvers would remain while a verdict is still disputable */
+export const ONAIR_PROOF_ERROR__RESOLVERS_NEEDED = 0x17a1; // 6049
+/** DisputerBusy: This wallet already has a dispute open */
+export const ONAIR_PROOF_ERROR__DISPUTER_BUSY = 0x17a2; // 6050
+/** CooldownBelowDisputeWindow: onair_core bond_cooldown must be at least the dispute window */
+export const ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW = 0x17a3; // 6051
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -128,7 +136,10 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__BAD_SNAPSHOT
   | typeof ONAIR_PROOF_ERROR__BAD_STATUS
   | typeof ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH
+  | typeof ONAIR_PROOF_ERROR__COMMIT_TOO_LATE
+  | typeof ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW
   | typeof ONAIR_PROOF_ERROR__CORE_NOT_LINKED
+  | typeof ONAIR_PROOF_ERROR__DISPUTER_BUSY
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED
   | typeof ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN
   | typeof ONAIR_PROOF_ERROR__DRAW_TOO_EARLY
@@ -149,6 +160,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__POT_NOT_RECORDED
   | typeof ONAIR_PROOF_ERROR__REGISTRY_FULL
   | typeof ONAIR_PROOF_ERROR__REP_TOO_LOW
+  | typeof ONAIR_PROOF_ERROR__RESOLVERS_NEEDED
   | typeof ONAIR_PROOF_ERROR__SAME_OUTCOME
   | typeof ONAIR_PROOF_ERROR__SEAT_OPEN
   | typeof ONAIR_PROOF_ERROR__SEAT_SETTLED
@@ -180,7 +192,10 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__BAD_SNAPSHOT]: `Draw snapshot missing, unexpected or stale`,
     [ONAIR_PROOF_ERROR__BAD_STATUS]: `Verdict status does not allow this`,
     [ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH]: `Reveal does not match the commitment`,
+    [ONAIR_PROOF_ERROR__COMMIT_TOO_LATE]: `Grade C answers must be committed before the call locks (or the market ends)`,
+    [ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW]: `onair_core bond_cooldown must be at least the dispute window`,
     [ONAIR_PROOF_ERROR__CORE_NOT_LINKED]: `onair_core config does not point at this program`,
+    [ONAIR_PROOF_ERROR__DISPUTER_BUSY]: `This wallet already has a dispute open`,
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_CLOSED]: `Dispute window has closed`,
     [ONAIR_PROOF_ERROR__DISPUTE_WINDOW_OPEN]: `Dispute window is still open`,
     [ONAIR_PROOF_ERROR__DRAW_TOO_EARLY]: `Panel draw slot not reached (or none committed)`,
@@ -201,6 +216,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__POT_NOT_RECORDED]: `Record the call's pot before disputing (onair_calls record_call_pot)`,
     [ONAIR_PROOF_ERROR__REGISTRY_FULL]: `Resolver registry is full`,
     [ONAIR_PROOF_ERROR__REP_TOO_LOW]: `Resolvers need Silver reputation`,
+    [ONAIR_PROOF_ERROR__RESOLVERS_NEEDED]: `Too few drawable resolvers would remain while a verdict is still disputable`,
     [ONAIR_PROOF_ERROR__SAME_OUTCOME]: `Claimed outcome equals the verdict`,
     [ONAIR_PROOF_ERROR__SEAT_OPEN]: `Resolver is seated on an unsettled panel`,
     [ONAIR_PROOF_ERROR__SEAT_SETTLED]: `Seat already settled`,

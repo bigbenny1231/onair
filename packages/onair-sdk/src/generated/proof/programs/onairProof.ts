@@ -38,6 +38,7 @@ import {
 import {
   getCommitmentCodec,
   getDisputeCodec,
+  getDisputerLockCodec,
   getDrawSnapshotCodec,
   getFrameRootCodec,
   getPanelCodec,
@@ -49,6 +50,8 @@ import {
   type CommitmentArgs,
   type Dispute,
   type DisputeArgs,
+  type DisputerLock,
+  type DisputerLockArgs,
   type DrawSnapshot,
   type DrawSnapshotArgs,
   type FrameRoot,
@@ -83,6 +86,7 @@ import {
   getSettleFeedInstructionAsync,
   getSettleSeatInstructionAsync,
   getStakeResolverInstructionAsync,
+  getSweepPenaltyPoolInstructionAsync,
   getTallyPanelInstructionAsync,
   getUnstakeResolverInstructionAsync,
   getUpdateParamsInstructionAsync,
@@ -105,6 +109,7 @@ import {
   parseSettleFeedInstruction,
   parseSettleSeatInstruction,
   parseStakeResolverInstruction,
+  parseSweepPenaltyPoolInstruction,
   parseTallyPanelInstruction,
   parseUnstakeResolverInstruction,
   parseUpdateParamsInstruction,
@@ -136,6 +141,7 @@ import {
   type ParsedSettleFeedInstruction,
   type ParsedSettleSeatInstruction,
   type ParsedStakeResolverInstruction,
+  type ParsedSweepPenaltyPoolInstruction,
   type ParsedTallyPanelInstruction,
   type ParsedUnstakeResolverInstruction,
   type ParsedUpdateParamsInstruction,
@@ -149,6 +155,7 @@ import {
   type SettleFeedAsyncInput,
   type SettleSeatAsyncInput,
   type StakeResolverAsyncInput,
+  type SweepPenaltyPoolAsyncInput,
   type TallyPanelAsyncInput,
   type UnstakeResolverAsyncInput,
   type UpdateParamsAsyncInput,
@@ -156,6 +163,7 @@ import {
 } from "../instructions";
 import {
   findDisputePda,
+  findDisputerLockPda,
   findFramesPda,
   findProofAuthPda,
   findProofCallerPda,
@@ -173,6 +181,7 @@ export const ONAIR_PROOF_PROGRAM_ADDRESS =
 export enum OnairProofAccount {
   Commitment,
   Dispute,
+  DisputerLock,
   DrawSnapshot,
   FrameRoot,
   Panel,
@@ -207,6 +216,17 @@ export function identifyOnairProofAccount(
     )
   ) {
     return OnairProofAccount.Dispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([76, 127, 145, 254, 146, 124, 3, 157]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofAccount.DisputerLock;
   }
   if (
     containsBytes(
@@ -302,6 +322,7 @@ export enum OnairProofEvent {
   PanelSlotCommitted,
   PanelTallied,
   ParamsUpdated,
+  PenaltyPoolSwept,
   PotRecorded,
   ProofInitialized,
   ResolverStaked,
@@ -428,6 +449,17 @@ export function identifyOnairProofEvent(
     )
   ) {
     return OnairProofEvent.ParamsUpdated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 138, 139, 195, 17, 254, 118, 119]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.PenaltyPoolSwept;
   }
   if (
     containsBytes(
@@ -574,6 +606,7 @@ export enum OnairProofInstruction {
   SettleFeed,
   SettleSeat,
   StakeResolver,
+  SweepPenaltyPool,
   TallyPanel,
   UnstakeResolver,
   UpdateParams,
@@ -786,6 +819,17 @@ export function identifyOnairProofInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([132, 159, 181, 81, 232, 137, 127, 128]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.SweepPenaltyPool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([37, 0, 235, 210, 182, 178, 214, 142]),
       ),
       0,
@@ -889,6 +933,9 @@ export type ParsedOnairProofInstruction<
   | ({
       instructionType: OnairProofInstruction.StakeResolver;
     } & ParsedStakeResolverInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.SweepPenaltyPool;
+    } & ParsedSweepPenaltyPoolInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.TallyPanel;
     } & ParsedTallyPanelInstruction<TProgram>)
@@ -1033,6 +1080,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
         ...parseStakeResolverInstruction(instruction),
       };
     }
+    case OnairProofInstruction.SweepPenaltyPool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.SweepPenaltyPool,
+        ...parseSweepPenaltyPoolInstruction(instruction),
+      };
+    }
     case OnairProofInstruction.TallyPanel: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1086,6 +1140,8 @@ export type OnairProofPluginAccounts = {
     SelfFetchFunctions<CommitmentArgs, Commitment>;
   dispute: ReturnType<typeof getDisputeCodec> &
     SelfFetchFunctions<DisputeArgs, Dispute>;
+  disputerLock: ReturnType<typeof getDisputerLockCodec> &
+    SelfFetchFunctions<DisputerLockArgs, DisputerLock>;
   drawSnapshot: ReturnType<typeof getDrawSnapshotCodec> &
     SelfFetchFunctions<DrawSnapshotArgs, DrawSnapshot>;
   frameRoot: ReturnType<typeof getFrameRootCodec> &
@@ -1190,6 +1246,11 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getStakeResolverInstructionAsync> &
     SelfPlanAndSendFunctions;
+  sweepPenaltyPool: (
+    input: SweepPenaltyPoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepPenaltyPoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
   tallyPanel: (
     input: TallyPanelAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1220,6 +1281,7 @@ export type OnairProofPluginPdas = {
   proofAuth: typeof findProofAuthPda;
   stakeVault: typeof findStakeVaultPda;
   proofCaller: typeof findProofCallerPda;
+  disputerLock: typeof findDisputerLockPda;
   verdict: typeof findVerdictPda;
   resolver: typeof findResolverPda;
 };
@@ -1242,6 +1304,7 @@ export function onairProofProgram(
         accounts: {
           commitment: addSelfFetchFunctions(client, getCommitmentCodec()),
           dispute: addSelfFetchFunctions(client, getDisputeCodec()),
+          disputerLock: addSelfFetchFunctions(client, getDisputerLockCodec()),
           drawSnapshot: addSelfFetchFunctions(client, getDrawSnapshotCodec()),
           frameRoot: addSelfFetchFunctions(client, getFrameRootCodec()),
           panel: addSelfFetchFunctions(client, getPanelCodec()),
@@ -1413,6 +1476,14 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          sweepPenaltyPool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepPenaltyPoolInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           tallyPanel: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1484,6 +1555,11 @@ export function onairProofProgram(
             }),
           proofCaller: (pdaConfig) =>
             findProofCallerPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          disputerLock: (seeds, pdaConfig) =>
+            findDisputerLockPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

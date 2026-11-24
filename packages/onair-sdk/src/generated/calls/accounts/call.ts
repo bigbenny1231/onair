@@ -23,6 +23,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -97,6 +99,15 @@ export type Call = {
   bump: number;
   /** Paid to wronged positions from the onair_core dispute pool after an overturn. */
   disputePaid: bigint;
+  /** Positions created on this call and not closed yet (close_call needs 0). */
+  openPositions: number;
+  /** Who paid this account's rent (the runner that opened it); close_call refunds them. */
+  rentPayer: Address;
+  /**
+   * The ride index the riders' block was valued at when the rung opened (it does not move during
+   * the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+   */
+  riderIndex: bigint;
 };
 
 export type CallArgs = {
@@ -142,6 +153,15 @@ export type CallArgs = {
   bump: number;
   /** Paid to wronged positions from the onair_core dispute pool after an overturn. */
   disputePaid: number | bigint;
+  /** Positions created on this call and not closed yet (close_call needs 0). */
+  openPositions: number;
+  /** Who paid this account's rent (the runner that opened it); close_call refunds them. */
+  rentPayer: Address | HasAddress;
+  /**
+   * The ride index the riders' block was valued at when the rung opened (it does not move during
+   * the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+   */
+  riderIndex: number | bigint;
 };
 
 /** Gets the encoder for {@link CallArgs} account data. */
@@ -176,6 +196,9 @@ export function getCallEncoder(): FixedSizeEncoder<CallArgs> {
       ["settledAt", getI64Encoder()],
       ["bump", getU8Encoder()],
       ["disputePaid", getU64Encoder()],
+      ["openPositions", getU32Encoder()],
+      ["rentPayer", getAddressEncoder()],
+      ["riderIndex", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CALL_DISCRIMINATOR }),
   );
@@ -212,6 +235,9 @@ export function getCallDecoder(): FixedSizeDecoder<Call> {
     ["settledAt", getI64Decoder()],
     ["bump", getU8Decoder()],
     ["disputePaid", getU64Decoder()],
+    ["openPositions", getU32Decoder()],
+    ["rentPayer", getAddressDecoder()],
+    ["riderIndex", getU64Decoder()],
   ]);
 }
 
@@ -290,5 +316,5 @@ export async function fetchAllMaybeCall(
 }
 
 export function getCallSize(): number {
-  return 292;
+  return 336;
 }

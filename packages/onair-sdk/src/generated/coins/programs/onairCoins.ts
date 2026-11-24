@@ -62,6 +62,8 @@ import {
   getAssertHolderLevelInstruction,
   getAttestScreeningInstructionAsync,
   getCastVoteInstructionAsync,
+  getClaimMigrationFeeInstructionAsync,
+  getClaimPartnerSurplusInstructionAsync,
   getClaimPoolFeesInstructionAsync,
   getContributeInstructionAsync,
   getCreateFundInstructionAsync,
@@ -69,6 +71,7 @@ import {
   getDepositHolderFeesInstruction,
   getExecuteVoteInstructionAsync,
   getFundSpendInstruction,
+  getHolderBaseSpendInstructionAsync,
   getInitConfigInstructionAsync,
   getRefundInstructionAsync,
   getRegisterCoinInstructionAsync,
@@ -78,6 +81,8 @@ import {
   parseAssertHolderLevelInstruction,
   parseAttestScreeningInstruction,
   parseCastVoteInstruction,
+  parseClaimMigrationFeeInstruction,
+  parseClaimPartnerSurplusInstruction,
   parseClaimPoolFeesInstruction,
   parseContributeInstruction,
   parseCreateFundInstruction,
@@ -85,6 +90,7 @@ import {
   parseDepositHolderFeesInstruction,
   parseExecuteVoteInstruction,
   parseFundSpendInstruction,
+  parseHolderBaseSpendInstruction,
   parseInitConfigInstruction,
   parseRefundInstruction,
   parseRegisterCoinInstruction,
@@ -94,6 +100,8 @@ import {
   type AssertHolderLevelInput,
   type AttestScreeningAsyncInput,
   type CastVoteAsyncInput,
+  type ClaimMigrationFeeAsyncInput,
+  type ClaimPartnerSurplusAsyncInput,
   type ClaimPoolFeesAsyncInput,
   type ContributeAsyncInput,
   type CreateFundAsyncInput,
@@ -101,10 +109,13 @@ import {
   type DepositHolderFeesInput,
   type ExecuteVoteAsyncInput,
   type FundSpendInput,
+  type HolderBaseSpendAsyncInput,
   type InitConfigAsyncInput,
   type ParsedAssertHolderLevelInstruction,
   type ParsedAttestScreeningInstruction,
   type ParsedCastVoteInstruction,
+  type ParsedClaimMigrationFeeInstruction,
+  type ParsedClaimPartnerSurplusInstruction,
   type ParsedClaimPoolFeesInstruction,
   type ParsedContributeInstruction,
   type ParsedCreateFundInstruction,
@@ -112,6 +123,7 @@ import {
   type ParsedDepositHolderFeesInstruction,
   type ParsedExecuteVoteInstruction,
   type ParsedFundSpendInstruction,
+  type ParsedHolderBaseSpendInstruction,
   type ParsedInitConfigInstruction,
   type ParsedRefundInstruction,
   type ParsedRegisterCoinInstruction,
@@ -244,6 +256,7 @@ export enum OnairCoinsEvent {
   Contributed,
   FundCreated,
   FundFailed,
+  HolderBaseSpent,
   HolderFundDeposited,
   HolderFundSpent,
   MilestoneReleased,
@@ -323,6 +336,17 @@ export function identifyOnairCoinsEvent(
     )
   ) {
     return OnairCoinsEvent.FundFailed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 92, 90, 178, 106, 189, 171, 6]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.HolderBaseSpent;
   }
   if (
     containsBytes(
@@ -421,6 +445,8 @@ export enum OnairCoinsInstruction {
   AssertHolderLevel,
   AttestScreening,
   CastVote,
+  ClaimMigrationFee,
+  ClaimPartnerSurplus,
   ClaimPoolFees,
   Contribute,
   CreateFund,
@@ -428,6 +454,7 @@ export enum OnairCoinsInstruction {
   DepositHolderFees,
   ExecuteVote,
   FundSpend,
+  HolderBaseSpend,
   InitConfig,
   Refund,
   RegisterCoin,
@@ -472,6 +499,28 @@ export function identifyOnairCoinsInstruction(
     )
   ) {
     return OnairCoinsInstruction.CastVote;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([220, 135, 158, 108, 138, 185, 28, 37]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimMigrationFee;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([88, 48, 210, 241, 182, 188, 75, 118]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimPartnerSurplus;
   }
   if (
     containsBytes(
@@ -549,6 +598,17 @@ export function identifyOnairCoinsInstruction(
     )
   ) {
     return OnairCoinsInstruction.FundSpend;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([200, 72, 158, 248, 82, 243, 196, 100]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.HolderBaseSpend;
   }
   if (
     containsBytes(
@@ -635,6 +695,12 @@ export type ParsedOnairCoinsInstruction<
       instructionType: OnairCoinsInstruction.CastVote;
     } & ParsedCastVoteInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.ClaimMigrationFee;
+    } & ParsedClaimMigrationFeeInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.ClaimPartnerSurplus;
+    } & ParsedClaimPartnerSurplusInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.ClaimPoolFees;
     } & ParsedClaimPoolFeesInstruction<TProgram>)
   | ({
@@ -655,6 +721,9 @@ export type ParsedOnairCoinsInstruction<
   | ({
       instructionType: OnairCoinsInstruction.FundSpend;
     } & ParsedFundSpendInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.HolderBaseSpend;
+    } & ParsedHolderBaseSpendInstruction<TProgram>)
   | ({
       instructionType: OnairCoinsInstruction.InitConfig;
     } & ParsedInitConfigInstruction<TProgram>)
@@ -698,6 +767,20 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCoinsInstruction.CastVote,
         ...parseCastVoteInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.ClaimMigrationFee: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimMigrationFee,
+        ...parseClaimMigrationFeeInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.ClaimPartnerSurplus: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimPartnerSurplus,
+        ...parseClaimPartnerSurplusInstruction(instruction),
       };
     }
     case OnairCoinsInstruction.ClaimPoolFees: {
@@ -747,6 +830,13 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCoinsInstruction.FundSpend,
         ...parseFundSpendInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.HolderBaseSpend: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.HolderBaseSpend,
+        ...parseHolderBaseSpendInstruction(instruction),
       };
     }
     case OnairCoinsInstruction.InitConfig: {
@@ -842,6 +932,16 @@ export type OnairCoinsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCastVoteInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimMigrationFee: (
+    input: ClaimMigrationFeeAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimMigrationFeeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimPartnerSurplus: (
+    input: ClaimPartnerSurplusAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimPartnerSurplusInstructionAsync> &
+    SelfPlanAndSendFunctions;
   claimPoolFees: (
     input: MakeOptional<ClaimPoolFeesAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
@@ -876,6 +976,11 @@ export type OnairCoinsPluginInstructions = {
     input: FundSpendInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getFundSpendInstruction> & SelfPlanAndSendFunctions;
+  holderBaseSpend: (
+    input: HolderBaseSpendAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getHolderBaseSpendInstructionAsync> &
+    SelfPlanAndSendFunctions;
   initConfig: (
     input: InitConfigAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -968,6 +1073,22 @@ export function onairCoinsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          claimMigrationFee: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimMigrationFeeInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimPartnerSurplus: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimPartnerSurplusInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           claimPoolFees: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1023,6 +1144,14 @@ export function onairCoinsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getFundSpendInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          holderBaseSpend: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getHolderBaseSpendInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

@@ -77,6 +77,7 @@ export type LapseDisputeInstruction<
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountRegistry extends string | AccountMeta<string> = string,
+  TAccountDisputerLock extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -127,6 +128,9 @@ export type LapseDisputeInstruction<
       TAccountRegistry extends string
         ? WritableAccount<TAccountRegistry>
         : TAccountRegistry,
+      TAccountDisputerLock extends string
+        ? WritableAccount<TAccountDisputerLock>
+        : TAccountDisputerLock,
       ...TRemainingAccounts,
     ]
   >;
@@ -177,6 +181,8 @@ export type LapseDisputeAsyncInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   proofConfig?: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -194,6 +200,7 @@ export type LapseDisputeAsyncInput<
   tokenProgram?: TAccountTokenProgram;
   /** Releases the snapshot's pending-draw locks. */
   registry?: TAccountRegistry;
+  disputerLock: TAccountDisputerLock;
 };
 
 export async function getLapseDisputeInstructionAsync<
@@ -212,6 +219,7 @@ export async function getLapseDisputeInstructionAsync<
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountRegistry extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseDisputeAsyncInput<
@@ -229,7 +237,8 @@ export async function getLapseDisputeInstructionAsync<
     TAccountDisputerToken,
     TAccountCoreProgram,
     TAccountTokenProgram,
-    TAccountRegistry
+    TAccountRegistry,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -296,6 +305,10 @@ export async function getLapseDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountRegistry,
       InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >
 > {
@@ -376,6 +389,11 @@ export async function getLapseDisputeInstructionAsync<
     },
     registry: {
       value: input.registry ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    disputerLock: {
+      value: input.disputerLock ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -455,6 +473,7 @@ export async function getLapseDisputeInstructionAsync<
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("registry", accounts.registry),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getLapseDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -519,6 +538,10 @@ export async function getLapseDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountRegistry,
       InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -542,6 +565,8 @@ export type LapseDisputeInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountRegistry extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   proofConfig: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -559,6 +584,7 @@ export type LapseDisputeInput<
   tokenProgram?: TAccountTokenProgram;
   /** Releases the snapshot's pending-draw locks. */
   registry: TAccountRegistry;
+  disputerLock: TAccountDisputerLock;
 };
 
 export function getLapseDisputeInstruction<
@@ -577,6 +603,7 @@ export function getLapseDisputeInstruction<
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountRegistry extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: LapseDisputeInput<
@@ -594,7 +621,8 @@ export function getLapseDisputeInstruction<
     TAccountDisputerToken,
     TAccountCoreProgram,
     TAccountTokenProgram,
-    TAccountRegistry
+    TAccountRegistry,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -660,6 +688,10 @@ export function getLapseDisputeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountRegistry,
     InstructionAccountInputAddress<TAccountRegistry>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputerLock,
+    InstructionAccountInputAddress<TAccountDisputerLock>
   >
 > {
   // Program address.
@@ -742,6 +774,11 @@ export function getLapseDisputeInstruction<
       isSigner: false,
       isWritable: true,
     },
+    disputerLock: {
+      value: input.disputerLock ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -775,6 +812,7 @@ export function getLapseDisputeInstruction<
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("registry", accounts.registry),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getLapseDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -839,6 +877,10 @@ export function getLapseDisputeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountRegistry,
       InstructionAccountInputAddress<TAccountRegistry>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -865,6 +907,7 @@ export type ParsedLapseDisputeInstruction<
     tokenProgram: TAccountMetas[13];
     /** Releases the snapshot's pending-draw locks. */
     registry: TAccountMetas[14];
+    disputerLock: TAccountMetas[15];
   };
   data: LapseDisputeInstructionData;
 };
@@ -877,12 +920,12 @@ export function parseLapseDisputeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedLapseDisputeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 15) {
+  if (instruction.accounts.length < 16) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 15,
+        expectedAccountMetas: 16,
       },
     );
   }
@@ -910,6 +953,7 @@ export function parseLapseDisputeInstruction<
       coreProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       registry: getNextAccount(),
+      disputerLock: getNextAccount(),
     },
     data: getLapseDisputeInstructionDataDecoder().decode(instruction.data),
   };

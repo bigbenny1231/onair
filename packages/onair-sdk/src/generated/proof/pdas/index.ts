@@ -7,6 +7,7 @@
  */
 
 export * from "./dispute";
+export * from "./disputerLock";
 export * from "./frames";
 export * from "./proofAuth";
 export * from "./proofCaller";

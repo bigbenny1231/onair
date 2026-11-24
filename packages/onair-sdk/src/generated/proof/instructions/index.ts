@@ -24,6 +24,7 @@ export * from "./ruleDispute";
 export * from "./settleFeed";
 export * from "./settleSeat";
 export * from "./stakeResolver";
+export * from "./sweepPenaltyPool";
 export * from "./tallyPanel";
 export * from "./unstakeResolver";
 export * from "./updateParams";

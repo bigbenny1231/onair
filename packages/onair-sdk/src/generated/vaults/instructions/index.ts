@@ -9,6 +9,7 @@
 export * from "./approve";
 export * from "./bookGain";
 export * from "./cancel";
+export * from "./cancelWithdraw";
 export * from "./deposit";
 export * from "./draw";
 export * from "./execute";

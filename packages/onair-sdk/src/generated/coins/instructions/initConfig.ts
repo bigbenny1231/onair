@@ -62,6 +62,9 @@ export type InitConfigInstruction<
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountProgram extends string | AccountMeta<string> =
+    "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+  TAccountProgramData extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -77,6 +80,12 @@ export type InitConfigInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountProgram extends string
+        ? ReadonlyAccount<TAccountProgram>
+        : TAccountProgram,
+      TAccountProgramData extends string
+        ? ReadonlyAccount<TAccountProgramData>
+        : TAccountProgramData,
       ...TRemainingAccounts,
     ]
   >;
@@ -120,10 +129,15 @@ export type InitConfigAsyncInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
 > = {
   config?: TAccountConfig;
   admin: TAccountAdmin;
   systemProgram?: TAccountSystemProgram;
+  /** This program; init is gated on its upgrade authority so nobody can front-run the deployer. */
+  program?: TAccountProgram;
+  programData: TAccountProgramData;
   params: InitConfigInstructionDataArgs["params"];
 };
 
@@ -131,12 +145,16 @@ export async function getInitConfigInstructionAsync<
   TAccountConfig extends InstructionAccountInput,
   TAccountAdmin extends InstructionSignerInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: InitConfigAsyncInput<
     TAccountConfig,
     TAccountAdmin,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountProgram,
+    TAccountProgramData
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -155,6 +173,14 @@ export async function getInitConfigInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >
 > {
@@ -175,6 +201,16 @@ export async function getInitConfigInstructionAsync<
     admin: { value: input.admin ?? null, isSigner: true, isWritable: true },
     systemProgram: {
       value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    program: {
+      value: input.program ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    programData: {
+      value: input.programData ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -195,12 +231,18 @@ export async function getInitConfigInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.program.value) {
+    accounts.program.value =
+      "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("config", accounts.config),
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("program", accounts.program),
+      getAccountMeta("programData", accounts.programData),
     ],
     data: getInitConfigInstructionDataEncoder().encode(
       args as InitConfigInstructionDataArgs,
@@ -219,6 +261,14 @@ export async function getInitConfigInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >);
 }
@@ -228,10 +278,15 @@ export type InitConfigInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
 > = {
   config: TAccountConfig;
   admin: TAccountAdmin;
   systemProgram?: TAccountSystemProgram;
+  /** This program; init is gated on its upgrade authority so nobody can front-run the deployer. */
+  program?: TAccountProgram;
+  programData: TAccountProgramData;
   params: InitConfigInstructionDataArgs["params"];
 };
 
@@ -239,9 +294,17 @@ export function getInitConfigInstruction<
   TAccountConfig extends InstructionAccountInput,
   TAccountAdmin extends InstructionSignerInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
-  input: InitConfigInput<TAccountConfig, TAccountAdmin, TAccountSystemProgram>,
+  input: InitConfigInput<
+    TAccountConfig,
+    TAccountAdmin,
+    TAccountSystemProgram,
+    TAccountProgram,
+    TAccountProgramData
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -258,6 +321,14 @@ export function getInitConfigInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
     InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProgram,
+    InstructionAccountInputAddress<TAccountProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProgramData,
+    InstructionAccountInputAddress<TAccountProgramData>
   >
 > {
   // Program address.
@@ -280,6 +351,16 @@ export function getInitConfigInstruction<
       isSigner: false,
       isWritable: false,
     },
+    program: {
+      value: input.program ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    programData: {
+      value: input.programData ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -294,12 +375,18 @@ export function getInitConfigInstruction<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.program.value) {
+    accounts.program.value =
+      "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("config", accounts.config),
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("program", accounts.program),
+      getAccountMeta("programData", accounts.programData),
     ],
     data: getInitConfigInstructionDataEncoder().encode(
       args as InitConfigInstructionDataArgs,
@@ -318,6 +405,14 @@ export function getInitConfigInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >);
 }
@@ -331,6 +426,9 @@ export type ParsedInitConfigInstruction<
     config: TAccountMetas[0];
     admin: TAccountMetas[1];
     systemProgram: TAccountMetas[2];
+    /** This program; init is gated on its upgrade authority so nobody can front-run the deployer. */
+    program: TAccountMetas[3];
+    programData: TAccountMetas[4];
   };
   data: InitConfigInstructionData;
 };
@@ -343,12 +441,12 @@ export function parseInitConfigInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedInitConfigInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 3) {
+  if (instruction.accounts.length < 5) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 3,
+        expectedAccountMetas: 5,
       },
     );
   }
@@ -364,6 +462,8 @@ export function parseInitConfigInstruction<
       config: getNextAccount(),
       admin: getNextAccount(),
       systemProgram: getNextAccount(),
+      program: getNextAccount(),
+      programData: getNextAccount(),
     },
     data: getInitConfigInstructionDataDecoder().decode(instruction.data),
   };

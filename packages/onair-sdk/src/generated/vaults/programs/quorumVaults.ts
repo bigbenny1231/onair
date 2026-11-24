@@ -55,6 +55,7 @@ import {
   getApproveInstruction,
   getBookGainInstruction,
   getCancelInstruction,
+  getCancelWithdrawInstructionAsync,
   getDepositInstruction,
   getDrawInstruction,
   getExecuteInstruction,
@@ -73,6 +74,7 @@ import {
   parseApproveInstruction,
   parseBookGainInstruction,
   parseCancelInstruction,
+  parseCancelWithdrawInstruction,
   parseDepositInstruction,
   parseDrawInstruction,
   parseExecuteInstruction,
@@ -91,6 +93,7 @@ import {
   type ApproveInput,
   type BookGainInput,
   type CancelInput,
+  type CancelWithdrawAsyncInput,
   type DepositInput,
   type DrawInput,
   type ExecuteInput,
@@ -101,6 +104,7 @@ import {
   type ParsedApproveInstruction,
   type ParsedBookGainInstruction,
   type ParsedCancelInstruction,
+  type ParsedCancelWithdrawInstruction,
   type ParsedDepositInstruction,
   type ParsedDrawInstruction,
   type ParsedExecuteInstruction,
@@ -228,6 +232,7 @@ export enum QuorumVaultsEvent {
   Transferred,
   Unpaused,
   VaultInitialized,
+  WithdrawCancelled,
   WithdrawProcessed,
   WithdrawRequested,
   WithdrawalsCranked,
@@ -439,6 +444,17 @@ export function identifyQuorumVaultsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([162, 153, 181, 47, 154, 132, 183, 117]),
+      ),
+      0,
+    )
+  ) {
+    return QuorumVaultsEvent.WithdrawCancelled;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([234, 53, 39, 68, 158, 177, 195, 13]),
       ),
       0,
@@ -477,6 +493,7 @@ export enum QuorumVaultsInstruction {
   Approve,
   BookGain,
   Cancel,
+  CancelWithdraw,
   Deposit,
   Draw,
   Execute,
@@ -530,6 +547,17 @@ export function identifyQuorumVaultsInstruction(
     )
   ) {
     return QuorumVaultsInstruction.Cancel;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([112, 53, 226, 58, 158, 30, 37, 168]),
+      ),
+      0,
+    )
+  ) {
+    return QuorumVaultsInstruction.CancelWithdraw;
   }
   if (
     containsBytes(
@@ -715,6 +743,9 @@ export type ParsedQuorumVaultsInstruction<
       instructionType: QuorumVaultsInstruction.Cancel;
     } & ParsedCancelInstruction<TProgram>)
   | ({
+      instructionType: QuorumVaultsInstruction.CancelWithdraw;
+    } & ParsedCancelWithdrawInstruction<TProgram>)
+  | ({
       instructionType: QuorumVaultsInstruction.Deposit;
     } & ParsedDepositInstruction<TProgram>)
   | ({
@@ -784,6 +815,13 @@ export function parseQuorumVaultsInstruction<TProgram extends string>(
       return {
         instructionType: QuorumVaultsInstruction.Cancel,
         ...parseCancelInstruction(instruction),
+      };
+    }
+    case QuorumVaultsInstruction.CancelWithdraw: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: QuorumVaultsInstruction.CancelWithdraw,
+        ...parseCancelWithdrawInstruction(instruction),
       };
     }
     case QuorumVaultsInstruction.Deposit: {
@@ -937,6 +975,11 @@ export type QuorumVaultsPluginInstructions = {
     input: CancelInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCancelInstruction> & SelfPlanAndSendFunctions;
+  cancelWithdraw: (
+    input: CancelWithdrawAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCancelWithdrawInstructionAsync> &
+    SelfPlanAndSendFunctions;
   deposit: (
     input: DepositInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1006,10 +1049,10 @@ export type QuorumVaultsPluginInstructions = {
 };
 
 export type QuorumVaultsPluginPdas = {
+  escrow: typeof findEscrowPda;
   registry: typeof findRegistryPda;
   treasury: typeof findTreasuryPda;
   shareMint: typeof findShareMintPda;
-  escrow: typeof findEscrowPda;
   allowance: typeof findAllowancePda;
 };
 
@@ -1058,6 +1101,14 @@ export function quorumVaultsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getCancelInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          cancelWithdraw: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCancelWithdrawInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1184,6 +1235,11 @@ export function quorumVaultsProgram(
             ),
         },
         pdas: {
+          escrow: (seeds, pdaConfig) =>
+            findEscrowPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
           registry: (pdaConfig) =>
             findRegistryPda({
               programAddress:
@@ -1196,11 +1252,6 @@ export function quorumVaultsProgram(
             }),
           shareMint: (seeds, pdaConfig) =>
             findShareMintPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          escrow: (seeds, pdaConfig) =>
-            findEscrowPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

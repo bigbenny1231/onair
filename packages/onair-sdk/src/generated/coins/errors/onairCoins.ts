@@ -81,6 +81,10 @@ export const ONAIR_COINS_ERROR__BAD_LOCK = 0x178e; // 6030
 export const ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT = 0x178f; // 6031
 /** BadDeadline: Deadline out of range */
 export const ONAIR_COINS_ERROR__BAD_DEADLINE = 0x1790; // 6032
+/** VoteTooEarly: Milestone vote opened before the fund closed or before the last release */
+export const ONAIR_COINS_ERROR__VOTE_TOO_EARLY = 0x1791; // 6033
+/** NotUpgradeAuthority: Not the program's upgrade authority */
+export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1792; // 6034
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BAD_ACTION
@@ -104,6 +108,7 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_COINS_ERROR__MILESTONE_ORDER
   | typeof ONAIR_COINS_ERROR__NOT_REFUNDABLE
+  | typeof ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof ONAIR_COINS_ERROR__SCREENING_EXPIRED
   | typeof ONAIR_COINS_ERROR__SCREENING_MISMATCH
   | typeof ONAIR_COINS_ERROR__SCREENING_REJECTED
@@ -114,6 +119,7 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__VOTE_CONSUMED
   | typeof ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED
   | typeof ONAIR_COINS_ERROR__VOTE_OPEN
+  | typeof ONAIR_COINS_ERROR__VOTE_TOO_EARLY
   | typeof ONAIR_COINS_ERROR__WRONG_VOTE
   | typeof ONAIR_COINS_ERROR__ZERO_AMOUNT;
 
@@ -141,6 +147,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_COINS_ERROR__MILESTONE_ORDER]: `Milestone out of order`,
     [ONAIR_COINS_ERROR__NOT_REFUNDABLE]: `Fund is not refundable`,
+    [ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
     [ONAIR_COINS_ERROR__SCREENING_EXPIRED]: `Screening attestation expired`,
     [ONAIR_COINS_ERROR__SCREENING_MISMATCH]: `Coin details or creator differ from what was screened`,
     [ONAIR_COINS_ERROR__SCREENING_REJECTED]: `Screening rejected this coin`,
@@ -151,6 +158,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__VOTE_CONSUMED]: `Vote already used`,
     [ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED]: `Vote has not been executed`,
     [ONAIR_COINS_ERROR__VOTE_OPEN]: `Vote is still open`,
+    [ONAIR_COINS_ERROR__VOTE_TOO_EARLY]: `Milestone vote opened before the fund closed or before the last release`,
     [ONAIR_COINS_ERROR__WRONG_VOTE]: `Vote is for another action, coin or target, or did not pass`,
     [ONAIR_COINS_ERROR__ZERO_AMOUNT]: `Amount must be above zero`,
   };

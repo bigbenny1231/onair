@@ -16,6 +16,7 @@ export * from "./panelDrawn";
 export * from "./panelSlotCommitted";
 export * from "./panelTallied";
 export * from "./paramsUpdated";
+export * from "./penaltyPoolSwept";
 export * from "./potRecorded";
 export * from "./proofInitialized";
 export * from "./resolverStaked";

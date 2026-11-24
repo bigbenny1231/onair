@@ -80,7 +80,7 @@ export type SettleFeedInstruction<
             AccountSignerMeta<TAccountPayer>
         : TAccountPayer,
       TAccountProofConfig extends string
-        ? ReadonlyAccount<TAccountProofConfig>
+        ? WritableAccount<TAccountProofConfig>
         : TAccountProofConfig,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
@@ -256,7 +256,7 @@ export async function getSettleFeedInstructionAsync<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -457,7 +457,7 @@ export function getSettleFeedInstruction<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,

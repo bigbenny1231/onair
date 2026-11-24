@@ -105,6 +105,14 @@ export const ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT = 0x179a; // 6042
 export const ONAIR_CALLS_ERROR__WINDOW_REQUIRED = 0x179b; // 6043
 /** TooFewResolvers: Real-mode calls need the onair_proof resolver registry with enough staked resolvers */
 export const ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS = 0x179c; // 6044
+/** RideStakeTooSmall: Ride stake is below the minimum */
+export const ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL = 0x179d; // 6045
+/** CloseNotReady: Account cannot be closed yet: value or a dispute claim is still pending */
+export const ONAIR_CALLS_ERROR__CLOSE_NOT_READY = 0x179e; // 6046
+/** BadRentReceiver: Rent receiver does not match the account that paid the rent */
+export const ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER = 0x179f; // 6047
+/** NotUpgradeAuthority: Not the program's upgrade authority */
+export const ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY = 0x17a0; // 6048
 
 export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__ALREADY_CLAIMED
@@ -113,11 +121,13 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__BAD_MINT
   | typeof ONAIR_CALLS_ERROR__BAD_MODE
   | typeof ONAIR_CALLS_ERROR__BAD_RECIPIENT
+  | typeof ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER
   | typeof ONAIR_CALLS_ERROR__BAD_RIDE
   | typeof ONAIR_CALLS_ERROR__BAD_SENTINEL
   | typeof ONAIR_CALLS_ERROR__BAD_SIDE
   | typeof ONAIR_CALLS_ERROR__BAD_VERDICT
   | typeof ONAIR_CALLS_ERROR__CALL_LOCKED
+  | typeof ONAIR_CALLS_ERROR__CLOSE_NOT_READY
   | typeof ONAIR_CALLS_ERROR__DRAND_MISMATCH
   | typeof ONAIR_CALLS_ERROR__EXCLUDED
   | typeof ONAIR_CALLS_ERROR__HOLDER_GATE
@@ -133,12 +143,14 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__NOTHING_TO_CASH_OUT
   | typeof ONAIR_CALLS_ERROR__NOTHING_TO_CLAIM
   | typeof ONAIR_CALLS_ERROR__NOT_OVERTURNED
+  | typeof ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof ONAIR_CALLS_ERROR__OWN_STREAM
   | typeof ONAIR_CALLS_ERROR__PAUSED
   | typeof ONAIR_CALLS_ERROR__POOL_EXCEEDED
   | typeof ONAIR_CALLS_ERROR__RIDE_ALREADY_ACTIVE
   | typeof ONAIR_CALLS_ERROR__RIDE_LOCKED
   | typeof ONAIR_CALLS_ERROR__RIDE_NOT_ACTIVE
+  | typeof ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL
   | typeof ONAIR_CALLS_ERROR__SEED_NOT_ALLOWED
   | typeof ONAIR_CALLS_ERROR__SESSION_CAP_EXCEEDED
   | typeof ONAIR_CALLS_ERROR__SESSION_EXPIRED
@@ -162,11 +174,13 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__BAD_MINT]: `Mint does not match the mode`,
     [ONAIR_CALLS_ERROR__BAD_MODE]: `Mode must be 0 (play) or 1 (real)`,
     [ONAIR_CALLS_ERROR__BAD_RECIPIENT]: `Fee recipient account does not match`,
+    [ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER]: `Rent receiver does not match the account that paid the rent`,
     [ONAIR_CALLS_ERROR__BAD_RIDE]: `Ride account or rung call missing or wrong`,
     [ONAIR_CALLS_ERROR__BAD_SENTINEL]: `Sentinel accounts do not match`,
     [ONAIR_CALLS_ERROR__BAD_SIDE]: `Side must be 1 (yes) or 2 (no)`,
     [ONAIR_CALLS_ERROR__BAD_VERDICT]: `Verdict does not match this call`,
     [ONAIR_CALLS_ERROR__CALL_LOCKED]: `Calls are locked for this window`,
+    [ONAIR_CALLS_ERROR__CLOSE_NOT_READY]: `Account cannot be closed yet: value or a dispute claim is still pending`,
     [ONAIR_CALLS_ERROR__DRAND_MISMATCH]: `Verdict drand round does not match the call`,
     [ONAIR_CALLS_ERROR__EXCLUDED]: `Wallet is excluded from trading`,
     [ONAIR_CALLS_ERROR__HOLDER_GATE]: `Holder-only call: coin balance below the threshold`,
@@ -182,12 +196,14 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__NOTHING_TO_CASH_OUT]: `Nothing to cash out`,
     [ONAIR_CALLS_ERROR__NOTHING_TO_CLAIM]: `Nothing to claim`,
     [ONAIR_CALLS_ERROR__NOT_OVERTURNED]: `No overturned dispute for this call, or the call already settled on the corrected outcome`,
+    [ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
     [ONAIR_CALLS_ERROR__OWN_STREAM]: `A creator cannot call on their own stream`,
     [ONAIR_CALLS_ERROR__PAUSED]: `Program is paused`,
     [ONAIR_CALLS_ERROR__POOL_EXCEEDED]: `Payouts would exceed the pool`,
     [ONAIR_CALLS_ERROR__RIDE_ALREADY_ACTIVE]: `Ride already active on this stream`,
     [ONAIR_CALLS_ERROR__RIDE_LOCKED]: `Riders are locked into the current rung`,
     [ONAIR_CALLS_ERROR__RIDE_NOT_ACTIVE]: `Ride is not active`,
+    [ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL]: `Ride stake is below the minimum`,
     [ONAIR_CALLS_ERROR__SEED_NOT_ALLOWED]: `Only the keeper may request Sentinel seeds`,
     [ONAIR_CALLS_ERROR__SESSION_CAP_EXCEEDED]: `Session spend cap reached`,
     [ONAIR_CALLS_ERROR__SESSION_EXPIRED]: `Session expired`,

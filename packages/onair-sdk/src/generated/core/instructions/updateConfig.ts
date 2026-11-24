@@ -32,6 +32,7 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
+  type ReadonlyAccount,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
@@ -61,6 +62,7 @@ export type UpdateConfigInstruction<
   TProgram extends string = typeof ONAIR_CORE_PROGRAM_ADDRESS,
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountConfig extends string | AccountMeta<string> = string,
+  TAccountProofConfig extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -73,6 +75,9 @@ export type UpdateConfigInstruction<
       TAccountConfig extends string
         ? WritableAccount<TAccountConfig>
         : TAccountConfig,
+      TAccountProofConfig extends string
+        ? ReadonlyAccount<TAccountProofConfig>
+        : TAccountProofConfig,
       ...TRemainingAccounts,
     ]
   >;
@@ -124,9 +129,12 @@ export function getUpdateConfigInstructionDataCodec(): FixedSizeCodec<
 export type UpdateConfigAsyncInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   config?: TAccountConfig;
+  /** read raw when it exists (empty before onair_proof is initialized). */
+  proofConfig: TAccountProofConfig;
   exposureCapBps: UpdateConfigInstructionDataArgs["exposureCapBps"];
   bondCooldown: UpdateConfigInstructionDataArgs["bondCooldown"];
   paused: UpdateConfigInstructionDataArgs["paused"];
@@ -135,9 +143,14 @@ export type UpdateConfigAsyncInput<
 export async function getUpdateConfigInstructionAsync<
   TAccountAdmin extends InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput,
+  TAccountProofConfig extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
-  input: UpdateConfigAsyncInput<TAccountAdmin, TAccountConfig>,
+  input: UpdateConfigAsyncInput<
+    TAccountAdmin,
+    TAccountConfig,
+    TAccountProofConfig
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -151,6 +164,10 @@ export async function getUpdateConfigInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountConfig,
       InstructionAccountInputAddress<TAccountConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProofConfig,
+      InstructionAccountInputAddress<TAccountProofConfig>
     >
   >
 > {
@@ -169,6 +186,11 @@ export async function getUpdateConfigInstructionAsync<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     config: { value: input.config ?? null, isSigner: false, isWritable: true },
+    proofConfig: {
+      value: input.proofConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -187,6 +209,7 @@ export async function getUpdateConfigInstructionAsync<
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("config", accounts.config),
+      getAccountMeta("proofConfig", accounts.proofConfig),
     ],
     data: getUpdateConfigInstructionDataEncoder().encode(
       args as UpdateConfigInstructionDataArgs,
@@ -201,6 +224,10 @@ export async function getUpdateConfigInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountConfig,
       InstructionAccountInputAddress<TAccountConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProofConfig,
+      InstructionAccountInputAddress<TAccountProofConfig>
     >
   >);
 }
@@ -208,9 +235,12 @@ export async function getUpdateConfigInstructionAsync<
 export type UpdateConfigInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   config: TAccountConfig;
+  /** read raw when it exists (empty before onair_proof is initialized). */
+  proofConfig: TAccountProofConfig;
   exposureCapBps: UpdateConfigInstructionDataArgs["exposureCapBps"];
   bondCooldown: UpdateConfigInstructionDataArgs["bondCooldown"];
   paused: UpdateConfigInstructionDataArgs["paused"];
@@ -219,9 +249,10 @@ export type UpdateConfigInput<
 export function getUpdateConfigInstruction<
   TAccountAdmin extends InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput,
+  TAccountProofConfig extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
-  input: UpdateConfigInput<TAccountAdmin, TAccountConfig>,
+  input: UpdateConfigInput<TAccountAdmin, TAccountConfig, TAccountProofConfig>,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -234,6 +265,10 @@ export function getUpdateConfigInstruction<
   ResolvedInstructionAccountMeta<
     TAccountConfig,
     InstructionAccountInputAddress<TAccountConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProofConfig,
+    InstructionAccountInputAddress<TAccountProofConfig>
   >
 > {
   // Program address.
@@ -251,6 +286,11 @@ export function getUpdateConfigInstruction<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     config: { value: input.config ?? null, isSigner: false, isWritable: true },
+    proofConfig: {
+      value: input.proofConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -264,6 +304,7 @@ export function getUpdateConfigInstruction<
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("config", accounts.config),
+      getAccountMeta("proofConfig", accounts.proofConfig),
     ],
     data: getUpdateConfigInstructionDataEncoder().encode(
       args as UpdateConfigInstructionDataArgs,
@@ -278,6 +319,10 @@ export function getUpdateConfigInstruction<
     ResolvedInstructionAccountMeta<
       TAccountConfig,
       InstructionAccountInputAddress<TAccountConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProofConfig,
+      InstructionAccountInputAddress<TAccountProofConfig>
     >
   >);
 }
@@ -290,6 +335,8 @@ export type ParsedUpdateConfigInstruction<
   accounts: {
     admin: TAccountMetas[0];
     config: TAccountMetas[1];
+    /** read raw when it exists (empty before onair_proof is initialized). */
+    proofConfig: TAccountMetas[2];
   };
   data: UpdateConfigInstructionData;
 };
@@ -302,12 +349,12 @@ export function parseUpdateConfigInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedUpdateConfigInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 3) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 3,
       },
     );
   }
@@ -319,7 +366,11 @@ export function parseUpdateConfigInstruction<
   };
   return {
     programAddress: instruction.programAddress,
-    accounts: { admin: getNextAccount(), config: getNextAccount() },
+    accounts: {
+      admin: getNextAccount(),
+      config: getNextAccount(),
+      proofConfig: getNextAccount(),
+    },
     data: getUpdateConfigInstructionDataDecoder().decode(instruction.data),
   };
 }

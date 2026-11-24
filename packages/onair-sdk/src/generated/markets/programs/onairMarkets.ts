@@ -46,6 +46,7 @@ import {
   getRefundVoidInstructionAsync,
   getResolveInstruction,
   getRouteFeesInstructionAsync,
+  getSweepAuthorityInstruction,
   getVoidStaleInstruction,
   parseCollectLiquidityInstruction,
   parseCreateMarketInstruction,
@@ -53,6 +54,7 @@ import {
   parseRefundVoidInstruction,
   parseResolveInstruction,
   parseRouteFeesInstruction,
+  parseSweepAuthorityInstruction,
   parseVoidStaleInstruction,
   type CollectLiquidityAsyncInput,
   type CreateMarketAsyncInput,
@@ -63,10 +65,12 @@ import {
   type ParsedRefundVoidInstruction,
   type ParsedResolveInstruction,
   type ParsedRouteFeesInstruction,
+  type ParsedSweepAuthorityInstruction,
   type ParsedVoidStaleInstruction,
   type RefundVoidAsyncInput,
   type ResolveInput,
   type RouteFeesAsyncInput,
+  type SweepAuthorityInput,
   type VoidStaleInput,
 } from "../instructions";
 import {
@@ -200,6 +204,7 @@ export enum OnairMarketsInstruction {
   RefundVoid,
   Resolve,
   RouteFees,
+  SweepAuthority,
   VoidStale,
 }
 
@@ -277,6 +282,17 @@ export function identifyOnairMarketsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([233, 248, 160, 45, 134, 131, 138, 225]),
+      ),
+      0,
+    )
+  ) {
+    return OnairMarketsInstruction.SweepAuthority;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([203, 244, 15, 146, 222, 43, 30, 226]),
       ),
       0,
@@ -311,6 +327,9 @@ export type ParsedOnairMarketsInstruction<
   | ({
       instructionType: OnairMarketsInstruction.RouteFees;
     } & ParsedRouteFeesInstruction<TProgram>)
+  | ({
+      instructionType: OnairMarketsInstruction.SweepAuthority;
+    } & ParsedSweepAuthorityInstruction<TProgram>)
   | ({
       instructionType: OnairMarketsInstruction.VoidStale;
     } & ParsedVoidStaleInstruction<TProgram>);
@@ -360,6 +379,13 @@ export function parseOnairMarketsInstruction<TProgram extends string>(
       return {
         instructionType: OnairMarketsInstruction.RouteFees,
         ...parseRouteFeesInstruction(instruction),
+      };
+    }
+    case OnairMarketsInstruction.SweepAuthority: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairMarketsInstruction.SweepAuthority,
+        ...parseSweepAuthorityInstruction(instruction),
       };
     }
     case OnairMarketsInstruction.VoidStale: {
@@ -423,6 +449,11 @@ export type OnairMarketsPluginInstructions = {
     input: RouteFeesAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRouteFeesInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepAuthority: (
+    input: SweepAuthorityInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepAuthorityInstruction> &
     SelfPlanAndSendFunctions;
   voidStale: (
     input: VoidStaleInput,
@@ -504,6 +535,14 @@ export function onairMarketsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getRouteFeesInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepAuthority: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepAuthorityInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

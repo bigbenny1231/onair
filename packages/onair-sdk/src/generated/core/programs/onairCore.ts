@@ -58,6 +58,7 @@ import {
   getInitPassMintInstructionAsync,
   getIssuePassInstructionAsync,
   getPostBondInstructionAsync,
+  getRecordForfeitInstructionAsync,
   getRegisterCreatorInstructionAsync,
   getRegisterHouseCreatorInstructionAsync,
   getReleaseExposureInstructionAsync,
@@ -66,6 +67,7 @@ import {
   getSetExcludedInstructionAsync,
   getSetFeedKeyInstructionAsync,
   getSlashBondInstructionAsync,
+  getSweepDisputePoolInstructionAsync,
   getUpdateConfigInstructionAsync,
   getUpdateReputationInstructionAsync,
   getWithdrawBondInstructionAsync,
@@ -78,6 +80,7 @@ import {
   parseInitPassMintInstruction,
   parseIssuePassInstruction,
   parsePostBondInstruction,
+  parseRecordForfeitInstruction,
   parseRegisterCreatorInstruction,
   parseRegisterHouseCreatorInstruction,
   parseReleaseExposureInstruction,
@@ -86,6 +89,7 @@ import {
   parseSetExcludedInstruction,
   parseSetFeedKeyInstruction,
   parseSlashBondInstruction,
+  parseSweepDisputePoolInstruction,
   parseUpdateConfigInstruction,
   parseUpdateReputationInstruction,
   parseWithdrawBondInstruction,
@@ -106,6 +110,7 @@ import {
   type ParsedInitPassMintInstruction,
   type ParsedIssuePassInstruction,
   type ParsedPostBondInstruction,
+  type ParsedRecordForfeitInstruction,
   type ParsedRegisterCreatorInstruction,
   type ParsedRegisterHouseCreatorInstruction,
   type ParsedReleaseExposureInstruction,
@@ -114,10 +119,12 @@ import {
   type ParsedSetExcludedInstruction,
   type ParsedSetFeedKeyInstruction,
   type ParsedSlashBondInstruction,
+  type ParsedSweepDisputePoolInstruction,
   type ParsedUpdateConfigInstruction,
   type ParsedUpdateReputationInstruction,
   type ParsedWithdrawBondInstruction,
   type PostBondAsyncInput,
+  type RecordForfeitAsyncInput,
   type RegisterCreatorAsyncInput,
   type RegisterHouseCreatorAsyncInput,
   type ReleaseExposureAsyncInput,
@@ -126,6 +133,7 @@ import {
   type SetExcludedAsyncInput,
   type SetFeedKeyAsyncInput,
   type SlashBondAsyncInput,
+  type SweepDisputePoolAsyncInput,
   type UpdateConfigAsyncInput,
   type UpdateReputationAsyncInput,
   type WithdrawBondAsyncInput,
@@ -216,8 +224,10 @@ export enum OnairCoreEvent {
   ConfigUpdated,
   CreatorRegistered,
   DailyClaimed,
+  DisputeForfeited,
   DisputeHoldChanged,
   DisputePaid,
+  DisputePoolSwept,
   ExcludedCleared,
   ExcludedSet,
   ExposureChanged,
@@ -304,6 +314,17 @@ export function identifyOnairCoreEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([121, 21, 221, 233, 247, 216, 34, 58]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreEvent.DisputeForfeited;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([209, 141, 181, 252, 156, 13, 96, 57]),
       ),
       0,
@@ -321,6 +342,17 @@ export function identifyOnairCoreEvent(
     )
   ) {
     return OnairCoreEvent.DisputePaid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([51, 174, 172, 104, 55, 208, 95, 245]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreEvent.DisputePoolSwept;
   }
   if (
     containsBytes(
@@ -447,6 +479,7 @@ export enum OnairCoreInstruction {
   Initialize,
   IssuePass,
   PostBond,
+  RecordForfeit,
   RegisterCreator,
   RegisterHouseCreator,
   ReleaseExposure,
@@ -455,6 +488,7 @@ export enum OnairCoreInstruction {
   SetExcluded,
   SetFeedKey,
   SlashBond,
+  SweepDisputePool,
   UpdateConfig,
   UpdateReputation,
   WithdrawBond,
@@ -567,6 +601,17 @@ export function identifyOnairCoreInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([66, 101, 97, 92, 84, 242, 82, 255]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.RecordForfeit;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([85, 3, 194, 210, 164, 140, 160, 195]),
       ),
       0,
@@ -655,6 +700,17 @@ export function identifyOnairCoreInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([156, 114, 47, 133, 127, 244, 190, 135]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.SweepDisputePool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([29, 158, 252, 191, 10, 83, 219, 99]),
       ),
       0,
@@ -721,6 +777,9 @@ export type ParsedOnairCoreInstruction<
       instructionType: OnairCoreInstruction.PostBond;
     } & ParsedPostBondInstruction<TProgram>)
   | ({
+      instructionType: OnairCoreInstruction.RecordForfeit;
+    } & ParsedRecordForfeitInstruction<TProgram>)
+  | ({
       instructionType: OnairCoreInstruction.RegisterCreator;
     } & ParsedRegisterCreatorInstruction<TProgram>)
   | ({
@@ -744,6 +803,9 @@ export type ParsedOnairCoreInstruction<
   | ({
       instructionType: OnairCoreInstruction.SlashBond;
     } & ParsedSlashBondInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoreInstruction.SweepDisputePool;
+    } & ParsedSweepDisputePoolInstruction<TProgram>)
   | ({
       instructionType: OnairCoreInstruction.UpdateConfig;
     } & ParsedUpdateConfigInstruction<TProgram>)
@@ -822,6 +884,13 @@ export function parseOnairCoreInstruction<TProgram extends string>(
         ...parsePostBondInstruction(instruction),
       };
     }
+    case OnairCoreInstruction.RecordForfeit: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.RecordForfeit,
+        ...parseRecordForfeitInstruction(instruction),
+      };
+    }
     case OnairCoreInstruction.RegisterCreator: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -876,6 +945,13 @@ export function parseOnairCoreInstruction<TProgram extends string>(
       return {
         instructionType: OnairCoreInstruction.SlashBond,
         ...parseSlashBondInstruction(instruction),
+      };
+    }
+    case OnairCoreInstruction.SweepDisputePool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.SweepDisputePool,
+        ...parseSweepDisputePoolInstruction(instruction),
       };
     }
     case OnairCoreInstruction.UpdateConfig: {
@@ -976,6 +1052,11 @@ export type OnairCorePluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getPostBondInstructionAsync> &
     SelfPlanAndSendFunctions;
+  recordForfeit: (
+    input: RecordForfeitAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRecordForfeitInstructionAsync> &
+    SelfPlanAndSendFunctions;
   registerCreator: (
     input: RegisterCreatorAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1015,6 +1096,11 @@ export type OnairCorePluginInstructions = {
     input: SlashBondAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSlashBondInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepDisputePool: (
+    input: SweepDisputePoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepDisputePoolInstructionAsync> &
     SelfPlanAndSendFunctions;
   updateConfig: (
     input: UpdateConfigAsyncInput,
@@ -1141,6 +1227,14 @@ export function onairCoreProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          recordForfeit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRecordForfeitInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           registerCreator: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1201,6 +1295,14 @@ export function onairCoreProgram(
             addSelfPlanAndSendFunctions(
               client,
               getSlashBondInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepDisputePool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepDisputePoolInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

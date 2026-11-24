@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./accountClosed";
 export * from "./batchCommitted";
 export * from "./callDisputePaid";
 export * from "./callExposureChanged";
@@ -21,6 +22,7 @@ export * from "./creatorFeesClaimed";
 export * from "./feesSwept";
 export * from "./rideBusted";
 export * from "./rideCashedOut";
+export * from "./rideDisputePaid";
 export * from "./rideEnded";
 export * from "./rideJoined";
 export * from "./rideRungOpened";

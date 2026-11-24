@@ -65,6 +65,8 @@ export type Position = {
   /** Set once the position took its share of the dispute pool after an overturn. */
   disputeClaimed: boolean;
   disputePayout: bigint;
+  /** Who paid this account's rent (the owner or their session signer); close_position refunds them. */
+  rentPayer: Address;
 };
 
 export type PositionArgs = {
@@ -78,6 +80,8 @@ export type PositionArgs = {
   /** Set once the position took its share of the dispute pool after an overturn. */
   disputeClaimed: boolean;
   disputePayout: number | bigint;
+  /** Who paid this account's rent (the owner or their session signer); close_position refunds them. */
+  rentPayer: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link PositionArgs} account data. */
@@ -94,6 +98,7 @@ export function getPositionEncoder(): FixedSizeEncoder<PositionArgs> {
       ["bump", getU8Encoder()],
       ["disputeClaimed", getBooleanEncoder()],
       ["disputePayout", getU64Encoder()],
+      ["rentPayer", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: POSITION_DISCRIMINATOR }),
   );
@@ -112,6 +117,7 @@ export function getPositionDecoder(): FixedSizeDecoder<Position> {
     ["bump", getU8Decoder()],
     ["disputeClaimed", getBooleanDecoder()],
     ["disputePayout", getU64Decoder()],
+    ["rentPayer", getAddressDecoder()],
   ]);
 }
 
@@ -190,5 +196,5 @@ export async function fetchAllMaybePosition(
 }
 
 export function getPositionSize(): number {
-  return 107;
+  return 139;
 }

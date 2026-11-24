@@ -68,6 +68,11 @@ import {
   getClaimCreatorFeesInstruction,
   getClaimDisputePayoutInstructionAsync,
   getClaimInstruction,
+  getClaimRideDisputePayoutInstructionAsync,
+  getCloseCallInstruction,
+  getClosePositionInstruction,
+  getCloseRideInstruction,
+  getCloseRidePositionInstruction,
   getCommitBatchInstructionAsync,
   getCreateSessionInstructionAsync,
   getCreateStreamInstructionAsync,
@@ -92,6 +97,11 @@ import {
   parseClaimCreatorFeesInstruction,
   parseClaimDisputePayoutInstruction,
   parseClaimInstruction,
+  parseClaimRideDisputePayoutInstruction,
+  parseCloseCallInstruction,
+  parseClosePositionInstruction,
+  parseCloseRideInstruction,
+  parseCloseRidePositionInstruction,
   parseCommitBatchInstruction,
   parseCreateSessionInstruction,
   parseCreateStreamInstruction,
@@ -116,6 +126,11 @@ import {
   type ClaimCreatorFeesInput,
   type ClaimDisputePayoutAsyncInput,
   type ClaimInput,
+  type ClaimRideDisputePayoutAsyncInput,
+  type CloseCallInput,
+  type ClosePositionInput,
+  type CloseRideInput,
+  type CloseRidePositionInput,
   type CommitBatchAsyncInput,
   type CreateSessionAsyncInput,
   type CreateStreamAsyncInput,
@@ -130,6 +145,11 @@ import {
   type ParsedClaimCreatorFeesInstruction,
   type ParsedClaimDisputePayoutInstruction,
   type ParsedClaimInstruction,
+  type ParsedClaimRideDisputePayoutInstruction,
+  type ParsedCloseCallInstruction,
+  type ParsedClosePositionInstruction,
+  type ParsedCloseRideInstruction,
+  type ParsedCloseRidePositionInstruction,
   type ParsedCommitBatchInstruction,
   type ParsedCreateSessionInstruction,
   type ParsedCreateStreamInstruction,
@@ -294,6 +314,7 @@ export function identifyOnairCallsAccount(
 }
 
 export enum OnairCallsEvent {
+  AccountClosed,
   BatchCommitted,
   CallDisputePaid,
   CallExposureChanged,
@@ -309,6 +330,7 @@ export enum OnairCallsEvent {
   FeesSwept,
   RideBusted,
   RideCashedOut,
+  RideDisputePaid,
   RideEnded,
   RideJoined,
   RideRungOpened,
@@ -330,6 +352,17 @@ export function identifyOnairCallsEvent(
   event: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
 ): OnairCallsEvent {
   const data = "data" in event ? event.data : event;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([19, 250, 79, 236, 91, 80, 148, 48]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.AccountClosed;
+  }
   if (
     containsBytes(
       data,
@@ -494,6 +527,17 @@ export function identifyOnairCallsEvent(
     )
   ) {
     return OnairCallsEvent.RideCashedOut;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([173, 148, 94, 98, 96, 40, 0, 126]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.RideDisputePaid;
   }
   if (
     containsBytes(
@@ -670,6 +714,11 @@ export enum OnairCallsInstruction {
   Claim,
   ClaimCreatorFees,
   ClaimDisputePayout,
+  ClaimRideDisputePayout,
+  CloseCall,
+  ClosePosition,
+  CloseRide,
+  CloseRidePosition,
   CommitBatch,
   CreateSession,
   CreateStream,
@@ -739,6 +788,61 @@ export function identifyOnairCallsInstruction(
     )
   ) {
     return OnairCallsInstruction.ClaimDisputePayout;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([67, 237, 82, 30, 6, 22, 83, 42]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ClaimRideDisputePayout;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([117, 97, 120, 252, 217, 142, 7, 207]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.CloseCall;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([123, 134, 81, 0, 49, 68, 98, 98]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.ClosePosition;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([200, 238, 85, 191, 109, 87, 100, 89]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.CloseRide;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([246, 59, 193, 132, 179, 2, 124, 87]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.CloseRidePosition;
   }
   if (
     containsBytes(
@@ -982,6 +1086,21 @@ export type ParsedOnairCallsInstruction<
       instructionType: OnairCallsInstruction.ClaimDisputePayout;
     } & ParsedClaimDisputePayoutInstruction<TProgram>)
   | ({
+      instructionType: OnairCallsInstruction.ClaimRideDisputePayout;
+    } & ParsedClaimRideDisputePayoutInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.CloseCall;
+    } & ParsedCloseCallInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.ClosePosition;
+    } & ParsedClosePositionInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.CloseRide;
+    } & ParsedCloseRideInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.CloseRidePosition;
+    } & ParsedCloseRidePositionInstruction<TProgram>)
+  | ({
       instructionType: OnairCallsInstruction.CommitBatch;
     } & ParsedCommitBatchInstruction<TProgram>)
   | ({
@@ -1073,6 +1192,41 @@ export function parseOnairCallsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCallsInstruction.ClaimDisputePayout,
         ...parseClaimDisputePayoutInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ClaimRideDisputePayout: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ClaimRideDisputePayout,
+        ...parseClaimRideDisputePayoutInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.CloseCall: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.CloseCall,
+        ...parseCloseCallInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.ClosePosition: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.ClosePosition,
+        ...parseClosePositionInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.CloseRide: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.CloseRide,
+        ...parseCloseRideInstruction(instruction),
+      };
+    }
+    case OnairCallsInstruction.CloseRidePosition: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.CloseRidePosition,
+        ...parseCloseRidePositionInstruction(instruction),
       };
     }
     case OnairCallsInstruction.CommitBatch: {
@@ -1274,6 +1428,29 @@ export type OnairCallsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getClaimDisputePayoutInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimRideDisputePayout: (
+    input: ClaimRideDisputePayoutAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimRideDisputePayoutInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  closeCall: (
+    input: CloseCallInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseCallInstruction> & SelfPlanAndSendFunctions;
+  closePosition: (
+    input: ClosePositionInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClosePositionInstruction> &
+    SelfPlanAndSendFunctions;
+  closeRide: (
+    input: CloseRideInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseRideInstruction> & SelfPlanAndSendFunctions;
+  closeRidePosition: (
+    input: CloseRidePositionInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseRidePositionInstruction> &
+    SelfPlanAndSendFunctions;
   commitBatch: (
     input: CommitBatchAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1431,6 +1608,46 @@ export function onairCallsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getClaimDisputePayoutInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimRideDisputePayout: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimRideDisputePayoutInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeCall: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseCallInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closePosition: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClosePositionInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeRide: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseRideInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeRidePosition: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseRidePositionInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

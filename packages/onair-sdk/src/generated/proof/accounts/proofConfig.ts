@@ -77,6 +77,12 @@ export type ProofConfig = {
   bump: number;
   authBump: number;
   callerBump: number;
+  /**
+   * Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not
+   * unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after
+   * the creator authority, feed key and disputer are barred).
+   */
+  disputableUntil: bigint;
 };
 
 export type ProofConfigArgs = {
@@ -96,6 +102,12 @@ export type ProofConfigArgs = {
   bump: number;
   authBump: number;
   callerBump: number;
+  /**
+   * Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not
+   * unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after
+   * the creator authority, feed key and disputer are barred).
+   */
+  disputableUntil: number | bigint;
 };
 
 /** Gets the encoder for {@link ProofConfigArgs} account data. */
@@ -117,6 +129,7 @@ export function getProofConfigEncoder(): FixedSizeEncoder<ProofConfigArgs> {
       ["bump", getU8Encoder()],
       ["authBump", getU8Encoder()],
       ["callerBump", getU8Encoder()],
+      ["disputableUntil", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: PROOF_CONFIG_DISCRIMINATOR }),
   );
@@ -140,6 +153,7 @@ export function getProofConfigDecoder(): FixedSizeDecoder<ProofConfig> {
     ["bump", getU8Decoder()],
     ["authBump", getU8Decoder()],
     ["callerBump", getU8Decoder()],
+    ["disputableUntil", getI64Decoder()],
   ]);
 }
 
@@ -221,5 +235,5 @@ export async function fetchAllMaybeProofConfig(
 }
 
 export function getProofConfigSize(): number {
-  return 159;
+  return 167;
 }

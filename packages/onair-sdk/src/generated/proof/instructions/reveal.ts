@@ -82,7 +82,7 @@ export type RevealInstruction<
             AccountSignerMeta<TAccountSigner>
         : TAccountSigner,
       TAccountProofConfig extends string
-        ? ReadonlyAccount<TAccountProofConfig>
+        ? WritableAccount<TAccountProofConfig>
         : TAccountProofConfig,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
@@ -249,7 +249,7 @@ export async function getRevealInstructionAsync<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -443,7 +443,7 @@ export function getRevealInstruction<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,

@@ -25,7 +25,6 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
-  type ReadonlyAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
 } from "@solana/kit";
@@ -58,7 +57,7 @@ export type TallyPanelInstruction<
   InstructionWithAccounts<
     [
       TAccountProofConfig extends string
-        ? ReadonlyAccount<TAccountProofConfig>
+        ? WritableAccount<TAccountProofConfig>
         : TAccountProofConfig,
       TAccountPanel extends string
         ? WritableAccount<TAccountPanel>
@@ -154,7 +153,7 @@ export async function getTallyPanelInstructionAsync<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     panel: { value: input.panel ?? null, isSigner: false, isWritable: true },
     verdict: {
@@ -249,7 +248,7 @@ export function getTallyPanelInstruction<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     panel: { value: input.panel ?? null, isSigner: false, isWritable: true },
     verdict: {

@@ -88,7 +88,7 @@ export type PostAiVerdictInstruction<
             AccountSignerMeta<TAccountVerdictKey>
         : TAccountVerdictKey,
       TAccountProofConfig extends string
-        ? ReadonlyAccount<TAccountProofConfig>
+        ? WritableAccount<TAccountProofConfig>
         : TAccountProofConfig,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
@@ -268,7 +268,7 @@ export async function getPostAiVerdictInstructionAsync<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -487,7 +487,7 @@ export function getPostAiVerdictInstruction<
     proofConfig: {
       value: input.proofConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,

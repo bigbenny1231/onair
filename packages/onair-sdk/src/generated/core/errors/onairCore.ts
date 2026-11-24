@@ -59,6 +59,12 @@ export const ONAIR_CORE_ERROR__BAD_REASON = 0x1783; // 6019
 export const ONAIR_CORE_ERROR__ALREADY_ELIGIBLE = 0x1784; // 6020
 /** BadMint: Wrong mint */
 export const ONAIR_CORE_ERROR__BAD_MINT = 0x1785; // 6021
+/** WrongProgramId: calls_program / proof_program must be the real onair_calls / onair_proof ids */
+export const ONAIR_CORE_ERROR__WRONG_PROGRAM_ID = 0x1786; // 6022
+/** CooldownBelowDisputeWindow: Bond cooldown must be at least onair_proof's dispute window */
+export const ONAIR_CORE_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW = 0x1787; // 6023
+/** SweepExceedsFree: Sweep is larger than the forfeited dispute bonds the pool holds */
+export const ONAIR_CORE_ERROR__SWEEP_EXCEEDS_FREE = 0x1788; // 6024
 
 export type OnairCoreError =
   | typeof ONAIR_CORE_ERROR__ALREADY_CLAIMED_TODAY
@@ -71,6 +77,7 @@ export type OnairCoreError =
   | typeof ONAIR_CORE_ERROR__BAD_MODE
   | typeof ONAIR_CORE_ERROR__BAD_REASON
   | typeof ONAIR_CORE_ERROR__BOND_COOLDOWN
+  | typeof ONAIR_CORE_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW
   | typeof ONAIR_CORE_ERROR__DISPUTE_OPEN
   | typeof ONAIR_CORE_ERROR__EXPOSURE_CAP_EXCEEDED
   | typeof ONAIR_CORE_ERROR__EXPOSURE_OPEN
@@ -79,9 +86,11 @@ export type OnairCoreError =
   | typeof ONAIR_CORE_ERROR__INSUFFICIENT_BOND
   | typeof ONAIR_CORE_ERROR__MATH_OVERFLOW
   | typeof ONAIR_CORE_ERROR__PAUSED
+  | typeof ONAIR_CORE_ERROR__SWEEP_EXCEEDS_FREE
   | typeof ONAIR_CORE_ERROR__UNAUTHORIZED
   | typeof ONAIR_CORE_ERROR__UNAUTHORIZED_CALLER
   | typeof ONAIR_CORE_ERROR__WALLET_EXCLUDED
+  | typeof ONAIR_CORE_ERROR__WRONG_PROGRAM_ID
   | typeof ONAIR_CORE_ERROR__ZERO_AMOUNT;
 
 let onairCoreErrorMessages: Record<OnairCoreError, string> | undefined;
@@ -97,6 +106,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CORE_ERROR__BAD_MODE]: `Mode must be 0 (play) or 1 (real), with that mode's mint`,
     [ONAIR_CORE_ERROR__BAD_REASON]: `Excluded reason must be 0-4`,
     [ONAIR_CORE_ERROR__BOND_COOLDOWN]: `Bond cooldown has not passed since the last exposure change`,
+    [ONAIR_CORE_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW]: `Bond cooldown must be at least onair_proof's dispute window`,
     [ONAIR_CORE_ERROR__DISPUTE_OPEN]: `A dispute against this creator is open`,
     [ONAIR_CORE_ERROR__EXPOSURE_CAP_EXCEEDED]: `Exposure would exceed the cap on bond`,
     [ONAIR_CORE_ERROR__EXPOSURE_OPEN]: `Exposure is open in this mode`,
@@ -105,9 +115,11 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CORE_ERROR__INSUFFICIENT_BOND]: `Not enough bond`,
     [ONAIR_CORE_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_CORE_ERROR__PAUSED]: `Program is paused`,
+    [ONAIR_CORE_ERROR__SWEEP_EXCEEDS_FREE]: `Sweep is larger than the forfeited dispute bonds the pool holds`,
     [ONAIR_CORE_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
     [ONAIR_CORE_ERROR__UNAUTHORIZED_CALLER]: `Caller PDA is not the configured program's CALLER_AUTH`,
     [ONAIR_CORE_ERROR__WALLET_EXCLUDED]: `Wallet is on the excluded list`,
+    [ONAIR_CORE_ERROR__WRONG_PROGRAM_ID]: `calls_program / proof_program must be the real onair_calls / onair_proof ids`,
     [ONAIR_CORE_ERROR__ZERO_AMOUNT]: `Amount must be above zero`,
   };
 }

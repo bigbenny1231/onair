@@ -75,6 +75,7 @@ export type RuleDisputeInstruction<
     "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountDisputerLock extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -93,7 +94,7 @@ export type RuleDisputeInstruction<
         ? WritableAccount<TAccountPanel>
         : TAccountPanel,
       TAccountCoreConfig extends string
-        ? ReadonlyAccount<TAccountCoreConfig>
+        ? WritableAccount<TAccountCoreConfig>
         : TAccountCoreConfig,
       TAccountCreator extends string
         ? WritableAccount<TAccountCreator>
@@ -125,6 +126,9 @@ export type RuleDisputeInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountDisputerLock extends string
+        ? WritableAccount<TAccountDisputerLock>
+        : TAccountDisputerLock,
       ...TRemainingAccounts,
     ]
   >;
@@ -175,6 +179,8 @@ export type RuleDisputeAsyncInput<
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   proofConfig?: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -191,6 +197,7 @@ export type RuleDisputeAsyncInput<
   disputerToken: TAccountDisputerToken;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  disputerLock: TAccountDisputerLock;
 };
 
 export async function getRuleDisputeInstructionAsync<
@@ -209,6 +216,7 @@ export async function getRuleDisputeInstructionAsync<
   TAccountDisputerToken extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: RuleDisputeAsyncInput<
@@ -226,7 +234,8 @@ export async function getRuleDisputeInstructionAsync<
     TAccountEscrow,
     TAccountDisputerToken,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -293,6 +302,10 @@ export async function getRuleDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >
 > {
@@ -328,7 +341,7 @@ export async function getRuleDisputeInstructionAsync<
     coreConfig: {
       value: input.coreConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -375,6 +388,11 @@ export async function getRuleDisputeInstructionAsync<
       value: input.tokenProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    disputerLock: {
+      value: input.disputerLock ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -449,6 +467,7 @@ export async function getRuleDisputeInstructionAsync<
       getAccountMeta("disputerToken", accounts.disputerToken),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getRuleDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -513,6 +532,10 @@ export async function getRuleDisputeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -536,6 +559,8 @@ export type RuleDisputeInput<
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   proofConfig: TAccountProofConfig;
   verdict: TAccountVerdict;
@@ -552,6 +577,7 @@ export type RuleDisputeInput<
   disputerToken: TAccountDisputerToken;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  disputerLock: TAccountDisputerLock;
 };
 
 export function getRuleDisputeInstruction<
@@ -570,6 +596,7 @@ export function getRuleDisputeInstruction<
   TAccountDisputerToken extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: RuleDisputeInput<
@@ -587,7 +614,8 @@ export function getRuleDisputeInstruction<
     TAccountEscrow,
     TAccountDisputerToken,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -653,6 +681,10 @@ export function getRuleDisputeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputerLock,
+    InstructionAccountInputAddress<TAccountDisputerLock>
   >
 > {
   // Program address.
@@ -687,7 +719,7 @@ export function getRuleDisputeInstruction<
     coreConfig: {
       value: input.coreConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -735,6 +767,11 @@ export function getRuleDisputeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    disputerLock: {
+      value: input.disputerLock ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -768,6 +805,7 @@ export function getRuleDisputeInstruction<
       getAccountMeta("disputerToken", accounts.disputerToken),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getRuleDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -832,6 +870,10 @@ export function getRuleDisputeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -857,6 +899,7 @@ export type ParsedRuleDisputeInstruction<
     disputerToken: TAccountMetas[12];
     coreProgram: TAccountMetas[13];
     tokenProgram: TAccountMetas[14];
+    disputerLock: TAccountMetas[15];
   };
   data: RuleDisputeInstructionData;
 };
@@ -869,12 +912,12 @@ export function parseRuleDisputeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRuleDisputeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 15) {
+  if (instruction.accounts.length < 16) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 15,
+        expectedAccountMetas: 16,
       },
     );
   }
@@ -902,6 +945,7 @@ export function parseRuleDisputeInstruction<
       disputerToken: getNextAccount(),
       coreProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      disputerLock: getNextAccount(),
     },
     data: getRuleDisputeInstructionDataDecoder().decode(instruction.data),
   };

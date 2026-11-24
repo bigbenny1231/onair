@@ -73,6 +73,9 @@ export type RideRound = {
   riders: number;
   startedAt: bigint;
   bump: number;
+  rentPayer: Address;
+  /** The rung call that busted the ride (default = not busted). Riders' dispute claims point here. */
+  bustCall: Address;
 };
 
 export type RideRoundArgs = {
@@ -92,6 +95,9 @@ export type RideRoundArgs = {
   riders: number;
   startedAt: number | bigint;
   bump: number;
+  rentPayer: Address | HasAddress;
+  /** The rung call that busted the ride (default = not busted). Riders' dispute claims point here. */
+  bustCall: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link RideRoundArgs} account data. */
@@ -112,6 +118,8 @@ export function getRideRoundEncoder(): FixedSizeEncoder<RideRoundArgs> {
       ["riders", getU32Encoder()],
       ["startedAt", getI64Encoder()],
       ["bump", getU8Encoder()],
+      ["rentPayer", getAddressEncoder()],
+      ["bustCall", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: RIDE_ROUND_DISCRIMINATOR }),
   );
@@ -134,6 +142,8 @@ export function getRideRoundDecoder(): FixedSizeDecoder<RideRound> {
     ["riders", getU32Decoder()],
     ["startedAt", getI64Decoder()],
     ["bump", getU8Decoder()],
+    ["rentPayer", getAddressDecoder()],
+    ["bustCall", getAddressDecoder()],
   ]);
 }
 
@@ -212,5 +222,5 @@ export async function fetchAllMaybeRideRound(
 }
 
 export function getRideRoundSize(): number {
-  return 155;
+  return 219;
 }

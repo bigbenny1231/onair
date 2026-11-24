@@ -51,10 +51,14 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  getExtremeDecoder,
+  getExtremeEncoder,
   getMarkBucketDecoder,
   getMarkBucketEncoder,
   getMarkSampleDecoder,
   getMarkSampleEncoder,
+  type Extreme,
+  type ExtremeArgs,
   type MarkBucket,
   type MarkBucketArgs,
   type MarkSample,
@@ -119,6 +123,15 @@ export type PerpMarket = {
   oiCap: bigint;
   ring: Array<MarkSample>;
   buckets: Array<MarkBucket>;
+  /**
+   * Audit PMP-6 (appended): knock-out evidence that outlives the ring and the buckets. `lows` is a staircase of
+   * rising marks (entry i is the lowest mark recorded from its time on), `highs` of falling marks; every poke
+   * feeds both. A long was knocked if the lowest mark since it opened reached its trigger, a short the highest.
+   */
+  lows: Array<Extreme>;
+  highs: Array<Extreme>;
+  lowsLen: number;
+  highsLen: number;
 };
 
 export type PerpMarketArgs = {
@@ -170,6 +183,15 @@ export type PerpMarketArgs = {
   oiCap: number | bigint;
   ring: Array<MarkSampleArgs>;
   buckets: Array<MarkBucketArgs>;
+  /**
+   * Audit PMP-6 (appended): knock-out evidence that outlives the ring and the buckets. `lows` is a staircase of
+   * rising marks (entry i is the lowest mark recorded from its time on), `highs` of falling marks; every poke
+   * feeds both. A long was knocked if the lowest mark since it opened reached its trigger, a short the highest.
+   */
+  lows: Array<ExtremeArgs>;
+  highs: Array<ExtremeArgs>;
+  lowsLen: number;
+  highsLen: number;
 };
 
 /** Gets the encoder for {@link PerpMarketArgs} account data. */
@@ -218,6 +240,10 @@ export function getPerpMarketEncoder(): FixedSizeEncoder<PerpMarketArgs> {
       ["oiCap", getU64Encoder()],
       ["ring", getArrayEncoder(getMarkSampleEncoder(), { size: 256 })],
       ["buckets", getArrayEncoder(getMarkBucketEncoder(), { size: 32 })],
+      ["lows", getArrayEncoder(getExtremeEncoder(), { size: 32 })],
+      ["highs", getArrayEncoder(getExtremeEncoder(), { size: 32 })],
+      ["lowsLen", getU32Encoder()],
+      ["highsLen", getU32Encoder()],
     ]),
     (value) => ({ ...value, discriminator: PERP_MARKET_DISCRIMINATOR }),
   );
@@ -268,6 +294,10 @@ export function getPerpMarketDecoder(): FixedSizeDecoder<PerpMarket> {
     ["oiCap", getU64Decoder()],
     ["ring", getArrayDecoder(getMarkSampleDecoder(), { size: 256 })],
     ["buckets", getArrayDecoder(getMarkBucketDecoder(), { size: 32 })],
+    ["lows", getArrayDecoder(getExtremeDecoder(), { size: 32 })],
+    ["highs", getArrayDecoder(getExtremeDecoder(), { size: 32 })],
+    ["lowsLen", getU32Decoder()],
+    ["highsLen", getU32Decoder()],
   ]);
 }
 
@@ -349,5 +379,5 @@ export async function fetchAllMaybePerpMarket(
 }
 
 export function getPerpMarketSize(): number {
-  return 5000;
+  return 6032;
 }

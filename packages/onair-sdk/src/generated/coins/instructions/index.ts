@@ -9,6 +9,8 @@
 export * from "./assertHolderLevel";
 export * from "./attestScreening";
 export * from "./castVote";
+export * from "./claimMigrationFee";
+export * from "./claimPartnerSurplus";
 export * from "./claimPoolFees";
 export * from "./contribute";
 export * from "./createFund";
@@ -16,6 +18,7 @@ export * from "./createVote";
 export * from "./depositHolderFees";
 export * from "./executeVote";
 export * from "./fundSpend";
+export * from "./holderBaseSpend";
 export * from "./initConfig";
 export * from "./refund";
 export * from "./registerCoin";

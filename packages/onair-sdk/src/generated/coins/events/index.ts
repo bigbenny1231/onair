@@ -12,6 +12,7 @@ export * from "./coinVoteCast";
 export * from "./contributed";
 export * from "./fundCreated";
 export * from "./fundFailed";
+export * from "./holderBaseSpent";
 export * from "./holderFundDeposited";
 export * from "./holderFundSpent";
 export * from "./milestoneReleased";
