@@ -5,7 +5,7 @@ import { getAddressDecoder } from "@solana/kit";
 import { services as mock } from "../mock";
 import type { Mode } from "../types";
 import type { TxResult } from "./port";
-import { createSolanaStudio, packLeaf, packRoot, STUDIO_DOMAIN } from "./studio";
+import { createSolanaStudio, packLeaf, packRoot, QUESTION_META_DOMAIN, STUDIO_DOMAIN } from "./studio";
 import type { CreatorAccount, CreatorDispute, StudioCall, StudioPort } from "./studioPort";
 
 const T0 = 1_800_000_000;
@@ -105,7 +105,7 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { relay?: Route; screen?: Route; mode?: Mode } = {}) {
+function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: string; indexer?: Route } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
@@ -116,13 +116,61 @@ function setup(o: { relay?: Route; screen?: Route; mode?: Mode } = {}) {
     "/studio/calls": (b) => ({ body: { callId: JSON.parse(b.message).payload.callId } }),
     ...(o.screen ? { "/studio/screen-coin": o.screen } : {}),
     ...(o.relay ? { "/bridges/": o.relay } : {}),
+    ...(o.indexer ? { "/v1/questions$": o.indexer } : {}),
   });
   const s = createSolanaStudio({
     port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", agentsUrl: o.screen ? "http://agents.test" : undefined,
-    relayUrl: o.relay ? "http://relay.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
+    relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
 }
+
+describe("audience binding", () => {
+  it("signs the worker's audience into every request to it, and into none for the agents", async () => {
+    const { port, http, studio, shows } = setup({ audience: "https://proof.example", screen: () => ({ body: { status: "passed", checks: [] } }) });
+    await studio.goLive();
+    await shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    await shows.open(0);
+    await studio.endLive();
+    const aud = (path: string) => http.calls.filter((c) => c.url.endsWith(path)).map((c) => JSON.parse(c.body.message).aud);
+    expect(aud("/studio/streams")).toEqual(["https://proof.example"]);
+    expect(aud("/studio/calls")).toEqual(["https://proof.example"]);
+    expect(aud("/studio/streams/stop")).toEqual(["https://proof.example"]);
+    expect(port.st.signed.every((m) => JSON.parse(m).domain !== STUDIO_DOMAIN || JSON.parse(m).aud === "https://proof.example")).toBe(true);
+  });
+  it("omits aud when the worker has no audience configured", async () => {
+    const { http, studio } = setup();
+    await studio.goLive();
+    expect(JSON.parse(http.calls.find((c) => c.url === "http://proof.test/studio/streams")!.body.message)).not.toHaveProperty("aud");
+  });
+});
+
+describe("question metadata", () => {
+  it("publishes the opened question's text and template, signed by the wallet, to the indexer", async () => {
+    const seen: any[] = [];
+    const { port, http, studio, shows } = setup({ indexer: (b) => { seen.push(b); return { body: { ok: true } }; } });
+    await studio.goLive();
+    await shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES", template: "game.boss_dies", params: { within: 30 } }] });
+    await shows.open(0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toHaveLength(1);
+    const m = JSON.parse(seen[0].message);
+    expect(m).toMatchObject({ domain: QUESTION_META_DOMAIN, authority: OWNER, stream: STREAM_PLAY, text: "Does the boss die?", template: "game.boss_dies", params: { within: 30 } });
+    expect(m.questionHash).toBe(toHex(await actions.proof.questionHash("Does the boss die?")));
+    expect(seen[0].signature).toBe("07".repeat(64));
+    expect(port.st.signed).toContain(seen[0].message);
+    void http;
+  });
+  it("retries while the indexer has not indexed the call yet (409), then stops", async () => {
+    let n = 0;
+    const { studio, shows } = setup({ indexer: () => ({ status: ++n < 2 ? 409 : 200, body: { error: "later", ok: true } }) });
+    await studio.goLive();
+    await shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "NO" }] });
+    await shows.open(0);
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(n).toBe(2);
+  });
+});
 
 describe("Go live", () => {
   it("registers with the worker's feed key, creates the stream and starts signed ingest", async () => {

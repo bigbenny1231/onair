@@ -155,7 +155,7 @@ export interface Ride {
 }
 
 /* ---------------- Studio / shows / resolvers / house ---------------- */
-export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string }
+export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string; /** Bridge-judged calls: the game template and its params, published with the question text so the relay can hand the call to the creator's Bridge. */ template?: string; params?: Record<string, unknown> }
 export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }

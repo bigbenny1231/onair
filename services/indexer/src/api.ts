@@ -3,7 +3,8 @@
  * (docs/build/INDEXER_API.md). Read-only except POST /v1/admin/meta (bearer token).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, timingSafeEqual, verify as edVerify } from "node:crypto";
+import { getAddressEncoder, type Address } from "@solana/kit";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { AccountRow, Db, EventRow } from "./db.ts";
 import type { Ingestor } from "./ingest.ts";
@@ -85,6 +86,33 @@ const MAX_WS_CLIENTS = 2000;
 const HELD_MINTS_TTL_MS = 60_000;
 const HELD_MINTS_CONCURRENCY = 4;
 const LEADERBOARD_TTL_MS = 5_000;
+
+/** Sliding-window limiter: at most `max` hits per key within `windowMs`. */
+class RateLimit {
+  private hits = new Map<string, number[]>();
+  private readonly max: number;
+  private readonly windowMs: number;
+  constructor(max: number, windowMs: number) {
+    this.max = max;
+    this.windowMs = windowMs;
+  }
+  take(key: string, now = Date.now()): boolean {
+    const xs = (this.hits.get(key) ?? []).filter((t) => t > now - this.windowMs);
+    if (xs.length >= this.max) { this.hits.set(key, xs); return false; }
+    xs.push(now); this.hits.set(key, xs);
+    if (this.hits.size > 5000) for (const [k, v] of this.hits) if (!v.length || v[v.length - 1]! <= now - this.windowMs) this.hits.delete(k);
+    return true;
+  }
+}
+
+/**
+ * A creator's question metadata, signed by their wallet (POST /v1/questions). The message is JSON:
+ * { domain: "onair-question-meta-v1", authority, stream, questionHash, text, template?, params?, ts } and the signature
+ * is Ed25519 over its exact UTF-8 bytes (hex). The relay forwards a creator's call to their Bridge only with this metadata.
+ */
+export const QUESTION_META_DOMAIN = "onair-question-meta-v1";
+const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
+const TEMPLATE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const found = <T>(v: T | null | undefined, what: string): T => {
   if (v == null) throw new HttpError(404, `${what} not found`);
@@ -200,6 +228,45 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       await o.db.putMeta(it.kind, it.id, it.data);
     }
     return { ok: true, count: items.length };
+  });
+
+  // Signed question metadata: bounded per client address and per signing wallet (the address is the socket's, not a header: headers are spoofable).
+  const metaByIp = new RateLimit(30, 60_000);
+  const metaByWallet = new RateLimit(12, 60_000);
+  route("POST", "/v1/questions", async (_p, _q, req) => {
+    if (!metaByIp.take(req.socket.remoteAddress ?? "?")) throw new HttpError(429, "slow down");
+    const b = (await body(req, 8 * 1024)) as { message?: unknown; signature?: unknown } | null;
+    if (!b || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "message and signature are required");
+    if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new HttpError(400, "signature must be 64 bytes of hex");
+    let m: { domain?: unknown; authority?: unknown; stream?: unknown; questionHash?: unknown; text?: unknown; template?: unknown; params?: unknown; ts?: unknown };
+    try { m = JSON.parse(b.message); } catch { throw new HttpError(400, "message is not JSON"); }
+    if (m.domain !== QUESTION_META_DOMAIN) throw new HttpError(400, "wrong domain");
+    const authority = addr(typeof m.authority === "string" ? m.authority : undefined, "authority");
+    const stream = addr(typeof m.stream === "string" ? m.stream : undefined, "stream");
+    if (typeof m.ts !== "number" || Math.abs(Date.now() / 1000 - m.ts) > 300) throw new HttpError(400, "message is too old or from the future");
+    if (typeof m.text !== "string" || !m.text.trim() || m.text.length > 280) throw new HttpError(400, "text must be 1 to 280 characters");
+    if (typeof m.questionHash !== "string" || !/^[0-9a-f]{64}$/.test(m.questionHash)) throw new HttpError(400, "questionHash must be 64 lowercase hex characters");
+    if (createHash("sha256").update(m.text, "utf8").digest("hex") !== m.questionHash) throw new HttpError(400, "questionHash is not the sha256 of text");
+    if (m.template !== undefined && (typeof m.template !== "string" || !TEMPLATE_RE.test(m.template))) throw new HttpError(400, "template must be a short name");
+    if (m.params !== undefined && (typeof m.params !== "object" || m.params === null || Array.isArray(m.params) || JSON.stringify(m.params).length > 1024)) throw new HttpError(400, "params must be an object under 1 KB");
+    // The signature is the wallet's own (checked before anything else is read from the chain).
+    let ok = false;
+    try {
+      const pub = Buffer.from(getAddressEncoder().encode(authority as Address));
+      ok = edVerify(null, Buffer.from(b.message, "utf8"), createPublicKey({ key: Buffer.concat([SPKI_ED25519, pub]), format: "der", type: "spki" }), Buffer.from(b.signature, "hex"));
+    } catch { ok = false; }
+    if (!ok) throw new HttpError(401, "bad signature");
+    if (!metaByWallet.take(authority)) throw new HttpError(429, "slow down");
+    // The chain decides who may speak for a stream: its authority or its operator, on a creator stream (never a house channel).
+    const st = await o.db.account(stream);
+    if (!st || st.name !== "Stream") throw new HttpError(404, "stream not found");
+    if (st.data.is_house === true || st.data.is_house === "true") throw new HttpError(403, "house channels publish their own questions");
+    if (authority !== st.data.authority && authority !== st.data.operator) throw new HttpError(403, "only the stream's authority or operator may publish its questions");
+    // ...and only for a question that stream actually opened: the metadata is bound to a Call on it.
+    const call = (await o.db.accountsByName("Call", "AND data->>'stream' = $2 AND data->>'question_hash' = $3", [stream, m.questionHash]))[0];
+    if (!call) throw new HttpError(409, "no call on this stream asks that question yet (retry once the call is indexed)");
+    await o.db.putMeta("question", m.questionHash, { text: m.text, ...(m.template !== undefined ? { template: m.template } : {}), ...(m.params !== undefined ? { params: m.params } : {}) });
+    return { ok: true };
   });
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {

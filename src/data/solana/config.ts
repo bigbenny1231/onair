@@ -18,6 +18,8 @@ export interface SolanaConfig {
   indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;
+  /** The proof worker's name in signed Studio messages (its PROOF_STUDIO_AUDIENCE); sent as "aud". */
+  studioAudience?: string;
 }
 
 const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
@@ -41,5 +43,6 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
     agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
+    studioAudience: over.studioAudience ?? (env.VITE_PROOF_STUDIO_AUDIENCE || undefined),
   };
 }

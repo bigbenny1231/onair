@@ -193,7 +193,7 @@ export interface CreatorDispute {
 }
 export interface ShowService {
   /** Salts and hashes every answer, then posts the pack's root before air. */
-  commitPack(input: { title: string; questions: { q: string; answer: Side }[] }): Promise<ShowPack>;
+  commitPack(input: { title: string; questions: { q: string; answer: Side; /** Bridge-judged question: the game template and params published with the text. */ template?: string; params?: Record<string, unknown> }[] }): Promise<ShowPack>;
   pack(): ShowPack | undefined;
   /** Host console: open a question as a call (posts its hash). */
   open(index: number): Promise<{ callId: string; hash: string }>;
