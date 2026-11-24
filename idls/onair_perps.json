@@ -944,8 +944,8 @@
       "docs": [
         "Read the pm-AMM pool, record a spot sample and update the 15 s average mark.",
         "Permissionless; clients bundle it in front of open and close. Wave 1g: refused at or after the cut",
-        "(`PastCut`); each sample moves at most 10 points from the one before and counts for at most 5 s of the",
-        "15 s average, so a full-weight mark needs a poke at least every 5 s."
+        "(`PastCut`); each sample counts for at most 5 s of the 15 s average, so a full-weight mark needs a poke at",
+        "least every 5 s. Wave 1h: each sample moves at most 10 points from the mark one window (15 s) earlier."
       ],
       "discriminator": [
         250,
@@ -973,8 +973,8 @@
       "docs": [
         "After the scheduled cut: latch the average mark at the cut (if nothing settled the perp yet) and",
         "settle one position at the latched result. Permissionless. Wave 1g: the average is taken at `cut_ts` from",
-        "the samples poked before it and must cover its whole window (`StaleMark` otherwise; the perp then settles",
-        "on the market's verdict through settle_outcome)."
+        "the samples poked before it. Wave 1h: over `CUT_TWAP_SECS`, covering it all (`StaleMark` otherwise) until",
+        "`CUT_GRACE_SECS` after the cut, then at any weight; the market's outcome or void can settle it first."
       ],
       "discriminator": [
         54,
@@ -1348,6 +1348,10 @@
         },
         {
           "name": "verdict",
+          "docs": [
+            "The market's verdict; optional (wave 1h): a voided market settles without one."
+          ],
+          "optional": true,
           "pda": {
             "seeds": [
               {
@@ -1559,7 +1563,7 @@
     {
       "code": 6005,
       "name": "BadCut",
-      "msg": "cut time must be in the future and no later than the pm-AMM end"
+      "msg": "cut time must be in the future and leave the gap before the pm-AMM end (latest_cut)"
     },
     {
       "code": 6006,
@@ -1685,6 +1689,16 @@
       "code": 6030,
       "name": "MarkWarmingUp",
       "msg": "the average mark does not cover its window yet; poke again later"
+    },
+    {
+      "code": 6031,
+      "name": "MarkLagging",
+      "msg": "the pool is away from the mark and the mark is still catching up; poke again later"
+    },
+    {
+      "code": 6032,
+      "name": "OpenInterestCap",
+      "msg": "open interest on this side is at its cap for the pool's depth"
     }
   ],
   "types": [
@@ -2385,13 +2399,11 @@
             "type": "u32"
           },
           {
-            "name": "_pad",
-            "type": {
-              "array": [
-                "u8",
-                8
-              ]
-            }
+            "name": "oi_cap",
+            "docs": [
+              "Wave 1h (was padding): open notional cap per side at a 50% price, `OI_CAP_BPS` of the pool depth at the cut."
+            ],
+            "type": "u64"
           },
           {
             "name": "ring",

@@ -209,7 +209,7 @@ impl PerpMarket {
     }
 
     /// Record a spot sample; a second sample in the same second overwrites the first. Wave 1h: clamped to within
-    /// `MAX_SPOT_STEP_PPM` of the window's anchor mark (not the previous sample). Returns whether it was clamped.
+    /// `MAX_SPOT_STEP_PPM` of the window's anchor mark (not the previous sample). Gives back whether it was clamped.
     fn push_spot(&mut self, now: i64, spot: u32) -> bool {
         let step = pm::MAX_SPOT_STEP_PPM;
         let same_second = self.ring_len > 0 && self.ring[self.ring_head as usize].ts == now;
