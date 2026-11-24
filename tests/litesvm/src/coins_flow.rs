@@ -237,6 +237,7 @@ pub fn params(t_screener: Pubkey, keeper: Pubkey, dbc_cfg: [Pubkey; 2], pts: Pub
         min_vote_secs: 60,
         max_vote_secs: 7 * DAY,
         max_screening_ttl: DAY,
+        blocking_risk_mask: u32::MAX,
     }
 }
 
@@ -347,6 +348,7 @@ impl T {
                     meta_hash: mh,
                     rationale_hash: h("screening rationale"),
                     ttl_secs: ttl,
+                    content_hash: h("screened content"),
                 },
             )],
             &[who],
@@ -391,7 +393,7 @@ impl T {
                 dbc_event_authority: dbc_event_authority(),
                 dbc_program: DBC_ID,
             },
-            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into() },
+            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into(), content_hash: h("screened content") },
         )
     }
 
@@ -521,6 +523,8 @@ impl T {
                         vote,
                         escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
                         base_mint: k.base,
+                        base_vault: dbc_vault(&k.base, &k.pool),
+                        fund: if act == action::RELEASE_MILESTONE { Some(target) } else { None },
                         proposer_token,
                         proposer: proposer.pubkey(),
                         base_token_program: TOKEN_2022,
@@ -721,7 +725,29 @@ impl T {
         )
     }
 
+    /// Rewrites the Coin account (tests only: sets counters the program only moves through real DBC flows).
+    pub fn set_coin(&mut self, k: &CoinK, f: impl FnOnce(&mut Coin)) {
+        let mut c: Coin = self.env.fetch(&k.coin);
+        f(&mut c);
+        let space = self.env.account(&k.coin).unwrap().data.len();
+        self.env.put_anchor(k.coin, COINS, &c, space);
+    }
+
+    /// Makes `circ` base units of the mint "circulating" for vote floors: the DBC pool vault holds the rest.
+    pub fn set_circulating(&mut self, k: &CoinK, circ: u64) {
+        let supply = self.env.supply(&k.base);
+        let vault = dbc_vault(&k.base, &k.pool);
+        self.set_base_balance(&vault, supply - circ);
+    }
+
+    pub fn payee_pda(&self, k: &CoinK, destination: &Pubkey) -> Pubkey {
+        let owner = Pubkey::new_from_array(self.env.account(destination).unwrap().data[32..64].try_into().unwrap());
+        pda(&[seeds::PAYEE, k.coin.as_ref(), owner.as_ref()], &COINS)
+    }
+
     pub fn spend(&mut self, k: &CoinK, vote: &Pubkey, destination: Pubkey) -> TxResult {
+        let payee_approval = self.payee_pda(k, &destination);
+        let payer = self.env.payer.pubkey();
         self.env.send(
             &[ix(
                 COINS,
@@ -732,10 +758,63 @@ impl T {
                     destination,
                     quote_mint: k.quote,
                     quote_token_program: TOKEN,
+                    payee_approval,
+                    payer,
+                    system_program: SYS,
                 },
                 ci::FundSpend {},
             )],
             &[],
+        )
+    }
+
+    pub fn base_spend(&mut self, k: &CoinK, vote: &Pubkey, destination: Pubkey) -> TxResult {
+        let payee_approval = self.payee_pda(k, &destination);
+        let payer = self.env.payer.pubkey();
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::HolderBaseSpend {
+                    coin: k.coin,
+                    vote: *vote,
+                    holder_base: pda(&[seeds::HOLDER_BASE, k.coin.as_ref()], &COINS),
+                    destination,
+                    base_mint: k.base,
+                    base_token_program: TOKEN_2022,
+                    payee_approval,
+                    payer,
+                    system_program: SYS,
+                },
+                ci::HolderBaseSpend {},
+            )],
+            &[],
+        )
+    }
+
+    pub fn veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::VetoVote {
+                    coin: k.coin,
+                    vote: *vote,
+                    vetoer_token: ata(&vetoer.pubkey(), &k.base, &TOKEN_2022),
+                    vetoer: vetoer.pubkey(),
+                },
+                ci::VetoVote {},
+            )],
+            &[vetoer],
+        )
+    }
+
+    pub fn vote_milestone(&mut self, fund: &Pubkey, backer: &Keypair, approve: bool) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::VoteMilestone { fund: *fund, contribution: contrib_pda(fund, &backer.pubkey()), backer: backer.pubkey() },
+                ci::VoteMilestone { approve },
+            )],
+            &[backer],
         )
     }
 }

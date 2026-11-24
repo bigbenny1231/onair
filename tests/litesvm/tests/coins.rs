@@ -300,20 +300,25 @@ fn votes_lock_tokens_until_the_end_and_settle() {
     assert_eq!(t.env.fetch::<Vote>(&small).status, vote_status::FAILED);
 }
 
-/// Opens, votes and executes a fund-type vote with `yes` / `no` token weights.
-fn decide(t: &mut T, k: &CoinK, act: u8, target: Pubkey, amount: u64, param: u64, yes: u64, no: u64) -> Pubkey {
-    let creator = t.creator.insecure_clone();
-    let vote = t.create_vote(k, &creator, act, target, amount, param, 600, None).unwrap();
+/// Casts `yes` / `no` token weights on an open vote, waits for its end and executes it.
+fn settle_vote(t: &mut T, k: &CoinK, vote: &Pubkey, yes: u64, no: u64) {
     for (opt, w) in [(0u8, yes), (1u8, no)] {
         if w > 0 {
             let v = t.env.funded();
             let (acct, _) = t.buy(k, &v, PTS / 100);
             t.set_base_balance(&acct, w);
-            t.cast(k, &vote, &v, opt, w).unwrap();
+            t.cast(k, vote, &v, opt, w).unwrap();
         }
     }
     t.env.warp(600);
-    t.execute(&vote).unwrap();
+    t.execute(vote).unwrap();
+}
+
+/// Opens, votes and executes a fund-type vote with `yes` / `no` token weights.
+fn decide(t: &mut T, k: &CoinK, act: u8, target: Pubkey, amount: u64, param: u64, yes: u64, no: u64) -> Pubkey {
+    let creator = t.creator.insecure_clone();
+    let vote = t.create_vote(k, &creator, act, target, amount, param, 600, None).unwrap();
+    settle_vote(t, k, &vote, yes, no);
     vote
 }
 
@@ -346,36 +351,47 @@ fn creator_fund_milestones_then_failed_vote_refunds_the_rest() {
     expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "refund while raising");
 
     let creator_token = t.quote_account(&k, &creator.pubkey(), 0);
-    let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
-    expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::FundNotFunded), "release before the deadline");
+    // P3-03: a milestone vote can only be opened once the fund closed (it used to be openable and then useless)
+    xerr(
+        t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 0, 600, None),
+        e(CoinsError::FundNotFunded),
+        "milestone vote before the deadline",
+    );
     t.env.set_time(deadline);
     let extra = t.quote_account(&k, &b.pubkey(), PTS);
     expect_err(t.contribute(&k, &fund, &b, extra, PTS), e(CoinsError::FundClosed), "contribute after the deadline");
 
-    // a vote opened before the fund closed cannot release (audit PCV-5); one opened after can
-    expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::VoteTooEarly), "vote opened before the deadline");
     let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
+    // P3-01: the holder vote alone is not enough, the backers must approve (a: 900 of 1200)
+    expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::BackerApproval), "backers have not approved");
+    t.vote_milestone(&fund, &a, true).unwrap();
     // milestone 0 (40%) passes
     let m = t.release(&k, &fund, &v0, creator_token).unwrap();
     println!("release_milestone: {} CU", m.compute_units_consumed);
     assert_eq!(t.env.balance(&creator_token), 480 * PTS);
     expect_err(t.release(&k, &fund, &v0, creator_token), e(CoinsError::VoteConsumed), "same vote twice");
     let stranger_token = t.quote_account(&k, &stranger.pubkey(), 0);
-    let v1 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 1, 30_000_000 * TOK, 0);
+    // one pending vote per fund: a vote for milestone 1 stays open until it is settled
+    let v1 = t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 1, 600, None).unwrap();
+    xerr(t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 1, 600, None), e(CoinsError::PendingVote), "second pending vote");
+    expect_err(t.release(&k, &fund, &v1, creator_token), e(CoinsError::VoteNotExecuted), "open vote");
+    settle_vote(&mut t, &k, &v1, 30_000_000 * TOK, 0);
+    // backers: a's vote was for milestone 0, so milestone 1 has none yet
+    expect_err(t.release(&k, &fund, &v1, creator_token), e(CoinsError::BackerApproval), "a milestone's backer votes do not carry over");
+    t.vote_milestone(&fund, &b, true).unwrap();
+    t.vote_milestone(&fund, &a, true).unwrap();
     expect_fail(t.release(&k, &fund, &v1, stranger_token), "payout to someone else");
-    let wrong = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 30_000_000 * TOK, 0);
-    expect_err(t.release(&k, &fund, &wrong, creator_token), e(CoinsError::MilestoneOrder), "skip a milestone");
     let signal = decide(&mut t, &k, action::SIGNAL, fund, 0, 1, 30_000_000 * TOK, 0);
     expect_err(t.release(&k, &fund, &signal, creator_token), e(CoinsError::WrongVote), "signal vote");
-    let open = t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 1, 600, None).unwrap();
-    expect_err(t.release(&k, &fund, &open, creator_token), e(CoinsError::VoteNotExecuted), "open vote");
     t.release(&k, &fund, &v1, creator_token).unwrap();
     assert_eq!(t.env.balance(&creator_token), 480 * PTS + 420 * PTS);
+    xerr(t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 0, 600, None), e(CoinsError::MilestoneOrder), "an already released milestone");
 
     // milestone 2 is voted down: the failure grace starts (audit r2), then the fund fails and the last 300 points
     // go back pro rata
     let v2 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 2, 10_000_000 * TOK, 25_000_000 * TOK);
     t.release(&k, &fund, &v2, creator_token).unwrap();
+    assert_eq!(t.env.fetch::<CreatorFund>(&fund).fail_count, 1);
     assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::RAISING);
     expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "refund inside the grace");
     t.env.warp(onair_coins::FAIL_GRACE_SECS);
@@ -406,9 +422,11 @@ fn fund_missing_its_goal_refunds_everything() {
     t.contribute(&k, &fund, &a, a_src, 600 * PTS).unwrap();
     expect_err(t.refund(&k, &fund, &a, a_src), e(CoinsError::NotRefundable), "before deadline");
     t.env.set_time(deadline);
-    let creator_token = t.quote_account(&k, &creator.pubkey(), 0);
-    let v = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK, 0);
-    expect_err(t.release(&k, &fund, &v, creator_token), e(CoinsError::FundNotFunded), "goal missed");
+    xerr(
+        t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, 0, 600, None),
+        e(CoinsError::FundNotFunded),
+        "goal missed: no milestone vote can open",
+    );
     let m = t.refund(&k, &fund, &a, a_src).unwrap();
     assert_eq!(events::<onair_coins::FundFailed>(&m.logs)[0].reason, 0);
     assert_eq!(t.env.balance(&a_src), 600 * PTS);
@@ -436,6 +454,9 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
     expect_err(t.spend(&k, &failed, dest), e(CoinsError::WrongVote), "failed vote");
     let passed = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 30_000_000 * TOK, 0);
     expect_err(t.spend(&k, &passed, other), e(CoinsError::WrongVote), "other destination");
+    // P3-01: a payee no vote has paid before waits 48 h after the vote passed
+    expect_err(t.spend(&k, &passed, dest), e(CoinsError::PayeeTimelock), "new payee timelock");
+    t.env.warp(onair_coins::PAYEE_TIMELOCK_SECS);
     let m = t.spend(&k, &passed, dest).unwrap();
     println!("fund_spend: {} CU", m.compute_units_consumed);
     assert_eq!(t.env.balance(&dest), 100 * PTS);

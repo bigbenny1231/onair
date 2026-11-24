@@ -31,17 +31,21 @@ fn pcv5_milestone_votes_before_deadline_must_not_settle() {
     let a = t.env.funded();
     let a_src = t.quote_account(&k, &a.pubkey(), 500 * PTS);
     t.contribute(&k, &fund, &a, a_src, 500 * PTS).unwrap();
-    let votes: Vec<Pubkey> = (0..4).map(|i| decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, i, 30_000_000 * TOK)).collect();
+    // zero-residual P3-03: a milestone vote cannot even be opened before the fund closed, so nothing can be
+    // pre-passed and drained the second the deadline passes
+    for i in 0..4u64 {
+        let r = t.create_vote(&k, &creator, action::RELEASE_MILESTONE, fund, 0, i, 600, None);
+        assert!(r.is_err(), "milestone {i} vote opened before the deadline");
+    }
     t.env.set_time(deadline);
     let ct = t.quote_account(&k, &creator.pubkey(), 0);
-    let mut ok = 0;
-    for v in &votes {
-        if t.release(&k, &fund, v, ct).is_ok() {
-            ok += 1;
-        }
-    }
-    println!("released {ok}/4 milestones at the deadline instant, creator holds {} PTS", t.env.balance(&ct) / PTS);
-    assert!(t.env.balance(&ct) < 500 * PTS, "creator drained the whole fund with votes opened before the deadline");
+    assert_eq!(t.env.balance(&ct), 0);
+    let v = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK);
+    // even a passing vote releases one milestone at a time, and only with the backers' approval
+    assert!(t.release(&k, &fund, &v, ct).is_err(), "backers have not approved");
+    t.vote_milestone(&fund, &a, true).unwrap();
+    t.release(&k, &fund, &v, ct).unwrap();
+    assert!(t.env.balance(&ct) < 500 * PTS, "creator drained the whole fund");
 }
 
 /// PCV-5a: funded fund + creator never opens a vote: backers must eventually be able to refund.
@@ -162,6 +166,7 @@ fn stalled_funded_fund_refunds_what_is_left_after_a_release() {
     t.env.set_time(deadline);
     let ct = t.quote_account(&k, &creator.pubkey(), 0);
     let v0 = decide(&mut t, &k, action::RELEASE_MILESTONE, fund, 0, 0, 30_000_000 * TOK);
+    t.vote_milestone(&fund, &a, true).unwrap();
     t.release(&k, &fund, &v0, ct).unwrap();
     assert_eq!(t.env.balance(&ct), 200 * PTS);
     let r = t.refund(&k, &fund, &a, a_src);
@@ -174,8 +179,8 @@ fn stalled_funded_fund_refunds_what_is_left_after_a_release() {
     assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::FAILED);
 }
 
-/// PCV-8: money votes carry a quorum floor of 1% of the base supply, and the proposer's own tokens
-/// do not count toward their own vote.
+/// PCV-8 / P3-04: money votes carry a quorum floor of 10% of the CIRCULATING base supply (the supply minus the
+/// unsold curve tokens the DBC pool vault holds), and the proposer's own tokens do not count toward their own vote.
 #[test]
 fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
     let mut t = setup();
@@ -191,6 +196,9 @@ fn money_votes_need_a_supply_share_and_exclude_the_proposer() {
         let a = t.env.account(&k.base).unwrap();
         u64::from_le_bytes(a.data[36..44].try_into().unwrap())
     };
+    // a quarter of the mint is out of the pool: that is the circulating supply the floors use
+    t.set_circulating(&k, supply / 4);
+    let supply = supply / 4;
     let signal = t.create_vote(&k, &creator, action::SIGNAL, Pubkey::default(), 0, 0, 600, None).unwrap();
     assert_eq!(t.env.fetch::<Vote>(&signal).quorum_floor, 0);
     let spend = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 5, 0, 600, None).unwrap();
@@ -226,26 +234,15 @@ fn holder_base_spends_only_on_a_passed_vote() {
     let owner = t.env.funded();
     let dest = t.base_ata(&k, &owner.pubkey());
     let creator = t.creator.insecure_clone();
-    let spend = |t: &mut T, vote: &Pubkey, destination: Pubkey| {
-        t.env.send(
-            &[ix(
-                COINS,
-                ca::HolderBaseSpend {
-                    coin: k.coin,
-                    vote: *vote,
-                    holder_base: hb,
-                    destination,
-                    base_mint: k.base,
-                    base_token_program: TOKEN_2022_PROG,
-                },
-                ci::HolderBaseSpend {},
-            )],
-            &[],
-        )
-    };
+    // holder_base took 4,000 base tokens in (the weekly spend cap is 25% of the inflow)
+    t.set_coin(&k, |c| c.holder_base_in = 4_000 * TOK);
+    let spend = |t: &mut T, vote: &Pubkey, destination: Pubkey| t.base_spend(&k, vote, destination);
     let open = t.create_vote(&k, &creator, action::HOLDER_BASE_SPEND, dest, 400 * TOK, 0, 600, None).unwrap();
     assert_eq!(err_code(&spend(&mut t, &open, dest)), Some(e(CoinsError::VoteNotExecuted)));
     let passed = decide(&mut t, &k, action::HOLDER_BASE_SPEND, dest, 400 * TOK, 0, 30_000_000 * TOK);
+    // a new payee waits out the timelock (P3-01)
+    assert_eq!(err_code(&spend(&mut t, &passed, dest)), Some(e(CoinsError::PayeeTimelock)));
+    t.env.warp(onair_coins::PAYEE_TIMELOCK_SECS);
     let before = t.env.balance(&dest);
     spend(&mut t, &passed, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(t.env.balance(&dest) - before, 400 * TOK);
@@ -310,10 +307,11 @@ fn decide_vs(t: &mut T, k: &CoinK, target: Pubkey, param: u64, yes: u64, no: u64
     vote
 }
 
-/// r2 PCV-5(d): a failed milestone vote cannot fail the fund on the spot while a passing vote for the same
-/// milestone exists; the passing vote still releases. A failed vote nobody answers fails the fund after the grace.
+/// r2 PCV-5(d) (reworked by zero-residual P3-03): a failed milestone vote starts the grace clock instead of failing the
+/// fund on the spot, and the creator may re-vote inside it; there is no longer a second vote beside the first one.
+/// A failed vote nobody answers fails the fund after the grace.
 #[test]
-fn r2_failed_vote_does_not_preempt_a_passing_vote() {
+fn r2_failed_vote_does_not_preempt_a_passing_revote() {
     let mut t = setup();
     let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
     let creator = t.creator.insecure_clone();
@@ -325,16 +323,16 @@ fn r2_failed_vote_does_not_preempt_a_passing_vote() {
     t.env.set_time(deadline);
     let ct = t.quote_account(&k, &creator.pubkey(), 0);
     let bad = decide_vs(&mut t, &k, fund, 0, 10_000_000 * TOK, 25_000_000 * TOK);
-    let good = decide_vs(&mut t, &k, fund, 0, 30_000_000 * TOK, 0);
-    // a third party settles the failed vote first
+    // a third party settles the failed vote: the fund does not fail yet, the creator may re-vote
     t.release(&k, &fund, &bad, ct).unwrap();
     assert_eq!(t.env.fetch::<CreatorFund>(&fund).status, fund_status::RAISING, "the fund must not fail yet");
     assert!(t.refund(&k, &fund, &a, a_src).is_err(), "no refund inside the grace");
-    // the passing vote still releases the milestone
+    let good = decide_vs(&mut t, &k, fund, 0, 30_000_000 * TOK, 0);
+    t.vote_milestone(&fund, &a, true).unwrap();
     t.release(&k, &fund, &good, ct).unwrap();
     assert_eq!(t.env.balance(&ct), 200 * PTS);
     let f = t.env.fetch::<CreatorFund>(&fund);
-    assert_eq!((f.status, f.next_milestone, f.fail_marked_at), (fund_status::RAISING, 1, 0));
+    assert_eq!((f.status, f.next_milestone, f.fail_marked_at, f.fail_count), (fund_status::RAISING, 1, 0, 0));
     // milestone 1 is voted down and nobody presents a passing vote: after the grace the backer refunds the rest
     let bad1 = decide_vs(&mut t, &k, fund, 1, 10_000_000 * TOK, 25_000_000 * TOK);
     t.release(&k, &fund, &bad1, ct).unwrap();

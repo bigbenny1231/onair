@@ -32,6 +32,10 @@ pub const MODE_REAL: u8 = 1;
 pub const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 pub const TOKEN_2022_ID: Pubkey = pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 pub const DBC_POOL_AUTHORITY: Pubkey = pubkey!("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
+/// Meteora DAMM v2 (cp-amm): where a DBC pool migrates to. The fee-claimer PDA owns the partner's position NFT there.
+pub const DAMM_V2_ID: Pubkey = pubkey!("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG");
+/// sha256("global:claim_position_fee")[..8] of DAMM v2.
+pub const DAMM_CLAIM_POSITION_FEE_DISC: [u8; 8] = [180, 38, 154, 17, 133, 33, 162, 211];
 pub const BPS: u64 = 10_000;
 pub const MAX_MILESTONES: usize = 4;
 pub const MAX_LOCKS_PER_LEVEL_CHECK: usize = 8;
@@ -51,13 +55,24 @@ pub const MONEY_VOTE_SUPERMAJORITY: u64 = 2;
 /// yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no ...
 pub const CREATOR_PAYEE_QUORUM_BPS: u64 = 2_500;
 pub const CREATOR_PAYEE_SUPERMAJORITY: u64 = 3;
-/// ... any vote cast inside the last ANTI_SNIPE_SECS of a money vote pushes its end out to now + ANTI_SNIPE_SECS (a
-/// yes vote only while that stays within max_vote_secs of the start), so a last-second vote cannot be answered too
-/// late ...
+/// ... a vote that FLIPS the outcome of a money vote inside its last ANTI_SNIPE_SECS pushes the end out to
+/// now + ANTI_SNIPE_SECS (either side, at most MAX_SNIPE_EXTENSIONS times, so the hard limit is
+/// max_vote_secs + MAX_SNIPE_EXTENSIONS * ANTI_SNIPE_SECS), so a last-second whale cannot be answered too late ...
 pub const ANTI_SNIPE_SECS: i64 = 300;
+pub const MAX_SNIPE_EXTENSIONS: u8 = 6;
+/// P3-09: shortest vote duration a config may allow.
+pub const MIN_VOTE_SECS_FLOOR: i64 = 60;
 /// ... and a coin's holder fund pays out at most this share of everything it ever took in per 7 days.
 pub const FUND_SPEND_PERIOD_SECS: i64 = 7 * 86_400;
 pub const FUND_SPEND_PERIOD_BPS: u64 = 2_500;
+/// P3-01: a spend to a payee that is not yet approved (and any spend to the creator or the proposer) waits this long
+/// after the vote passed; any holder with VETO_BPS of the circulating supply may veto it meanwhile.
+pub const PAYEE_TIMELOCK_SECS: i64 = 48 * 3_600;
+pub const VETO_BPS: u64 = 100;
+/// P3-01: a milestone needs yes votes from backers worth half of the outside money raised. A passing holder vote
+/// that still lacks it after this long counts as a failed vote.
+pub const BACKER_WINDOW_SECS: i64 = 7 * 86_400;
+pub const BACKER_APPROVAL_BPS: u64 = 5_000;
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"coins_config";
@@ -81,9 +96,15 @@ pub mod seeds {
     pub const FUND_VAULT: &[u8] = b"fund_vault";
     /// [CONTRIB, fund, backer].
     pub const CONTRIB: &[u8] = b"contrib";
+    /// [PAYEE, coin, owner]: a wallet that was paid by a passed spend vote once (P3-01).
+    pub const PAYEE: &[u8] = b"payee";
     /// onair_core's creator PDA prefix.
     pub const CORE_CREATOR: &[u8] = b"creator";
     pub const DBC_EVENT_AUTHORITY: &[u8] = b"__event_authority";
+    /// DBC's [token_vault, mint, pool] token accounts.
+    pub const DBC_TOKEN_VAULT: &[u8] = b"token_vault";
+    /// DAMM v2 pool authority PDA seed.
+    pub const DAMM_POOL_AUTHORITY: &[u8] = b"pool_authority";
 }
 
 pub mod action {
@@ -106,6 +127,8 @@ pub mod vote_status {
     pub const OPEN: u8 = 0;
     pub const PASSED: u8 = 1;
     pub const FAILED: u8 = 2;
+    /// A passed spend vote cancelled by a holder veto inside its timelock (P3-01).
+    pub const VETOED: u8 = 3;
 }
 
 pub mod fund_status {
@@ -162,6 +185,9 @@ pub struct CoinsConfig {
     pub max_screening_ttl: i64,
     pub bump: u8,
     pub fee_claimer_bump: u8,
+    // ---- appended (zero-residual P3-06) ----
+    /// register_coin refuses a screening whose risk_flags share a bit with this mask.
+    pub blocking_risk_mask: u32,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +203,7 @@ pub struct ConfigParams {
     pub min_vote_secs: i64,
     pub max_vote_secs: i64,
     pub max_screening_ttl: i64,
+    pub blocking_risk_mask: u32,
 }
 
 #[account]
@@ -193,6 +220,9 @@ pub struct Screening {
     /// Set once register_coin consumed it.
     pub used: bool,
     pub bump: u8,
+    // ---- appended (zero-residual P3-07) ----
+    /// sha256(metadataSha256 || imageSha256) the screening agent verified; clients compare fetched bytes with it.
+    pub content_hash: [u8; 32],
 }
 
 #[account]
@@ -221,6 +251,16 @@ pub struct Coin {
     /// Holder-fund spend period (RT-B-4): when it started and what was paid out in it.
     pub spend_period_start: i64,
     pub spend_period_out: u64,
+    // ---- appended (zero-residual P3-04 / P3-07) ----
+    /// Base-token inflow of holder_base (DBC base-side fees, DAMM position fees); HOLDER_BASE_SPEND is capped on it.
+    pub holder_base_in: u64,
+    pub base_spend_period_start: i64,
+    pub base_spend_period_out: u64,
+    /// The content digest the screening attested, readable back from the coin.
+    pub content_hash: [u8; 32],
+    /// The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol.
+    #[max_len(10)]
+    pub symbol: String,
 }
 
 #[account]
@@ -250,6 +290,13 @@ pub struct Vote {
     // ---- appended (red-team fixes) ----
     /// Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes.
     pub payee_floor: u64,
+    // ---- appended (zero-residual P3-01 / P3-08) ----
+    /// Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes.
+    pub veto_floor: u64,
+    /// When execute_vote passed this vote (the timelock runs from it); 0 until then.
+    pub passed_at: i64,
+    /// How often a flipping last-window vote has already extended this money vote.
+    pub extensions: u8,
 }
 
 #[account]
@@ -293,6 +340,16 @@ pub struct CreatorFund {
     /// When the first failed milestone vote since the last release was settled (0 = none). The fund fails
     /// FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
     pub fail_marked_at: i64,
+    // ---- appended (zero-residual P3-01 / P3-03) ----
+    /// The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none).
+    pub pending_vote: Pubkey,
+    /// Failed milestone votes since the last release; the second one fails the fund at once.
+    pub fail_count: u8,
+    /// What the creator wallet itself put in (not counted toward backer approval).
+    pub creator_raised: u64,
+    /// Backer weight (contribution amounts) for and against the next milestone.
+    pub backer_yes: u64,
+    pub backer_no: u64,
 }
 
 #[account]
@@ -301,6 +358,22 @@ pub struct Contribution {
     pub fund: Pubkey,
     pub backer: Pubkey,
     pub amount: u64,
+    pub bump: u8,
+    // ---- appended (zero-residual P3-01) ----
+    /// Milestone index + 1 this backer last voted on (0 = never), and how.
+    pub voted_milestone: u8,
+    pub voted_yes: bool,
+}
+
+/// A wallet a passed spend vote has paid before: later spends to it skip the payee bar and timelock (never for the
+/// coin's creator or the vote's proposer).
+#[account]
+#[derive(InitSpace)]
+pub struct PayeeApproval {
+    pub coin: Pubkey,
+    pub owner: Pubkey,
+    pub approved_at: i64,
+    pub spends: u32,
     pub bump: u8,
 }
 
@@ -382,6 +455,35 @@ pub enum CoinsError {
     SpendCap,
     #[msg("A spend to the creator or the proposer needs a larger yes vote")]
     PayeeBar,
+    #[msg("A spend to a new payee waits for its timelock after the vote passed")]
+    PayeeTimelock,
+    #[msg("Only a passed, unspent spend vote inside its timelock can be vetoed")]
+    NotVetoable,
+    #[msg("The veto needs a holder of at least 1% of the circulating supply")]
+    VetoTooSmall,
+    #[msg("This fund already has a milestone vote pending")]
+    PendingVote,
+    #[msg("Backers have not approved this milestone yet")]
+    BackerApproval,
+    #[msg("The coin creator's own wallet cannot vote as a backer")]
+    CreatorCannotBackerVote,
+    #[msg("Screening risk flags block this coin")]
+    RiskFlagged,
+    #[msg("Content digest differs from what was screened")]
+    ContentMismatch,
+    #[msg("The DAMM pool or position is not this coin's")]
+    BadDammAccount,
+}
+
+/// Whether the vote would pass with its current tally: option 0 beats option 1 and the total meets the quorum
+/// (a money vote also its own floor and a 2x majority, RT-B-4).
+fn vote_passes(v: &Vote, min_quorum: u64) -> bool {
+    let total = (v.tally[0] as u128) + (v.tally[1] as u128);
+    let mut passed = v.tally[0] > v.tally[1] && total >= min_quorum.max(v.quorum_floor) as u128;
+    if v.quorum_floor > 0 {
+        passed = passed && (v.tally[0] as u128) >= (v.tally[1] as u128) * MONEY_VOTE_SUPERMAJORITY as u128;
+    }
+    passed
 }
 
 fn add(a: u64, b: u64) -> Result<u64> {
@@ -402,7 +504,9 @@ fn validate_params(p: &ConfigParams) -> Result<()> {
     }
     require!((1..=5).contains(&p.voter_level), CoinsError::BadConfig);
     require!((1..=5).contains(&p.proposer_level), CoinsError::BadConfig);
-    require!(p.min_vote_secs > 0 && p.max_vote_secs >= p.min_vote_secs, CoinsError::BadConfig);
+    // P3-09: a money vote must be able to last longer than its anti-snipe window, and no vote may be a blink long
+    require!(p.min_vote_secs >= MIN_VOTE_SECS_FLOOR, CoinsError::BadConfig);
+    require!(p.max_vote_secs >= p.min_vote_secs && p.max_vote_secs > ANTI_SNIPE_SECS, CoinsError::BadConfig);
     require!(p.max_screening_ttl > 0, CoinsError::BadConfig);
     require_keys_neq!(p.quote_mint[0], NATIVE_MINT, CoinsError::BadMint);
     require_keys_eq!(p.quote_mint[1], NATIVE_MINT, CoinsError::BadMint);
@@ -440,6 +544,7 @@ fn apply_params(c: &mut CoinsConfig, p: &ConfigParams) {
     c.min_vote_secs = p.min_vote_secs;
     c.max_vote_secs = p.max_vote_secs;
     c.max_screening_ttl = p.max_screening_ttl;
+    c.blocking_risk_mask = p.blocking_risk_mask;
 }
 
 fn emit_config(c: &CoinsConfig) {
@@ -522,10 +627,13 @@ pub mod onair_coins {
         meta_hash: [u8; 32],
         rationale_hash: [u8; 32],
         ttl_secs: i64,
+        content_hash: [u8; 32],
     ) -> Result<()> {
         let cfg = &ctx.accounts.config;
         require!(ttl_secs > 0 && ttl_secs <= cfg.max_screening_ttl, CoinsError::BadConfig);
         require!(rationale_hash != [0u8; 32], CoinsError::BadConfig);
+        // P3-07: an approval vouches for the metadata and image bytes, so it must carry their digest
+        require!(!approved || content_hash != [0u8; 32], CoinsError::BadConfig);
         let now = Clock::get()?.unix_timestamp;
         let s = &mut ctx.accounts.screening;
         require!(!s.used, CoinsError::ScreeningUsed);
@@ -535,6 +643,7 @@ pub mod onair_coins {
         s.risk_flags = risk_flags;
         s.meta_hash = meta_hash;
         s.rationale_hash = rationale_hash;
+        s.content_hash = content_hash;
         s.attested_at = now;
         s.expires_at = now.checked_add(ttl_secs).ok_or(CoinsError::MathOverflow)?;
         s.bump = ctx.bumps.screening;
@@ -546,6 +655,7 @@ pub mod onair_coins {
             meta_hash,
             rationale_hash,
             expires_at: s.expires_at,
+            content_hash,
         });
         Ok(())
     }
@@ -559,6 +669,7 @@ pub mod onair_coins {
         name: String,
         symbol: String,
         uri: String,
+        content_hash: [u8; 32],
     ) -> Result<()> {
         require!(mode <= MODE_REAL, CoinsError::BadMode);
         require!(!name.is_empty() && name.len() <= 32, CoinsError::BadMetadata);
@@ -577,6 +688,11 @@ pub mod onair_coins {
         require_keys_eq!(s.creator, a.creator.key(), CoinsError::ScreeningMismatch);
         let mh = meta_hash(&name, &symbol, &uri);
         require!(s.meta_hash == mh, CoinsError::ScreeningMismatch);
+        // P3-06: the screening swarm's blocking risk flags refuse the registration
+        require!(s.risk_flags & cfg.blocking_risk_mask == 0, CoinsError::RiskFlagged);
+        // P3-07: the content digest the creator names is the one the screening agent verified
+        require!(s.content_hash == content_hash && content_hash != [0u8; 32], CoinsError::ContentMismatch);
+        let symbol_kept = symbol.clone();
 
         dbc::cpi::initialize_virtual_pool_with_token2022(
             CpiContext::new(
@@ -622,6 +738,8 @@ pub mod onair_coins {
         c.holder_fund = holder_fund;
         c.ladder = ladder;
         c.meta_hash = mh;
+        c.content_hash = content_hash;
+        c.symbol = symbol_kept;
         c.created_at = now;
         c.bump = ctx.bumps.coin;
         c.holder_fund_bump = ctx.bumps.holder_fund;
@@ -635,6 +753,7 @@ pub mod onair_coins {
             pool,
             holder_fund,
             meta_hash: mh,
+            content_hash,
         });
         Ok(())
     }
@@ -696,11 +815,10 @@ pub mod onair_coins {
         match vote_action {
             action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND => {
                 require!(amount > 0 && target != Pubkey::default(), CoinsError::BadAction);
-                if vote_action == action::HOLDER_FUND_SPEND {
-                    // A spend above the weekly cap could pass and then never be payable (fund_spend: SpendCap).
-                    let cap = mul_div(coin.holder_fund_in, FUND_SPEND_PERIOD_BPS, BPS)?;
-                    require!(amount <= cap, CoinsError::SpendCap);
-                }
+                // A spend above the weekly cap could pass and then never be payable (fund_spend: SpendCap).
+                let inflow = if vote_action == action::HOLDER_FUND_SPEND { coin.holder_fund_in } else { coin.holder_base_in };
+                let cap = mul_div(inflow, FUND_SPEND_PERIOD_BPS, BPS)?;
+                require!(amount <= cap, CoinsError::SpendCap);
             }
             action::RELEASE_MILESTONE => {
                 require!(param < MAX_MILESTONES as u64 && target != Pubkey::default(), CoinsError::BadAction)
@@ -708,9 +826,22 @@ pub mod onair_coins {
             _ => {}
         }
         let now = Clock::get()?.unix_timestamp;
-        let supply = ctx.accounts.base_mint.supply;
+        // P3-04: the floors count the circulating supply, not the unsold curve tokens the DBC pool still holds
+        let circulating = ctx.accounts.base_mint.supply.saturating_sub(ctx.accounts.base_vault.amount);
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
+        if vote_action == action::RELEASE_MILESTONE {
+            // P3-03: one pending milestone vote per fund, opened only once the fund is funded and its deadline passed
+            let f = ctx.accounts.fund.as_mut().ok_or(CoinsError::BadAction)?;
+            require_keys_eq!(f.key(), target, CoinsError::BadAction);
+            require_keys_eq!(f.coin, coin_key, CoinsError::BadAction);
+            require!(f.status == fund_status::RAISING, CoinsError::FundClosed);
+            require!(now >= f.deadline && f.raised >= f.goal, CoinsError::FundNotFunded);
+            require!(now >= f.last_release_at, CoinsError::VoteTooEarly);
+            require!(param == f.next_milestone as u64, CoinsError::MilestoneOrder);
+            require!(f.pending_vote == Pubkey::default(), CoinsError::PendingVote);
+            f.pending_vote = vote_key;
+        }
         let id = ctx.accounts.coin.next_vote;
         ctx.accounts.coin.next_vote = add(id, 1)?;
         let v = &mut ctx.accounts.vote;
@@ -731,8 +862,10 @@ pub mod onair_coins {
             vote_action,
             action::HOLDER_FUND_SPEND | action::HOLDER_BASE_SPEND | action::RELEASE_MILESTONE
         ) {
-            v.quorum_floor = mul_div(supply, MONEY_VOTE_QUORUM_BPS, BPS)?;
-            v.payee_floor = mul_div(supply, CREATOR_PAYEE_QUORUM_BPS, BPS)?;
+            // never 0: a zero floor would read as "not a money vote"
+            v.quorum_floor = mul_div(circulating, MONEY_VOTE_QUORUM_BPS, BPS)?.max(1);
+            v.payee_floor = mul_div(circulating, CREATOR_PAYEE_QUORUM_BPS, BPS)?.max(1);
+            v.veto_floor = mul_div(circulating, VETO_BPS, BPS)?.max(1);
         }
         emit!(VoteCreated {
             coin: coin_key,
@@ -757,23 +890,6 @@ pub mod onair_coins {
         let now = Clock::get()?.unix_timestamp;
         let v = &ctx.accounts.vote;
         require!(v.status == vote_status::OPEN && now < v.ends_at, CoinsError::VoteClosed);
-        // RT-B-4 anti-snipe: a money vote cast in the last ANTI_SNIPE_SECS extends the vote, so the other side can
-        // still answer; a vote (either side) that would need to extend it past max_vote_secs is refused.
-        let (money, new_end) = {
-            let money = v.quorum_floor > 0;
-            let want = now.checked_add(ANTI_SNIPE_SECS).ok_or(CoinsError::MathOverflow)?;
-            if money {
-                // RT-B-4 follow-up (symmetric): a vote that could not be answered (it would need an end past the
-                // hard limit) is refused for BOTH options, so the last ANTI_SNIPE_SECS before the hard limit are
-                // closed to yes and no alike; no side can snipe the vote and leave the other no way to answer.
-                let hard = v.starts_at.checked_add(ctx.accounts.config.max_vote_secs).ok_or(CoinsError::MathOverflow)?;
-                require!(want <= hard, CoinsError::VoteTooLate);
-                (true, if want > v.ends_at { Some(want) } else { None })
-            } else {
-                (money, None)
-            }
-        };
-        let _ = money;
         let lock = &ctx.accounts.lock;
         let fresh = lock.voter == Pubkey::default();
         if !fresh {
@@ -796,31 +912,49 @@ pub mod onair_coins {
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
         let voter = ctx.accounts.voter.key();
-        if let Some(e) = new_end {
-            ctx.accounts.vote.ends_at = e;
+        let coin_creator = ctx.accounts.coin.creator;
+        let quorum = ctx.accounts.config.min_vote_quorum;
+        let v = &mut ctx.accounts.vote;
+        let money = v.quorum_floor > 0;
+        // the proposer of a money-moving vote and the coin's creator wallet cannot count their own tokens toward it
+        // (they stay locked). Best effort: a second wallet still votes freely, so the real protection is the payee bar,
+        // the timelock and the holder veto (P3-01), not this exclusion.
+        let own = money && (voter == v.proposer || voter == coin_creator);
+        let before = vote_passes(v, quorum);
+        if !own {
+            v.tally[option as usize] = add(v.tally[option as usize], amount)?;
         }
-        let ends_at = ctx.accounts.vote.ends_at;
+        // P3-08: a vote inside the last ANTI_SNIPE_SECS of a money vote that flips its outcome pushes the end out so
+        // the other side can answer; either side, at most MAX_SNIPE_EXTENSIONS times (a vote that only piles onto
+        // the side that was already winning, or arrives earlier, extends nothing).
+        if money
+            && now >= v.ends_at.saturating_sub(ANTI_SNIPE_SECS)
+            && v.extensions < MAX_SNIPE_EXTENSIONS
+            && before != vote_passes(v, quorum)
+            && now.checked_add(ANTI_SNIPE_SECS).ok_or(CoinsError::MathOverflow)? > v.ends_at
+        {
+            v.ends_at = now.checked_add(ANTI_SNIPE_SECS).ok_or(CoinsError::MathOverflow)?;
+            v.extensions += 1;
+            emit!(VoteExtended { vote: vote_key, ends_at: v.ends_at, extensions: v.extensions });
+        }
+        let ends_at = v.ends_at;
+        let tally = v.tally;
+        if fresh {
+            v.voters = v.voters.checked_add(1).ok_or(CoinsError::MathOverflow)?;
+        }
         let l = &mut ctx.accounts.lock;
         if fresh {
             l.vote = vote_key;
             l.coin = coin_key;
             l.voter = voter;
             l.option = option;
-            l.unlocks_at = ends_at;
             l.bump = ctx.bumps.lock;
         }
+        // the vote may be extended later: unlock waits for the vote's current end
+        l.unlocks_at = ends_at;
         l.amount = add(l.amount, amount)?;
         let locked_total = l.amount;
-        let v = &mut ctx.accounts.vote;
-        // the proposer of a money-moving vote cannot count their own tokens toward it (they stay locked)
-        let own = voter == v.proposer && v.quorum_floor > 0;
-        if !own {
-            v.tally[option as usize] = add(v.tally[option as usize], amount)?;
-        }
-        if fresh {
-            v.voters = v.voters.checked_add(1).ok_or(CoinsError::MathOverflow)?;
-        }
-        emit!(CoinVoteCast { vote: vote_key, voter, option, amount, locked_total, tally: v.tally });
+        emit!(CoinVoteCast { vote: vote_key, voter, option, amount, locked_total, tally });
         Ok(())
     }
 
@@ -858,13 +992,11 @@ pub mod onair_coins {
         let v = &mut ctx.accounts.vote;
         require!(v.status == vote_status::OPEN, CoinsError::VoteClosed);
         require!(now >= v.ends_at, CoinsError::VoteOpen);
-        let total = add(v.tally[0], v.tally[1])?;
-        let mut passed = v.tally[0] > v.tally[1] && total >= quorum.max(v.quorum_floor);
-        if v.quorum_floor > 0 {
-            // money votes: a real majority of what was cast, not a plurality (RT-B-4)
-            passed = passed && (v.tally[0] as u128) >= (v.tally[1] as u128) * MONEY_VOTE_SUPERMAJORITY as u128;
-        }
+        let passed = vote_passes(v, quorum);
         v.status = if passed { vote_status::PASSED } else { vote_status::FAILED };
+        if passed {
+            v.passed_at = now;
+        }
         emit!(VoteExecuted {
             coin: v.coin,
             vote: vote_key,
@@ -960,6 +1092,9 @@ pub mod onair_coins {
         let backer_total = c.amount;
         let f = &mut ctx.accounts.fund;
         f.raised = add(f.raised, amount)?;
+        if backer == f.creator {
+            f.creator_raised = add(f.creator_raised, amount)?;
+        }
         if fresh {
             f.backers = f.backers.checked_add(1).ok_or(CoinsError::MathOverflow)?;
         }
@@ -967,8 +1102,50 @@ pub mod onair_coins {
         Ok(())
     }
 
-    /// Settles the next milestone with its executed holder vote. Passed: pays that milestone's share
-    /// of what was raised to the creator. Failed: starts the failure grace clock (the fund fails after FAIL_GRACE_SECS unless a passing vote releases the milestone first; `refund` applies it).
+    /// Backers weigh in on the fund's next milestone (P3-01), by contribution amount. Only once the fund is funded and
+    /// closed; the creator's own wallet cannot vote; a backer may change their mind until the milestone is released.
+    pub fn vote_milestone(ctx: Context<VoteMilestone>, approve: bool) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let backer = ctx.accounts.backer.key();
+        let fund_key = ctx.accounts.fund.key();
+        let f = &mut ctx.accounts.fund;
+        require!(f.status == fund_status::RAISING, CoinsError::FundClosed);
+        require!(now >= f.deadline && f.raised >= f.goal, CoinsError::FundNotFunded);
+        require_keys_neq!(backer, f.creator, CoinsError::CreatorCannotBackerVote);
+        let c = &mut ctx.accounts.contribution;
+        let marker = f.next_milestone + 1;
+        let weight = c.amount;
+        if c.voted_milestone == marker {
+            if c.voted_yes {
+                f.backer_yes = sub(f.backer_yes, weight)?;
+            } else {
+                f.backer_no = sub(f.backer_no, weight)?;
+            }
+        }
+        if approve {
+            f.backer_yes = add(f.backer_yes, weight)?;
+        } else {
+            f.backer_no = add(f.backer_no, weight)?;
+        }
+        c.voted_milestone = marker;
+        c.voted_yes = approve;
+        emit!(MilestoneBackerVote {
+            fund: fund_key,
+            backer,
+            milestone: f.next_milestone,
+            approve,
+            weight,
+            backer_yes: f.backer_yes,
+            backer_no: f.backer_no,
+        });
+        Ok(())
+    }
+
+    /// Settles the next milestone with its executed holder vote (the fund's pending vote). Passed AND approved by
+    /// backers holding at least half of the outside money raised: pays that milestone's share of what was raised to
+    /// the creator. Failed: starts the failure grace clock (the fund fails after FAIL_GRACE_SECS unless a passing vote
+    /// releases the milestone first; `refund` applies it), and the second failed vote fails the fund at once. A passed
+    /// vote the backers have not approved waits (error) for BACKER_WINDOW_SECS, then counts as failed.
     /// Anyone may call; the payout only goes to the creator's own token account.
     pub fn release_milestone(ctx: Context<ReleaseMilestone>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
@@ -987,15 +1164,37 @@ pub mod onair_coins {
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
             // holders vote after the fund closed and after the previous release, never before
             require!(v.starts_at >= f.last_release_at, CoinsError::VoteTooEarly);
+            // P3-03: only the fund's one pending vote can settle it
+            require_keys_eq!(f.pending_vote, vote_key, CoinsError::WrongVote);
         }
-        let passed = ctx.accounts.vote.status == vote_status::PASSED;
+        let mut passed = ctx.accounts.vote.status == vote_status::PASSED;
+        if passed {
+            // P3-01: backers (their contribution weight) must approve, on top of the holder vote; the creator's own
+            // money does not count either way
+            let f = &ctx.accounts.fund;
+            let outside = sub(f.raised, f.creator_raised)?;
+            let approved = (f.backer_yes as u128) * (BPS as u128) >= (outside as u128) * (BACKER_APPROVAL_BPS as u128);
+            if !approved {
+                let waited = now >= ctx.accounts.vote.passed_at.saturating_add(BACKER_WINDOW_SECS);
+                require!(waited, CoinsError::BackerApproval);
+                passed = false;
+            }
+        }
         ctx.accounts.vote.consumed = true;
         if !passed {
             // audit r2: do not fail the fund on the spot (anyone may settle, and a passing vote for the same
-            // milestone may exist); start the grace clock that `refund` checks
+            // milestone may exist); start the grace clock that `refund` checks. P3-03: the second consecutive failed
+            // vote fails the fund immediately.
             let f = &mut ctx.accounts.fund;
+            f.pending_vote = Pubkey::default();
+            f.fail_count = f.fail_count.saturating_add(1);
             if f.fail_marked_at == 0 {
                 f.fail_marked_at = now;
+            }
+            if f.fail_count >= 2 {
+                f.status = fund_status::FAILED;
+                f.refund_base = sub(f.raised, f.released)?;
+                emit!(FundFailed { fund: fund_key, reason: 3, refund_base: f.refund_base });
             }
             return Ok(());
         }
@@ -1025,6 +1224,10 @@ pub mod onair_coins {
         f.next_milestone = idx + 1;
         f.last_release_at = now;
         f.fail_marked_at = 0;
+        f.fail_count = 0;
+        f.pending_vote = Pubkey::default();
+        f.backer_yes = 0;
+        f.backer_no = 0;
         if last {
             f.status = fund_status::DONE;
         }
@@ -1117,6 +1320,7 @@ pub mod onair_coins {
     /// this program's fee-claimer PDA as fee_claimer. Anyone may call.
     pub fn claim_pool_fees(ctx: Context<ClaimPoolFees>, max_base: u64, max_quote: u64) -> Result<()> {
         let before = ctx.accounts.holder_fund.amount;
+        let base_before = ctx.accounts.holder_base.amount;
         let bump = [ctx.accounts.config.fee_claimer_bump];
         let signer: &[&[u8]] = &[seeds::FEE_CLAIMER, &bump];
         let a = &ctx.accounts;
@@ -1145,11 +1349,14 @@ pub mod onair_coins {
             max_quote,
         )?;
         ctx.accounts.holder_fund.reload()?;
+        ctx.accounts.holder_base.reload()?;
         let got = sub(ctx.accounts.holder_fund.amount, before)?;
+        let got_base = sub(ctx.accounts.holder_base.amount, base_before)?;
         let coin_key = ctx.accounts.coin.key();
         let from = ctx.accounts.pool.key();
         let c = &mut ctx.accounts.coin;
         c.holder_fund_in = add(c.holder_fund_in, got)?;
+        c.holder_base_in = add(c.holder_base_in, got_base)?;
         emit!(HolderFundDeposited { coin: coin_key, from, amount: got, source: 1, total_in: c.holder_fund_in });
         Ok(())
     }
@@ -1209,12 +1416,140 @@ pub mod onair_coins {
         book_claimed(ctx, before, 3)
     }
 
+    /// Claims the partner's pool-creation fee (SOL lamports the creator paid when opening the pool, partner share) from
+    /// the DBC pool, signed by this program's fee-claimer PDA (P3-02). Real coins (wrapped SOL quote): into the holder
+    /// fund, synced and booked. Play coins (PTS quote, no SOL fund): back to the coin creator's wallet, who paid it.
+    /// Anyone may call; the receiver is pinned.
+    pub fn claim_partner_pool_creation_fee(ctx: Context<ClaimPoolCreationFee>) -> Result<()> {
+        let to_fund = ctx.accounts.coin.mode == MODE_REAL;
+        let receiver = if to_fund {
+            ctx.accounts.holder_fund.to_account_info()
+        } else {
+            ctx.accounts.creator_wallet.to_account_info()
+        };
+        let before_lamports = receiver.lamports();
+        let bump = [ctx.accounts.config.fee_claimer_bump];
+        let signer: &[&[u8]] = &[seeds::FEE_CLAIMER, &bump];
+        let a = &ctx.accounts;
+        dbc::cpi::claim_partner_pool_creation_fee(CpiContext::new_with_signer(
+            a.dbc_program.key(),
+            dbc::cpi::accounts::ClaimPartnerPoolCreationFee {
+                config: a.dbc_config.to_account_info(),
+                pool: a.pool.to_account_info(),
+                fee_claimer: a.fee_claimer.to_account_info(),
+                fee_receiver: receiver.clone(),
+                event_authority: a.dbc_event_authority.to_account_info(),
+                program: a.dbc_program.to_account_info(),
+            },
+            &[signer],
+        ))?;
+        let amount = sub(receiver.lamports(), before_lamports)?;
+        let coin_key = ctx.accounts.coin.key();
+        let pool = ctx.accounts.pool.key();
+        let receiver_key = receiver.key();
+        if to_fund {
+            // the lamports landed on a wrapped-SOL token account: sync its token balance, then book it
+            let before = ctx.accounts.holder_fund.amount;
+            token_interface::sync_native(CpiContext::new(
+                ctx.accounts.quote_token_program.key(),
+                token_interface::SyncNative { account: ctx.accounts.holder_fund.to_account_info() },
+            ))?;
+            ctx.accounts.holder_fund.reload()?;
+            let got = sub(ctx.accounts.holder_fund.amount, before)?;
+            let c = &mut ctx.accounts.coin;
+            c.holder_fund_in = add(c.holder_fund_in, got)?;
+            emit!(HolderFundDeposited { coin: coin_key, from: pool, amount: got, source: 4, total_in: c.holder_fund_in });
+        }
+        emit!(PoolCreationFeeClaimed { coin: coin_key, pool, receiver: receiver_key, amount, to_holder_fund: to_fund });
+        Ok(())
+    }
+
+    /// Claims the swap fees the fee-claimer PDA's DAMM v2 position earned after the pool migrated (P3-02), signed by
+    /// this program's fee-claimer PDA, into holder_base (base side) and holder_fund (quote side). The pool must trade
+    /// exactly this coin's base and quote mints. Anyone may call; the destinations are pinned. (The coin creator's own
+    /// position is theirs to claim on DAMM v2.)
+    pub fn claim_position_fee(ctx: Context<ClaimPositionFee>) -> Result<()> {
+        let a = &ctx.accounts;
+        let (ma, mb) = (a.token_a_mint.key(), a.token_b_mint.key());
+        let (base, quote) = (a.coin.base_mint, a.coin.quote_mint);
+        let a_is_base = ma == base && mb == quote;
+        require!(a_is_base || (ma == quote && mb == base), CoinsError::BadDammAccount);
+        // token_a/b order follows the DAMM pool: map our two token accounts and programs onto it
+        let (acct_a, acct_b, prog_a, prog_b) = if a_is_base {
+            (a.holder_base.to_account_info(), a.holder_fund.to_account_info(), a.base_token_program.to_account_info(), a.quote_token_program.to_account_info())
+        } else {
+            (a.holder_fund.to_account_info(), a.holder_base.to_account_info(), a.quote_token_program.to_account_info(), a.base_token_program.to_account_info())
+        };
+        let (vault_a, vault_b) = (a.token_a_vault.to_account_info(), a.token_b_vault.to_account_info());
+        let base_before = a.holder_base.amount;
+        let fund_before = a.holder_fund.amount;
+        let metas = vec![
+            AccountMeta::new_readonly(a.damm_pool_authority.key(), false),
+            AccountMeta::new_readonly(a.damm_pool.key(), false),
+            AccountMeta::new(a.position.key(), false),
+            AccountMeta::new(acct_a.key(), false),
+            AccountMeta::new(acct_b.key(), false),
+            AccountMeta::new(vault_a.key(), false),
+            AccountMeta::new(vault_b.key(), false),
+            AccountMeta::new_readonly(ma, false),
+            AccountMeta::new_readonly(mb, false),
+            AccountMeta::new_readonly(a.position_nft_account.key(), false),
+            AccountMeta::new_readonly(a.fee_claimer.key(), true),
+            AccountMeta::new_readonly(prog_a.key(), false),
+            AccountMeta::new_readonly(prog_b.key(), false),
+            AccountMeta::new_readonly(a.damm_event_authority.key(), false),
+            AccountMeta::new_readonly(DAMM_V2_ID, false),
+        ];
+        let infos = [
+            a.damm_pool_authority.to_account_info(),
+            a.damm_pool.to_account_info(),
+            a.position.to_account_info(),
+            acct_a,
+            acct_b,
+            vault_a,
+            vault_b,
+            a.token_a_mint.to_account_info(),
+            a.token_b_mint.to_account_info(),
+            a.position_nft_account.to_account_info(),
+            a.fee_claimer.to_account_info(),
+            prog_a,
+            prog_b,
+            a.damm_event_authority.to_account_info(),
+            a.damm_program.to_account_info(),
+        ];
+        let ix = anchor_lang::solana_program::instruction::Instruction {
+            program_id: DAMM_V2_ID,
+            accounts: metas,
+            data: DAMM_CLAIM_POSITION_FEE_DISC.to_vec(),
+        };
+        let bump = [a.config.fee_claimer_bump];
+        let signer: &[&[u8]] = &[seeds::FEE_CLAIMER, &bump];
+        anchor_lang::solana_program::program::invoke_signed(&ix, &infos, &[signer])?;
+        ctx.accounts.holder_base.reload()?;
+        ctx.accounts.holder_fund.reload()?;
+        let got_base = sub(ctx.accounts.holder_base.amount, base_before)?;
+        let got_quote = sub(ctx.accounts.holder_fund.amount, fund_before)?;
+        let coin_key = ctx.accounts.coin.key();
+        let pool = ctx.accounts.damm_pool.key();
+        let position = ctx.accounts.position.key();
+        let c = &mut ctx.accounts.coin;
+        c.holder_fund_in = add(c.holder_fund_in, got_quote)?;
+        c.holder_base_in = add(c.holder_base_in, got_base)?;
+        emit!(HolderFundDeposited { coin: coin_key, from: pool, amount: got_quote, source: 4, total_in: c.holder_fund_in });
+        emit!(PositionFeesClaimed { coin: coin_key, pool, position, base_amount: got_base, quote_amount: got_quote });
+        Ok(())
+    }
+
     /// Pays a passed HolderBaseSpend vote: `vote.amount` base tokens (any base-side DBC fees) from the
-    /// holder base account to `vote.target`.
+    /// holder base account to `vote.target`. P3-04: at most 25% of what holder_base ever took in per 7 days.
+    /// P3-01: a payee that no earlier spend vote paid (and any creator or proposer payee) needs the payee bar and
+    /// waits PAYEE_TIMELOCK_SECS after the vote passed, during which a 1% holder may veto it.
     pub fn holder_base_spend(ctx: Context<HolderBaseSpend>) -> Result<()> {
         let coin_key = ctx.accounts.coin.key();
         let vote_key = ctx.accounts.vote.key();
         let destination = ctx.accounts.destination.key();
+        let owner = ctx.accounts.destination.owner;
+        let now = Clock::get()?.unix_timestamp;
         {
             let v = &ctx.accounts.vote;
             require!(v.action == action::HOLDER_BASE_SPEND, CoinsError::WrongVote);
@@ -1223,9 +1558,27 @@ pub mod onair_coins {
             require!(!v.consumed, CoinsError::VoteConsumed);
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
             require!(v.status == vote_status::PASSED, CoinsError::WrongVote);
-            check_payee_bar(v, &ctx.accounts.coin, ctx.accounts.destination.owner)?;
         }
+        let approved_now = settle_payee(
+            &ctx.accounts.vote,
+            &ctx.accounts.coin,
+            owner,
+            &mut ctx.accounts.payee_approval,
+            ctx.bumps.payee_approval,
+            now,
+        )?;
         let amount = ctx.accounts.vote.amount;
+        {
+            let c = &mut ctx.accounts.coin;
+            if now.saturating_sub(c.base_spend_period_start) >= FUND_SPEND_PERIOD_SECS {
+                c.base_spend_period_start = now;
+                c.base_spend_period_out = 0;
+            }
+            let cap = mul_div(c.holder_base_in, FUND_SPEND_PERIOD_BPS, BPS)?;
+            let next = add(c.base_spend_period_out, amount)?;
+            require!(next <= cap, CoinsError::SpendCap);
+            c.base_spend_period_out = next;
+        }
         ctx.accounts.vote.consumed = true;
         let base_mint = ctx.accounts.coin.base_mint;
         let bump = [ctx.accounts.coin.bump];
@@ -1240,14 +1593,20 @@ pub mod onair_coins {
             amount,
         )?;
         emit!(HolderBaseSpent { coin: coin_key, vote: vote_key, destination, amount });
+        if approved_now {
+            emit!(PayeeApproved { coin: coin_key, owner, vote: vote_key });
+        }
         Ok(())
     }
 
-    /// Pays a passed HolderFundSpend vote: `vote.amount` from the holder fund to `vote.target`.
+    /// Pays a passed HolderFundSpend vote: `vote.amount` from the holder fund to `vote.target`. Payee bar and
+    /// timelock as in holder_base_spend (P3-01).
     pub fn fund_spend(ctx: Context<FundSpend>) -> Result<()> {
         let coin_key = ctx.accounts.coin.key();
         let vote_key = ctx.accounts.vote.key();
         let destination = ctx.accounts.destination.key();
+        let owner = ctx.accounts.destination.owner;
+        let now = Clock::get()?.unix_timestamp;
         {
             let v = &ctx.accounts.vote;
             require!(v.action == action::HOLDER_FUND_SPEND, CoinsError::WrongVote);
@@ -1256,12 +1615,18 @@ pub mod onair_coins {
             require!(!v.consumed, CoinsError::VoteConsumed);
             require!(v.status != vote_status::OPEN, CoinsError::VoteNotExecuted);
             require!(v.status == vote_status::PASSED, CoinsError::WrongVote);
-            check_payee_bar(v, &ctx.accounts.coin, ctx.accounts.destination.owner)?;
         }
+        let approved_now = settle_payee(
+            &ctx.accounts.vote,
+            &ctx.accounts.coin,
+            owner,
+            &mut ctx.accounts.payee_approval,
+            ctx.bumps.payee_approval,
+            now,
+        )?;
         let amount = ctx.accounts.vote.amount;
         // RT-B-4: the holder fund pays out at most FUND_SPEND_PERIOD_BPS of its lifetime inflow per period.
         {
-            let now = Clock::get()?.unix_timestamp;
             let c = &mut ctx.accounts.coin;
             if now.saturating_sub(c.spend_period_start) >= FUND_SPEND_PERIOD_SECS {
                 c.spend_period_start = now;
@@ -1288,21 +1653,69 @@ pub mod onair_coins {
         let c = &mut ctx.accounts.coin;
         c.holder_fund_out = add(c.holder_fund_out, amount)?;
         emit!(HolderFundSpent { coin: coin_key, vote: vote_key, destination, amount, total_out: c.holder_fund_out });
+        if approved_now {
+            emit!(PayeeApproved { coin: coin_key, owner, vote: vote_key });
+        }
+        Ok(())
+    }
+
+    /// A holder with at least 1% of the circulating supply cancels a passed spend vote while its timelock runs
+    /// (P3-01). The vote cannot be spent; the proposer can open a new one and holders can pass it again.
+    pub fn veto_vote(ctx: Context<VetoVote>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let vetoer = ctx.accounts.vetoer.key();
+        let amount = ctx.accounts.vetoer_token.amount;
+        let vote_key = ctx.accounts.vote.key();
+        let coin_key = ctx.accounts.coin.key();
+        let v = &mut ctx.accounts.vote;
+        require!(
+            (v.action == action::HOLDER_FUND_SPEND || v.action == action::HOLDER_BASE_SPEND)
+                && v.status == vote_status::PASSED
+                && !v.consumed
+                && now < v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS),
+            CoinsError::NotVetoable
+        );
+        require!(v.veto_floor > 0 && amount >= v.veto_floor, CoinsError::VetoTooSmall);
+        v.status = vote_status::VETOED;
+        v.consumed = true;
+        emit!(VoteVetoed { coin: coin_key, vote: vote_key, vetoer, vetoer_amount: amount });
         Ok(())
     }
 }
 
-/// RT-B-4: a spend that pays the coin's creator or the vote's proposer needs a bigger yes vote than any other
-/// payee: `payee_floor` yes tokens and yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no.
-fn check_payee_bar(v: &Vote, coin: &Coin, payee: Pubkey) -> Result<()> {
-    if payee == coin.creator || payee == v.proposer {
+/// P3-01 payee rules for a passed spend vote paying token account owner `payee`. A payee that no earlier spend vote
+/// paid, and any payee that is the coin's creator or the vote's proposer, needs the payee bar (`payee_floor` yes tokens,
+/// yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no) and waits PAYEE_TIMELOCK_SECS after the vote passed (holder
+/// veto window). After one such spend a non-creator, non-proposer payee is recorded (`PayeeApproval`) and later votes
+/// for it only face the ordinary money-vote rules. Gives whether the payee was recorded now.
+fn settle_payee(
+    v: &Vote,
+    coin: &Coin,
+    payee: Pubkey,
+    approval: &mut Account<PayeeApproval>,
+    bump: u8,
+    now: i64,
+) -> Result<bool> {
+    let special = payee == coin.creator || payee == v.proposer;
+    let known = approval.owner == payee && approval.coin == v.coin && payee != Pubkey::default();
+    if special || !known {
         require!(v.tally[0] >= v.payee_floor, CoinsError::PayeeBar);
         require!(
             (v.tally[0] as u128) >= (v.tally[1] as u128) * CREATOR_PAYEE_SUPERMAJORITY as u128,
             CoinsError::PayeeBar
         );
+        require!(now >= v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS), CoinsError::PayeeTimelock);
     }
-    Ok(())
+    if !special {
+        if !known {
+            approval.coin = v.coin;
+            approval.owner = payee;
+            approval.approved_at = now;
+            approval.bump = bump;
+        }
+        approval.spends = approval.spends.saturating_add(1);
+    }
+    Ok(!special && !known)
 }
 
 fn book_claimed(ctx: Context<ClaimPartnerFunds>, before: u64, source: u8) -> Result<()> {
@@ -1429,6 +1842,12 @@ pub struct CreateVote<'info> {
     pub escrow: Box<InterfaceAccount<'info, TokenAccount>>,
     #[account(address = coin.base_mint @ CoinsError::BadMint)]
     pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    /// The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04).
+    #[account(seeds = [seeds::DBC_TOKEN_VAULT, base_mint.key().as_ref(), coin.pool.as_ref()], bump, seeds::program = dbc::ID)]
+    pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for.
+    #[account(mut)]
+    pub fund: Option<Box<Account<'info, CreatorFund>>>,
     /// Needed only when the proposer is a holder rather than the creator or keeper.
     pub proposer_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     #[account(mut)]
@@ -1634,6 +2053,34 @@ pub struct FundSpend<'info> {
     #[account(address = coin.quote_mint @ CoinsError::BadMint, mint::token_program = quote_token_program)]
     pub quote_mint: Box<InterfaceAccount<'info, Mint>>,
     pub quote_token_program: Interface<'info, TokenInterface>,
+    /// The payee's approval record (created by the first successful spend to a non-creator, non-proposer payee).
+    #[account(init_if_needed, payer = payer, space = 8 + PayeeApproval::INIT_SPACE,
+        seeds = [seeds::PAYEE, coin.key().as_ref(), destination.owner.as_ref()], bump)]
+    pub payee_approval: Box<Account<'info, PayeeApproval>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct VoteMilestone<'info> {
+    #[account(mut)]
+    pub fund: Box<Account<'info, CreatorFund>>,
+    #[account(mut, has_one = fund @ CoinsError::Unauthorized, has_one = backer @ CoinsError::Unauthorized,
+        seeds = [seeds::CONTRIB, fund.key().as_ref(), backer.key().as_ref()], bump = contribution.bump)]
+    pub contribution: Box<Account<'info, Contribution>>,
+    pub backer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct VetoVote<'info> {
+    #[account(seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    #[account(mut, has_one = coin @ CoinsError::WrongVote)]
+    pub vote: Box<Account<'info, Vote>>,
+    #[account(token::mint = coin.base_mint, token::authority = vetoer)]
+    pub vetoer_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    pub vetoer: Signer<'info>,
 }
 
 #[derive(Accounts)]
@@ -1672,7 +2119,7 @@ pub struct ClaimPartnerFunds<'info> {
 
 #[derive(Accounts)]
 pub struct HolderBaseSpend<'info> {
-    #[account(seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
     pub coin: Box<Account<'info, Coin>>,
     #[account(mut)]
     pub vote: Box<Account<'info, Vote>>,
@@ -1684,4 +2131,91 @@ pub struct HolderBaseSpend<'info> {
     pub base_mint: Box<InterfaceAccount<'info, Mint>>,
     #[account(address = TOKEN_2022_ID @ CoinsError::BadTokenProgram)]
     pub base_token_program: Interface<'info, TokenInterface>,
+    #[account(init_if_needed, payer = payer, space = 8 + PayeeApproval::INIT_SPACE,
+        seeds = [seeds::PAYEE, coin.key().as_ref(), destination.owner.as_ref()], bump)]
+    pub payee_approval: Box<Account<'info, PayeeApproval>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimPoolCreationFee<'info> {
+    #[account(seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Box<Account<'info, CoinsConfig>>,
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    /// CHECK: this program's DBC fee claimer PDA; signs the CPI.
+    #[account(seeds = [seeds::FEE_CLAIMER], bump = config.fee_claimer_bump)]
+    pub fee_claimer: UncheckedAccount<'info>,
+    /// CHECK: must be the coin's DBC config.
+    #[account(address = coin.dbc_config @ CoinsError::BadDbcAccount)]
+    pub dbc_config: UncheckedAccount<'info>,
+    /// CHECK: must be the coin's pool.
+    #[account(mut, address = coin.pool @ CoinsError::BadDbcAccount)]
+    pub pool: UncheckedAccount<'info>,
+    /// Receives the fee on Real coins (wrapped SOL).
+    #[account(mut, address = coin.holder_fund @ CoinsError::BadTokenAccount)]
+    pub holder_fund: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: receives the fee on Play coins; pinned to the coin's creator wallet.
+    #[account(mut, address = coin.creator @ CoinsError::Unauthorized)]
+    pub creator_wallet: UncheckedAccount<'info>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
+    /// CHECK: DBC's event authority PDA.
+    #[account(seeds = [seeds::DBC_EVENT_AUTHORITY], bump, seeds::program = dbc::ID)]
+    pub dbc_event_authority: UncheckedAccount<'info>,
+    /// CHECK: the DBC program.
+    #[account(address = dbc::ID @ CoinsError::BadDbcAccount)]
+    pub dbc_program: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ClaimPositionFee<'info> {
+    #[account(seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Box<Account<'info, CoinsConfig>>,
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    /// CHECK: this program's fee claimer PDA: owner of the position NFT, signs the CPI.
+    #[account(seeds = [seeds::FEE_CLAIMER], bump = config.fee_claimer_bump)]
+    pub fee_claimer: UncheckedAccount<'info>,
+    #[account(init_if_needed, payer = payer, seeds = [seeds::HOLDER_BASE, coin.key().as_ref()], bump,
+        token::mint = base_mint, token::authority = coin, token::token_program = base_token_program)]
+    pub holder_base: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, address = coin.holder_fund @ CoinsError::BadTokenAccount)]
+    pub holder_fund: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = coin.base_mint @ CoinsError::BadMint)]
+    pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(address = TOKEN_2022_ID @ CoinsError::BadTokenProgram)]
+    pub base_token_program: Interface<'info, TokenInterface>,
+    pub quote_token_program: Interface<'info, TokenInterface>,
+    /// CHECK: DAMM v2 pool authority PDA; DAMM checks it.
+    #[account(seeds = [seeds::DAMM_POOL_AUTHORITY], bump, seeds::program = DAMM_V2_ID)]
+    pub damm_pool_authority: UncheckedAccount<'info>,
+    /// CHECK: the DAMM v2 pool (owned by DAMM; DAMM checks mints and vaults against it).
+    #[account(owner = DAMM_V2_ID @ CoinsError::BadDammAccount)]
+    pub damm_pool: UncheckedAccount<'info>,
+    /// CHECK: the fee claimer's position in that pool (DAMM checks it belongs to the pool).
+    #[account(mut, owner = DAMM_V2_ID @ CoinsError::BadDammAccount)]
+    pub position: UncheckedAccount<'info>,
+    /// CHECK: the pool's token A vault (DAMM checks it).
+    #[account(mut)]
+    pub token_a_vault: UncheckedAccount<'info>,
+    /// CHECK: the pool's token B vault (DAMM checks it).
+    #[account(mut)]
+    pub token_b_vault: UncheckedAccount<'info>,
+    /// CHECK: the pool's token A mint (checked here against the coin's mints, by DAMM against the pool).
+    pub token_a_mint: UncheckedAccount<'info>,
+    /// CHECK: the pool's token B mint.
+    pub token_b_mint: UncheckedAccount<'info>,
+    /// CHECK: the position NFT's token account, owned by the fee claimer PDA (DAMM checks it).
+    pub position_nft_account: UncheckedAccount<'info>,
+    /// CHECK: DAMM v2's event authority PDA.
+    #[account(seeds = [seeds::DBC_EVENT_AUTHORITY], bump, seeds::program = DAMM_V2_ID)]
+    pub damm_event_authority: UncheckedAccount<'info>,
+    /// CHECK: the DAMM v2 program.
+    #[account(address = DAMM_V2_ID @ CoinsError::BadDammAccount)]
+    pub damm_program: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
 }
