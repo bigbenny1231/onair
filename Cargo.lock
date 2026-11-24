@@ -2047,6 +2047,7 @@ name = "onair-litesvm-tests"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
+ "anchor-spl",
  "litesvm",
  "onair-calls",
  "onair-coins",
@@ -2056,12 +2057,16 @@ dependencies = [
  "onair-perps",
  "onair-proof",
  "quorum-vaults",
+ "sha2 0.10.9",
+ "solana-account",
  "solana-instruction 4.0.0",
+ "solana-instruction-error",
  "solana-keypair",
  "solana-message",
  "solana-pubkey 4.3.0",
  "solana-signer",
  "solana-transaction",
+ "solana-transaction-error",
 ]
 
 [[package]]
