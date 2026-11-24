@@ -25,7 +25,7 @@ export const ONAIR_PERPS_ERROR__BAD_KIND = 0x1772; // 6002
 export const ONAIR_PERPS_ERROR__WRONG_MINT = 0x1773; // 6003
 /** WrongLink: market link does not match */
 export const ONAIR_PERPS_ERROR__WRONG_LINK = 0x1774; // 6004
-/** BadCut: cut time must be in the future and no later than the pm-AMM end */
+/** BadCut: cut time must be in the future and leave the gap before the pm-AMM end (latest_cut) */
 export const ONAIR_PERPS_ERROR__BAD_CUT = 0x1775; // 6005
 /** MarkUnavailable: pm-AMM market has no live price */
 export const ONAIR_PERPS_ERROR__MARK_UNAVAILABLE = 0x1776; // 6006
@@ -77,6 +77,10 @@ export const ONAIR_PERPS_ERROR__OVERFLOW = 0x178c; // 6028
 export const ONAIR_PERPS_ERROR__WRONG_VERDICT = 0x178d; // 6029
 /** MarkWarmingUp: the average mark does not cover its window yet; poke again later */
 export const ONAIR_PERPS_ERROR__MARK_WARMING_UP = 0x178e; // 6030
+/** MarkLagging: the pool is away from the mark and the mark is still catching up; poke again later */
+export const ONAIR_PERPS_ERROR__MARK_LAGGING = 0x178f; // 6031
+/** OpenInterestCap: open interest on this side is at its cap for the pool's depth */
+export const ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP = 0x1790; // 6032
 
 export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__ALREADY_SETTLED
@@ -91,6 +95,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__EXCLUDED
   | typeof ONAIR_PERPS_ERROR__FREEZE_TOO_LONG
   | typeof ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE
+  | typeof ONAIR_PERPS_ERROR__MARK_LAGGING
   | typeof ONAIR_PERPS_ERROR__MARK_UNAVAILABLE
   | typeof ONAIR_PERPS_ERROR__MARK_WARMING_UP
   | typeof ONAIR_PERPS_ERROR__NOT_ADMIN
@@ -98,6 +103,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__NOT_KEEPER
   | typeof ONAIR_PERPS_ERROR__NOT_KNOCKED
   | typeof ONAIR_PERPS_ERROR__NOT_OWNER
+  | typeof ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP
   | typeof ONAIR_PERPS_ERROR__OVERFLOW
   | typeof ONAIR_PERPS_ERROR__PAST_CUT
   | typeof ONAIR_PERPS_ERROR__PAUSED
@@ -115,7 +121,7 @@ let onairPerpsErrorMessages: Record<OnairPerpsError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
   onairPerpsErrorMessages = {
     [ONAIR_PERPS_ERROR__ALREADY_SETTLED]: `market already settled; use settle`,
-    [ONAIR_PERPS_ERROR__BAD_CUT]: `cut time must be in the future and no later than the pm-AMM end`,
+    [ONAIR_PERPS_ERROR__BAD_CUT]: `cut time must be in the future and leave the gap before the pm-AMM end (latest_cut)`,
     [ONAIR_PERPS_ERROR__BAD_KIND]: `unknown perp kind`,
     [ONAIR_PERPS_ERROR__BAD_LEVERAGE]: `leverage out of range for this market`,
     [ONAIR_PERPS_ERROR__BAD_MODE]: `unknown mode`,
@@ -126,6 +132,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__EXCLUDED]: `wallet is excluded from trading`,
     [ONAIR_PERPS_ERROR__FREEZE_TOO_LONG]: `freeze too long`,
     [ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE]: `leverage too high this close to an edge`,
+    [ONAIR_PERPS_ERROR__MARK_LAGGING]: `the pool is away from the mark and the mark is still catching up; poke again later`,
     [ONAIR_PERPS_ERROR__MARK_UNAVAILABLE]: `pm-AMM market has no live price`,
     [ONAIR_PERPS_ERROR__MARK_WARMING_UP]: `the average mark does not cover its window yet; poke again later`,
     [ONAIR_PERPS_ERROR__NOT_ADMIN]: `only the Onair admin may do this`,
@@ -133,6 +140,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__NOT_KEEPER]: `only the keeper may freeze`,
     [ONAIR_PERPS_ERROR__NOT_KNOCKED]: `position is not knocked out`,
     [ONAIR_PERPS_ERROR__NOT_OWNER]: `only the position owner may close`,
+    [ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP]: `open interest on this side is at its cap for the pool's depth`,
     [ONAIR_PERPS_ERROR__OVERFLOW]: `math overflow`,
     [ONAIR_PERPS_ERROR__PAST_CUT]: `market past its cut; use settle_cut`,
     [ONAIR_PERPS_ERROR__PAUSED]: `Onair is paused`,

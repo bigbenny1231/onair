@@ -17,6 +17,8 @@ import {
   fixEncoderSize,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getI64Decoder,
@@ -65,6 +67,11 @@ export type Dispute = {
   slashed: bigint;
   reward: bigint;
   bump: number;
+  /**
+   * The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool
+   * (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
+   */
+  marketSubject: boolean;
 };
 
 export type DisputeArgs = {
@@ -78,6 +85,11 @@ export type DisputeArgs = {
   slashed: number | bigint;
   reward: number | bigint;
   bump: number;
+  /**
+   * The subject is an onair_markets MarketLink. Nothing pays a market's wronged side from the dispute pool
+   * (holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer.
+   */
+  marketSubject: boolean;
 };
 
 /** Gets the encoder for {@link DisputeArgs} account data. */
@@ -95,6 +107,7 @@ export function getDisputeEncoder(): FixedSizeEncoder<DisputeArgs> {
       ["slashed", getU64Encoder()],
       ["reward", getU64Encoder()],
       ["bump", getU8Encoder()],
+      ["marketSubject", getBooleanEncoder()],
     ]),
     (value) => ({ ...value, discriminator: DISPUTE_DISCRIMINATOR }),
   );
@@ -114,6 +127,7 @@ export function getDisputeDecoder(): FixedSizeDecoder<Dispute> {
     ["slashed", getU64Decoder()],
     ["reward", getU64Decoder()],
     ["bump", getU8Decoder()],
+    ["marketSubject", getBooleanDecoder()],
   ]);
 }
 
@@ -192,5 +206,5 @@ export async function fetchAllMaybeDispute(
 }
 
 export function getDisputeSize(): number {
-  return 108;
+  return 109;
 }

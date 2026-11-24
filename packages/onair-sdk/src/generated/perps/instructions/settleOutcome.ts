@@ -185,7 +185,8 @@ export type SettleOutcomeAsyncInput<
   granteeAuth?: TAccountGranteeAuth;
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   tokenProgram?: TAccountTokenProgram;
-  verdict: TAccountVerdict;
+  /** The market's verdict; optional (wave 1h): a voided market settles without one. */
+  verdict?: TAccountVerdict;
   /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
   marketLink: TAccountMarketLink;
 };
@@ -512,7 +513,8 @@ export type SettleOutcomeInput<
   granteeAuth: TAccountGranteeAuth;
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   tokenProgram?: TAccountTokenProgram;
-  verdict: TAccountVerdict;
+  /** The market's verdict; optional (wave 1h): a voided market settles without one. */
+  verdict?: TAccountVerdict;
   /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
   marketLink: TAccountMarketLink;
 };
@@ -797,7 +799,8 @@ export type ParsedSettleOutcomeInstruction<
     granteeAuth: TAccountMetas[9];
     quorumVaultsProgram: TAccountMetas[10];
     tokenProgram: TAccountMetas[11];
-    verdict: TAccountMetas[12];
+    /** The market's verdict; optional (wave 1h): a voided market settles without one. */
+    verdict?: TAccountMetas[12] | undefined;
     /** The perp's market link: its creator's onair_core Creator PDA must have written the verdict. */
     marketLink: TAccountMetas[13];
   };
@@ -827,6 +830,12 @@ export function parseSettleOutcomeInstruction<
     accountIndex += 1;
     return accountMeta;
   };
+  const getNextOptionalAccount = () => {
+    const accountMeta = getNextAccount();
+    return accountMeta.address === ONAIR_PERPS_PROGRAM_ADDRESS
+      ? undefined
+      : accountMeta;
+  };
   return {
     programAddress: instruction.programAddress,
     accounts: {
@@ -842,7 +851,7 @@ export function parseSettleOutcomeInstruction<
       granteeAuth: getNextAccount(),
       quorumVaultsProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
-      verdict: getNextAccount(),
+      verdict: getNextOptionalAccount(),
       marketLink: getNextAccount(),
     },
     data: getSettleOutcomeInstructionDataDecoder().decode(instruction.data),
