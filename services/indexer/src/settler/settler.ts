@@ -9,11 +9,18 @@
  *
  * Idempotent: a verdict that already exists (a repeat delivery, a second settler, a restart in the middle) is
  * reported as settled without sending anything. Transient trouble (RPC errors, an expired blockhash, the watch window
- * not over yet) is retried with a backoff; a settle the chain can never take (no such call, a house stream, wrong mode,
- * the key is not the creator's, a refusal by the program) is reported as `rejected` so the Bridge stops resending it.
+ * not over yet, a payer short of lamports for the Verdict rent or fee, any System-program or precompile error) is
+ * retried with a backoff and never reported; a settle the chain can never take (no such call, a house stream, wrong
+ * mode, the key is not the creator's, a refusal by the onair_proof program itself) is reported as `rejected` so the
+ * Bridge stops resending it. Everything is keyed by (feedKey, subject): one creator's settle or refusal never answers
+ * for another's.
+ *
+ * Fee payer protection: a settle waits (is not rejected) while the payer is below `minBalanceLamports`, and each creator
+ * may land at most `dailyPerCreator` verdicts per UTC day (the payer pays the Verdict rent), so one creator cannot drain
+ * the shared payer. See deploy/README.md for mainnet guidance.
  * settle_call itself is cranked by the keeper once the verdict exists.
  */
-import type { TransactionSigner } from "@solana/kit";
+import { address, type TransactionSigner } from "@solana/kit";
 import { base58Decode, base58Encode, ChainError, DEFAULT_PUBKEY, OnairClient, type CallAccount, type StreamAccount } from "../chain/onair-client.ts";
 import { OnairIx } from "../chain/onair-ix.ts";
 
@@ -27,7 +34,7 @@ export interface SettleFrameMsg {
   ed25519Ix: string;
 }
 export interface SettleMsg { type: "settle"; creator: string; feedKey: string; sessionId: string; frame: SettleFrameMsg; at: number }
-export type Report = { type: "settled"; subject: string; signature?: string } | { type: "rejected"; subject: string; reason: string };
+export type Report = { type: "settled"; subject: string; feedKey: string; signature?: string } | { type: "rejected"; subject: string; feedKey: string; reason: string };
 
 export interface SettlerOptions {
   client: OnairClient;
@@ -40,6 +47,12 @@ export interface SettlerOptions {
   /** A subject that does not exist on chain this many tries in a row is rejected. */
   missingTries?: number;
   now?: () => number;
+  /** Lamports the payer must hold before a settle is sent (default 0.02 SOL: Verdict rent + fee). Below it settles wait. */
+  minBalanceLamports?: bigint;
+  /** Payer balance in lamports (default: RPC getBalance). */
+  balance?: () => Promise<bigint>;
+  /** Verdicts one creator may have landed per UTC day by this settler; 0 = unlimited (default 200). */
+  dailyPerCreator?: number;
 }
 
 interface Entry { msg: SettleMsg; nextAt: number; attempts: number; missing: number }
@@ -53,6 +66,8 @@ export class Settler {
   private readonly o: SettlerOptions;
   private readonly ixs: OnairIx;
   private readonly queue = new Map<string, Entry>();
+  private readonly spent = new Map<string, { day: number; n: number }>();
+  private lastLowAlert = 0;
   /** What was reported recently, so a relay that re-sends a settle after a reconnect gets its answer again. */
   private readonly done = new Map<string, Report>();
   private running = false;
@@ -76,16 +91,17 @@ export class Settler {
   /** A settle from the relay. A repeat of one in flight is ignored; of a finished one, answered again. */
   accept(msg: SettleMsg): void {
     const subject = msg?.frame?.subject;
-    if (typeof subject !== "string") return;
-    const finished = this.done.get(subject);
+    if (typeof subject !== "string" || typeof msg.feedKey !== "string") return;
+    const k = `${msg.feedKey}:${subject}`;
+    const finished = this.done.get(k);
     if (finished) return this.o.report(finished);
-    if (this.queue.has(subject)) return;
-    this.queue.set(subject, { msg, nextAt: 0, attempts: 0, missing: 0 });
+    if (this.queue.has(k)) return;
+    this.queue.set(k, { msg, nextAt: 0, attempts: 0, missing: 0 });
   }
 
-  private finish(subject: string, r: Report): void {
-    this.queue.delete(subject);
-    this.done.set(subject, r);
+  private finish(k: string, r: Report): void {
+    this.queue.delete(k);
+    this.done.set(k, r);
     if (this.done.size > 2000) this.done.delete(this.done.keys().next().value!);
     this.o.report(r);
   }
@@ -95,11 +111,12 @@ export class Settler {
     if (this.running) return;
     this.running = true;
     try {
-      for (const [subject, e] of [...this.queue]) {
+      for (const [k, e] of [...this.queue]) {
         if (e.nextAt > this.now()) continue;
+        const subject = e.msg.frame.subject;
         try {
           const r = await this.settleOne(e);
-          if (r) this.finish(subject, r);
+          if (r) this.finish(k, r);
         } catch (err) {
           e.attempts++;
           const wait = Math.min(this.o.maxBackoffMs ?? 60_000, (this.o.retryMs ?? 3000) * 2 ** Math.min(e.attempts, 6));
@@ -116,7 +133,8 @@ export class Settler {
   private async settleOne(e: Entry): Promise<Report | undefined> {
     const { frame, feedKey } = e.msg;
     const subject = frame.subject;
-    const reject = (reason: string): Report => ({ type: "rejected", subject, reason });
+    const reject = (reason: string): Report => ({ type: "rejected", subject, feedKey, reason });
+    const settled = (signature?: string): Report => ({ type: "settled", subject, feedKey, ...(signature ? { signature } : {}) });
     const client = this.o.client;
 
     // 1. What was signed is what was announced (the relay checked this too; the chain would refuse a mismatch for a fee).
@@ -160,7 +178,7 @@ export class Settler {
     if (creator.feed_key !== feedKey) return reject("the signing key is not this creator's feed key on chain");
 
     // 3. Already there? (a repeat delivery, another settler, a crash after the send): settled, nothing to send.
-    if (await this.verdictExists(subject, stream.creator)) return { type: "settled", subject };
+    if (await this.verdictExists(subject, stream.creator)) return settled();
     if (call.phase === 2 || call.phase === 3) return reject("the call is already closed without a verdict");
 
     // 4. The chain does not take a verdict before the watch window has ended: wait for its clock.
@@ -171,6 +189,26 @@ export class Settler {
         e.nextAt = this.now() + Math.min(5000, Math.max(500, (notBefore - chainNow) * 1000));
         return undefined;
       }
+    }
+
+    // 4b. Fee payer protection: a creator's daily budget, and a payer floor. Both WAIT; neither rejects a valid settle.
+    const day = Math.floor(this.now() / 86_400_000);
+    const budget = this.o.dailyPerCreator ?? 200;
+    const used = this.spent.get(stream.creator);
+    if (budget > 0 && used && used.day === day && used.n >= budget) {
+      e.nextAt = (day + 1) * 86_400_000;
+      this.log("ALERT: creator reached the daily settle budget; settles wait until tomorrow (UTC)", { creator: stream.creator, budget });
+      return undefined;
+    }
+    const floor = this.o.minBalanceLamports ?? 20_000_000n;
+    const have = await (this.o.balance ?? (() => this.payerBalance()))();
+    if (have < floor) {
+      e.nextAt = this.now() + 30_000;
+      if (this.now() - this.lastLowAlert > 60_000) {
+        this.lastLowAlert = this.now();
+        this.log("ALERT: settler payer balance is below the floor; settles are WAITING (not rejected). Fund the payer.", { payer: this.o.payer.address, lamports: Number(have), floor: Number(floor) });
+      }
+      return undefined;
     }
 
     // 5. Send: [ed25519 precompile, settle_feed], signed by the payer alone, and wait for confirmation.
@@ -190,18 +228,28 @@ export class Settler {
     try {
       const sent = await client.send(ixs, { payer: this.o.payer, computeUnits: 300_000 });
       this.log("bridge settle confirmed on chain", { subject, outcome: frame.outcome, signature: sent.signature });
-      return { type: "settled", subject, signature: sent.signature };
+      const u = this.spent.get(stream.creator);
+      this.spent.set(stream.creator, u && u.day === day ? { day, n: u.n + 1 } : { day, n: 1 });
+      if (this.spent.size > 5000) this.spent.delete(this.spent.keys().next().value!);
+      return settled(sent.signature);
     } catch (err) {
       const ce = err instanceof ChainError ? err : null;
       // Someone else landed it between our check and our send: fine.
-      if (await this.verdictExists(subject, stream.creator).catch(() => false)) return { type: "settled", subject };
+      if (await this.verdictExists(subject, stream.creator).catch(() => false)) return settled();
       if (ce?.errorName === "SubjectNotReady") {
         e.nextAt = this.now() + 3000;
         return undefined;
       }
-      if (ce?.permanent) return reject(`the chain refused the settle: ${ce.errorName ?? ce.message}`.slice(0, 300));
+      // Only the onair_proof program's own refusal is final. A System-program error (insufficient lamports for rent),
+      // the Ed25519 precompile, compute budget, an expired blockhash or the network are transient: retry, never ack.
+      if (ce?.permanent && ce.program === client.ids.onair_proof) return reject(`the chain refused the settle: ${ce.errorName ?? ce.message}`.slice(0, 300));
       throw err;
     }
+  }
+
+  private async payerBalance(): Promise<bigint> {
+    const { value } = await this.o.client.rpc.getBalance(address(this.o.payer.address), { commitment: "confirmed" }).send();
+    return BigInt(value);
   }
 
   /** A real onair_proof Verdict at the PDA. Anything else there (even a System-owned, pre-funded address) is not one. */

@@ -66,6 +66,8 @@ function mkHub(opts: Record<string, unknown> = {}, calls: any[] = []) {
     streamsOf: async () => [{ id: "Stream1" }],
     roomsFor: async () => ({ rooms: ["botball"] }),
     bridgeCalls: async () => calls,
+    call: async (id: string) => ({ id, streamId: "Stream1" }),
+    stream: async (id: string) => ({ id, creatorId: CREATOR, mode: "play" }),
   };
   const hub = new BridgeHub({ indexer, rooms: { publish: (l) => void lines.push(l) }, proofProgramId: PID, log, now: () => 2000, ...opts });
   return { hub, lines, feedKey };
@@ -99,8 +101,8 @@ describe("durable settle queue and ack after chain", () => {
     b.hub.addSettler({ send: (m) => void got.push(JSON.parse(m)) });
     expect(got[0]).toMatchObject({ type: "settle", frame: { subject: frame.subject } });
     expect(got[0].leafMessages).toHaveLength(1);
-    b.hub.report({ type: "settled", subject: frame.subject, signature: "S" });
-    expect(new SettleStore(path).get(frame.subject)?.state).toBe("settled");
+    b.hub.report({ type: "settled", subject: frame.subject, feedKey: b.feedKey, signature: "S" });
+    expect(new SettleStore(path).get(frame.subject, b.feedKey)?.state).toBe("settled");
     expect(b.hub.leavesOf(frame.subject)).toMatchObject({ subject: frame.subject, leaves: [1] });
   });
 
@@ -113,7 +115,7 @@ describe("durable settle queue and ack after chain", () => {
     c.on(JSON.stringify(decision));
     c.on(JSON.stringify(frame));
     await flush();
-    hub.report({ type: "rejected", subject: frame.subject, reason: "BadMode" });
+    hub.report({ type: "rejected", subject: frame.subject, feedKey, reason: "BadMode" });
     await flush();
     expect(c.s.out.filter((m) => m.type === "settle_ack")).toHaveLength(1);
     expect(lines.some((l) => l.type === "system" && /could not be recorded/.test(String(l.text)))).toBe(true);
@@ -242,7 +244,7 @@ describe("origins and the settlers socket", () => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/settlers`, { headers: { authorization: "Bearer secret-token" } });
       const first = await new Promise<any>((r) => ws.on("message", (d) => r(JSON.parse(String(d)))));
       expect(first).toMatchObject({ type: "settle", frame: { subject: frame.subject } });
-      ws.send(JSON.stringify({ type: "settled", subject: frame.subject, signature: "S" }));
+      ws.send(JSON.stringify({ type: "settled", subject: frame.subject, feedKey, signature: "S" }));
       await new Promise((r) => setTimeout(r, 100));
       expect(c.s.out.filter((m) => m.type === "settle_ack")).toHaveLength(1);
       const r = await fetch(`http://127.0.0.1:${port}/settles/${frame.subject}/leaves`);

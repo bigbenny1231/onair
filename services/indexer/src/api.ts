@@ -19,6 +19,32 @@ export interface ApiOptions {
   log?: (msg: string, extra?: Record<string, unknown>) => void;
   /** Mints the wallet holds a non-zero balance of (RPC getTokenAccountsByOwner); used for chat badges. */
   heldMints?: (wallet: string) => Promise<string[]>;
+  /** WebSocket clients one client address may hold (default 20). */
+  wsMaxPerIp?: number;
+  /** Believe X-Forwarded-For from a private-network peer (the Caddy container). Default true; false = always the socket address. */
+  trustProxy?: boolean;
+}
+
+/** Peers on the internal network (loopback, RFC 1918, ULA): the only ones whose X-Forwarded-For is believed. */
+export function isPrivatePeer(a: string | undefined): boolean {
+  if (!a) return false;
+  const v = a.replace(/^::ffff:/i, "").toLowerCase();
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(v) || v === "::1" || /^f[cd][0-9a-f]{2}:/.test(v);
+}
+
+/**
+ * The client address of a request: the socket's, or, when the socket peer is on the internal network (Caddy), the
+ * address Caddy wrote in X-Forwarded-For (it overwrites what the client sent). `internal` = a service call with no
+ * header (the relay), which is not an internet client.
+ */
+export function clientIp(req: IncomingMessage, trustProxy = true): { ip: string; internal: boolean } {
+  const peer = req.socket.remoteAddress ?? "?";
+  if (trustProxy && isPrivatePeer(peer)) {
+    const xff = String(req.headers["x-forwarded-for"] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (xff.length) return { ip: xff[xff.length - 1]!, internal: false };
+    return { ip: peer, internal: true };
+  }
+  return { ip: peer, internal: false };
 }
 
 type Handler = (p: Record<string, string>, q: URLSearchParams, req: IncomingMessage) => Promise<unknown>;
@@ -83,6 +109,9 @@ export function validTopic(t: string): boolean {
   return !!m && ADDR.test(m[2]!);
 }
 const MAX_WS_CLIENTS = 2000;
+/** Slots only internal services (the relay's call feed) may use, so a flood of public sockets cannot lock them out. */
+const WS_INTERNAL_RESERVE = 50;
+const DEFAULT_WS_PER_IP = 20;
 const HELD_MINTS_TTL_MS = 60_000;
 const HELD_MINTS_CONCURRENCY = 4;
 const LEADERBOARD_TTL_MS = 5_000;
@@ -230,11 +259,14 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     return { ok: true, count: items.length };
   });
 
-  // Signed question metadata: bounded per client address and per signing wallet (the address is the socket's, not a header: headers are spoofable).
+  // Signed question metadata: bounded per real client address (before any body or signature work, so junk cannot
+  // reach the crypto) and, once the signature is proven, per signing wallet. The address comes from Caddy's
+  // X-Forwarded-For, believed only from a private-network peer (clientIp).
   const metaByIp = new RateLimit(30, 60_000);
   const metaByWallet = new RateLimit(12, 60_000);
+  const seenSigs = new Map<string, number>();
   route("POST", "/v1/questions", async (_p, _q, req) => {
-    if (!metaByIp.take(req.socket.remoteAddress ?? "?")) throw new HttpError(429, "slow down");
+    if (!metaByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
     const b = (await body(req, 8 * 1024)) as { message?: unknown; signature?: unknown } | null;
     if (!b || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "message and signature are required");
     if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new HttpError(400, "signature must be 64 bytes of hex");
@@ -257,6 +289,10 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     } catch { ok = false; }
     if (!ok) throw new HttpError(401, "bad signature");
     if (!metaByWallet.take(authority)) throw new HttpError(429, "slow down");
+    // A captured signed message cannot be replayed inside its 300 s window (it could revert newer params).
+    const nowS = Date.now();
+    for (const [k, t] of seenSigs) if (nowS - t > 330_000) seenSigs.delete(k); else break;
+    if (seenSigs.has(b.signature.toLowerCase())) throw new HttpError(409, "this signed message was already received");
     // The chain decides who may speak for a stream: its authority or its operator, on a creator stream (never a house channel).
     const st = await o.db.account(stream);
     if (!st || st.name !== "Stream") throw new HttpError(404, "stream not found");
@@ -265,7 +301,13 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     // ...and only for a question that stream actually opened: the metadata is bound to a Call on it.
     const call = (await o.db.accountsByName("Call", "AND data->>'stream' = $2 AND data->>'question_hash' = $3", [stream, m.questionHash]))[0];
     if (!call) throw new HttpError(409, "no call on this stream asks that question yet (retry once the call is indexed)");
-    await o.db.putMeta("question", m.questionHash, { text: m.text, ...(m.template !== undefined ? { template: m.template } : {}), ...(m.params !== undefined ? { params: m.params } : {}) });
+    // The text is bound to its hash (sha256), so it is the same whoever publishes it: stored under the hash alone.
+    await o.db.putMeta("question", m.questionHash, { text: m.text });
+    // Template and params are the creator's own and are stored per (stream, hash): another creator opening a call with
+    // the same question hash on THEIR stream cannot overwrite them. Replaced as a whole, so a field can be unset.
+    await o.db.replaceMeta("qmeta", `${stream}:${m.questionHash}`, { ...(m.template !== undefined ? { template: m.template } : {}), ...(m.params !== undefined ? { params: m.params } : {}) });
+    seenSigs.set(b.signature.toLowerCase(), nowS);
+    if (seenSigs.size > 5000) seenSigs.delete(seenSigs.keys().next().value!);
     return { ok: true };
   });
 
@@ -302,8 +344,13 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // (or "unsubscribe"); the server pushes {"topic", "data"} with the same shapes as REST.
   const wss = new WebSocketServer({ server, path: "/v1/ws", maxPayload: 16 * 1024 });
   const subs = new Map<WebSocket, Set<string>>();
-  wss.on("connection", (ws) => {
+  const perIpSockets = new Map<string, number>();
+  wss.on("connection", (ws, req) => {
+    const who = clientIp(req, o.trustProxy ?? true);
+    // Public clients: capped per address and kept out of the slots reserved for internal services.
+    if (!who.internal && (subs.size >= MAX_WS_CLIENTS - WS_INTERNAL_RESERVE || (perIpSockets.get(who.ip) ?? 0) >= (o.wsMaxPerIp ?? DEFAULT_WS_PER_IP))) return void ws.close(1013, "too many clients");
     if (subs.size >= MAX_WS_CLIENTS) return void ws.close(1013, "too many clients");
+    if (!who.internal) perIpSockets.set(who.ip, (perIpSockets.get(who.ip) ?? 0) + 1);
     subs.set(ws, new Set());
     ws.on("message", (raw) => {
       let m: { subscribe?: string[] | string; unsubscribe?: string[] | string };
@@ -317,7 +364,14 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
       ws.send(JSON.stringify({ subscribed: [...set] }));
     });
-    ws.on("close", () => subs.delete(ws));
+    ws.on("close", () => {
+      subs.delete(ws);
+      if (!who.internal) {
+        const n = (perIpSockets.get(who.ip) ?? 1) - 1;
+        if (n <= 0) perIpSockets.delete(who.ip);
+        else perIpSockets.set(who.ip, n);
+      }
+    });
   });
 
   const push = (topic: string, data: unknown) => {

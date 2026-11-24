@@ -40,7 +40,7 @@ class Chain extends OnairClient {
 }
 
 const wall = { t: 0 };
-async function setup(over: { house?: boolean; streamMode?: number; feedKeyOnChain?: string; notBefore?: number | null; phase?: number } = {}) {
+async function setup(over: { house?: boolean; streamMode?: number; feedKeyOnChain?: string; notBefore?: number | null; phase?: number; settler?: Record<string, unknown> } = {}) {
   const c = new Chain();
   const payer = await generateKeyPairSigner();
   const subject = (await generateKeyPairSigner()).address;
@@ -55,7 +55,7 @@ async function setup(over: { house?: boolean; streamMode?: number; feedKeyOnChai
   c.streams.set(stream, { creator, mode: over.streamMode ?? 0, is_house: over.house ?? false });
   c.creators.set(creator, { feed_key: over.feedKeyOnChain ?? feedKey });
   const reports: Report[] = [];
-  const settler = new Settler({ client: c, payer, report: (r) => void reports.push(r), retryMs: 1, maxBackoffMs: 2, now: () => wall.t });
+  const settler = new Settler({ client: c, payer, report: (r) => void reports.push(r), retryMs: 1, maxBackoffMs: 2, now: () => wall.t, balance: async () => 10n ** 9n, ...(over.settler ?? {}) });
   (settler as any).ixs.subjectNotBefore = async () => over.notBefore ?? null;
   const delivery: SettleMsg = { type: "settle", creator, feedKey, sessionId: "aa".repeat(16), at: 1, frame: { subject, mode: 0, outcome: 1, evidenceRoot: hex(root), settleMsg: hex(msg), settleSig: hex(sig), ed25519Ix: "" } };
   return { c, payer, subject, creator, settler, reports, delivery, sig, feedPub };
@@ -86,7 +86,7 @@ describe("Settler", () => {
     expect(ixs[1]!.programAddress).toBe(t.c.ids.onair_proof);
     const signers = ixs.flatMap((i) => (i.accounts ?? []) as any[]).filter((a) => a.signer).map((a) => a.address);
     expect([...new Set(signers)]).toEqual([t.payer.address]);
-    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, signature: "SIG1" }]);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, feedKey: t.delivery.feedKey, signature: "SIG1" }]);
     expect(t.settler.pending).toBe(0);
   });
 
@@ -96,7 +96,7 @@ describe("Settler", () => {
     t.settler.accept(t.delivery);
     await pass(t.settler);
     expect(t.c.sent).toHaveLength(0);
-    expect(t.reports).toEqual([{ type: "settled", subject: t.subject }]);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, feedKey: t.delivery.feedKey }]);
     t.settler.accept(t.delivery); // the relay resends after a reconnect
     expect(t.reports).toHaveLength(2);
     expect(t.c.sent).toHaveLength(0);
@@ -131,15 +131,15 @@ describe("Settler", () => {
     t.c.sendErrors.push(new ChainError("blockhash expired", { permanent: false }), new Error("rpc down"));
     t.settler.accept(t.delivery);
     for (let i = 0; i < 6 && !t.reports.length; i++) { wall.t += 100_000; await pass(t.settler); }
-    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, signature: "SIG1" }]);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, feedKey: t.delivery.feedKey, signature: "SIG1" }]);
   });
 
   it("reports a settle the chain refuses for good as rejected (so the Bridge stops resending)", async () => {
     const t = await setup();
-    t.c.sendErrors.push(new ChainError("refused (BadMode)", { permanent: true, code: 6001, errorName: "BadMode" }));
+    t.c.sendErrors.push(new ChainError("refused (BadMode)", { permanent: true, program: t.c.ids.onair_proof, code: 6001, errorName: "BadMode" }));
     t.settler.accept(t.delivery);
     await pass(t.settler);
-    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: expect.stringContaining("BadMode") }]);
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, feedKey: t.delivery.feedKey, reason: expect.stringContaining("BadMode") }]);
   });
 
   it.each([
@@ -152,7 +152,7 @@ describe("Settler", () => {
     t.settler.accept(t.delivery);
     await pass(t.settler);
     expect(t.c.sent).toHaveLength(0);
-    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: expect.stringMatching(re) }]);
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, feedKey: t.delivery.feedKey, reason: expect.stringMatching(re) }]);
   });
 
   it("rejects a frame whose fields differ from the signed message, and malformed hex", async () => {
@@ -171,6 +171,73 @@ describe("Settler", () => {
     t.c.calls.clear();
     t.settler.accept(t.delivery);
     for (let i = 0; i < 12 && !t.reports.length; i++) { wall.t += 100_000; await pass(t.settler); }
-    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, reason: "no such call on chain" }]);
+    expect(t.reports).toEqual([{ type: "rejected", subject: t.subject, feedKey: t.delivery.feedKey, reason: "no such call on chain" }]);
+  });
+});
+
+describe("Settler round 2 (judge-off-a)", () => {
+  it("a System-program / insufficient-funds refusal is transient: retried, never rejected, never reported", async () => {
+    const t = await setup();
+    t.c.sendErrors.push(new ChainError("Transfer: insufficient lamports (custom program error 0x1)", { permanent: true, program: "11111111111111111111111111111111", code: 1 }));
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.reports).toHaveLength(0); // not rejected, not acked
+    wall.t += 10_000;
+    await pass(t.settler);
+    expect(t.reports).toEqual([{ type: "settled", subject: t.subject, feedKey: t.delivery.feedKey, signature: "SIG1" }]); // landed on the retry
+  });
+
+  it("an error with no program (raw RPC error) is transient too", async () => {
+    const t = await setup();
+    t.c.sendErrors.push(new ChainError("InsufficientFundsForRent", { permanent: true }));
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.reports).toHaveLength(0);
+    expect(t.settler.pending).toBe(1);
+  });
+
+  it("waits (nothing sent, nothing rejected) while the payer is below the floor, and settles once funded", async () => {
+    let lamports = 1_000n;
+    const t = await setup({ settler: { balance: async () => lamports, minBalanceLamports: 20_000_000n } });
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(0);
+    expect(t.reports).toHaveLength(0);
+    lamports = 1_000_000_000n;
+    wall.t += 60_000;
+    await pass(t.settler);
+    expect(t.reports).toMatchObject([{ type: "settled" }]);
+  });
+
+  it("a creator's daily budget makes the next settle wait until the next UTC day, without rejecting it", async () => {
+    wall.t = 5 * 86_400_000 + 1000;
+    const t = await setup({ settler: { dailyPerCreator: 1 } });
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.reports).toHaveLength(1);
+    // a second call of the same creator
+    const subject2 = (await generateKeyPairSigner()).address;
+    const root = bytes(32, 9);
+    t.c.calls.set(subject2, { stream: [...t.c.streams.keys()][0], phase: 1 });
+    const d2: SettleMsg = { ...t.delivery, frame: { ...t.delivery.frame, subject: subject2, settleMsg: hex(settleMessage(t.c.ids.onair_proof, 0, 0, subject2, 1, root, 0n)) } };
+    t.settler.accept(d2);
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(1);
+    expect(t.reports).toHaveLength(1);
+    wall.t += 86_400_000;
+    await pass(t.settler);
+    expect(t.c.sent).toHaveLength(2);
+    wall.t = 0;
+  });
+
+  it("settles of different feed keys for the same subject are separate: one's refusal does not answer the other", async () => {
+    const t = await setup();
+    const other = { ...t.delivery, feedKey: base58Encode(bytes(32, 8)) };
+    t.settler.accept(other); // wrong key for this creator on chain: rejected
+    await pass(t.settler);
+    expect(t.reports).toMatchObject([{ type: "rejected", feedKey: other.feedKey }]);
+    t.settler.accept(t.delivery); // the real one is not answered from the cache
+    await pass(t.settler);
+    expect(t.reports.at(-1)).toMatchObject({ type: "settled", feedKey: t.delivery.feedKey });
   });
 });

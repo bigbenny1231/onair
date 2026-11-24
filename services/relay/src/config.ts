@@ -33,6 +33,12 @@ export interface RelayConfig {
   /** Durable settle queue file (JSON); empty = memory only (lost on restart). */
   settleQueuePath: string;
   maxSocketsPerIp: number;
+  /** Bridge memory bounds (bytes kept per session / in all), see BridgeHub. */
+  maxSessionBytes: number;
+  maxTotalBytes: number;
+  /** Unfinished settles allowed in total and per feed key (a full queue refuses the newcomer). */
+  maxPendingSettles: number;
+  maxPendingSettlesPerKey: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -61,6 +67,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     corsOrigin: env.RELAY_CORS_ORIGIN ?? "",
     settleQueuePath: env.RELAY_SETTLE_QUEUE ?? "",
     maxSocketsPerIp: Number(env.RELAY_MAX_SOCKETS_PER_IP ?? 24),
+    maxSessionBytes: Number(env.RELAY_MAX_SESSION_BYTES ?? 8 * 1024 * 1024),
+    maxTotalBytes: Number(env.RELAY_MAX_TOTAL_BYTES ?? 96 * 1024 * 1024),
+    maxPendingSettles: Number(env.RELAY_MAX_PENDING_SETTLES ?? 5000),
+    maxPendingSettlesPerKey: Number(env.RELAY_MAX_PENDING_SETTLES_PER_KEY ?? 50),
   };
 }
 

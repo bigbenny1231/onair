@@ -184,6 +184,15 @@ export class Db {
     return (await this.q<FeedSigRow>("SELECT subject, signature, feed_key, feed_sig, message FROM feed_sigs WHERE subject = $1", [subject]))[0] ?? null;
   }
 
+  /** Replaces the whole document (putMeta merges, so it can never remove a field). */
+  async replaceMeta(kind: string, id: string, data: Json): Promise<void> {
+    await this.q(
+      `INSERT INTO offchain_meta (kind, id, data) VALUES ($1,$2,$3)
+       ON CONFLICT (kind, id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      [kind, id, data],
+    );
+  }
+
   async meta(kind: string, ids?: string[]): Promise<Map<string, Json>> {
     const rows = ids
       ? await this.q<{ id: string; data: Json }>("SELECT id, data FROM offchain_meta WHERE kind = $1 AND id = ANY($2)", [kind, ids])

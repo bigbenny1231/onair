@@ -53,7 +53,7 @@ usermod -aG docker onair
 # As onair.
 git clone <repo-url> ~/onair && cd ~/onair/deploy
 cp .env.example .env && chmod 600 .env
-openssl rand -hex 32   # run three times: GATEWAY_TOKEN, AGENTS_TOKEN, POSTGRES_PASSWORD
+openssl rand -hex 32   # run once per secret: GATEWAY_TOKEN (admin), GATEWAY_TOKEN_RELAY, GATEWAY_TOKEN_HOUSE, GATEWAY_TOKEN_AGENTS, AGENTS_TOKEN, POSTGRES_PASSWORD
 nano .env              # domain, email, tokens, and the API keys when you have them
 ```
 
@@ -106,8 +106,9 @@ what this gateway sees. Set a hard spend limit at Anthropic and Google as the re
 (`config/routes.json`, `budgets`): vault reviews and verdicts have a protected floor, public jobs (chat moderation,
 question and coin checks) may use at most 15% and house content (host lines, coach picks, chess) at most 30%, so a chat
 flood cannot starve a verdict. Chat lines are held, not sent to Haiku, while the local guard is down. The gateway
-refuses `GATEWAY_DRY_RUN=true` when an API key is set. `GATEWAY_CALLER_TOKENS` gives callers their own token with a job
-allow-list (`name:token:job1|job2`); `GATEWAY_TOKEN` keeps full access.
+refuses `GATEWAY_DRY_RUN=true` when an API key is set. The compose file builds `GATEWAY_CALLER_TOKENS` so each caller has its own token and only its own jobs (relay: `chat_moderation`; house runner:
+`coach_pick`, `headline_chess`; agents: the screening, host, vault and verdict jobs; the proof worker calls none). `GATEWAY_TOKEN` (full access) is for
+admin use inside the gateway container only and is given to no other service.
 
 **Events for the agents.** The agents poll for what they need and need nothing posted to them: vault state from the
 chain (`AGENTS_CHAIN=solana`), grade M verdict requests from the indexer and proof worker, host packs from the house
@@ -169,3 +170,20 @@ Paths inside the containers are unchanged (`/keys/<file>`).
 The relay keeps every verified Bridge settle in `/data/settle-queue.json` (volume `relay_data`); the `settler` service
 connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the transaction and reports back. Watch
 `docker compose logs settler relay` for `bridge settle confirmed on chain`; a low payer balance is logged as WARNING.
+
+
+## Public edge, limits and the settler payer (round 2)
+
+- Caddy blocks `/relay/settlers` and `/api/v1/admin/*` from the internet (404). The settler and the relay's admin writes use the internal network.
+- Caddy overwrites `X-Forwarded-For` with the real client address on `/api/*` and `/relay/*`. The indexer believes that header only from a
+  private-network peer (the Caddy container) and uses it for every per-address limit (`POST /v1/questions`, WebSocket clients:
+  `INDEXER_WS_MAX_PER_IP`). Calls with no header from inside the network (the relay's call feed) are internal and keep reserved WebSocket slots.
+- `POST /v1/questions` stores the creator's template and params per (stream, question hash); the text is hash-bound and shared.
+- The relay keeps Bridge settles keyed by (feed key, subject) and refuses a settle whose call is not on one of that creator's streams.
+  Its memory is bounded (`RELAY_MAX_SESSION_BYTES`, `RELAY_MAX_TOTAL_BYTES`, `RELAY_MAX_PENDING_SETTLES[_PER_KEY]`); a full queue refuses the newcomer.
+  The settle queue file is an append-only log, compacted at start; an old single-JSON file is converted on first start.
+- Settler payer: the settler pays the Verdict rent and the fee for every Bridge settle. It waits (never rejects) below
+  `SETTLER_MIN_BALANCE_LAMPORTS` and logs `ALERT` lines; each creator may land `SETTLER_DAILY_PER_CREATOR` verdicts per UTC day. Watch the logs for
+  `ALERT:` and fund the payer. Mainnet guidance: keep the payer a dedicated hot key funded for a few days only (top it up from a cold wallet),
+  lower the daily budget to what real creators need, alert on the low-balance line, and prefer having the creator's authority co-sign as rent payer
+  (a program change) before opening settles to anonymous creators.
