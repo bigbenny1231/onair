@@ -33,7 +33,7 @@ export class PermanentChainError extends Error {
 
 /**
  * Chain writes the proof worker makes. commitFrames must be idempotent: if a FrameRoot for the
- * subject already holds the same root and count it returns { status: "already" }; a different
+ * subject already holds the same root and count it answers { status: "already" }; a different
  * root is a PermanentChainError (onair_proof's FrameRoot is init-once per subject).
  */
 export interface ChainAdapter {

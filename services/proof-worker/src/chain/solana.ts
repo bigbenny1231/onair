@@ -65,7 +65,7 @@ function describe(err: unknown): { text: string; customCode?: number } {
 
 /**
  * Posts frame roots with onair_proof commit_frames. Idempotent: it reads the FrameRoot PDA first,
- * returns "already" when the same root is there and refuses a different one, and re-reads after
+ * answers "already" when the same root is there and refuses a different one, and re-reads after
  * any failed send so a lost confirmation or a race with another worker never double-posts.
  */
 export class SolanaChainAdapter implements ChainAdapter {

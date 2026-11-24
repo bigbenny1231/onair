@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { AccountRole, address, getAddressEncoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
 import { PermanentChainError, type ChainAdapter, type CommitFramesArgs } from "../src/chain/adapter.js";
@@ -125,5 +126,31 @@ describe("postWithRetry", () => {
     expect(backoffMs(4, p, () => 1)).toBe(4000);
     expect(backoffMs(20, p, () => 1)).toBe(30_000);
     expect(backoffMs(2, p, () => 0)).toBe(800);
+  });
+});
+
+describe("hand codec vs the Anchor IDL (idls/onair_proof.json, once it lands on this branch)", () => {
+  const idlPath = new URL("../../../idls/onair_proof.json", import.meta.url);
+  const has = existsSync(idlPath);
+  it.skipIf(!has)("discriminators, account order and flags, and arg order and types match", () => {
+    const idl = JSON.parse(readFileSync(idlPath, "utf8"));
+    const ix = idl.instructions.find((i: { name: string }) => i.name === "commit_frames");
+    expect(Buffer.from(ix.discriminator).equals(Buffer.from(COMMIT_FRAMES_DISCRIMINATOR))).toBe(true);
+    expect(ix.accounts.map((a: { name: string; writable?: boolean; signer?: boolean }) => [a.name, !!a.writable, !!a.signer])).toEqual([
+      ["payer", true, true],
+      ["feed", false, true],
+      ["creator", false, false],
+      ["frames", true, false],
+      ["system_program", false, false],
+    ]);
+    expect(ix.args).toEqual([
+      { name: "subject", type: "pubkey" },
+      { name: "root", type: { array: ["u8", 32] } },
+      { name: "frame_count", type: "u32" },
+      { name: "first_ts", type: "i64" },
+      { name: "last_ts", type: "i64" },
+    ]);
+    const acc = idl.accounts.find((a: { name: string }) => a.name === "FrameRoot");
+    expect(Buffer.from(acc.discriminator).equals(Buffer.from(FRAME_ROOT_DISCRIMINATOR))).toBe(true);
   });
 });

@@ -102,6 +102,7 @@ async function main() {
   repost?.unref();
 
   const server = createProofServer(worker, store, cfg.token, logger, {
+    publicBase: cfg.publicBase,
     allowedSources: (src) => {
       const s = src as { kind: string; url?: string };
       if (s.kind === "url") checkSourceUrl(s.url ?? "", cfg.allowFileInputs);

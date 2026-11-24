@@ -2,6 +2,7 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { JpegSplitter } from "./jpeg.js";
+import { AsyncQueue } from "./queue.js";
 import type { CapturedFrame, FrameSource } from "./types.js";
 
 export interface FfmpegSourceOptions {
@@ -88,27 +89,26 @@ export class FfmpegFrameSource implements FrameSource {
     this.segmentsDir = o.segmentsDir;
   }
 
-  async *frames(): AsyncIterable<CapturedFrame> {
-    if (this.proc) throw new Error("frames() can only be iterated once");
-    if (this.closed) return;
+  /** Starts ffmpeg at once (a listener is then ready for its publisher) and hands out its frames. */
+  frames(): AsyncIterable<CapturedFrame> {
+    if (this.proc) throw new Error("frames() can only be called once");
+    const queue = new AsyncQueue<CapturedFrame>(() => {
+      const p = this.proc;
+      if (p && p.exitCode === null && p.signalCode === null) p.kill("SIGTERM");
+    });
+    if (this.closed) {
+      queue.end();
+      return queue;
+    }
     if (this.segmentsDir) mkdirSync(this.segmentsDir, { recursive: true });
     const now = this.o.now ?? Date.now;
     const intervalMs = (this.o.intervalSec ?? 2) * 1000;
     const startTs = this.o.startTs ?? now();
     const proc = spawn(this.o.ffmpegPath ?? "ffmpeg", ffmpegArgs(this.o), { stdio: ["ignore", "pipe", "pipe"] });
     this.proc = proc;
-
-    const queue: CapturedFrame[] = [];
-    let done = false;
-    let failure: Error | null = null;
-    let wake: (() => void) | null = null;
-    const notify = () => {
-      const w = wake;
-      wake = null;
-      w?.();
-    };
     let stderr = "";
     let index = 0;
+    let failed = false;
     const splitter = new JpegSplitter();
 
     proc.stdout.on("data", (chunk: Buffer) => {
@@ -119,40 +119,25 @@ export class FfmpegFrameSource implements FrameSource {
           queue.push({ ts, jpeg });
         }
       } catch (err) {
-        failure = err instanceof Error ? err : new Error(String(err));
+        failed = true;
+        queue.fail(err);
         proc.kill("SIGKILL");
       }
-      notify();
     });
     proc.stderr.on("data", (c: Buffer) => {
       stderr = (stderr + c.toString("utf8")).slice(-4000);
     });
     proc.on("error", (err) => {
-      failure = err;
-      done = true;
-      notify();
+      failed = true;
+      queue.fail(err);
     });
     proc.on("close", (code, signal) => {
-      if (!failure && !this.closed && code !== 0) {
-        failure = new Error(`ffmpeg exited with ${code ?? signal}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`);
+      if (!failed && !this.closed && code !== 0) {
+        queue.fail(new Error(`ffmpeg exited with ${code ?? signal}: ${stderr.trim().split("\n").slice(-3).join(" | ")}`));
       }
-      done = true;
-      notify();
+      queue.end();
     });
-
-    try {
-      for (;;) {
-        if (queue.length) {
-          yield queue.shift()!;
-          continue;
-        }
-        if (failure) throw failure;
-        if (done) return;
-        await new Promise<void>((r) => (wake = r));
-      }
-    } finally {
-      if (!done) proc.kill("SIGTERM");
-    }
+    return queue;
   }
 
   async close(): Promise<void> {

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AsyncQueue } from "../src/sources/queue.js";
 import type { CapturedFrame, FrameSource } from "../src/sources/types.js";
 
 export const tmp = (prefix = "pw-") => mkdtempSync(join(tmpdir(), prefix));
@@ -61,43 +62,26 @@ export function fakeJpeg(tag: string, size = 300): Uint8Array {
 /** FrameSource driven by the test: push frames, end or fail it. */
 export class FakeSource implements FrameSource {
   readonly kind = "fake";
-  private queue: CapturedFrame[] = [];
-  private wake: (() => void) | null = null;
-  private ended = false;
-  private error: Error | null = null;
+  private readonly queue = new AsyncQueue<CapturedFrame>();
   closed = false;
 
   constructor(readonly segmentsDir?: string) {}
 
   push(f: CapturedFrame) {
     this.queue.push(f);
-    this.wake?.();
   }
   end() {
-    this.ended = true;
-    this.wake?.();
+    this.queue.end();
   }
   fail(err: Error) {
-    this.error = err;
-    this.wake?.();
+    this.queue.fail(err);
   }
-
-  async *frames(): AsyncIterable<CapturedFrame> {
-    for (;;) {
-      if (this.queue.length) {
-        yield this.queue.shift()!;
-        continue;
-      }
-      if (this.error) throw this.error;
-      if (this.ended || this.closed) return;
-      await new Promise<void>((r) => (this.wake = r));
-      this.wake = null;
-    }
+  frames(): AsyncIterable<CapturedFrame> {
+    return this.queue;
   }
-
   async close() {
     this.closed = true;
-    this.wake?.();
+    this.queue.end();
   }
 }
 

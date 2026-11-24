@@ -40,3 +40,8 @@ Icons and marks (coins, creators, identicons, vaults) are original to this proje
 - **drand quicknet** public randomness by the League of Entropy: https://drand.love. The round 123 test vector matches https://github.com/noislabs/drand-verify.
 - **ws** 8.23.0 (MIT): https://github.com/websockets/ws
 - Higher or Lower fact sets: 2020 US census city populations (US Census Bureau), mountain heights and river lengths from public reference figures.
+
+## Proof worker (services/proof-worker)
+- **FFmpeg** 7.1.1 (GPL v2+ build with libx264): frame grabs and Verify clip segments. The Docker image copies the static `ffmpeg`/`ffprobe` binaries from `mwader/static-ffmpeg` (https://github.com/wader/static-ffmpeg); FFmpeg source: https://ffmpeg.org. It runs as a separate process.
+- **@solana/kit** 8.6 (MIT) by Anza: https://github.com/anza-xyz/kit
+- **livekit-server-sdk** 2.20 (Apache-2.0) by LiveKit: https://github.com/livekit/node-sdks

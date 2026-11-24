@@ -84,31 +84,48 @@ export class LiveKitFrameSource implements FrameSource {
     }
   }
 
-  async *frames(): AsyncIterable<CapturedFrame> {
-    const trackSid = await this.findVideoTrack();
-    // Start iterating the listener first so ffmpeg is listening before egress connects.
-    const it = this.listener.frames()[Symbol.asyncIterator]();
-    const first = it.next();
-    first.catch(() => undefined); // surfaced below when awaited
-    try {
-      const out = new StreamOutput({ protocol: StreamProtocol.RTMP, urls: [this.o.pushUrl] });
-      const { egressId } = await this.o.egress.startTrackCompositeEgress(this.o.room, out, { videoTrackId: trackSid });
-      this.egressId = egressId;
-    } catch (err) {
-      // Nothing will ever publish to the listener: stop it so its pending read ends.
-      await this.listener.close();
-      throw err;
-    }
-    try {
-      let r = await first;
-      while (!r.done) {
-        yield r.value;
-        r = await it.next();
+  frames(): AsyncIterable<CapturedFrame> {
+    let inner: AsyncIterator<CapturedFrame> | null = null;
+    let started: Promise<void> | null = null;
+    const start = async () => {
+      const trackSid = await this.findVideoTrack();
+      // The listener's ffmpeg starts now, so it is listening before egress connects.
+      inner = this.listener.frames()[Symbol.asyncIterator]();
+      try {
+        const out = new StreamOutput({ protocol: StreamProtocol.RTMP, urls: [this.o.pushUrl] });
+        const { egressId } = await this.o.egress.startTrackCompositeEgress(this.o.room, out, { videoTrackId: trackSid });
+        this.egressId = egressId;
+      } catch (err) {
+        // Nothing will ever publish to the listener: stop it.
+        await this.listener.close();
+        throw err;
       }
-    } finally {
+    };
+    const cleanup = async () => {
       await this.stopEgress();
       await this.listener.close();
-    }
+    };
+    return {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<CapturedFrame>> => {
+          started ??= start();
+          try {
+            await started;
+            const r = await inner!.next();
+            if (r.done) await cleanup();
+            return r;
+          } catch (err) {
+            await cleanup();
+            throw err;
+          }
+        },
+        return: async (): Promise<IteratorResult<CapturedFrame>> => {
+          await cleanup();
+          await inner?.return?.();
+          return { value: undefined, done: true };
+        },
+      }),
+    };
   }
 
   private async stopEgress() {

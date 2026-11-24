@@ -4,6 +4,8 @@ export interface Config {
   port: number;
   host: string;
   token: string | null;
+  /** Path prefix the public API is served under (Caddy serves it at /proof), used in frame and clip URLs. */
+  publicBase: string;
   dataDir: string;
   ffmpegPath: string;
   intervalSec: number;
@@ -47,6 +49,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: num(env.PORT, 8791, "PORT", 1),
     host: env.HOST ?? "0.0.0.0",
     token: s(env.PROOF_WORKER_TOKEN),
+    publicBase: (env.PROOF_PUBLIC_BASE ?? "").replace(/\/+$/, ""),
     dataDir: env.PROOF_DATA_DIR ?? "/data",
     ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg",
     intervalSec: num(env.PROOF_FRAME_INTERVAL_SEC, 2, "PROOF_FRAME_INTERVAL_SEC", 0.5),

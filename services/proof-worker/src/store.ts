@@ -10,7 +10,7 @@ import { leafHash, toHex } from "./merkle.js";
  */
 export interface BlobStore {
   readonly kind: string;
-  /** Stores bytes under their sha256 and returns the hex hash. Idempotent. */
+  /** Stores bytes under their sha256 and gives back the hex hash. Idempotent. */
   putFrame(bytes: Uint8Array): Promise<string>;
   getFrame(hash: string): Promise<Uint8Array | null>;
   hasFrame(hash: string): Promise<boolean>;

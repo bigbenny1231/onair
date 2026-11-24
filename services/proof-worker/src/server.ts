@@ -70,7 +70,7 @@ export function callView(rec: CallRecord, base = "") {
  *   POST   /calls            {callId, streamId, openAt, lockAt?, watchEndsAt?}   (unix ms)
  *   POST   /calls/:id/close  close now (tests and operators)
  */
-export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void } = {}): Server {
+export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string } = {}): Server {
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://proof");
@@ -86,7 +86,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       let m = /^\/calls\/([1-9A-HJ-NP-Za-km-z]{32,44})\/frames$/.exec(path);
       if (method === "GET" && m) {
         const rec = worker.call(m[1]!);
-        return rec ? json(res, 200, callView(rec)) : json(res, 404, { error: "unknown call" });
+        return rec ? json(res, 200, callView(rec, opts.publicBase)) : json(res, 404, { error: "unknown call" });
       }
       m = /^\/frames\/([0-9a-f]{64})$/.exec(path);
       if (method === "GET" && m) {
@@ -154,10 +154,10 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         const b = await body(req);
         const num = (k: string) => (b[k] === undefined ? undefined : Number(b[k]));
         const rec = worker.openCall({ callId: String(b.callId ?? ""), streamId: String(b.streamId ?? ""), openAt: num("openAt") ?? NaN, lockAt: num("lockAt"), watchEndsAt: num("watchEndsAt") });
-        return json(res, 200, callView(rec));
+        return json(res, 200, callView(rec, opts.publicBase));
       }
       m = /^\/calls\/([1-9A-HJ-NP-Za-km-z]{32,44})\/close$/.exec(path);
-      if (method === "POST" && m) return json(res, 200, callView(await worker.closeCall(m[1]!)));
+      if (method === "POST" && m) return json(res, 200, callView(await worker.closeCall(m[1]!), opts.publicBase));
       return json(res, 404, { error: "not found" });
     } catch (err) {
       if (err instanceof InputError) return json(res, 400, { error: err.message });
