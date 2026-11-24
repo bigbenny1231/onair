@@ -306,4 +306,20 @@ describe("RT-C-2: the Studio opens a Bridge-judged call with the exact canonical
     const published = JSON.parse(seen.find((s) => s.url.endsWith("/v1/questions"))!.body.message);
     expect(published).toMatchObject({ text: "Opponent flags in the next 30 s?", template: "chess.flag", params: { who: "opponent" }, questionHash: toHex(call.questionHash) });
   });
+  it("R2: with no indexer, or when the question cannot be published, the call is refused with a clear error instead of opening one the Bridge can never judge", async () => {
+    const mkB = async (o: { indexerUrl?: string; fetch?: typeof fetch }) => {
+      const port = studioPort(); const seen: { url: string; body?: any }[] = [];
+      const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "/proof", indexerUrl: o.indexerUrl, fetch: o.fetch ?? studioHttp(seen), now: () => T0 * 1000, pollMs: 60_000, storage: null });
+      await s.studio.goLive(); await s.studio.connectGame({ game: "Lichess", key: BRIDGE_KEY });
+      return { port, ...s };
+    };
+    const noIx = await mkB({});
+    await expect(noIx.shows.openBridgeCall!({ template: "chess.flag", params: { who: "opponent" } })).rejects.toThrow(/Connect the indexer first/);
+    expect(noIx.port.openQuestion).not.toHaveBeenCalled();
+    const seen2: { url: string }[] = [];
+    const failing = (async (url: string, init?: RequestInit) => { seen2.push({ url }); return url.endsWith("/v1/questions") ? new Response("{}", { status: 500 }) : studioHttp([])(url, init); }) as unknown as typeof fetch;
+    const bad = await mkB({ indexerUrl: "http://indexer.test", fetch: failing });
+    await expect(bad.shows.openBridgeCall!({ template: "chess.flag", params: { who: "opponent" } })).rejects.toThrow(/could not be published to the indexer/);
+    expect(seen2.some((c) => c.url.includes("/studio/calls"))).toBe(false); // not announced on the stream
+  });
 });

@@ -56,7 +56,7 @@ export interface ChainPort {
    * LOCALLY from the account's own fields must all agree, and the mode must match: an indexer or catalog host never decides where money goes.
    * `house` additionally needs Stream.is_house (set by the program for the house creator). Absent: the check is skipped (fakes in tests).
    */
-  pinCatalogAddress?(kind: "stream" | "market" | "perp" | "coin", address: string, mode: Mode, opts?: { house?: boolean }): Promise<boolean>;
+  pinCatalogAddress?(kind: "stream" | "market" | "perp" | "coin", address: string, mode: Mode, opts?: { house?: boolean; /** markets and perps: the pinned stream address the entry must belong to */ stream?: string; /** coins: pinned streams whose on-chain coin (when set) must be this mint */ streams?: string[] }): Promise<boolean>;
   /**
    * Record the price a quote is showing, so the trade's floor is measured from what the user saw and not from the price after a front-run
    * (RT-E-8). Fire and forget; never throws; the first sight wins for a couple of minutes.

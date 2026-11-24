@@ -38,27 +38,12 @@ export interface ScreeningResult {
   /**
    * What the result hash (the attestation's rationale on chain) binds: the exact bytes the screener judged. The chain pins only
    * sha256(name, symbol, uri); anyone can fetch the URI again and compare these digests (see ScreeningSwarm.recheckMetadata and
-   * GET /studio/screening/:mint?recheck=1), so a swap after the pass is detectable. `contentAddressed` is false when the URI is a
-   * mutable host: then the screening is only as good as the host's promise and clients should show it as such.
+   * GET /studio/screening/:mint?recheck=1), so a swap after the pass is detectable. `contentAddressed` is true only when the fetched bytes (metadata and image) hash to the content ids
+   * in their URIs; it is false for any mutable host (or a content id the bytes do not match): then the screening is only as good as the host's promise and clients should show it as such.
    */
   bound?: { description: string; uri: string | null; metadataSha256: string | null; imageSha256: string | null; links: string[]; contentAddressed: boolean };
   /** The URI that was screened (the one the coin registers with). */
   uri?: string;
-}
-
-/** ipfs:// and ar:// URIs, and gateway URLs whose path is a content id (an ipfs CID or a 43-character Arweave transaction id). */
-export function isContentAddressed(uri: string | undefined): boolean {
-  if (!uri) return false;
-  if (/^(ipfs|ar):\/\//i.test(uri)) return true;
-  try {
-    const u = new URL(uri);
-    if (/^\/ipfs\/(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})(\/|$)/.test(u.pathname)) return true;
-    if (/(^|\.)arweave\.net$/i.test(u.hostname) && /^\/[A-Za-z0-9_-]{43}(\/|$)/.test(u.pathname)) return true;
-    if (/^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})\.ipfs\./i.test(u.hostname)) return true;
-  } catch {
-    return false;
-  }
-  return false;
 }
 
 /** Names that would read as Onair, Sntry, Solana or a house channel. */
@@ -239,7 +224,7 @@ export class ScreeningSwarm {
       links: c.links ?? [],
     };
     const hash = rationaleHash({ v: 2, kind: "coin_screening", mint: c.mint, symbol: c.symbol, name: c.name, bound, checks, model, status }).hex;
-    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, bound: { ...bound, contentAddressed: isContentAddressed(c.uri) }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
+    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, bound: { ...bound, contentAddressed: meta?.contentVerified === true }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
     // A wallet without a bond (or an excluded one) can never register a coin: its failure is answered, not attested, so
     // free wallets cannot make the screener key pay fees and rent for attestation accounts.
     const attestable = c.creatorBonded && !c.creatorExcluded;

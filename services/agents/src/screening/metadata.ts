@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns";
 import { isIP } from "node:net";
 import { request } from "node:https";
+import { bytesMatchUriCid } from "./cid.js";
 
 /**
  * Fetches what a Show Coin's metadata URI points at, so the screener judges what the audience will
@@ -22,6 +23,8 @@ export interface CoinMetadata {
   image?: { mime: "image/jpeg" | "image/png" | "image/webp"; data: string; sha256: string };
   /** Why the image was not attached (too big, wrong type, unreachable); the JSON still was. */
   imageNote?: string;
+  /** R2 (RT-C-11): the fetched bytes (the JSON, and the image when there is one) hash to the content ids their URIs name. False for any mutable host. */
+  contentVerified?: boolean;
 }
 
 export type MetaFetcher = (uri: string) => Promise<CoinMetadata>;
@@ -219,16 +222,22 @@ export function createMetaFetcher(limits: Partial<FetchLimits> = {}, get: typeof
     const pick = (k: string) => (typeof (json as Record<string, unknown>)[k] === "string" ? String((json as Record<string, unknown>)[k]).slice(0, 1000) : undefined);
     const clean: CoinMetadata["json"] = { name: pick("name"), symbol: pick("symbol"), description: pick("description"), image: pick("image") };
     const out: CoinMetadata = { uri, jsonSha256: createHash("sha256").update(r.body).digest("hex"), json: clean, text: JSON.stringify(clean).slice(0, 3500) };
+    const jsonVerified = bytesMatchUriCid(uri, r.body);
+    let imageVerified = !clean.image;
     if (clean.image) {
       try {
         const img = await get(clean.image, "image/*", l.maxImageBytes, l);
         const mime = sniffImage(img.body);
         if (!mime) out.imageNote = "image is not jpeg, png or webp";
-        else out.image = { mime, data: img.body.toString("base64"), sha256: createHash("sha256").update(img.body).digest("hex") };
+        else {
+          out.image = { mime, data: img.body.toString("base64"), sha256: createHash("sha256").update(img.body).digest("hex") };
+          imageVerified = bytesMatchUriCid(clean.image, img.body);
+        }
       } catch (e) {
         out.imageNote = `image not fetched: ${e instanceof Error ? e.message : String(e)}`.slice(0, 160);
       }
     }
+    out.contentVerified = jsonVerified && imageVerified;
     return out;
   };
 }

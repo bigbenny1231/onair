@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   keyLamports: 80_000_000n,
   sessionToken: undefined as undefined | { expiresAt: bigint; spendCap: bigint; spent: bigint },
   trade: {} as Record<string, unknown>,
-  failSweeps: 0,
+  failSweeps: 0, failSend: 0,
 }));
 const tokenAcct = (amount: bigint) => { const d = new Uint8Array(165); new DataView(d.buffer).setBigUint64(64, amount, true); return d; };
 
@@ -39,6 +39,7 @@ vi.mock("@onair/sdk", async (orig) => {
       return { err: h.simErr ? { InstructionError: [0, "Custom"] } : null, logs: [], accounts: (opts?.accounts ?? []).map(() => h.simData ?? null) };
     }
     async send(ixs: never[], payer: { address: string }) {
+      if (h.failSend > 0) { h.failSend--; throw new Error("OpenBeyondLimit"); }
       if (h.failSweeps > 0 && (ixs as { programAddress: string }[]).some((x) => x.programAddress === "11111111111111111111111111111111")) { h.failSweeps--; throw new Error("InsufficientFundsForRent"); }
       h.sends.push({ ixs, payer: payer.address }); return { signature: "sig" + h.sends.length, events: [], logs: [], slot: 1 }; }
   }
@@ -78,7 +79,7 @@ const store = () => { const m = new Map<string, string>(); return { getItem: (k:
 let local: ReturnType<typeof store>, sess: ReturnType<typeof store>;
 beforeEach(() => {
   local = store(); sess = store(); vi.stubGlobal("localStorage", local); vi.stubGlobal("sessionStorage", sess);
-  h.sends.length = 0; h.simCalls.length = 0; h.simData = tokenAcct(5_000_000n); h.simErr = false; h.simThrows = false; h.internal = 0n; h.tokBal = 0n; h.keyLamports = 80_000_000n; h.sessionToken = undefined; h.trade = {}; h.failSweeps = 0;
+  h.sends.length = 0; h.simCalls.length = 0; h.simData = tokenAcct(5_000_000n); h.simErr = false; h.simThrows = false; h.internal = 0n; h.tokBal = 0n; h.keyLamports = 80_000_000n; h.sessionToken = undefined; h.trade = {}; h.failSweeps = 0; h.failSend = 0;
   setSlippageBps(100);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -164,6 +165,15 @@ describe("perp limits come from a fresh mark", () => {
     const { port } = await build({ burner: true });
     await port.perpOpen({ perp: L, side: "LONG", collateral: 1n, leverage: 2, mode: "play" });
     expect((h.trade.openPerp as { limitMark: bigint }).limitMark).toBe(1_000_000n);
+  });
+  it("R2: a refused open drops the reference price, so a retry is measured from the current mark, not the one first seen", async () => {
+    const { port } = await build({ burner: true });
+    h.simData = tokenAcct(600_000n);
+    await port.quoteRef!({ kind: "perpOpen", perp: L, mode: "play" } as never);            // the user saw 600,000
+    h.simData = tokenAcct(700_000n); h.failSend = 1;                                       // the market moved and the program refused the open
+    await expect(port.perpOpen({ perp: L, side: "LONG", collateral: 1n, leverage: 2, mode: "play" })).rejects.toThrow(/OpenBeyondLimit/);
+    await port.perpOpen({ perp: L, side: "LONG", collateral: 1n, leverage: 2, mode: "play" }); // retry
+    expect((h.trade.openPerp as { limitMark: bigint }).limitMark).toBe(707_000n);             // 700,000 + 1% (before: 606,000, refused again)
   });
   it("refuses when the fresh mark cannot be read", async () => {
     h.simErr = true; const { port } = await build({ burner: true });

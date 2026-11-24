@@ -13,7 +13,7 @@
  *   VITE_SESSION_CAP    session spend cap in base units (default 10000000000 = 10,000 pts or 10 SOL)
  *   VITE_AGENTS_URL     agents base for Studio coin screening (POST /studio/screen-coin); empty = launch refused
  *   VITE_PROOF_FEED_KEYS comma separated feed keys the proof worker may sign with; goLive registers only a key from this list (else the worker must be same-origin, https or loopback)
- *   VITE_AGENTS_STUDIO_AUDIENCE the agents service's AGENTS_STUDIO_AUDIENCE, signed into screen_coin requests as "aud" (omitted when unset)
+ *   VITE_AGENTS_STUDIO_AUDIENCE the agents service's AGENTS_STUDIO_AUDIENCE, signed into screen_coin requests as "aud" (default: the origin of VITE_AGENTS_URL plus /studio, matching the compose default)
  *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
  */
 export interface SolanaConfig {
@@ -37,6 +37,11 @@ const wsFor = (http: string) => {
   catch { return "ws://127.0.0.1:8900"; }
 };
 
+/** The agents' AGENTS_STUDIO_AUDIENCE default (deploy/docker-compose.yml): <public origin>/studio. Only derived from an absolute agents URL. */
+function defaultAgentsAudience(agentsUrl: string | undefined): string | undefined {
+  try { return agentsUrl ? `${new URL(agentsUrl).origin}/studio` : undefined; } catch { return undefined; }
+}
+
 export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
   const rpcUrl = over.rpcUrl ?? env.VITE_RPC_URL ?? "http://127.0.0.1:8899";
   const given = over.cluster || env.VITE_CLUSTER || undefined;
@@ -58,7 +63,7 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
     proofFeedKeys: over.proofFeedKeys ?? (env.VITE_PROOF_FEED_KEYS ? env.VITE_PROOF_FEED_KEYS.split(",").map((k) => k.trim()).filter(Boolean) : undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
-    agentsAudience: over.agentsAudience ?? (env.VITE_AGENTS_STUDIO_AUDIENCE || undefined),
+    agentsAudience: over.agentsAudience ?? (env.VITE_AGENTS_STUDIO_AUDIENCE || defaultAgentsAudience(over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined))),
     studioAudience: over.studioAudience ?? (env.VITE_PROOF_STUDIO_AUDIENCE || undefined),
   };
 }

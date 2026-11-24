@@ -147,6 +147,10 @@ services:
       SCREENING_FETCH_URI: ${SCREENING_FETCH_URI:-true}
       # Studio coin screening is public (wallet-signed) at /studio/screen-coin through Caddy: page origins that may call it.
       AGENTS_STUDIO_ORIGINS: ${AGENTS_STUDIO_ORIGINS:-}
+      # The audience every wallet-signed Studio message must name ("aud"), so a request captured for another deployment is refused
+      # here. Default: this box's public address. The web build must sign the SAME value (VITE_AGENTS_STUDIO_AUDIENCE), or every
+      # screen_coin is refused. With AGENTS_CHAIN=solana the service will not start without one.
+      AGENTS_STUDIO_AUDIENCE: ${AGENTS_STUDIO_AUDIENCE:-https://${ONAIR_DOMAIN}/studio}
       STUDIO_TRUST_PROXY: "true"
       AGENT_KEYS_DIR: /keys
       PORT: "8788"
@@ -361,6 +365,10 @@ services:
       # the worker's public URL, signed by the Studio as "aud"; a dedicated PROOF_PAYER_KEYPAIR pays FrameRoot rent.
       PROOF_STUDIO: ${PROOF_STUDIO:-}
       PROOF_STUDIO_AUDIENCE: ${PROOF_STUDIO_AUDIENCE:-}
+      # Caddy is the only way in and overwrites X-Forwarded-For with the real client address, so the worker may key its Studio
+      # rate limit on it (only when the TCP peer is itself private, like the other services). Without this every creator shares
+      # the Caddy container's one bucket.
+      PROOF_TRUST_PROXY: ${PROOF_TRUST_PROXY:-true}
       PROOF_STUDIO_RTMP_PORT_BASE: ${PROOF_STUDIO_RTMP_PORT_BASE:-1955}
       PROOF_STUDIO_RTMP_PORTS: ${PROOF_STUDIO_RTMP_PORTS:-8}
       # Where ffmpeg binds inside the container, and the ingest URL creators are handed (the box's PUBLIC host, e.g.

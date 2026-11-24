@@ -83,6 +83,11 @@ class TtlCache<T> {
     this.ttlMs = ttlMs;
     this.max = max;
   }
+  /** True when `get(key)` would be answered without new work: a fresh entry or a computation already in flight. */
+  fresh(key: string): boolean {
+    const hit = this.hits.get(key);
+    return (!!hit && Date.now() - hit.at < this.ttlMs) || this.flights.has(key);
+  }
   async get(key: string, compute: () => Promise<T>): Promise<T> {
     const hit = this.hits.get(key);
     if (hit && Date.now() - hit.at < this.ttlMs) return hit.v;
@@ -186,11 +191,18 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // Whole-table reads (catalog, markets, events, leaderboard): memoized briefly, rate limited per address (internal
   // callers such as the relay are exempt) and with a cap on computations in flight.
   const scanCache = new TtlCache<unknown>(2_000, 100);
-  const heavyByIp = new RateLimit(60, 60_000);
+  // R2 (RT-D-7): one shared 60/min bucket made a normal page (a markets call per row, catalog, leaderboard) and several users
+  // behind one address hit 429. Now: every request to these routes takes a token from a generous per-address "reads" bucket
+  // (flood control), but only a request that starts NEW work (cache miss) takes one from its route family's compute bucket.
+  // Cache hits and joins of an in-flight computation do no work and are not charged against the compute buckets.
+  const readsByIp = new RateLimit(3000, 60_000);
+  const computeByIp = { scan: new RateLimit(120, 60_000), board: new RateLimit(60, 60_000), events: new RateLimit(60, 60_000) };
   let heavyRunning = 0;
-  const heavyGate = (req: IncomingMessage) => {
+  const heavyGate = (req: IncomingMessage, family: keyof typeof computeByIp, cached: boolean) => {
     const who = clientIp(req, o.trustProxy ?? true);
-    if (!who.internal && !heavyByIp.take(who.ip)) throw new HttpError(429, "slow down");
+    if (who.internal) return;
+    if (!readsByIp.take(who.ip)) throw new HttpError(429, "slow down");
+    if (!cached && !computeByIp[family].take(who.ip)) throw new HttpError(429, "slow down");
   };
   const routes: [string, RegExp, string[], Handler][] = [];
   const route = (method: string, path: string, h: Handler) => {
@@ -200,7 +212,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   };
 
   route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
-  route("GET", "/v1/catalog", async (_p, _q, req) => (heavyGate(req), scanCache.get("catalog", () => views.catalog())));
+  route("GET", "/v1/catalog", async (_p, _q, req) => (heavyGate(req, "scan", scanCache.fresh("catalog")), scanCache.get("catalog", () => views.catalog())));
   route("GET", "/v1/questions/:hash", async (p) => {
     if (!/^[0-9a-f]{64}$/.test(p.hash ?? "")) throw new HttpError(400, "hash must be 64 lowercase hex characters");
     return found(await views.question(p.hash!), "question");
@@ -222,8 +234,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/calls/:id", async (p) => found(await views.call(addr(p.id, "call")), "call"));
   route("GET", "/v1/rides", async (_p, q) => views.rides(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
   route("GET", "/v1/markets", async (_p, q, req) => {
-    heavyGate(req);
     const st = q.get("stream") ? addr(q.get("stream")!, "stream") : undefined;
+    heavyGate(req, "scan", scanCache.fresh(`markets:${st ?? ""}`));
     return scanCache.get(`markets:${st ?? ""}`, () => views.markets(st));
   });
   route("GET", "/v1/perps", async () => views.perps());
@@ -238,7 +250,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const m = mode(q);
     const days = intParam(q, "days", 30, 365);
     const limit = intParam(q, "limit", 50, 500);
-    heavyGate(req);
+    heavyGate(req, "board", leaderboardCache.fresh(`${m}:${days}`));
     // One computation per (mode, days): the ranking is built once at full depth and every `limit` is a slice of it, so
     // varying `limit` never costs another query (RT-D-7). Distinct computations in flight are capped.
     const full = (await leaderboardCache.get(`${m}:${days}`, async () => {
@@ -253,7 +265,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     return full.slice(0, limit);
   });
   route("GET", "/v1/events", async (_p, q, req) => {
-    heavyGate(req);
+    heavyGate(req, "events", false); // an uncached query: every request is real work
     const where: string[] = ["true"];
     const params: unknown[] = [];
     for (const k of ["program", "name", "signature"] as const) {

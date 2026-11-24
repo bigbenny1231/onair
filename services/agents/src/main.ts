@@ -1,5 +1,5 @@
 import type { ChainAdapter } from "./chain/adapter.js";
-import type { MintStatus } from "./studio.js";
+import { resolveStudioAudience, type MintStatus } from "./studio.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
 import { SolanaChainReader } from "./chain/reader.js";
 import { SolanaChainAdapter } from "./chain/solana.js";
@@ -93,8 +93,13 @@ const runner = new Runner({
 const port = Number(env.PORT ?? 8788);
 // Studio coin screening (wallet-signed, public): AGENTS_STUDIO_ORIGINS is a comma list of page origins, or "*".
 const studioOrigins = (env.AGENTS_STUDIO_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-const studioAudience = env.AGENTS_STUDIO_AUDIENCE?.trim() || undefined;
-if (!studioAudience) logger.log("warn", "AGENTS_STUDIO_AUDIENCE is not set: a signed Studio message is accepted whatever audience it names (set it to this service's public URL)", {});
+const aud = resolveStudioAudience(env, chainMode);
+if (aud.error) {
+  logger.log("error", aud.error, {});
+  process.exit(1);
+}
+if (aud.warn) logger.log("warn", aud.warn, {});
+const studioAudience = aud.audience;
 const dataDir = env.AGENTS_DATA_DIR?.trim();
 const server = createAgentsServer(runner, token, logger, {
   creatorFacts,

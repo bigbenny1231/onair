@@ -210,6 +210,17 @@ export class FeedServer {
       );
       return;
     }
+    // RT-C-13: the public void record (secret, bind, beacon) anyone can replay. Channel and id are fixed-shape, so no path can leave voids/.
+    m = /^\/voids\/(botball|engine-room|hilo)\/(\d{1,15})\.json$/.exec(url.pathname);
+    if (m) {
+      let rec: unknown = null;
+      try {
+        rec = this.deps.store.readJson<unknown>(`voids/${m[1]}/${Number(m[2])}.json`);
+      } catch {
+        return send(500, JSON.stringify({ error: "read failed" }));
+      }
+      return rec ? send(200, JSON.stringify(rec)) : send(404, JSON.stringify({ error: "no such void record" }));
+    }
     m = /^\/packs\/([A-Za-z0-9_-]{1,80})\.json$/.exec(url.pathname);
     if (m) {
       const pack = this.deps.store.readJson<unknown>(`packs/${m[1]}.json`);

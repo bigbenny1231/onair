@@ -16,6 +16,7 @@ import { ease, spring } from "@/design/tokens";
 import { CreatorMark } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
 // The one source of Bridge question text (plain module, no imports): what is shown here is exactly what the Bridge pins and what is hashed on chain.
+import { paramNeedsAny } from "@/lib/questionParams";
 import { canonicalQuestionText, QUESTION_TEMPLATES, questionTemplate } from "../../packages/onair-sdk/src/questions";
 
 const S = streams.find((s) => s.id === "night-run")!;
@@ -378,11 +379,17 @@ function Launch() {
             <select value={tpl} onChange={(e) => { setTpl(e.target.value); setParams({}); }} aria-label="Bridge question" className={cn(inputCls, "sm:col-span-2")}>
               {QUESTION_TEMPLATES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
             </select>
-            {Object.entries(spec.params).map(([k, vals]) => (
-              <select key={k} value={params[k] ?? vals[0]} onChange={(e) => setParams((p) => ({ ...p, [k]: e.target.value }))} aria-label={k} className={inputCls}>
-                {vals.map((v) => <option key={v} value={v}>{k}: {v}</option>)}
-              </select>
-            ))}
+            {Object.entries(spec.params).map(([k, vals]) => {
+              // A param left out can read differently from its first value (a capture of ANY piece vs of a pawn): then the picker starts on "any",
+              // so what it shows is exactly what the shown (and hashed) sentence says.
+              const anyDiffers = paramNeedsAny(tpl, params, k, vals);
+              return (
+                <select key={k} value={params[k] ?? (anyDiffers ? "" : vals[0])} onChange={(e) => setParams((p) => { const { [k]: _o, ...r } = p; return e.target.value === "" ? r : { ...r, [k]: e.target.value }; })} aria-label={k} className={inputCls}>
+                  {anyDiffers && <option value="">{k}: any</option>}
+                  {vals.map((v) => <option key={v} value={v}>{k}: {v}</option>)}
+                </select>
+              );
+            })}
           </div>
         )}
         <input value={shown} readOnly={bridged} onChange={(e) => setQ(e.target.value)} aria-label="Question" className="mt-3 h-14 w-full rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />

@@ -83,21 +83,39 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     const s = decode.stream(raw);
     return (await pda.calls.stream(s.authority, s.id)) === address && mOf(s.mode) === mode && (!house || s.isHouse);
   }
-  async function pinMarket(address: string, mode: Mode): Promise<boolean> {
+  /**
+   * R2 (RT-E-3): a pin also binds the account to the catalog ENTRY it is shown as. `stream` is the already pinned stream address the app's
+   * own list puts the market or perp on, and a market (or the market behind a perp) must belong to exactly that stream, so an indexer
+   * cannot show one market under another's name by pointing at a genuine market on a stream of its own.
+   */
+  async function pinMarket(address: string, mode: Mode, opts?: { house?: boolean; stream?: string }): Promise<boolean> {
     if (!(await ownedRaw(address, ids().markets, marketsClient.MARKET_LINK_DISCRIMINATOR))) return false;
     const l = await safe(() => read.marketLink(A(address)));
-    return !!l && mOf(l.mode) === mode && (await pinStream(l.stream, mode));
+    if (!l || mOf(l.mode) !== mode) return false;
+    if (opts?.stream !== undefined && l.stream !== opts.stream) return false;
+    return pinStream(l.stream, mode, opts?.house);
   }
-  async function pinPerp(address: string, mode: Mode): Promise<boolean> {
+  async function pinPerp(address: string, mode: Mode, opts?: { house?: boolean; stream?: string }): Promise<boolean> {
     const raw = await ownedRaw(address, ids().perps, perpsClient.PERP_MARKET_DISCRIMINATOR); if (!raw) return false;
     const p = decode.perpMarket(raw);
-    return (await pda.perps.market(p.marketLink)) === address && mOf(p.mode) === mode && (await pinMarket(p.marketLink, mode));
+    return (await pda.perps.market(p.marketLink)) === address && mOf(p.mode) === mode && (await pinMarket(p.marketLink, mode, opts));
   }
-  async function pinCoin(mint: string, mode: Mode): Promise<boolean> {
+  /**
+   * `streams` are the pinned catalog streams the app's own list says carry this coin: the stream's on-chain coin_mint (when it has one)
+   * must be this mint, so a symbol cannot be pointed at another genuine coin. A stream with no coin on chain cannot contradict anything.
+   */
+  async function pinCoin(mint: string, mode: Mode, opts?: { streams?: string[] }): Promise<boolean> {
     const coinPda = await pda.coins.coin(A(mint));
     if (!(await ownedRaw(coinPda, ids().coins, coinsClient.COIN_DISCRIMINATOR))) return false;
     const c = await safe(() => read.coin(coinPda));
-    return !!c && c.baseMint === mint && mOf(c.mode) === mode;
+    if (!c || c.baseMint !== mint || mOf(c.mode) !== mode) return false;
+    for (const sa of opts?.streams ?? []) {
+      const raw = await ownedRaw(sa, ids().calls, callsClient.STREAM_DISCRIMINATOR);
+      if (!raw) return false;
+      const cm = decode.stream(raw).coinMint;
+      if (cm !== DEFAULT && cm !== mint) return false;
+    }
+    return true;
   }
 
   async function tokenBal(owner: string, mint: string) {
@@ -350,7 +368,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return `First call this session: one approval moves ${fmtAmt(m, deposit)} from your wallet into the app wallet (your quick-call budget, not just this stake), sends ${fmtAmt("real", SESSION_KEY_LAMPORTS)} to a one-time quick-call key for fees, and lets that key place calls up to ${fmtAmt(m, cap)} for ${Math.round(cfg.sessionTtlSecs / 3600)} h without more popups. Withdraw takes it all back.`;
     },
     async pinCatalogAddress(kind, address, m, opts) {
-      try { return kind === "stream" ? await pinStream(address, m, opts?.house) : kind === "market" ? await pinMarket(address, m) : kind === "perp" ? await pinPerp(address, m) : await pinCoin(address, m); } catch { return false; }
+      try { return kind === "stream" ? await pinStream(address, m, opts?.house) : kind === "market" ? await pinMarket(address, m, opts) : kind === "perp" ? await pinPerp(address, m, opts) : await pinCoin(address, m, opts); } catch { return false; }
     },
     async configCommit(creator, rootHex) {
       const bytes = Uint8Array.from(rootHex.match(/../g)?.map((b) => parseInt(b, 16)) ?? []);
@@ -498,13 +516,18 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const refKey = `po|${perp}`;
       const bps = BigInt(slippageBps()); const fresh = await freshMark(perp, owner); const mark = refGet(refKey) ?? fresh;
       refPut(refKey, fresh);
-      const up = (mark * (10_000n + bps)) / 10_000n;
-      const limitMark = side === "LONG" ? (up > 1_000_000n ? 1_000_000n : up) : (mark * (10_000n - bps)) / 10_000n;
-      const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
-      // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
-      const sent = await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]));
-      refs.delete(refKey);
-      return { ...sent, position };
+      // A refused open (the program's limit, a lagging mark, a failed build) drops the reference as well: it holds the first price seen for 2 minutes, so a retry
+      // would be measured from the old price and refused again however the market now stands. The next quote shown records the current one (R2).
+      try {
+        const up = (mark * (10_000n + bps)) / 10_000n;
+        const limitMark = side === "LONG" ? (up > 1_000_000n ? 1_000_000n : up) : (mark * (10_000n - bps)) / 10_000n;
+        const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, limitMark, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
+        // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
+        const sent = await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]));
+        return { ...sent, position };
+      } finally {
+        refs.delete(refKey);
+      }
     },
     async perpClose({ position, mode: m }) {
       const owner = signer();
