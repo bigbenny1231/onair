@@ -239,6 +239,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     clearHint(owner);
     return "swept";
   }
+  wallet.beforeDisconnect = async () => { if (wallet.session) await endSessionQuiet(); };
   const spend = (amount: bigint) => { if (wallet.session) wallet.session.spent += amount; };
 
   async function callView(address: string): Promise<CallView | undefined> {
@@ -397,6 +398,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const [ip, ir, pts, lam, wsol] = await Promise.all([internal(owner, "play"), internal(owner, "real"), tokenBal(owner, await modeMint(0)), onair.client.lamports(A(owner)), tokenBal(owner, await modeMint(1))]);
       return { play: ip + pts, real: ir + lam + wsol };
     },
+    async wrappedSol(owner) { return tokenBal(owner, await modeMint(1)); },
     async appBalances(owner) { const [play, real] = await Promise.all([internal(owner, "play"), internal(owner, "real")]); return { play, real }; },
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {

@@ -88,6 +88,8 @@ export interface ChainPort {
   callPosition(call: string, owner: string): Promise<CallPositionView | undefined>;
   rider(ride: string, owner: string): Promise<RiderView | undefined>;
   balances(owner: string): Promise<Record<Mode, bigint>>;
+  /** Wrapped SOL waiting in the owner's wSOL account (base units). Optional. */
+  wrappedSol?(owner: string): Promise<bigint>;
   /** Only what the internal onair_calls Wallet holds per mode (what Withdraw sends back). */
   appBalances(owner: string): Promise<Record<Mode, bigint>>;
   eligible(owner: string): Promise<boolean>;

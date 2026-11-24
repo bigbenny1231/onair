@@ -9,7 +9,7 @@
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
  */
-import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
+import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
 import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
@@ -127,8 +127,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const owner = port.owner();
     if (!owner) return;
     const md = mode.get();
-    const [bal, eligible, ix, board, app] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500), port.appBalances(owner).catch(() => undefined)]);
-    const patch: Partial<WalletState> = { address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
+    const [bal, eligible, ix, board, app, wsol] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500), port.appBalances(owner).catch(() => undefined), port.wrappedSol?.(owner).catch(() => undefined)]);
+    const patch: Partial<WalletState> = { wrappedSol: wsol !== undefined ? ui("real", wsol) : undefined, address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
     if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
     if (ix) {
       patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };
@@ -922,8 +922,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ready;
         const kind = catalog.vaults.find((c) => c.id === id)?.kind; const owner = port.owner();
         if (kind == null || !owner) return { shares: 0, requests: [] };
-        const [shares, reqs] = await Promise.all([port.vaultShares({ kind, mode: md, owner }), port.vaultRequests(owner)]);
-        return { shares: ui(md, shares), requests: reqs.filter((r) => r.kind === kind && r.mode === md).map((r) => ({ id: r.address, shares: ui(md, r.shares), readyAt: r.readyAt * 1000 })) };
+        const [shares, reqs, nav] = await Promise.all([port.vaultShares({ kind, mode: md, owner }), port.vaultRequests(owner), port.vaultNav?.({ kind, mode: md }).catch(() => undefined)]);
+        // What a share is worth is the vault's NAV over its share supply (the program's own rounding), so the number matches what a withdraw pays
+        const worth = (s: bigint) => (nav ? ui(md, math.assetsForShares(s, nav.shares, nav.assets)) : undefined);
+        return { shares: ui(md, shares), ...(nav ? { value: worth(shares) } : {}), requests: reqs.filter((r) => r.kind === kind && r.mode === md).map((r) => ({ id: r.address, shares: ui(md, r.shares), ...(nav ? { value: worth(r.shares) } : {}), readyAt: r.readyAt * 1000 })) };
       },
       async requestWithdraw({ id, mode: md, fraction }) {
         await ready;

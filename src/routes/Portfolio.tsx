@@ -95,6 +95,7 @@ function WalletActions() {
   return (
     <div className="relative mt-6 flex flex-wrap items-center gap-3 border-t border-line-1 pt-5">
       <div className="num text-[12.5px] text-fg-3">In the app wallet <span className="font-semibold text-fg-2">{money(held, mode)}</span></div>
+      {mode === "real" && (w.wrappedSol ?? 0) > 0 && <div className="num text-[12.5px] text-fg-3">Wrapped SOL waiting <span className="font-semibold text-fg-2">{money(w.wrappedSol!, mode)}</span></div>}
       <Button variant="secondary" size="sm" disabled={busy !== "" || !api.wallet.withdraw} onClick={() => run("withdraw")}><Icon name="download" size={14} />{busy === "withdraw" ? "Withdrawing…" : "Withdraw to wallet"}</Button>
       {due > 0 && <Button variant="secondary" size="sm" disabled={busy !== ""} onClick={() => run("claim")}><Icon name="check" size={14} />{busy === "claim" ? "Claiming…" : `Claim ${due} ${due === 1 ? "payout" : "payouts"}`}</Button>}
       <div className="ml-auto flex items-center gap-2 text-[12.5px] text-fg-3"><span>Slippage</span>

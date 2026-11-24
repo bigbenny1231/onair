@@ -329,7 +329,7 @@ function VaultBody({ id }: { id: string }) {
 /** Solana mode: the owner's shares and exit queue. A request moves shares into the vault's queue; Cancel takes them back until the epoch processes it. */
 function VaultExit({ id }: { id: string }) {
   const mode = useUI((s) => s.mode); const { toast } = useUI();
-  const [mine, setMine] = useState<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>();
+  const [mine, setMine] = useState<{ shares: number; value?: number; requests: { id: string; shares: number; value?: number; readyAt: number }[] }>();
   const [busy, setBusy] = useState(false);
   const load = () => api.vaults.mine?.(id, mode).then(setMine).catch(() => setMine({ shares: 0, requests: [] }));
   useEffect(() => { setMine(undefined); void load(); }, [id, mode]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -342,10 +342,10 @@ function VaultExit({ id }: { id: string }) {
     <div className="mt-5">
       <Micro>Your shares</Micro>
       <div className="num mt-2 space-y-2 rounded-[14px] bg-black/30 p-3 text-[12px]">
-        <div className="flex items-center justify-between"><span className="text-fg-2">{mine ? `${fmt(mine.shares, mine.shares < 10 ? 3 : 1)} shares held` : "Loading…"}</span>
+        <div className="flex items-center justify-between"><span className="text-fg-2">{mine ? `${fmt(mine.shares, mine.shares < 10 ? 3 : 1)} shares held${mine.value !== undefined ? ` · worth ${money(mine.value, mode)}` : ""}` : "Loading…"}</span>
           <Button variant="secondary" size="sm" disabled={busy || !mine || mine.shares <= 0} onClick={() => run(() => api.vaults.requestWithdraw!({ id, mode, fraction: 1 }), "Withdraw queued")}>Request withdraw</Button></div>
         {mine?.requests.map((r) => (
-          <div key={r.id} className="flex items-center justify-between border-t border-line-1 pt-2"><span className="text-fg-2">{fmt(r.shares, r.shares < 10 ? 3 : 1)} shares queued · ready {new Date(r.readyAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+          <div key={r.id} className="flex items-center justify-between border-t border-line-1 pt-2"><span className="text-fg-2">{fmt(r.shares, r.shares < 10 ? 3 : 1)} shares queued{r.value !== undefined ? ` (${money(r.value, mode)})` : ""} · ready {new Date(r.readyAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => api.vaults.cancelWithdraw!({ id, mode, request: r.id }), "Withdraw cancelled")}>Cancel</Button></div>
         ))}
       </div>

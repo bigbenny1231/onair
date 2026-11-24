@@ -112,7 +112,7 @@ export interface VaultService {
   subscribeLog(cb: (e: VaultLogEntry) => void): Unsub;
   log(): VaultLogEntry[];
   /** Solana mode: the exit queue. `mine` is the owner's shares and queued withdraw requests; request / cancel move shares in and out of the queue. */
-  mine?(id: string, mode: Mode): Promise<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>;
+  mine?(id: string, mode: Mode): Promise<{ shares: number; /** what the held shares are worth now (the vault's NAV, in the mode's unit); absent when the NAV cannot be read */ value?: number; requests: { id: string; shares: number; value?: number; readyAt: number }[] }>;
   requestWithdraw?(input: { id: string; mode: Mode; fraction: number }): Promise<{ tx: string }>;
   cancelWithdraw?(input: { id: string; mode: Mode; request: string }): Promise<{ tx: string }>;
 }
@@ -290,6 +290,8 @@ export interface WalletState {
   claimable?: { wins: number; disputes: number };
   /** Solana mode: what the app wallet (the internal balance) holds per mode, SOL-equivalent, as opposed to the owner's own tokens. */
   appWallet?: Record<Mode, number>;
+  /** Solana mode, Real: wrapped SOL in the owner's own token account (a sale whose unwrap did not go through); Withdraw turns it into SOL. */
+  wrappedSol?: number;
 }
 export interface WalletService {
   get(): WalletState;
