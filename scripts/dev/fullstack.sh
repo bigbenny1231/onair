@@ -133,7 +133,7 @@ start proof-worker services/proof-worker PORT=$PROOF_PORT HOST=127.0.0.1 PROOF_C
   PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" \
   PROOF_STUDIO=on PROOF_STUDIO_RTMP_PORT_BASE=$((B + 955)) -- node dist/main.js
 start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" HOUSE_FEED_URL="ws://127.0.0.1:$HOUSE_PORT/feed" \
-  GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=logging RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" RELAY_SETTLE_QUEUE="$RUN/relay/settle-queue.json" -- node src/main.ts
+  GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=logging RELAY_CORS_ORIGIN="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" RELAY_SETTLE_QUEUE="$RUN/relay/settle-queue.json" -- node src/main.ts
 wait_for "http://127.0.0.1:$RELAY_PORT/health" 30
 # The settler puts each Bridge settle the relay accepted on chain (signs only as fee payer with its own funded key).
 start settler services/indexer SOLANA_RPC_URL="$RPC" SETTLER_KEYPAIR="$KEYS/settler.json" RELAY_WS_URL="ws://127.0.0.1:$RELAY_PORT/settlers" RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" SETTLER_INTERVAL_MS=1000 -- node src/settler/main.ts

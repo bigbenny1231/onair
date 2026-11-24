@@ -159,11 +159,12 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
     }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
     await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
       admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,
+      core_creator: chain.houseCreator, // not derivable yet: it is seeded by link.creator, and the link does not exist before this transaction
       stage: await client.pda("onair_markets", ["stage", bytes(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", bytes(oracle)]),
     }),
   ];
   // The pair is over 1232 bytes as it stands (about 30 distinct accounts): compress it with a lookup table.
-  await client.send(fundedMarket, { payer: admin, ...cu, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(fundedMarket)) });
+  await client.send(fundedMarket, { payer: admin, computeUnits: 1_000_000, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(fundedMarket)) });
   log(`market ${link} with ${SEED.liquidity / PTS} PTS of liquidity`);
 
   // ---- the BOTS-SWEEP perp on that market (wave 1h: cut at the latest the program allows), first mark sample.

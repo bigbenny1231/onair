@@ -5,7 +5,7 @@
  *   OFFSDK-12  resolver requirements reflect the program (10,000 PTS stake)
  *   OFFSDK-16  call status follows the chain clock when the local clock is skewed
  */
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { questions } from "../fixtures";
 import { services as mock } from "../mock";
 import type { Mode } from "../types";
