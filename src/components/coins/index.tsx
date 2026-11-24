@@ -302,7 +302,8 @@ export function RisksDisclosure({ sym, className, defaultOpen }: { sym: string; 
     ["Price follows a curve", `Every buy nudges the $${sym} price up and every sell nudges it down. Early backers pay less.`],
     ["Perks follow what you hold", "Your level updates the moment your balance changes. Sell below a level and its perks lock again."],
     ["Sell anytime", "Sell back to the curve whenever you want. You may get back less than you paid."],
-    ["Not an investment", "Show Coins are for perks and backing creators. Nothing here is a promise of profit."],
+    ["Graduation", "At 47M sold the coin moves to an open pool and its liquidity is locked for good."],
+    ["For perks, not a payout", "Show Coins are for perks and backing creators. Nothing here promises you'll get back more than you paid."],
   ];
   return (
     <div className={cn("rounded-[14px] border border-line-1", className)}>
