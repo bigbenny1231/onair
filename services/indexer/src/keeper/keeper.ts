@@ -194,6 +194,13 @@ export class Keeper {
     let phase = c.phase;
     if (phase === PHASE.VOIDED) return out;
     if (phase === PHASE.SETTLED) {
+      // RT-A-2: a creator call's exposure stays on the creator's bond until its verdict can no longer be overturned.
+      if (BigInt(c.exposure ?? 0n) > 0n) {
+        const sx = await stream(c.stream);
+        const vx = sx && !sx.is_house ? await this.verdictOf(call, sx.creator) : null;
+        const final = vx && (vx.status === VERDICT_STATUS.FINAL || vx.status === VERDICT_STATUS.OVERTURNED || (vx.status === VERDICT_STATUS.PROVISIONAL && now >= Number(vx.dispute_ends_at)));
+        if (final) out.push(await this.act("release_call_exposure", call, async () => [await this.ixs.releaseCallExposure(call)]));
+      }
       // Only a settled call that holds money, settled recently, and not yet recorded in this process needs a look.
       const pot = c.yes_pool + c.no_pool + c.rider_pool;
       if (pot === 0n || this.potDone.has(call) || (c.settled_at !== undefined && now - Number(c.settled_at) > POT_WINDOW_SECS)) return out;

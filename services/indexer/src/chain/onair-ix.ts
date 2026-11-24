@@ -240,6 +240,18 @@ export class OnairIx {
     return this.client.ix("onair_calls", "settle_call", {}, { ...acc, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call) });
   }
 
+  /**
+   * Permissionless (red-team fix RT-A-2): settle_call keeps a creator call's exposure on the creator while its verdict is
+   * still disputable; this releases it once the verdict is FINAL / OVERTURNED or its dispute window is over.
+   */
+  async releaseCallExposure(call: string): Promise<Instruction> {
+    const acc = await this.client.callFollowupAccounts(call);
+    return this.client.ix("onair_calls", "release_call_exposure", {}, {
+      stream: acc.stream, call, verdict: await this.client.pdas.proof.verdict(acc.creator as string, call),
+      core_config: acc.core_config, creator: acc.creator, caller_auth: acc.caller_auth,
+    });
+  }
+
   async recordCallPot(call: string, stream?: string): Promise<Instruction> {
     const s = stream ?? (await this.call(call)).stream;
     const { creator } = await this.stream(s);
