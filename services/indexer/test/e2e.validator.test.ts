@@ -333,14 +333,14 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     // Review: the agents adapter records "no call" (PENDING grade M, snapshot paid by the verdict key) and tries to draw.
     const seed = await seedOf(chain.verdictKey);
     const key = AgentKey.fromSolanaKeypair([...seed, ...pubkeyBytes(chain.verdictKey.address)]);
-    const agents = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], panelWaitMs: 20_000 });
+    const agents = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], panelWaitMs: 20_000, subjectWaitMs: 120_000 });
     const intent = { signer: key.address, message: "", signature: "" };
     const panelArgs = { subject: reviewCall, grade: "M" as const, reason: "models disagree", evidenceRoot: toHex(sha(new Uint8Array([9]))), rationaleHash: toHex(sha(new Uint8Array([8]))) };
     // Wave 1f: before the call locks no verdict can be written; an adapter with no time to wait refuses, and writes nothing.
     const impatient = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], subjectWaitMs: 0 });
     await expect(impatient.requestPanel(panelArgs, intent)).rejects.toMatchObject({ errorName: "SubjectNotReady", permanent: false });
     expect(await ixs.verdict(reviewCall)).toBeNull();
-    // The default adapter waits for lock_at, then posts.
+    // This adapter waits for the subject (wave 1g: a creator call's watch_ends_at, past the default 20 s), then posts.
     await expect(agents.requestPanel({ subject: reviewCall, grade: "M", reason: "models disagree", evidenceRoot: toHex(sha(new Uint8Array([9]))), rationaleHash: toHex(sha(new Uint8Array([8]))) }, intent)).rejects.toMatchObject({ errorName: "NotEnoughResolvers" });
     const rv = (await ixs.verdict(reviewCall))!;
     expect([rv.grade, rv.status]).toEqual([GRADE.M, VERDICT_STATUS.PENDING]);

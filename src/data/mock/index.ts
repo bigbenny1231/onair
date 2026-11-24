@@ -184,6 +184,15 @@ export const services: Services = {
       ledger.update(id, { status: "closed", payout: proceeds }); ledger.credit(p.mode, proceeds, proceeds - p.size);
       return { proceeds };
     },
+    async refund({ id, mode }) {
+      // Demo markets do not void; a refund pays 0.5 per share held, as on chain.
+      const held = ledger.get().positions.filter((x) => x.kind === "market" && x.marketId === id && x.mode === mode && x.status === "open");
+      if (!held.length) throw new Error("No shares of this market to refund");
+      await latency();
+      let refunded = 0;
+      for (const p of held) { const out = round(toUnit((p.shares ?? 0) * 0.5, p.mode), p.mode); refunded += out; ledger.update(p.id, { status: "closed", payout: out }); ledger.credit(p.mode, out, out - p.size); }
+      return { refunded: round(refunded, mode), tx: sig() };
+    },
   },
   perps: {
     list: async () => { await latency(); return perps.map((p) => ({ ...p, mark: markOf(p.sym) })); },

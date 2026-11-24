@@ -43,26 +43,35 @@ import {
   getCollectLiquidityInstructionAsync,
   getCreateMarketInstructionAsync,
   getDepositLiquidityInstructionAsync,
+  getRefundVoidInstructionAsync,
   getResolveInstruction,
   getRouteFeesInstructionAsync,
+  getVoidStaleInstruction,
   parseCollectLiquidityInstruction,
   parseCreateMarketInstruction,
   parseDepositLiquidityInstruction,
+  parseRefundVoidInstruction,
   parseResolveInstruction,
   parseRouteFeesInstruction,
+  parseVoidStaleInstruction,
   type CollectLiquidityAsyncInput,
   type CreateMarketAsyncInput,
   type DepositLiquidityAsyncInput,
   type ParsedCollectLiquidityInstruction,
   type ParsedCreateMarketInstruction,
   type ParsedDepositLiquidityInstruction,
+  type ParsedRefundVoidInstruction,
   type ParsedResolveInstruction,
   type ParsedRouteFeesInstruction,
+  type ParsedVoidStaleInstruction,
+  type RefundVoidAsyncInput,
   type ResolveInput,
   type RouteFeesAsyncInput,
+  type VoidStaleInput,
 } from "../instructions";
 import {
   findAuthorityPda,
+  findCallerAuthPda,
   findFeeAccountPda,
   findGranteeAuthPda,
   findLinkPda,
@@ -106,6 +115,7 @@ export enum OnairMarketsEvent {
   LiquidityDeposited,
   MarketCreated,
   MarketResolved,
+  VoidRefunded,
 }
 
 export function identifyOnairMarketsEvent(
@@ -167,6 +177,17 @@ export function identifyOnairMarketsEvent(
   ) {
     return OnairMarketsEvent.MarketResolved;
   }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([0, 49, 183, 78, 113, 65, 105, 2]),
+      ),
+      0,
+    )
+  ) {
+    return OnairMarketsEvent.VoidRefunded;
+  }
   throw new Error(
     "The provided event could not be identified as a onairMarkets event.",
   );
@@ -176,8 +197,10 @@ export enum OnairMarketsInstruction {
   CollectLiquidity,
   CreateMarket,
   DepositLiquidity,
+  RefundVoid,
   Resolve,
   RouteFees,
+  VoidStale,
 }
 
 export function identifyOnairMarketsInstruction(
@@ -221,6 +244,17 @@ export function identifyOnairMarketsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([130, 90, 19, 172, 45, 198, 115, 86]),
+      ),
+      0,
+    )
+  ) {
+    return OnairMarketsInstruction.RefundVoid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([246, 150, 236, 206, 108, 63, 58, 10]),
       ),
       0,
@@ -238,6 +272,17 @@ export function identifyOnairMarketsInstruction(
     )
   ) {
     return OnairMarketsInstruction.RouteFees;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([203, 244, 15, 146, 222, 43, 30, 226]),
+      ),
+      0,
+    )
+  ) {
+    return OnairMarketsInstruction.VoidStale;
   }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
@@ -258,11 +303,17 @@ export type ParsedOnairMarketsInstruction<
       instructionType: OnairMarketsInstruction.DepositLiquidity;
     } & ParsedDepositLiquidityInstruction<TProgram>)
   | ({
+      instructionType: OnairMarketsInstruction.RefundVoid;
+    } & ParsedRefundVoidInstruction<TProgram>)
+  | ({
       instructionType: OnairMarketsInstruction.Resolve;
     } & ParsedResolveInstruction<TProgram>)
   | ({
       instructionType: OnairMarketsInstruction.RouteFees;
-    } & ParsedRouteFeesInstruction<TProgram>);
+    } & ParsedRouteFeesInstruction<TProgram>)
+  | ({
+      instructionType: OnairMarketsInstruction.VoidStale;
+    } & ParsedVoidStaleInstruction<TProgram>);
 
 export function parseOnairMarketsInstruction<TProgram extends string>(
   instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
@@ -290,6 +341,13 @@ export function parseOnairMarketsInstruction<TProgram extends string>(
         ...parseDepositLiquidityInstruction(instruction),
       };
     }
+    case OnairMarketsInstruction.RefundVoid: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairMarketsInstruction.RefundVoid,
+        ...parseRefundVoidInstruction(instruction),
+      };
+    }
     case OnairMarketsInstruction.Resolve: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -302,6 +360,13 @@ export function parseOnairMarketsInstruction<TProgram extends string>(
       return {
         instructionType: OnairMarketsInstruction.RouteFees,
         ...parseRouteFeesInstruction(instruction),
+      };
+    }
+    case OnairMarketsInstruction.VoidStale: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairMarketsInstruction.VoidStale,
+        ...parseVoidStaleInstruction(instruction),
       };
     }
     default:
@@ -345,6 +410,11 @@ export type OnairMarketsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getDepositLiquidityInstructionAsync> &
     SelfPlanAndSendFunctions;
+  refundVoid: (
+    input: RefundVoidAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRefundVoidInstructionAsync> &
+    SelfPlanAndSendFunctions;
   resolve: (
     input: ResolveInput,
     config?: { programAddress?: Address | HasAddress },
@@ -354,6 +424,10 @@ export type OnairMarketsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRouteFeesInstructionAsync> &
     SelfPlanAndSendFunctions;
+  voidStale: (
+    input: VoidStaleInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getVoidStaleInstruction> & SelfPlanAndSendFunctions;
 };
 
 export type OnairMarketsPluginPdas = {
@@ -361,6 +435,7 @@ export type OnairMarketsPluginPdas = {
   lpNo: typeof findLpNoPda;
   ret: typeof findRetPda;
   granteeAuth: typeof findGranteeAuthPda;
+  callerAuth: typeof findCallerAuthPda;
   link: typeof findLinkPda;
   authority: typeof findAuthorityPda;
   feeAccount: typeof findFeeAccountPda;
@@ -409,6 +484,14 @@ export function onairMarketsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          refundVoid: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRefundVoidInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           resolve: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -421,6 +504,14 @@ export function onairMarketsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getRouteFeesInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          voidStale: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getVoidStaleInstruction(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -444,6 +535,11 @@ export function onairMarketsProgram(
             }),
           granteeAuth: (pdaConfig) =>
             findGranteeAuthPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          callerAuth: (pdaConfig) =>
+            findCallerAuthPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

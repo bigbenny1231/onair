@@ -38,6 +38,27 @@ export function useResource<T>(key: string, fn: () => Promise<T>) {
 }
 const cache = new Map<string, unknown>();
 
+/**
+ * A list from `api` for the list pages. Mock: the fixtures as they are (no request). VITE_DATA=solana: what is on
+ * chain (the services keep only cataloged items, with live numbers), loaded and refreshed every `refreshMs`.
+ */
+export function useApiList<T>(key: string, load: () => Promise<T[]>, fixtures: T[], refreshMs = 8000): { items: T[]; loading: boolean; reload: () => void } {
+  const onChainList = DATA_SOURCE === "solana";
+  const [state, set] = useState<{ items: T[]; loading: boolean }>(() => (onChainList ? { items: (lists.get(key) as T[] | undefined) ?? [], loading: !lists.has(key) } : { items: fixtures, loading: false }));
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!onChainList) return;
+    let live = true;
+    const run = () => load().then((items) => { lists.set(key, items); if (live) set({ items, loading: false }); }).catch(() => { if (live) set((x) => ({ ...x, loading: false })); });
+    void run();
+    const t = setInterval(run, refreshMs);
+    return () => { live = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, tick, onChainList, refreshMs]);
+  return { ...state, reload: () => setTick((n) => n + 1) };
+}
+const lists = new Map<string, unknown>();
+
 export function useLiveCall(streamId: string) {
   const [c, set] = useState<LiveCall>();
   // Drop the previous stream's call: a stream with no call on chain must not show the last one.

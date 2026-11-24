@@ -12,7 +12,7 @@ export function PerpCard({ p }: { p: Perp }) {
   const mark = useMark(p.sym, p.mark);
   const up = p.change24h >= 0;
   return (
-    <Link to={`/markets/${p.sym}`} className="group block rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
+    <Link to={`/markets/${p.sym}`} data-perp={p.sym} className="group block rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">
       <Glow className="lift rounded-[20px] p-4">
         <div className="relative z-[2]">
           <div className="flex items-center justify-between">

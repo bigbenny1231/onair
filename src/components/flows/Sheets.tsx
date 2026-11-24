@@ -61,7 +61,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
       <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
         <h2 className="max-w-[560px] text-[22px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[26px]">{p.question}</h2>
-        <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.outcome}</motion.div>
+        <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.voided ? "bg-white/[.06] text-fg-1" : p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.voided ? "VOID" : p.outcome}{p.voided && p.provisional && <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[.14em] text-fg-3">provisional</span>}</motion.div>
       </div>
       {/* stepper */}
       <div className="relative mt-7">

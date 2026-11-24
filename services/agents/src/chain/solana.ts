@@ -22,7 +22,7 @@
  */
 import { DEFAULT_PUBKEY, fromHex, pubkeyBytes } from "./idl-codec.ts";
 import { ChainError, OUTCOME, OnairClient, VERDICT_STATUS, signerFromEd25519, type ProgramIds } from "./onair-client.ts";
-import { OnairIx } from "./onair-ix.ts";
+import { bondShortMessage, OnairIx } from "./onair-ix.ts";
 import type { AgentKey } from "../keys.js";
 import {
   MODE_CODE,
@@ -262,6 +262,13 @@ export class SolanaChainAdapter implements ChainAdapter {
       ? await this.client.account<{ max_per_draw: bigint; max_outstanding: bigint }>("quorum_vaults", await this.client.pdas.vaults.allowance(vault, grantee), "Allowance")
       : null;
     const p = moveToProposal(args.vault, args.move, this.client.ids, allowance);
+    // Wave 1g: liquidity counts against the market creator's core bond (125% of it at the 80% cap). Check before
+    // asking the quorum, so a short bond is said plainly instead of failing ExposureCapExceeded at deposit.
+    const creator = args.move.params.creator;
+    if (args.move.action === "deposit_liquidity" && typeof creator === "string" && creator.length >= 32) {
+      const b = await this.ixs.creatorBond(creator, MODE_CODE[args.mode], p.amount);
+      if (!b.ok) throw new UnsupportedMove(bondShortMessage(b));
+    }
     const { ix, id } = await this.ixs.propose({ proposer: signer, vault, ...p, rationaleHash: hash32(args.rationaleHash, "rationaleHash") });
     const r = await this.client.send([ix], { payer: signer });
     const ev = r.events.find((e) => e.name === "Proposed");

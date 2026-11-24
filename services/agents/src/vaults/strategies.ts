@@ -78,15 +78,17 @@ export const oracle: Strategy = (s, ctx, p) => {
         metrics: { secondsToEnd: m.secondsToEnd },
       });
     } else if (!m.resolved && m.secondsToEnd >= op.minSecondsToEnd && m.depth < op.targetDepth) {
-      const amount = min(op.targetDepth - m.depth, maxMove);
+      const want = min(op.targetDepth - m.depth, maxMove);
+      // Wave 1g: the deposit counts against the market creator's bond; never ask for more than it covers.
+      const amount = m.bondRoom === undefined ? want : min(want, m.bondRoom);
       if (amount > 0n) {
         moves.push({
           action: "deposit_liquidity",
           amount,
           params: { market: m.marketId },
           effect: "adds_risk",
-          reasonCodes: ["depth_below_target"],
-          metrics: { depth: m.depth.toString(), targetDepth: op.targetDepth.toString(), secondsToEnd: m.secondsToEnd },
+          reasonCodes: amount < want ? ["depth_below_target", "creator_bond_short"] : ["depth_below_target"],
+          metrics: { depth: m.depth.toString(), targetDepth: op.targetDepth.toString(), secondsToEnd: m.secondsToEnd, ...(m.bondRoom !== undefined ? { bondRoom: m.bondRoom.toString() } : {}) },
         });
       }
     }

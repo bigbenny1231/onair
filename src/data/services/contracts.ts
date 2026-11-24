@@ -61,6 +61,8 @@ export interface MarketService {
   buy(input: { id: string; side: Side; amount: number; mode: Mode }): Promise<Receipt>;
   /** Sell outcome shares back to the pool before the market resolves. */
   sell(positionId: string): Promise<{ proceeds: number }>;
+  /** A voided market: hand back every YES and NO share held for 0.5 each (7 days from the void). */
+  refund(input: { id: string; mode: Mode }): Promise<{ refunded: number; tx: string }>;
 }
 
 export interface PerpService {

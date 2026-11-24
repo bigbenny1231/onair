@@ -9,7 +9,7 @@
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
  */
-import { CALL_PHASE, DISPUTE_STATUS, fromBase, GRADE_LETTER, OUTCOME, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import { CALL_PHASE, DISPUTE_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, OUTCOME, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS } from "@onair/sdk";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
 import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
@@ -20,6 +20,8 @@ import { solanaHouse } from "./house";
 import type { ChatClient, HouseFeed } from "./relay";
 import type { CallView, ChainPort, RideView, TxResult } from "./port";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
+
+const MARKET_VOID = MARKET_STATUS.VOID, MARKET_COLLECTED = MARKET_STATUS.COLLECTED;
 
 export interface ModeSource { get(): Mode; subscribe(cb: () => void): Unsub }
 export interface SolanaDeps {
@@ -295,9 +297,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const mv = await port.market(link);
     const yesR = mv ? sol(md, mv.reserveYes) : 1, noR = mv ? sol(md, mv.reserveNo) : 1;
     // Settled: the outcome. Open: the pool's reserve ratio (the program's curve sets each fill).
-    const yes = mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : (noR / (yesR + noR)) * 100;
+    // Wave 1g: a voided market (MarketLink VOID, or COLLECTED after a void) refunds each share at 0.5.
+    const voided = !!mv && (mv.status === MARKET_VOID || (mv.status === MARKET_COLLECTED && mv.outcome === OUTCOME.VOID));
+    const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : (noR / (yesR + noR)) * 100;
     marketState.set(m.id, { link, mode: md, yesR, noR, yes });
-    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0 };
+    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, closesIn: ix?.closesIn ?? m.closesIn, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
   // ---------------------------------------------------------------- perps
@@ -452,6 +456,18 @@ export function createSolanaServices(d: SolanaDeps): Services {
         afterTx();
         return receipt(tx, position);
       },
+      async refund({ id, mode: md }) {
+        await ready;
+        const link = addrOf(catalog.markets, "id", id, md);
+        if (!link) throw new Error("This market is not on chain in this mode");
+        await ensureOwner();
+        const tx = await port.marketRefund({ link, mode: md });
+        const refunded = round(ui(md, tx.payout), md);
+        const held = wallet.positions.filter((x) => x.kind === "market" && x.marketId === id && x.mode === md && x.status === "open");
+        held.forEach((p, i) => updatePosition(p.id, { status: "closed", payout: i === 0 ? refunded : 0 }));
+        afterTx();
+        return { refunded, tx: tx.signature };
+      },
       async sell(id) {
         const p = positionById(id);
         if (!p || !p.marketId) throw new Error("Nothing to sell");
@@ -471,7 +487,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.id === a);
           const mark = (await readMark(p.sym)) ?? p.mark;
           const series = row?.series.length ? row.series : [{ time: Math.floor(now() / 1000), value: mark }];
-          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series };
+          // Wave 1h: the indexer serves the open interest cap and room in SOL-equivalent units; Play shows points.
+          const u = (x: number) => (md === "play" ? x * 100 : x);
+          const cap = row?.room ? { oiCap: u(row.oiCap ?? 0), room: { long: u(row.room.long), short: u(row.room.short) } } : {};
+          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series, ...cap };
         }));
         return rows;
       },
@@ -602,12 +621,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const verdictIn = !!v && v.status >= VERDICT_STATUS.PROVISIONAL;
         const final = !!v && v.status === VERDICT_STATUS.FINAL;
         const inDispute = !!v && (v.status === VERDICT_STATUS.DISPUTED || (v.status === VERDICT_STATUS.PROVISIONAL && now() < v.disputeEndsAt * 1000));
+        // Wave 1g: a review panel without a majority of all its seats ends VOID PROVISIONAL (still disputable).
+        const voided = !!v && v.outcome === OUTCOME.VOID;
+        const voidProvisional = voided && v!.status === VERDICT_STATUS.PROVISIONAL;
         const step = (key: string, label: string, detail: string, state: ProofStep["state"]): ProofStep => ({ key, label, detail, state });
         const steps: ProofStep[] = [
           step("hash", grade === "F" ? "Feed signed" : grade === "R" ? "Checkpoints signed" : grade === "C" ? "Pack committed" : "Frames committed", fr ? `${fr.frameCount} frames · root on chain` : grade === "F" ? "Bridge signs with the bonded feed key" : "Waiting for the commit", fr || (grade === "F" && verdictIn) ? "done" : st === "watch" ? "active" : "todo"),
           step("lock", "Call locked", "Before the window starts", st === "open" ? "active" : "done"),
-          step("ai", grade === "F" ? "Feed verdict" : "AI verdict", v ? `${sideOf(v.outcome) ?? "pending"}${grade === "M" ? ` · ${(v.confidenceBps / 100).toFixed(1)}%` : ""}` : "Not posted yet", verdictIn ? "done" : st === "resolving" ? "active" : "todo"),
-          step("panel", "Resolver panel", v && !v.modelsAgree && grade === "M" ? "Drawn: the models disagreed" : "Only if a check disagrees", verdictIn ? "done" : "todo"),
+          step("ai", grade === "F" ? "Feed verdict" : "AI verdict", v ? `${voided ? "Void" : sideOf(v.outcome) ?? "pending"}${grade === "M" && !voided ? ` · ${(v.confidenceBps / 100).toFixed(1)}%` : ""}` : "Not posted yet", verdictIn ? "done" : st === "resolving" ? "active" : "todo"),
+          step("panel", "Resolver panel", voidProvisional ? "No seat majority: void for now, still open to dispute" : v && !v.modelsAgree && grade === "M" ? "Drawn: the models disagreed" : "Only if a check disagrees", verdictIn ? "done" : "todo"),
           step("dispute", "Dispute window", v?.disputeEndsAt ? "10 min, bond-backed" : "Opens with the verdict", final ? "done" : inDispute ? "active" : "todo"),
           step("paid", "Paid out", "Claimed to winners' wallets", call && call.phase === CALL_PHASE.SETTLED ? "done" : "todo"),
         ];
@@ -617,6 +639,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
           feedSig: ix?.feedSig ?? undefined,
           root: { kind: s?.kind === "house" ? "checkpoint" : "frame", hash: fr?.root ?? v?.evidenceRoot ?? "" },
           drandRound: v?.drandRound || live?.drandRound, disputeEndsAt: (v?.disputeEndsAt ?? 0) * 1000, slot: ix?.slot ?? 0, sig: ix?.sig ?? "",
+          ...(voided ? { voided: true } : {}), ...(voidProvisional ? { provisional: true } : {}),
         };
         return out;
       },
@@ -643,7 +666,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const ix = await indexer.disputes();
         const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
         if (ix) return ix.map((x) => ({ ...x, callId: [...calls.entries()].find(([, c]) => c.address === x.callId)?.[0] ?? shortAddr(x.callId) }));
-        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11 }));
+        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }));
       },
       subscribe: (cb) => resHub.on(cb),
       requirements: (md) => ({ stake: md === "play" ? 10000 : 100, tier: "Silver", yourTier: "Silver" }),

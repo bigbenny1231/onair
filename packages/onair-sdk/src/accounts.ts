@@ -57,6 +57,12 @@ export function reader(rpc: RpcT) {
     },
     /** Program that owns an account (e.g. Token vs Token-2022 for a mint); null when missing. */
     ownerOf: async (a: Address): Promise<Address | null> => (await rpc.getAccountInfo(a, { encoding: "base64", commitment: "confirmed" }).send()).value?.owner ?? null,
+    /** SPL token account amount (Token or Token-2022 layout, u64 at byte 64); 0 when the account is missing. */
+    tokenAmount: async (a: Address): Promise<bigint> => {
+      const { value } = await rpc.getAccountInfo(a, { encoding: "base64", commitment: "confirmed" }).send();
+      const d = value ? new Uint8Array(b64.encode(value.data[0])) : undefined;
+      return d && d.length >= 72 ? new DataView(d.buffer, d.byteOffset).getBigUint64(64, true) : 0n;
+    },
     coreConfig: (a: Address) => one(rpc, a, K.getConfigDecoder()),
     creator: (a: Address) => one(rpc, a, K.getCreatorDecoder()),
     profile: (a: Address) => one(rpc, a, K.getProfileDecoder()),

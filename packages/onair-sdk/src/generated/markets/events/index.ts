@@ -11,3 +11,4 @@ export * from "./liquidityCollected";
 export * from "./liquidityDeposited";
 export * from "./marketCreated";
 export * from "./marketResolved";
+export * from "./voidRefunded";

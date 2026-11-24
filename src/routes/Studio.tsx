@@ -293,7 +293,7 @@ function PostBond() {
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
         <div className="flex items-center justify-between gap-3"><h2 className="text-h3">{dir === "post" ? "Post bond" : "Withdraw bond"}</h2>{canWithdraw && <Segmented size="sm" value={dir} onChange={setDir} options={[{ v: "post", l: "Post" }, { v: "withdraw", l: "Withdraw" }]} />}</div>
-        <p className="mt-1 text-[13px] text-fg-3">{dir === "post" ? "Your bond backs every market you can influence. Markets on your stream count against 80% of it." : "Bond can leave once nothing on your stream is open, no dispute is pending and the cooldown after your last market is over."}</p>
+        <p className="mt-1 text-[13px] text-fg-3">{dir === "post" ? "Your bond backs every market you can influence. Markets on your stream count against 80% of it, so market liquidity needs a bond of 125% of it." : "Bond can leave once nothing on your stream is open, no dispute is pending and the cooldown after your last market is over."}</p>
         <div className="mt-5 grid grid-cols-4 gap-2">{presets.map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-11 rounded-[12px] text-[14px] font-semibold", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2")}>{p}</button>)}</div>
         <div className="mt-5 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
           <div className="flex justify-between"><span className="text-fg-3">{dir === "post" ? "Adds" : "Takes out"}</span><span className="num font-semibold">{money(amt, mode)}</span></div>
@@ -313,6 +313,20 @@ function PostBond() {
 }
 
 /* ---------------- Launch a market ---------------- */
+/**
+ * Wave 1g: market liquidity counts against the creator's bond (exposure may reach 80% of it), so a market's
+ * liquidity needs a bond of 125% of it. Numbers are SOL-equivalent, like the rest of the Studio state.
+ */
+function bondFit(st: { bond: number; exposure: number; exposureCap: number }, liquidity: number) {
+  const capShare = st.bond > 0 && st.exposureCap > 0 ? st.exposureCap / st.bond : 0.8;
+  const room = Math.max(0, st.exposureCap - st.exposure);
+  const need = (st.exposure + liquidity) / capShare;
+  const short = liquidity > room + 1e-9;
+  const sol = (v: number) => `${fmt(v, v < 10 ? 2 : 1)} SOL`;
+  const message = short ? `Your bond covers ${sol(room)} more market liquidity; this market needs a bond of ${sol(need)} (${Math.round(100 / capShare)}% of the liquidity at stake). Post ${sol(Math.max(0, need - st.bond))} more bond first.` : "";
+  return { room, need, short, message };
+}
+
 const TEMPLATES = [
   { k: "call", l: "30-second call", icon: "call" as const }, { k: "seg", l: "Segment", icon: "clock" as const }, { k: "ou", l: "Over / under", icon: "sliders" as const }, { k: "h2h", l: "Head to head", icon: "versus" as const },
   { k: "show", l: "Game show", icon: "gameshow" as const }, { k: "perp", l: "Season perp", icon: "perps" as const }, { k: "chal", l: "Viewer challenge", icon: "streak" as const }, { k: "vote", l: "Holder vote", icon: "vote" as const },
@@ -324,6 +338,7 @@ function Launch() {
   const [exp, setExp] = useState(1.5);
   const [live, setLive] = useState(false);
   const toast = useUI((s) => s.toast);
+  const bond = bondFit(useStudio(), exp);
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
@@ -343,7 +358,8 @@ function Launch() {
         <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn">You can influence this — counts against your bond</Chip></div>
         <div className="mt-5 flex items-center justify-between text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{exp.toFixed(1)} SOL</span></div>
         <input aria-label="Max exposure" type="range" min={0.5} max={9.5} step={0.5} value={exp} onChange={(e) => setExp(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${((exp - 0.5) / 9) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
-        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : "idle"} onConfirm={() => { setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500); }}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
+        {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}
+        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : "idle"} disabled={bond.short} onConfirm={() => { setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500); }}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
       </div>
       <div>
         <Micro>What viewers will see</Micro>

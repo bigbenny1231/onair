@@ -8,14 +8,16 @@
 #   solana-test-validator  Docker (solanafoundation/anchor:v1.0.2), every program in target/deploy plus
 #                          pm_amm, mpl_noop and Meteora DBC at their real addresses     rpc :$BASE+899
 #   bootstrap              config, mints, mode vaults, treasuries, the house creator and its three streams,
-#                          a bonded creator stream (services/indexer src/dev/bootstrap.ts); keys under
-#                          target/fullstack/chain only
+#                          a bonded creator stream (services/indexer src/dev/bootstrap.ts); then the view
+#                          seed (src/dev/seed.ts): the four Play quorum vaults, a bonded house pm-AMM market
+#                          with liquidity (app id s8), its BOTS-SWEEP perp and the house BOTS coin on a DBC
+#                          pool; keys under target/fullstack/chain only
 #   postgres               Docker (postgres:17.6-bookworm, tmpfs)                        :$BASE+432
 #   indexer + keeper       services/indexer                                              :$BASE+790
 #   ai-gateway             dry run (deterministic stand-in models, no provider keys)      :$BASE+787
 #   house-runner           CHAIN_ADAPTER=solana, local test beacon (offline, not drand)   :$BASE+788
 #   agents                 AGENTS_CHAIN=solana with dev keys, AI through the dry-run gateway :$BASE+789
-#   proof-worker           PROOF_CHAIN=solana                                             :$BASE+791
+#   proof-worker           PROOF_CHAIN=solana, Studio on (RTMP ingest ports bind per session) :$BASE+791
 #   relay                  house fan-out, chat with gateway moderation                    :$BASE+795
 #   web                    the app built with VITE_DATA=solana (burner wallet on localnet), vite preview :$BASE+173
 #
@@ -86,7 +88,7 @@ for _ in $(seq 1 150); do
 done
 log "validator up"
 
-# ---- bootstrap: config, mints, vaults, house creator and streams (keys only under target/)
+# ---- bootstrap: config, mints, vaults, house creator and streams, then the view seed (keys only under target/)
 (cd services/indexer && SOLANA_RPC_URL="$RPC" BOOTSTRAP_OUT="$KEYS" node src/dev/bootstrap.ts) >"$LOGS/bootstrap.log" 2>&1
 CHAIN="$KEYS/chain.json"
 j() { node -e "const c=require('$CHAIN');process.stdout.write(String($1))"; }
@@ -103,6 +105,7 @@ node -e "
 const c=require('$CHAIN'); const t={botball:'Botball','engine-room':'Engine Room',hilo:'Higher or Lower'}; const r={botball:'botball','engine-room':'chess',hilo:'cards'};
 const items=Object.entries(c.houseStreams).map(([slug,id])=>({kind:'stream',id,data:{slug,title:t[slug],renderer:r[slug],category:'House'}}));
 items.push({kind:'creator',id:c.houseCreator,data:{name:'Onair House',handle:'@onair'}});
+if(c.seeded){items.push({kind:'market',id:c.seeded.market.link,data:{slug:c.seeded.market.slug,question:'Blue wins the set'}});items.push({kind:'coin',id:c.seeded.coin.mint,data:{sym:c.seeded.coin.sym}});}
 fetch('http://127.0.0.1:$IDX_PORT/v1/admin/meta',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer $ADMIN_TOKEN'},body:JSON.stringify({items})}).then(async r=>{if(!r.ok)throw new Error(await r.text());console.log('meta',await r.text())});
 " >>"$LOGS/bootstrap.log" 2>&1
 start keeper services/indexer SOLANA_RPC_URL="$RPC" KEEPER_KEYPAIR="$KEYS/keeper.json" KEEPER_INTERVAL_MS=2000 -- node src/keeper/main.ts
@@ -117,7 +120,8 @@ wait_for "http://127.0.0.1:$HOUSE_PORT/health" 60
 start agents services/agents PORT=$AGENTS_PORT HOST=127.0.0.1 AGENTS_CHAIN=solana SOLANA_RPC_URL="$RPC" AGENT_DEV_KEYS=true AGENT_KEYS_DIR="$RUN/agents" AGENTS_ALLOW_NO_AUTH=true \
   GATEWAY_URL="http://127.0.0.1:$GW_PORT" AGENTS_STUDIO_ORIGINS="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" -- node dist/main.js
 start proof-worker services/proof-worker PORT=$PROOF_PORT HOST=127.0.0.1 PROOF_CHAIN=solana SOLANA_RPC_URL="$RPC" PROOF_FEED_KEYPAIRS="$KEYS/creatorFeed.json" PROOF_PAYER_KEYPAIR="$KEYS/keeper.json" \
-  PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" -- node dist/main.js
+  PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" \
+  PROOF_STUDIO=on PROOF_STUDIO_RTMP_PORT_BASE=$((B + 955)) -- node dist/main.js
 start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" HOUSE_FEED_URL="ws://127.0.0.1:$HOUSE_PORT/feed" \
   GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=gateway RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" -- node src/main.ts
 wait_for "http://127.0.0.1:$RELAY_PORT/health" 30
@@ -134,7 +138,7 @@ else
 fi
 wait_for "http://127.0.0.1:$WEB_PORT/" 60
 cat >"$RUN/env.json" <<EOF
-{ "web": "http://127.0.0.1:$WEB_PORT", "rpc": "$RPC", "indexer": "http://127.0.0.1:$IDX_PORT", "relay": "http://127.0.0.1:$RELAY_PORT", "house": "http://127.0.0.1:$HOUSE_PORT", "streams": $(j "JSON.stringify(c.houseStreams)") }
+{ "web": "http://127.0.0.1:$WEB_PORT", "rpc": "$RPC", "indexer": "http://127.0.0.1:$IDX_PORT", "relay": "http://127.0.0.1:$RELAY_PORT", "house": "http://127.0.0.1:$HOUSE_PORT", "streams": $(j "JSON.stringify(c.houseStreams)"), "seeded": $(j "JSON.stringify(c.seeded ?? null)") }
 EOF
 log "app at http://127.0.0.1:$WEB_PORT (indexer :$IDX_PORT, relay :$RELAY_PORT, house :$HOUSE_PORT)"
 

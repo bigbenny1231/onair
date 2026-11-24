@@ -28,6 +28,7 @@ function fakePort() {
     frames: new Map<string, { root: string; frameCount: number }>(),
     perps: new Map<string, bigint>(),
     positions: new Map<string, { entry: bigint; koYes: bigint; reserve: bigint }>(),
+    marketStatus: 0, marketOutcome: 0,
   };
   const touch = (a: string) => accSubs.get(a)?.forEach((cb) => cb());
   const port: ChainPort & { st: typeof st; touch: typeof touch } = {
@@ -46,7 +47,7 @@ function fakePort() {
     eligible: async () => st.eligible,
     perp: async (a) => (st.perps.has(a) ? { address: a, mode: "play", lastMark: st.perps.get(a)!, lastMarkTs: T0, borrowBpsHour: 2, maxLeverage: 10, gainCapK: 3, settled: false } : undefined),
     perpPosition: async (a) => { const p = st.positions.get(a); return p && { address: a, market: "P", side: "LONG", leverage: 4, collateral: 0n, notional: 0n, entry: p.entry, koYes: p.koYes, reserve: p.reserve, openFee: 0n, openedAt: T0 }; },
-    market: async (link) => ({ link, mode: "play", reserveYes: 1_000_000_000n, reserveNo: 1_000_000_000n, resolved: false, outcome: 0 }),
+    market: async (link) => ({ link, mode: "play", reserveYes: 1_000_000_000n, reserveNo: 1_000_000_000n, resolved: false, outcome: st.marketOutcome, status: st.marketStatus, endTs: T0, voidAt: st.marketStatus === 2 ? T0 + 100 : 0 }),
     tokenBalance: async () => 0n,
     verdict: async (s) => { const v = st.verdicts.get(s); return v && { subject: s, grade: v.grade, status: v.status, outcome: v.outcome, evidenceRoot: "00".repeat(32), drandRound: 0, settledAt: T0, disputeEndsAt: T0 + 600, confidenceBps: 9740, modelsAgree: true, pot: 0n, mode: "play" }; },
     frameRoot: async (s) => { const f = st.frames.get(s); return f && { subject: s, root: f.root, frameCount: f.frameCount, firstTs: T0, lastTs: T0 + 30, committedAt: T0 + 32 }; },
@@ -59,6 +60,7 @@ function fakePort() {
     joinRide: vi.fn(async () => tx("RideJoined")),
     cashOut: vi.fn(async () => tx("RideCashedOut", { payout: 198_000_000n })),
     marketBuy: vi.fn(async () => ({ ...tx(), shares: 150_000_000n })),
+    marketRefund: vi.fn(async () => ({ ...tx("VoidRefunded"), payout: 75_000_000n, yes: 150_000_000n, no: 0n })),
     marketSell: vi.fn(async () => ({ ...tx(), proceeds: 120_000_000n })),
     perpOpen: vi.fn(async () => { st.positions.set("Pos1", { entry: 512_000n, koYes: 384_000n, reserve: 800_000_000n }); return { ...tx(), position: "Pos1" }; }),
     perpClose: vi.fn(async () => ({ ...tx(), out: 460_000_000n })),
@@ -196,6 +198,17 @@ describe("solana services: trading", () => {
     expect(b.position.shares).toBe(1.5);
     expect((await api.markets.sell(b.position.id)).proceeds).toBe(120);
   });
+  it("shows a voided market at 50¢ with its refund window and refunds held shares at 0.5 (wave 1g)", async () => {
+    const { port, api } = setup();
+    const b = await api.markets.buy({ id: "s8", side: "YES", amount: 100, mode: "play" });
+    port.st.marketStatus = 2; port.st.marketOutcome = 3;
+    const [m] = await api.markets.list("botball");
+    expect(m).toMatchObject({ id: "s8", voided: true, yes: 50, refundEndsAt: (T0 + 100 + 7 * 86_400) * 1000 });
+    const r = await api.markets.refund({ id: "s8", mode: "play" });
+    expect(port.marketRefund).toHaveBeenCalledWith({ link: "Link8", mode: "play" });
+    expect(r.refunded).toBe(75);
+    expect(api.wallet.get().positions.find((p) => p.id === b.position.id)).toMatchObject({ status: "closed", payout: 75 });
+  });
 });
 
 describe("solana services: proof", () => {
@@ -261,6 +274,15 @@ describe("solana services: proof", () => {
     expect(p.outcome).toBe("YES");
     expect(p.confidence).toBeCloseTo(97.4);
     expect(p.steps.find((s) => s.key === "paid")!.state).toBe("done");
+    expect(p.voided).toBeUndefined();
+  });
+  it("shows a VOID verdict still PROVISIONAL (no seat majority) as void and disputable", async () => {
+    const { port, api } = setup();
+    const id = await registered(api, port);
+    port.st.verdicts.set("SM:call:0", { outcome: 3, status: 1, grade: 3 });
+    const p = (await api.proof.get(id))!;
+    expect(p).toMatchObject({ voided: true, provisional: true });
+    expect(p.steps.find((s) => s.key === "panel")!.detail).toMatch(/No seat majority/);
   });
 });
 

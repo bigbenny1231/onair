@@ -7,6 +7,7 @@
  */
 
 export * from "./authority";
+export * from "./callerAuth";
 export * from "./feeAccount";
 export * from "./granteeAuth";
 export * from "./link";

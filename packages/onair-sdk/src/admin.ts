@@ -133,20 +133,61 @@ export async function createMarketIx(i: { creator: TransactionSigner; marketId: 
   }, { programAddress: ids().markets }), await realOpenAccounts(i.mode));
 }
 
-/** Admin moves Oracle vault liquidity into a market (draws through the Oracle allowance). */
-export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId: bigint; mode: ModeCode; amount: bigint }): Promise<Instruction> {
+/**
+ * Admin moves Oracle vault liquidity into a market (draws through the Oracle allowance). Wave 1g: the amount is
+ * added to the market creator's onair_core exposure, so `creator` (the MarketLink's creator wallet) needs a bond
+ * covering it (125% at the default 80% cap; see creatorBondCheck), else ExposureCapExceeded.
+ */
+export async function depositLiquidityIx(i: { admin: TransactionSigner; marketId: bigint; mode: ModeCode; amount: bigint; creator: Address }): Promise<Instruction> {
   const k = await marketKeys(i.marketId);
   const oracleVault = await pda.vaults.vault(VAULT_KIND.ORACLE, i.mode);
   return marketsIx.getDepositLiquidityInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), link: k.link, authority: k.authority, pmMarket: k.pmMarket, collateralMint: await modeMint(i.mode), pmVault: k.pmVault, stage: k.stage,
     lpPosition: k.lpPosition, oracleVault, allowance: await pda.vaults.allowance(oracleVault, ids().markets), oracleTreasury: await pda.vaults.treasury(oracleVault),
-    granteeAuth: await pda.markets.granteeAuth(), quorumVaultsProgram: ids().vaults, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM, amount: i.amount,
+    granteeAuth: await pda.markets.granteeAuth(), quorumVaultsProgram: ids().vaults, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM,
+    coreCreator: await pda.core.creator(i.creator), callerAuth: await pda.markets.callerAuth(), onairCoreProgram: ids().core, amount: i.amount,
   }, { programAddress: ids().markets });
+}
+
+/**
+ * Permissionless: sends a resolved (or, once its refund window has run, a void) market's liquidity back to the Oracle
+ * vault and releases the creator's exposure (wave 1g accounts: core config, the creator's Creator PDA, caller auth).
+ */
+export async function collectLiquidityIx(i: { cranker: TransactionSigner; marketId: bigint; mode: ModeCode; creator: Address }): Promise<Instruction> {
+  const k = await marketKeys(i.marketId);
+  const oracleVault = await pda.vaults.vault(VAULT_KIND.ORACLE, i.mode);
+  return marketsIx.getCollectLiquidityInstruction({
+    cranker: i.cranker, link: k.link, authority: k.authority, pmMarket: k.pmMarket, collateralMint: await modeMint(i.mode), yesMint: k.yesMint, noMint: k.noMint, pmVault: k.pmVault,
+    stage: k.stage, lpYes: await pda.markets.lpYes(k.link), lpNo: await pda.markets.lpNo(k.link), ret: await pda.markets.ret(k.link), lpPosition: k.lpPosition,
+    oracleVault, allowance: await pda.vaults.allowance(oracleVault, ids().markets), oracleTreasury: await pda.vaults.treasury(oracleVault), granteeAuth: await pda.markets.granteeAuth(),
+    quorumVaultsProgram: ids().vaults, pmAmmProgram: ids().pmAmm, tokenProgram: TOKEN_PROGRAM,
+    coreConfig: await pda.core.config(), coreCreator: await pda.core.creator(i.creator), callerAuth: await pda.markets.callerAuth(), onairCoreProgram: ids().core,
+  }, { programAddress: ids().markets });
+}
+
+/** Permissionless: resolves a market from its creator's final (or overturned) verdict; a VOID verdict voids it (holders then refund). */
+export async function resolveMarketIx(i: { cranker: TransactionSigner; marketId: bigint; creator: Address }): Promise<Instruction> {
+  const k = await marketKeys(i.marketId);
+  return marketsIx.getResolveInstruction({
+    cranker: i.cranker, link: k.link, authority: k.authority, pmMarket: k.pmMarket, verdict: await pda.proof.verdict(await pda.core.creator(i.creator), k.link), pmAmmProgram: ids().pmAmm,
+  }, { programAddress: ids().markets });
+}
+
+/**
+ * Permissionless (wave 1g): voids an OPEN market that has no verdict account at all MARKET_STALE_SECS after its end
+ * (NotStale before, VerdictInFlight when any verdict exists). `creator` is the MarketLink's creator wallet.
+ */
+export async function voidStaleIx(i: { cranker: TransactionSigner; link: Address; creator: Address }): Promise<Instruction> {
+  return marketsIx.getVoidStaleInstruction({ cranker: i.cranker, link: i.link, verdict: await pda.proof.verdict(await pda.core.creator(i.creator), i.link) }, { programAddress: ids().markets });
 }
 
 export const symBytes = (s: string) => { const b = new Uint8Array(16); b.set(new TextEncoder().encode(s).slice(0, 16)); return b; };
 
-/** `pmMarket` is `market_link.pm_market` (marketKeys(id).pmMarket); it seeds the first mark sample. Opens wait for the TWAP warmup. */
+/**
+ * `pmMarket` is `market_link.pm_market` (marketKeys(id).pmMarket); it seeds the first mark sample. Opens wait for the TWAP warmup.
+ * Wave 1h: `cutTs` must be at or before latestCut(now, market end) (BadCut otherwise; see cutCheck), and the program sets
+ * the perp's open interest cap (oi_cap) from the pool depth at the cut.
+ */
 export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; pmMarket: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint; keeper: Address; isHouse: boolean; borrowBpsHour: number }): Promise<{ ix: Instruction; perpMarket: Address }> {
   const perpMarket = await pda.perps.market(i.marketLink);
   const ix = perpsIx.getCreateMarketInstruction({

@@ -5,7 +5,11 @@
  *   1. Home renders with the house channels from the indexer catalog.
  *   2. The Botball room shows a live call that the house runner opened on chain.
  *   3. The Play burner connects from the header balance chip (airdrop for fees, daily points).
- *   4. A Play call goes through the call sheet; the call locks and settles on chain and the app claims it.
+ *   4. A Play call goes through the call sheet (YES on odd tries, NO on even ones); the call locks and settles on
+ *      chain and the app claims it.
+ *   1b. The list pages show what the bootstrap seeded on chain (env.seeded): the BOTS-SWEEP perp and market s8 on
+ *       Markets, the BOTS coin on Coins, the four Play quorum vaults (with TVL) on the wallet's Vaults tab.
+ *   3b. A market trade from the burner: Yes on market s8 in the Botball room lands in the pm-AMM pool on chain.
  *   5. The wallet page (the header chip's link) counts the settled call, and on a win the claimed payout lands
  *      in the balance (the chip's balance rises above its value after the call was placed). If a call loses or
  *      voids, it calls again on later windows (up to SMOKE_TRIES) to see a payout. A window voids (everyone
@@ -37,6 +41,10 @@ await ctx.addInitScript(() => localStorage.setItem("onair.onboarded", "1"));
 const page = await ctx.newPage();
 page.on("pageerror", (e) => report.errors.push(`pageerror: ${e.message}`));
 page.on("console", (m) => { if (m.type() === "error") report.errors.push(`console: ${m.text().slice(0, 300)}`); });
+// failed requests by URL, so a console "Failed to load resource" line names what failed
+page.on("response", (r) => { if (r.status() >= 400) report.errors.push(`http ${r.status()}: ${r.request().method()} ${r.url().slice(0, 200)}`); });
+const rpc = async (method, params) => (await (await fetch(env.rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()).result;
+const tokenAmount = async (acct) => BigInt((await rpc("getTokenAccountBalance", [acct, { commitment: "confirmed" }]))?.value?.amount ?? "0");
 /** The app routes on the URL hash (#/live/botball). */
 const go = (path) => page.evaluate((p) => { location.hash = `#${p}`; }, path);
 const shot = (name) => page.screenshot({ path: `${out}/${name}.png` }).catch(() => undefined);
@@ -57,6 +65,31 @@ try {
   const catalog = await ix("/v1/catalog");
   must("home renders; indexer catalog maps the house streams", home && catalog?.streams?.some((s) => s.id === "botball" && s.play === botball), { streams: catalog?.streams?.map((s) => s.id) });
 
+  // 1b. List pages render the seeded on-chain items
+  const seeded = env.seeded;
+  if (must("bootstrap seeded a market, a perp, a coin and the vaults", seeded?.market && seeded?.perp && seeded?.coin && seeded?.vaults, seeded ? { market: seeded.market.link, perp: seeded.perp.address, coin: seeded.coin.mint } : undefined)) {
+    const visible = (sel, ms = 45_000) => page.locator(sel).first().waitFor({ timeout: ms }).then(() => true, () => false);
+    await go("/markets");
+    const perpCard = await visible(`[data-perp="${seeded.perp.sym}"]`);
+    await shot("1b-perps");
+    must(`Markets: the ${seeded.perp.sym} perp from chain`, perpCard && catalog?.perps?.some((p) => p.sym === seeded.perp.sym && p.play === seeded.perp.address), { catalog: catalog?.perps });
+    await page.getByRole("tab", { name: "All markets" }).first().click().catch(() => page.getByText("All markets").first().click());
+    const marketRow = await visible(`[data-market="${seeded.market.slug}"]`);
+    await shot("1b-markets");
+    must(`Markets: market ${seeded.market.slug} from chain`, marketRow, marketRow ? (await page.locator(`[data-market="${seeded.market.slug}"]`).first().innerText()).replace(/\s+/g, " ").slice(0, 120) : { catalog: catalog?.markets });
+    await go("/coins");
+    const coinCard = await visible(`[data-coin="${seeded.coin.sym}"]`);
+    await shot("1b-coins");
+    must(`Coins: the ${seeded.coin.sym} coin from chain`, coinCard, { mint: seeded.coin.mint });
+    await go("/portfolio");
+    await page.getByRole("tab", { name: /^Vaults/ }).first().click().catch(() => page.getByText("Vaults", { exact: true }).first().click());
+    const vaultCards = await visible("[data-vault]");
+    const vaults = await ix("/v1/vaults");
+    await shot("1b-vaults");
+    const fundedVaults = (vaults ?? []).filter((v) => v.mode === "play" && v.tvl > 0).length;
+    must("Vaults: the four Play quorum vaults from chain, each holding PTS", vaultCards && (await page.locator("[data-vault]").count()) >= 4 && fundedVaults >= 4, { indexed: (vaults ?? []).map((v) => `${v.kind}/${v.mode}: ${v.tvl}`) });
+  }
+
   // 2. Live Botball call, opened on chain by the house runner
   await go("/live/botball");
   const live = await until(async () => { const c = await ix(`/v1/streams/${botball}/call`); return c && (c.status === "open" || c.status === "watch" || c.status === "closed") ? c : undefined; }, 120_000);
@@ -70,6 +103,19 @@ try {
   must("burner wallet connected and holds daily Play points", funded, funded?.replace(/\s+/g, " "));
   if (!page.url().endsWith("#/live/botball")) await go("/live/botball");
 
+  // 3b. A market trade from the burner: Yes on market s8 in the room, checked in the pm-AMM vault on chain
+  if (seeded?.market && funded) {
+    const row = page.locator(`[data-market="${seeded.market.slug}"]`).first();
+    const yes = row.getByRole("button", { name: /^Yes \d+¢$/ });
+    const shown = await yes.waitFor({ timeout: 45_000 }).then(() => true, () => false);
+    const before = await tokenAmount(seeded.market.pmVault);
+    if (shown) await yes.click();
+    const landed = shown ? await until(async () => { const a = await tokenAmount(seeded.market.pmVault); return a > before ? a : undefined; }, 45_000, 1000) : undefined;
+    const sellable = landed ? await row.getByRole("button", { name: /Sell YES/ }).waitFor({ timeout: 20_000 }).then(() => true, () => false) : false;
+    await shot("3b-market-trade");
+    must(`market trade: YES on ${seeded.market.slug} from the burner lands in the pm-AMM pool`, landed && sellable, { pool: `${before} -> ${landed ?? "unchanged"}`, sellButton: sellable });
+  }
+
   let settledWin;
   let lastSettled;
   let afterBet;
@@ -78,11 +124,13 @@ try {
     // a fresh open window with time to spare
     const open = await until(async () => { const c = await ix(`/v1/streams/${botball}/call`); return c && c.status === "open" && c.lockAt - Date.now() > 6_000 ? c : undefined; }, 90_000, 400);
     if (!must(`attempt ${attempt}: an open Botball call with time left`, open, open ? { call: open.id, locksIn: `${Math.round((open.lockAt - Date.now()) / 1000)}s` } : undefined)) break;
-    const yesBtn = page.getByRole("button", { name: /^Yes \d+¢\s*Y$/ }).first(); // the call panel (its Y hotkey hint), not a market row
-    const ready = await until(async () => (await yesBtn.isVisible()) && (await yesBtn.isEnabled()) || undefined, 10_000, 250);
-    if (!ready) { await shot(`3-no-button-${attempt}`); step(`attempt ${attempt}: Yes button enabled in the room`, false); continue; }
+    // Alternate sides: a lone caller on the losing side voids (no winners), and house questions often resolve NO.
+    const side = attempt % 2 ? "YES" : "NO";
+    const sideBtn = page.getByRole("button", { name: side === "YES" ? /^Yes \d+¢\s*Y$/ : /^No \d+¢\s*N$/ }).first(); // the call panel (its hotkey hint), not a market row
+    const ready = await until(async () => (await sideBtn.isVisible()) && (await sideBtn.isEnabled()) || undefined, 10_000, 250);
+    if (!ready) { await shot(`3-no-button-${attempt}`); step(`attempt ${attempt}: ${side} button enabled in the room`, false); continue; }
     const before = await balance();
-    await yesBtn.click();
+    await sideBtn.click();
     await page.getByRole("button", { name: /^50$/ }).first().click().catch(() => undefined);
     await sleep(300);
     await page.keyboard.press("Enter");
@@ -95,7 +143,7 @@ try {
       continue;
     }
     afterBet = await until(async () => { const b = await balance(); return b !== undefined && before !== undefined && b <= before - 50 ? b : undefined; }, 20_000, 500);
-    step(`attempt ${attempt}: Play call placed through the call sheet (YES, 50 pts)`, true, { call: open.id, balance: `${before} -> ${afterBet ?? "?"} pts` });
+    step(`attempt ${attempt}: Play call placed through the call sheet (${side}, 50 pts)`, true, { call: open.id, balance: `${before} -> ${afterBet ?? "?"} pts` });
 
     // 4. Settlement on chain
     const settled = await until(async () => { const c = await ix(`/v1/calls/${open.id}`); return c && c.status === "resolved" ? c : undefined; }, 120_000, 1000);
@@ -111,7 +159,7 @@ try {
     }
     if (settled.voided) continue;
     lastSettled = settled;
-    if (settled.outcome === "YES") settledWin = settled; else lost += 1;
+    if (settled.outcome === side) settledWin = settled; else lost += 1;
   }
 
   // 5. Wallet page, through the header chip

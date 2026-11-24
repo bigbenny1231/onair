@@ -46,7 +46,7 @@ import {
   type StreamAccount,
   type VerdictAccount,
 } from "./chain/onair-client.ts";
-import { OnairIx } from "./chain/onair-ix.ts";
+import { bondShortMessage, OnairIx } from "./chain/onair-ix.ts";
 import type { ChainAdapter, OpenCallArgs, SettleArgs } from "./infra.ts";
 
 const sha256 = (...parts: Uint8Array[]) => new Uint8Array(createHash("sha256").update(concat(...parts)).digest());
@@ -84,6 +84,11 @@ export interface SolanaHouseChainOptions {
   houseAuthority: string;
   /** Stream account per channel. */
   streams: Partial<Record<ChannelName, string>>;
+  /**
+   * Wave 1g: house market liquidity planned per mode (base units). House markets count against the house creator's
+   * core bond (125% of the liquidity at the 80% cap); the runner checks it at start and reports a short bond.
+   */
+  marketLiquidity?: { play?: bigint; real?: bigint };
   /** Sentinel seed per side on each call (base units); 0 = none. Needs the Sentinel allowance. */
   seedEach?: bigint;
   programIds?: ProgramIds;
@@ -109,6 +114,8 @@ export class SolanaHouseChain implements ChainAdapter {
   private readonly queues = new Map<string, Promise<void>>();
   private calls: Record<string, Record<string, string>> = {};
   readonly failures: { step: string; error: string; at: number }[] = [];
+  /** Last house bond check per mode (wave 1g), shown on /status. */
+  bond: { mode: "play" | "real"; ok: boolean; bond: string; exposure: string; room: string; planned: string; message: string }[] = [];
   private readonly log: (m: string) => void;
 
   constructor(o: SolanaHouseChainOptions) {
@@ -119,6 +126,24 @@ export class SolanaHouseChain implements ChainAdapter {
     this.feedAddress = base58Encode(o.feed.publicKey);
     this.feedSigner = signerFromEd25519(this.feedAddress, (m) => o.feed.sign(m));
     if (o.stateFile && existsSync(o.stateFile)) this.calls = JSON.parse(readFileSync(o.stateFile, "utf8")) as typeof this.calls;
+  }
+
+  /**
+   * Wave 1g: does the house creator's core bond cover its planned market liquidity (and what is already out)?
+   * Logs a plain message when it is short; the market deposit would otherwise fail ExposureCapExceeded.
+   */
+  async checkBond(): Promise<SolanaHouseChain["bond"]> {
+    const out: SolanaHouseChain["bond"] = [];
+    for (const [mode, name] of [[0, "play"], [1, "real"]] as const) {
+      const planned = this.o.marketLiquidity?.[name] ?? 0n;
+      const b = await this.ixs.creatorBond(this.o.houseAuthority, mode, planned);
+      if (planned === 0n && b.bond === 0n) continue;
+      const message = bondShortMessage(b, "The house");
+      out.push({ mode: name, ok: b.ok, bond: String(b.bond), exposure: String(b.exposure), room: String(b.room), planned: String(planned), message });
+      this.log(b.ok ? `house bond (${name}): ${b.bond} covers ${b.exposure} out + ${planned} planned market liquidity` : `house bond (${name}) is short: ${message}`);
+    }
+    this.bond = out;
+    return out;
   }
 
   /** The call account a window was opened as, if it was. */
@@ -144,6 +169,7 @@ export class SolanaHouseChain implements ChainAdapter {
       if (!c.is_house) throw new Error(`creator ${creator} is not a house creator`);
       if (c.feed_key !== this.feedAddress) throw new Error(`house creator feed key is ${c.feed_key} but this runner signs with ${this.feedAddress}`);
       this.creator = creator;
+      await this.checkBond().catch((e: Error) => this.log(`house bond check failed: ${e.message}`));
     }
     return { keeper: this.keeper, creator: this.creator };
   }
@@ -370,9 +396,21 @@ export function solanaHouseOptionsFromEnv(env: NodeJS.ProcessEnv, feed: FeedSign
     houseAuthority: need("HOUSE_AUTHORITY"),
     streams,
     seedEach: BigInt(env.HOUSE_SEED_EACH ?? "0"),
+    marketLiquidity: parseModeAmounts(env.HOUSE_MARKET_LIQUIDITY),
     programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
     commitment: env.SOLANA_COMMITMENT === "finalized" ? "finalized" : "confirmed",
     stateFile: `${dataDir}/solana-calls.json`,
     log,
   };
+}
+
+/** "play:1000000000,real:2000000000" -> per-mode base units (HOUSE_MARKET_LIQUIDITY). */
+export function parseModeAmounts(v: string | undefined): { play?: bigint; real?: bigint } {
+  const out: { play?: bigint; real?: bigint } = {};
+  for (const part of (v ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
+    const [m, a] = part.split(":").map((x) => x.trim());
+    if ((m !== "play" && m !== "real") || !a || !/^\d+$/.test(a)) throw new Error(`HOUSE_MARKET_LIQUIDITY: bad entry ${part}`);
+    out[m] = BigInt(a);
+  }
+  return out;
 }

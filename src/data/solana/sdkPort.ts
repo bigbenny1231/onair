@@ -30,6 +30,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const ok = (r: { signature: string; events: { name: string; data: Record<string, unknown> }[] }): TxResult => ({ signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) });
   const send = async (ixs: Instruction[], payer: TransactionSigner = signer(), computeUnits = 400_000) => ok(await onair.send(ixs, payer, { computeUnits }));
+  /** Wave 1h: perp opens and closes refuse with MarkLagging while the mark catches up with a pool move; poke again and retry. */
+  const MARK_RETRIES = 3;
+  async function retryLagging<T>(f: () => Promise<T>): Promise<T> {
+    for (let i = 0; ; i++) {
+      try { return await f(); } catch (e) {
+        if (i >= MARK_RETRIES || (e as { code?: string }).code !== "MarkLagging") throw e;
+        await new Promise((r) => setTimeout(r, 3_000));
+      }
+    }
+  }
   /** pm-AMM swaps solve the invariant numerically; 400k is not always enough (1.4M is the per-transaction cap). */
   const PM_AMM_CU = 1_000_000;
   /** Verdict / FrameRoot are seeded by the subject owner's Creator PDA, which never changes for a subject. */
@@ -144,7 +154,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async market(link) {
       const l = await read.marketLink(A(link)); if (!l) return undefined;
       const pm = await read.pmMarket(l.pmMarket); if (!pm) return undefined;
-      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome };
+      return { link, mode: mOf(l.mode), reserveYes: pm.reserveYes, reserveNo: pm.reserveNo, resolved: pm.resolved, outcome: l.outcome, status: l.status, endTs: Number(l.endTs), voidAt: Number(l.voidAt) };
     },
     tokenBalance: tokenBal,
     async verdict(subject) {
@@ -164,7 +174,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async resolvers() { return (await list.resolvers()).map(({ data: r }) => ({ wallet: r.wallet, stake: r.stake, votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed })); },
     async disputes() {
       const ds = await list.disputes();
-      return Promise.all(ds.map(async ({ address, data: x }) => ({ address, verdict: x.verdict, subject: (await read.verdict(x.verdict))?.subject, disputer: x.disputer, bond: x.bond, mode: mOf(x.mode), status: x.status, openedAt: Number(x.openedAt) })));
+      return Promise.all(ds.map(async ({ address, data: x }) => ({ address, verdict: x.verdict, subject: (await read.verdict(x.verdict))?.subject, disputer: x.disputer, bond: x.bond, mode: mOf(x.mode), status: x.status, openedAt: Number(x.openedAt), marketSubject: x.marketSubject === true })));
     },
     onAccount(address, cb) {
       const ctl = new AbortController();
@@ -218,19 +228,29 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       await unwrapIfReal(m);
       return { ...r, proceeds: delta };
     },
+    async marketRefund({ link, mode: m }) {
+      const owner = signer();
+      const l = await read.marketLink(A(link)); const pm = l && (await read.pmMarket(l.pmMarket));
+      if (!pm) throw new Error("Market not found");
+      const rf = await actions.trade.refundVoidIxs(read, { holder: owner, link: A(link) });
+      if (rf.yes + rf.no === 0n) throw new Error("No shares of this market to refund");
+      const { r, delta } = await withDelta(owner.address, pm.collateralMint, async () => send(rf.ixs, owner, PM_AMM_CU));
+      await unwrapIfReal(m);
+      return { ...r, payout: delta > 0n ? delta : rf.payout, yes: rf.yes, no: rf.no };
+    },
     async perpOpen({ perp, side, collateral, leverage, mode: m }) {
       const owner = signer();
       const pm = await read.perpMarket(A(perp)); if (!pm) throw new Error("Perp not found");
       const fee = (collateral * BigInt(leverage) * BigInt(pm.openFeeBps)) / 10_000n;
       const { ixs, position } = await actions.trade.openPerpIxs(read, { owner, perpMarket: A(perp), side, collateral, leverage, wrapLamports: m === "real" ? collateral + fee + 10_000n : undefined });
       // a fresh mark sample in front (the program asks clients to bundle it); opens wait for a 15 s mark warmup
-      return { ...(await send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs])), position };
+      return { ...(await retryLagging(async () => send([await actions.trade.pokeMarkIx(read, A(perp)), ...ixs]))), position };
     },
     async perpClose({ position, mode: m }) {
       const owner = signer();
       const p = await read.perpPosition(A(position)); const pm = p && (await read.perpMarket(p.market));
       if (!pm) throw new Error("Position not found");
-      const { r, delta } = await withDelta(owner.address, pm.mint, async () => send([await actions.trade.pokeMarkIx(read, p.market), await actions.trade.closePerpIx(read, { owner, position: A(position) })]));
+      const { r, delta } = await withDelta(owner.address, pm.mint, async () => retryLagging(async () => send([await actions.trade.pokeMarkIx(read, p.market), await actions.trade.closePerpIx(read, { owner, position: A(position) })])));
       await unwrapIfReal(m);
       return { ...r, out: delta };
     },

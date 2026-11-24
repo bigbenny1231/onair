@@ -115,6 +115,8 @@ export const markets = {
   lpNo: (link: Address) => pda(ids.markets, ["lp_no", link]),
   ret: (link: Address) => pda(ids.markets, ["ret", link]),
   granteeAuth: () => granteeAuth(ids.markets),
+  /** Signs onair_core add/release exposure for market creators (wave 1g). */
+  callerAuth: () => callerAuth(ids.markets),
 };
 export const tokenMetadata = (mint: Address) => pda(ids.tokenMetadata, ["metadata", ids.tokenMetadata, mint]);
 

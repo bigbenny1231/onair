@@ -2,17 +2,19 @@
  * Local chain bootstrap: sets up the Onair programs on a fresh solana-test-validator the way the
  * devnet deploy will (core, proof, calls config and treasuries, a house creator with one stream per
  * house channel, a creator with a bonded stream). Used by the e2e tests and by `npm run bootstrap`
- * for local runs. Every key is generated in memory; the CLI writes them only under target/.
+ * for local runs; the CLI then seeds the app's list pages (vaults, a house market, a perp, a coin:
+ * seed.ts). Every key is generated in memory; the CLI writes them only under target/.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { address, generateKeyPairSigner, lamports, type KeyPairSigner, type RequestAirdropApi, type Rpc, type TransactionSigner } from "@solana/kit";
+import { generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
 import { NATIVE_MINT, OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../chain/onair-client.ts";
+import { airdrop, claimDaily, PTS } from "./local.ts";
+
+export { airdrop, claimDaily, depositPlay, PTS } from "./local.ts";
 
 export const HOUSE_CHANNELS = ["botball", "engine-room", "hilo"] as const;
-const SOL = 1_000_000_000n;
-export const PTS = 1_000_000n;
 
 export interface LocalChain {
   admin: KeyPairSigner;
@@ -28,40 +30,6 @@ export interface LocalChain {
   creator: string;
   creatorStream: string;
   recipients: KeyPairSigner[];
-}
-
-export async function airdrop(client: OnairClient, to: string, amount: bigint = 100n * SOL): Promise<void> {
-  const sig = await (client.rpc as unknown as Rpc<RequestAirdropApi>).requestAirdrop(address(to), lamports(amount)).send();
-  for (let i = 0; i < 100; i++) {
-    const { value } = await client.rpc.getSignatureStatuses([sig]).send();
-    const st = value[0];
-    if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) return;
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`airdrop to ${to} did not confirm`);
-}
-
-/** Daily PTS claim (1,000 points) into the wallet's associated token account. */
-export async function claimDaily(client: OnairClient, wallet: TransactionSigner): Promise<string> {
-  const ptsMint = await client.pdas.core.ptsMint();
-  await client.send([await client.ix("onair_core", "claim_daily", {}, { wallet, pts_mint: ptsMint })]);
-  return client.ata(wallet.address, ptsMint);
-}
-
-/** Moves points from the wallet's token account into its onair_calls Play wallet. */
-export async function depositPlay(client: OnairClient, owner: TransactionSigner, amount: bigint): Promise<void> {
-  const ptsMint = await client.pdas.core.ptsMint();
-  await client.send([
-    await client.ix("onair_calls", "deposit", { mode: 0, amount }, {
-      owner,
-      treasury: await client.pdas.calls.treasury(0),
-      wallet: await client.pdas.calls.wallet(owner.address, 0),
-      mint: ptsMint,
-      user_token: await client.ata(owner.address, ptsMint),
-      escrow: await client.pdas.calls.escrow(0),
-      token_program: TOKEN_PROGRAM,
-    }),
-  ]);
 }
 
 export async function bootstrapLocalChain(client: OnairClient): Promise<LocalChain> {
@@ -128,6 +96,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const chain = await bootstrapLocalChain(client);
   mkdirSync(out, { recursive: true });
   const summary: Record<string, unknown> = { rpcUrl, programs: client.ids, houseCreator: chain.houseCreator, houseStreams: chain.houseStreams, creator: chain.creator, creatorStream: chain.creatorStream };
+  // BOOTSTRAP_SEED=0 skips the view seed (vaults, a house market, its perp, a coin; see seed.ts).
+  if (process.env.BOOTSTRAP_SEED !== "0") {
+    const { seedViews } = await import("./seed.ts");
+    summary.seeded = await seedViews(client, chain, { repoRoot: join(dirname(fileURLToPath(import.meta.url)), "../../../.."), log: (s) => console.log(`seed: ${s}`) });
+  }
   for (const [name, k] of Object.entries({ admin: chain.admin, keeper: chain.keeper, verdict: chain.verdictKey, house: chain.house, houseFeed: chain.houseFeed, creator: chain.creatorAuth, creatorFeed: chain.creatorFeed })) {
     const json = await keypairJson(k).catch(() => null);
     if (json) writeFileSync(join(out, `${name}.json`), JSON.stringify(json), { mode: 0o600 });

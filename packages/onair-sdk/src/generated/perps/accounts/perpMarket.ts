@@ -115,7 +115,8 @@ export type PerpMarket = {
    * Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
    */
   markWeightSecs: number;
-  pad: ReadonlyUint8Array;
+  /** Wave 1h (was padding): open notional cap per side at a 50% price, `OI_CAP_BPS` of the pool depth at the cut. */
+  oiCap: bigint;
   ring: Array<MarkSample>;
   buckets: Array<MarkBucket>;
 };
@@ -165,7 +166,8 @@ export type PerpMarketArgs = {
    * Opens need it at the full window, so a fresh or same-second mark cannot price a trade.
    */
   markWeightSecs: number;
-  pad: ReadonlyUint8Array;
+  /** Wave 1h (was padding): open notional cap per side at a 50% price, `OI_CAP_BPS` of the pool depth at the cut. */
+  oiCap: number | bigint;
   ring: Array<MarkSampleArgs>;
   buckets: Array<MarkBucketArgs>;
 };
@@ -213,7 +215,7 @@ export function getPerpMarketEncoder(): FixedSizeEncoder<PerpMarketArgs> {
       ["bump", getU8Encoder()],
       ["escrowBump", getU8Encoder()],
       ["markWeightSecs", getU32Encoder()],
-      ["pad", fixEncoderSize(getBytesEncoder(), 8)],
+      ["oiCap", getU64Encoder()],
       ["ring", getArrayEncoder(getMarkSampleEncoder(), { size: 256 })],
       ["buckets", getArrayEncoder(getMarkBucketEncoder(), { size: 32 })],
     ]),
@@ -263,7 +265,7 @@ export function getPerpMarketDecoder(): FixedSizeDecoder<PerpMarket> {
     ["bump", getU8Decoder()],
     ["escrowBump", getU8Decoder()],
     ["markWeightSecs", getU32Decoder()],
-    ["pad", fixDecoderSize(getBytesDecoder(), 8)],
+    ["oiCap", getU64Decoder()],
     ["ring", getArrayDecoder(getMarkSampleDecoder(), { size: 256 })],
     ["buckets", getArrayDecoder(getMarkBucketDecoder(), { size: 32 })],
   ]);

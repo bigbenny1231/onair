@@ -169,3 +169,24 @@ describe("watchdog", () => {
     await dog.stop();
   });
 });
+
+describe("house bond (wave 1g)", () => {
+  it("parses HOUSE_MARKET_LIQUIDITY and reports a short house bond in plain words", async () => {
+    const { parseModeAmounts, SolanaHouseChain } = await import("../src/solana-chain.ts");
+    const { bondFor, bondCheck } = await import("../src/chain/onair-ix.ts");
+    expect(parseModeAmounts("play:1000000000, real:5")).toEqual({ play: 1_000_000_000n, real: 5n });
+    expect(parseModeAmounts(undefined)).toEqual({});
+    expect(() => parseModeAmounts("sol:1")).toThrow(/HOUSE_MARKET_LIQUIDITY/);
+    expect(bondFor(1_000n)).toBe(1_250n);
+    const feed = { publicKey: new Uint8Array(32).fill(7), sign: async () => new Uint8Array(64) };
+    const chain = new SolanaHouseChain({ rpcUrl: "http://127.0.0.1:1", keeper: null as never, feed: feed as never, houseAuthority: "11111111111111111111111111111111", streams: {}, marketLiquidity: { play: 1_000_000_000n } });
+    const bonds: Record<number, { bond: bigint[]; exposure: bigint[] }> = { 0: { bond: [1_000_000_000n, 0n], exposure: [0n, 0n] } };
+    chain.ixs.creatorBond = async (_a: string, mode: number, amount: bigint) => bondCheck(bonds[0]!, mode, amount);
+    const out = await chain.checkBond();
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ mode: "play", ok: false, room: "800000000", planned: "1000000000" });
+    expect(out[0]!.message).toMatch(/^The house's bond covers 800 pts more market liquidity; adding 1000 pts needs a bond of 1250 pts \(125% of the liquidity at stake\)\. Post 250 pts more bond first\.$/);
+    bonds[0] = { bond: [1_250_000_000n, 0n], exposure: [0n, 0n] };
+    expect((await chain.checkBond())[0]).toMatchObject({ ok: true, message: "" });
+  });
+});

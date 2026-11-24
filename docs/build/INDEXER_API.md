@@ -80,12 +80,19 @@ wallet and `feedKey` the Ed25519 key that signs its feed (base58); the app pins 
 nextStep, callId, status: "active" | "busted" | "ended" }`. `index` is the ride index (1.0 at start).
 
 `SegmentMarket`: `{ id, streamId, question, yes, volume, closesIn, kind: "Segment" | "Stream" |
-"Season", resolved }`. `yes` comes from meta while the market is open (the pm-AMM reserves are not
-indexed), 1 or 0 once resolved.
+"Season", resolved, status: "open" | "resolved" | "void" | "collected", voided?, voidAt?, refundEndsAt?,
+refunds?, refunded? }`. `yes` comes from meta while the market is open (the pm-AMM reserves are not
+indexed), 1 or 0 once resolved, 0.5 when voided. Wave 1g: `voidAt` is `MarketLink.void_at` (ms);
+`refundEndsAt` (ms) is 7 days after `max(end_ts, void_at)`, while each YES or NO token refunds 0.5;
+`refunds` and `refunded` (SOL-equivalent) total the market's `VoidRefunded` events.
 
 `Perp`: `{ sym, id, title, streamId, mark, change24h, oi, borrowPerHour, moment, series: [{ time,
 value }], settled }`. `mark` and `series[].value` are cents (ppm / 10 000); `series[].time` is unix
-seconds from `MarkPoked` events.
+seconds from `MarkPoked` events. Wave 1h adds `oiCap`, `oiLong`, `oiShort`, `sideCap: { long, short }`
+and `room: { long, short }`, all in the market's units like `oi`. `oiCap` is 1% of the pool depth at the
+cut; a side may carry up to 2 x oiCap x its price (YES for long, NO for short), so `room` is that cap
+minus the side's open notional at the current mark (0 when full; opens past it are refused
+`OpenInterestCap`).
 
 `Coin`: `{ sym, mint, name, creatorId, hue, pitch, supply, maxSupply, holders, change24h, perks,
 votes: [{ id, q, options, split, endsIn, spawnsMarket }], fund?: { title, raised, goal, backers },
@@ -104,14 +111,18 @@ status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?
 `lapsed: true` (and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed`
 event exists for the verdict; a lapsed review or (since wave 1e) a lapsed dispute is `final` with
 outcome VOID. `voided: true` whenever the verdict's outcome is VOID (the subject refunds; `outcome`
-stays a side for the contract type, so read `voided` first). Since wave 1f no verdict exists for a call before its
-lock or for a market before its end (the program refuses the write). The verdict is
+stays a side for the contract type, so read `voided` first). Wave 1g: a review panel without a majority of all
+its seats ends VOID PROVISIONAL, which is still disputable: `voidProvisional: true`, `status: "provisional"`, and
+the verdict step says so. Since wave 1f no verdict exists for a call before its
+lock (since wave 1g, a creator call before its watch end) or for a market before its end (the program refuses the write). The verdict is
 found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
 
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
 
 `Dispute`: `{ id, callId, question, bond, opener, status: "open" | "upheld" | "rejected", lapsed?, voided?, endsAt,
-votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verdict shows as
+votes: { uphold, reject }, panel, marketSubject }`. `marketSubject` (wave 1h) is true when the dispute is
+about a market's verdict rather than a call's; an overturned market verdict pays the whole slash to the
+disputer. On chain a dispute that OVERTURNED the verdict shows as
 `upheld` (the opener was right) and one where the verdict stood (UPHELD) as `rejected`. A LAPSED
 dispute (no panel drawn within 6 h; since wave 1e the verdict becomes VOID, anything unpaid refunds, and
 the bond goes back) has `lapsed: true, voided: true`; its status is `upheld` when the opener claimed VOID,
