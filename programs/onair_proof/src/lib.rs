@@ -810,8 +810,9 @@ fn fill_snapshot(snap: &mut DrawSnapshot, reg: &mut ResolverRegistry, panel_slot
     snap.panel_slot = panel_slot;
     // P1-17: one pass. The snapshot is built in registry order, so the lock pass below zips the two lists.
     let mut entries = Vec::with_capacity(reg.entries.len());
+    let barred_n = barred.iter().filter(|b| **b != Pubkey::default()).count();
     for e in reg.entries.iter() {
-        let is_barred = barred.iter().any(|b| *b != Pubkey::default() && *b == e.wallet);
+        let is_barred = barred_n > 0 && barred.iter().any(|b| *b == e.wallet);
         entries.push(SnapEntry { wallet: e.wallet, weight: if is_barred { 0 } else { e.weight } });
     }
     snap.entries = entries;
@@ -2191,7 +2192,7 @@ pub mod onair_proof {
                 && d[params::CALL_PHASE_OFFSET] >= 2
         };
         require!(gone || finished_call, ProofError::SubjectStillLive);
-        emit!(AccountClosed { account: v.key(), kind: 0, rent_to: v.rent_payer });
+        emit!(ProofAccountClosed { account: v.key(), kind: 0, rent_to: v.rent_payer });
         Ok(())
     }
 
@@ -2204,7 +2205,7 @@ pub mod onair_proof {
         let full: u16 = if p.members.len() >= 16 { u16::MAX } else { (1u16 << p.members.len()) - 1 };
         require!(p.settled_mask & full == full, ProofError::NotClosable);
         require!(now()? >= p.closes_at.saturating_add(params::CLAIM_GRACE_SECS), ProofError::NotClosable);
-        emit!(AccountClosed { account: p.key(), kind: 1, rent_to: p.rent_payer });
+        emit!(ProofAccountClosed { account: p.key(), kind: 1, rent_to: p.rent_payer });
         Ok(())
     }
 
@@ -2219,7 +2220,7 @@ pub mod onair_proof {
             d.ruled_at != 0 && now()? >= d.ruled_at.saturating_add(params::DISPUTE_CLOSE_GRACE_SECS),
             ProofError::NotClosable
         );
-        emit!(AccountClosed { account: d.key(), kind: 2, rent_to: d.disputer });
+        emit!(ProofAccountClosed { account: d.key(), kind: 2, rent_to: d.disputer });
         Ok(())
     }
 
@@ -3115,7 +3116,7 @@ pub struct ResolverExitCancelled {
 }
 /// kind: 0 verdict, 1 panel, 2 dispute.
 #[event]
-pub struct AccountClosed {
+pub struct ProofAccountClosed {
     pub account: Pubkey,
     pub kind: u8,
     pub rent_to: Pubkey,

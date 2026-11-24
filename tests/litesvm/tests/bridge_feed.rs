@@ -145,6 +145,7 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, v: &Vector, out: u8) -> Instructi
         a::SettleFeed {
             payer: *payer,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(&v.subject),
             creator: *creator,
             verdict: p::verdict(creator, &v.subject),
             window: None,
@@ -174,7 +175,7 @@ fn bridge_signed_settles_pass_settle_feed() {
     let payer = funded(&mut svm);
     for v in &vectors {
         // The Bridge's bytes are exactly what the program rebuilds.
-        let expected = messages::settle_message(&PROOF_ID, grade::FEED, v.mode, &v.subject, v.outcome, &v.root, 0);
+        let expected = messages::settle_message(&PROOF_ID, grade::FEED, v.mode, &v.subject, v.outcome, &v.root, 0, &[0u8; 32]);
         assert_eq!(v.settle_msg, expected.to_vec(), "{}: settle message differs from onair_proof::messages", v.name);
         assert_eq!(&v.ed25519_ix[16..48], feed.as_ref(), "{}: precompile names the feed key", v.name);
         assert_eq!(&v.ed25519_ix[112..], &v.settle_msg[..], "{}: precompile carries the settle message", v.name);

@@ -47,7 +47,7 @@ fn announce_all(env: &mut CallsEnv, rs: &[Keypair]) {
 }
 
 fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
-    ix(
+    with_floors(ix(
         PROOF_ID,
         pa::UnstakeResolver {
             wallet: *w,
@@ -60,7 +60,7 @@ fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
             token_program: TOKEN_ID,
         },
         pi::UnstakeResolver {},
-    )
+    ))
 }
 
 fn settle_seat_ix(panel: &Pubkey, w: &Pubkey) -> Instruction {
@@ -125,6 +125,7 @@ fn proofcore2_commit_after_lock_cannot_become_grade_c() {
             payer: payer.pubkey(),
             signer: feed.pubkey(),
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(&call),
             creator: creator_pda,
             commitment: p::commit(&creator_pda, &call, commit_kind::QUESTION),
             verdict: p::verdict(&creator_pda, &call),
@@ -196,6 +197,7 @@ fn proofcore1_one_open_dispute_per_wallet() {
             registry: p::registry(),
             snapshot: p::snapshot(&v2),
             disputer_lock: p::disputer_lock(&d.pubkey()),
+            disputer_profile: None,
         },
         pi::OpenDispute { claimed_outcome: NO },
     );
@@ -203,14 +205,16 @@ fn proofcore1_one_open_dispute_per_wallet() {
     h::expect_code(busy, onair_proof::ProofError::DisputerBusy.into());
     // Once the first dispute is ruled the lock is free again.
     h::ok(env.stack.draw_panel(&mut env.svm, &call, &auth, panel_kind::DISPUTE));
-    warp(&mut env.svm, 61);
+    warp(&mut env.svm, 61 + onair_proof::params::NOTICE_SECS);
     h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
     assert!(!fetch::<onair_proof::DisputerLock>(&env.svm, &p::disputer_lock(&d.pubkey())).open);
     h::ok(send(&mut env.svm, &[second], &d, &[]));
 }
 
-/// Observed harm: one 5-PTS spam dispute on a correct verdict locks the call, and unvoted seats cost every
-/// seated resolver stake and rep.
+/// PROOFCORE-1 (fixed, P1-10): a spam dispute used to cost every seated resolver stake and rep when the permissionless draw
+/// was timed so nobody saw their seat inside the 60 s window. Now the panel closes `NOTICE_SECS + vote_window` after the
+/// draw: nobody is penalised inside the notice, resolvers who vote then are never penalised, and only a miss after the whole
+/// window still costs stake and rep.
 #[test]
 fn proofcore1_observed_spam_dispute_locks_call_and_penalises_resolvers() {
     let mut env = CallsEnv::new();
@@ -225,11 +229,22 @@ fn proofcore1_observed_spam_dispute_locks_call_and_penalises_resolvers() {
     eprintln!("PROOFCORE-1: disputer bond = {} PTS", bond_paid / UNIT);
     assert!(env.settle(&call).is_err(), "call cannot settle while DISPUTED");
     h::ok(env.stack.draw_panel(&mut env.svm, &call, &auth, panel_kind::DISPUTE));
-    warp(&mut env.svm, 61); // nobody voted inside the 60 s window
-    h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
+    // 61 s after the draw nobody has voted, but the notice window is still running: the dispute cannot be ruled, so no
+    // seat can be judged to have missed its vote.
+    warp(&mut env.svm, 61);
+    h::expect_code(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok), onair_proof::ProofError::PanelStillOpen.into());
     let v = env.stack.verdict_on(&env.svm, &call);
     let panel_key = p::panel(&v, panel_kind::DISPUTE);
     let panel: onair_proof::Panel = fetch(&env.svm, &panel_key);
+    // two seats vote inside the notice (with the verdict: YES)
+    let voters: Vec<Pubkey> = panel.members.iter().take(2).cloned().collect();
+    for w in &voters {
+        let k = rs.iter().find(|k| k.pubkey() == *w).unwrap();
+        h::ok(send(&mut env.svm, &[ix(PROOF_ID, pa::Vote { voter: *w, panel: panel_key }, pi::Vote { choice: YES })], k, &[]));
+    }
+    // the rest of the window passes with the other seats silent
+    warp(&mut env.svm, 60 + onair_proof::params::NOTICE_SECS);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
     let payer = funded(&mut env.svm);
     for w in &panel.members {
         h::ok(send(&mut env.svm, &[settle_seat_ix(&panel_key, w)], &payer, &[]));
@@ -238,12 +253,18 @@ fn proofcore1_observed_spam_dispute_locks_call_and_penalises_resolvers() {
     for (i, r) in rs.iter().enumerate() {
         let s = fetch::<onair_proof::Resolver>(&env.svm, &p::resolver(&r.pubkey())).stake;
         let rp = fetch::<onair_core::Profile>(&env.svm, &p::profile(&r.pubkey())).rep;
-        if s < stake0[i] && rp < rep0[i] {
+        let seated = panel.members.contains(&r.pubkey());
+        let voted = voters.contains(&r.pubkey());
+        if voted {
+            assert!(s == stake0[i], "a resolver who voted inside the notice lost no stake");
+            assert!(rp >= rep0[i], "and no reputation");
+        } else if seated {
+            assert!(s < stake0[i] && rp < rep0[i], "a seat that missed the whole window is still penalised");
             lost += 1;
         }
     }
-    eprintln!("PROOFCORE-1: {lost}/5 resolvers lost stake and rep; seats {}", panel.members.len());
-    assert!(lost >= 3, "resolvers were penalised by a free-to-spam dispute");
+    eprintln!("PROOFCORE-1: {lost} silent seats penalised after the full window; seats {}", panel.members.len());
+    assert!(lost >= 1);
 }
 
 // ---------------------------------------------------------------- PROOFCORE-8
@@ -281,6 +302,7 @@ fn proofcore8_open_dispute_and_draw_panel_cu_at_full_registry() {
                 registry: p::registry(),
                 snapshot: p::snapshot(&v),
                 disputer_lock: p::disputer_lock(&d.pubkey()),
+                disputer_profile: None,
             },
             pi::OpenDispute { claimed_outcome: NO },
         )
@@ -317,7 +339,7 @@ fn proofcore8_open_dispute_and_draw_panel_cu_at_full_registry() {
     );
     let m = ok_meta(send(&mut env.svm, &with_cu(1_400_000, dp), &payer, &[]));
     eprintln!("PROOFCORE-8: draw_panel CU = {}", m.compute_units_consumed);
-    assert!(cu_open < 1_400_000 && m.compute_units_consumed < 1_400_000);
+    assert!(cu_open < 150_000 && m.compute_units_consumed < 1_400_000, "P1-17: open_dispute (single-pass snapshot fill) stays under 150k CU, was {cu_open}");
     let _ = rs;
 }
 
@@ -397,6 +419,7 @@ fn reveal_ix(svm: &litesvm::LiteSVM, payer: &Pubkey, feed: &Pubkey, creator_pda:
             payer: *payer,
             signer: *feed,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(call),
             creator: *creator_pda,
             commitment: p::commit(creator_pda, call, commit_kind::QUESTION),
             verdict: p::verdict(creator_pda, call),
@@ -604,7 +627,7 @@ fn proofcore5_penalty_pool_sweep_is_bounded_by_the_counter() {
     let (_d, dtok, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, NO, 100 * UNIT);
     h::ok(r);
     h::ok(env.stack.draw_panel(&mut env.svm, &call, &auth, panel_kind::DISPUTE));
-    warp(&mut env.svm, 61);
+    warp(&mut env.svm, 61 + onair_proof::params::NOTICE_SECS);
     h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
     let v = env.stack.verdict_on(&env.svm, &call);
     let panel_key = p::panel(&v, panel_kind::DISPUTE);

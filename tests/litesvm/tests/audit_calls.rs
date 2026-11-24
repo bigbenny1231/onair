@@ -340,7 +340,7 @@ fn r2_busted_rider_closes_after_the_bust_call_is_closed() {
 /// r2 proof: a disputer who closed their token account cannot freeze their own dispute (or the creator's hold);
 /// the cranker's rule_dispute / lapse_dispute recreates the associated account and pays the bond into it.
 #[test]
-fn r2_lapse_dispute_completes_when_the_disputer_has_no_token_account() {
+fn r2_lapse_dispute_completes_and_parks_the_refund_when_the_disputer_has_no_token_account() {
     let mut env = Env::new();
     let c = env.creator(false);
     let stream = env.create_stream(&c, 1, None);
@@ -363,5 +363,9 @@ fn r2_lapse_dispute_completes_when_the_disputer_has_no_token_account() {
     env.svm.set_account(dtoken, solana_account::Account::default()).unwrap();
     env.warp(onair_proof::params::LAPSE_SECS);
     h::ok(env.stack.lapse_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
-    assert_eq!(h::token_balance(&env.svm, &dtoken), 20 * UNIT, "the bond came back to the recreated associated account");
+    // P1-06: the lapse completes without a cranker-funded ATA; the refund is parked on the dispute for the disputer to pull
+    assert!(!env.exists(&dtoken), "no account was recreated for the disputer");
+    let v = h::p::verdict_of(&auth, &call);
+    let disp: onair_proof::Dispute = env.get(&h::p::dispute(&v));
+    assert_eq!(disp.refund_owed, 20 * UNIT, "the bond is parked for the disputer");
 }
