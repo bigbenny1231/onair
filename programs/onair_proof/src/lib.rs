@@ -2000,8 +2000,24 @@ pub struct LapseDispute<'info> {
     pub proof_auth: UncheckedAccount<'info>,
     #[account(mut, seeds = [seeds::ESCROW, &[dispute.mode]], bump)]
     pub escrow: Box<Account<'info, TokenAccount>>,
-    #[account(mut, token::authority = dispute.disputer, token::mint = escrow.mint)]
+    /// The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
+    /// `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+    #[account(
+        init_if_needed, payer = payer,
+        associated_token::mint = mint, associated_token::authority = disputer,
+        associated_token::token_program = token_program,
+    )]
     pub disputer_token: Box<Account<'info, TokenAccount>>,
+    #[account(address = escrow.mint @ ProofError::Unauthorized)]
+    pub mint: Box<Account<'info, Mint>>,
+    /// CHECK: the disputer's wallet (only the owner of the associated token account).
+    #[account(address = dispute.disputer @ ProofError::Unauthorized)]
+    pub disputer: UncheckedAccount<'info>,
+    /// Whoever cranks; pays the disputer's token account rent when it has to be created.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub associated_token_program: Program<'info, anchor_spl::associated_token::AssociatedToken>,
+    pub system_program: Program<'info, System>,
     pub core_program: Program<'info, OnairCore>,
     pub token_program: Program<'info, Token>,
     /// Releases the snapshot's pending-draw locks.
@@ -2114,8 +2130,24 @@ pub struct RuleDispute<'info> {
     pub dispute_pool: Box<Account<'info, TokenAccount>>,
     #[account(mut, seeds = [seeds::ESCROW, &[dispute.mode]], bump)]
     pub escrow: Box<Account<'info, TokenAccount>>,
-    #[account(mut, token::authority = dispute.disputer, token::mint = escrow.mint)]
+    /// The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
+    /// `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+    #[account(
+        init_if_needed, payer = payer,
+        associated_token::mint = mint, associated_token::authority = disputer,
+        associated_token::token_program = token_program,
+    )]
     pub disputer_token: Box<Account<'info, TokenAccount>>,
+    #[account(address = escrow.mint @ ProofError::Unauthorized)]
+    pub mint: Box<Account<'info, Mint>>,
+    /// CHECK: the disputer's wallet (only the owner of the associated token account).
+    #[account(address = dispute.disputer @ ProofError::Unauthorized)]
+    pub disputer: UncheckedAccount<'info>,
+    /// Whoever cranks; pays the disputer's token account rent when it has to be created.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub associated_token_program: Program<'info, anchor_spl::associated_token::AssociatedToken>,
+    pub system_program: Program<'info, System>,
     pub core_program: Program<'info, OnairCore>,
     pub token_program: Program<'info, Token>,
     #[account(mut, seeds = [seeds::DISPUTER_LOCK, dispute.disputer.as_ref()], bump = disputer_lock.bump)]
