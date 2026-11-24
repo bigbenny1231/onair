@@ -117,7 +117,8 @@ export async function drawDisputePanelIx(read: Reader, i: { payer: TransactionSi
 }
 
 /** Permissionless: rule on a dispute once its panel closed (all voted or past closes_at). */
-export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Instruction> {
+/** `payer` cranks and pays the disputer's associated token account rent if it was closed (the program recreates it). */
+export async function ruleDisputeIx(read: Reader, verdict: Address, payer: TransactionSigner): Promise<Instruction> {
   const disputeAddr = await pda.proof.dispute(verdict);
   const [v, d] = await Promise.all([read.verdict(verdict), read.dispute(disputeAddr)]);
   if (!v || !d) throw new Error("dispute not found");
@@ -125,7 +126,7 @@ export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Ins
   return ix.getRuleDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict, dispute: disputeAddr, panel: await pda.proof.panel(verdict, PANEL_KIND.DISPUTE), coreConfig: await pda.core.config(), creator: v.creator,
     proofCaller: await pda.proof.callerAuth(), proofAuth: await pda.proof.auth(), coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode),
-    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
+    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), mint: await modeMint(mode), disputer: d.disputer, payer, coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
   }, prog());
 }
 

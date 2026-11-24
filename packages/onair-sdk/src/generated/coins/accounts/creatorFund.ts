@@ -86,6 +86,11 @@ export type CreatorFund = {
    * start at or after it, and the stall refund clock runs from it.
    */
   lastReleaseAt: bigint;
+  /**
+   * When the first failed milestone vote since the last release was settled (0 = none). The fund fails
+   * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
+   */
+  failMarkedAt: bigint;
 };
 
 export type CreatorFundArgs = {
@@ -112,6 +117,11 @@ export type CreatorFundArgs = {
    * start at or after it, and the stall refund clock runs from it.
    */
   lastReleaseAt: number | bigint;
+  /**
+   * When the first failed milestone vote since the last release was settled (0 = none). The fund fails
+   * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
+   */
+  failMarkedAt: number | bigint;
 };
 
 /** Gets the encoder for {@link CreatorFundArgs} account data. */
@@ -137,6 +147,7 @@ export function getCreatorFundEncoder(): FixedSizeEncoder<CreatorFundArgs> {
       ["bump", getU8Encoder()],
       ["vaultBump", getU8Encoder()],
       ["lastReleaseAt", getI64Encoder()],
+      ["failMarkedAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CREATOR_FUND_DISCRIMINATOR }),
   );
@@ -164,6 +175,7 @@ export function getCreatorFundDecoder(): FixedSizeDecoder<CreatorFund> {
     ["bump", getU8Decoder()],
     ["vaultBump", getU8Decoder()],
     ["lastReleaseAt", getI64Decoder()],
+    ["failMarkedAt", getI64Decoder()],
   ]);
 }
 
@@ -245,5 +257,5 @@ export async function fetchAllMaybeCreatorFund(
 }
 
 export function getCreatorFundSize(): number {
-  return 209;
+  return 217;
 }

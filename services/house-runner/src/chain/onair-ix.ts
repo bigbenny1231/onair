@@ -382,7 +382,7 @@ export class OnairIx {
    * original_outcome keeps the creator's), the bond goes back to the disputer's mode token account (default: its
    * ATA), the creator's dispute hold and the snapshot's seat locks are released (registry from its IDL seed).
    */
-  async lapseDispute(verdict: string, disputerToken?: string): Promise<Instruction> {
+  async lapseDispute(verdict: string, payer: TransactionSigner, disputerToken?: string): Promise<Instruction> {
     const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
     if (!v) throw new Error(`verdict ${verdict} does not exist`);
     const dispute = await this.client.pdas.proof.dispute(verdict);
@@ -397,6 +397,10 @@ export class OnairIx {
       creator: v.creator,
       escrow: await this.client.pdas.proof.escrow(d.mode),
       disputer_token: disputerToken ?? (await this.client.ata(d.disputer, mint)),
+      // the cranker pays for the disputer's associated token account when it was closed (the program creates it)
+      mint,
+      disputer: d.disputer,
+      payer,
     });
   }
 
@@ -417,7 +421,7 @@ export class OnairIx {
     return this.client.ix("onair_proof", "tally_panel", {}, { panel, verdict });
   }
 
-  async ruleDispute(o: { subject: string; panel: string }): Promise<Instruction> {
+  async ruleDispute(o: { subject: string; panel: string; payer: TransactionSigner }): Promise<Instruction> {
     const verdictAddr = await this.client.verdictAddress(o.subject);
     const v = await this.client.account<VerdictAccount>("onair_proof", verdictAddr, "Verdict");
     if (!v) throw new Error(`no verdict for ${o.subject}`);
@@ -434,6 +438,10 @@ export class OnairIx {
       dispute_pool: await this.client.pdas.core.disputePool(v.mode),
       escrow: await this.client.pdas.proof.escrow(v.mode),
       disputer_token: await this.client.ata(d.disputer, mint),
+      // the cranker pays for the disputer's associated token account when it was closed (the program creates it)
+      mint,
+      disputer: d.disputer,
+      payer: o.payer,
     });
   }
 

@@ -265,7 +265,7 @@ export class Keeper {
         out.push(
           kind === PANEL_REVIEW
             ? await this.act("lapse_review", verdict, async () => [await this.ixs.lapseReview(verdict)], 100_000)
-            : await this.act("lapse_dispute", verdict, async () => [await this.ixs.lapseDispute(verdict)], 200_000),
+            : await this.act("lapse_dispute", verdict, async () => [await this.ixs.lapseDispute(verdict, this.signer)], 200_000),
         );
       }
     }
@@ -283,7 +283,7 @@ export class Keeper {
         const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
         if (!v) continue;
         if (p.kind === PANEL_REVIEW) out.push(await this.act("tally_panel", panel, async () => [await this.ixs.tallyPanel(panel, p.verdict)]));
-        else if (p.kind === PANEL_DISPUTE) out.push(await this.act("rule_dispute", panel, async () => [await this.ixs.ruleDispute({ subject: v.subject, panel })]));
+        else if (p.kind === PANEL_DISPUTE) out.push(await this.act("rule_dispute", panel, async () => [await this.ixs.ruleDispute({ subject: v.subject, panel, payer: this.signer })]));
         continue;
       }
       for (const [i, wallet] of p.members.entries()) {

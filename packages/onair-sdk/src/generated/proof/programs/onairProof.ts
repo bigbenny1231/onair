@@ -1189,7 +1189,7 @@ export type OnairProofPluginInstructions = {
   ) => ReturnType<typeof getInitializeInstructionAsync> &
     SelfPlanAndSendFunctions;
   lapseDispute: (
-    input: LapseDisputeAsyncInput,
+    input: MakeOptional<LapseDisputeAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getLapseDisputeInstructionAsync> &
     SelfPlanAndSendFunctions;
@@ -1227,7 +1227,7 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRevealWindowInstruction> & SelfPlanAndSendFunctions;
   ruleDispute: (
-    input: RuleDisputeAsyncInput,
+    input: MakeOptional<RuleDisputeAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRuleDisputeInstructionAsync> &
     SelfPlanAndSendFunctions;
@@ -1377,10 +1377,13 @@ export function onairProofProgram(
           lapseDispute: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getLapseDisputeInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
+              getLapseDisputeInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
             ),
           lapseReview: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1444,10 +1447,13 @@ export function onairProofProgram(
           ruleDispute: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getRuleDisputeInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
+              getRuleDisputeInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
             ),
           settleFeed: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(

@@ -135,10 +135,10 @@ export async function lapseReviewIx(read: Reader, verdict: Address): Promise<Ins
 /**
  * lapse_dispute (anyone, LAPSE_SECS after a dispute opened with no panel): since wave 1e the verdict becomes FINAL VOID
  * (`original_outcome` keeps the creator's outcome; an unpaid subject refunds), the disputer's bond goes back to
- * `disputerToken` (default: the disputer's mode ATA, which must exist), the creator's dispute hold is released and
+ * `disputerToken` (default: the disputer's mode ATA; the program recreates it, paid by `payer`, when it was closed), the creator's dispute hold is released and
  * the snapshot's seat locks in the registry are freed.
  */
-export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disputerToken?: Address }): Promise<Instruction> {
+export async function lapseDisputeIx(read: Reader, i: { verdict: Address; payer: TransactionSigner; disputerToken?: Address }): Promise<Instruction> {
   const v = await read.verdict(i.verdict);
   if (!v) throw new Error("verdict not found");
   const disputeAddr = await pda.proof.dispute(i.verdict);
@@ -148,7 +148,7 @@ export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disput
   return proofIx.getLapseDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
     ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
-    proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))),
+    proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))), mint: await modeMint(mode), disputer: d.disputer, payer: i.payer,
     coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(), disputerLock: await pda.proof.disputerLock(d.disputer),
   }, { programAddress: ids().proof });
 }

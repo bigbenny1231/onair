@@ -124,7 +124,10 @@ export type CloseRidePositionInput<
   ride: TAccountRide;
   rider: TAccountRider;
   rentReceiver: TAccountRentReceiver;
-  /** The call that busted the ride, needed while the rider still has bust shares unclaimed. */
+  /**
+   * rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
+   * was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+   */
   bustCall?: TAccountBustCall;
   verdict?: TAccountVerdict;
 };
@@ -263,7 +266,10 @@ export type ParsedCloseRidePositionInstruction<
     ride: TAccountMetas[1];
     rider: TAccountMetas[2];
     rentReceiver: TAccountMetas[3];
-    /** The call that busted the ride, needed while the rider still has bust shares unclaimed. */
+    /**
+     * rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
+     * was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+     */
     bustCall?: TAccountMetas[4] | undefined;
     verdict?: TAccountMetas[5] | undefined;
   };

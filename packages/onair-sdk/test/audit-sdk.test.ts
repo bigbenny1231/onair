@@ -39,8 +39,8 @@ describe("OFFSDK-6: dispute rulings with the disputer's token account closed", (
     const snapshot = await pda.proof.snapshot(verdict);
     const dispute = await pda.proof.dispute(verdict);
     const read = fakeReader({ [verdict]: { mode: 1, creator: B, subject: A }, [snapshot]: { payer: A }, [dispute]: { owner: PROGRAM_IDS.proof, disputer: A, mode: 1 } });
-    const rule = asList(await actions.proof.ruleDisputeIx(read, verdict));
-    const lapse = asList(await actions.proof.lapseDisputeIx(read, { verdict }));
+    const rule = asList(await actions.proof.ruleDisputeIx(read, verdict, createNoopSigner(A)));
+    const lapse = asList(await actions.proof.lapseDisputeIx(read, { verdict, payer: createNoopSigner(A) }));
     expect(rule.some(isCreateAtaIdempotent)).toBe(true);
     expect(lapse.some(isCreateAtaIdempotent)).toBe(true);
   });
