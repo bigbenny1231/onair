@@ -1,12 +1,929 @@
+//! onair_perps: bounded turbo perps on a pm-AMM probability mark, with the Tempo vault as
+//! counterparty (decision 5). Math lives in `onair_math::perps`.
+//!
+//! * The mark is a 15 s time-weighted average of pm-AMM spot prices kept in a 256-point ring,
+//!   with 32 min/max buckets of mark history for knock-out evidence.
+//! * `open` reserves the position's max gain from Tempo with a `draw` signed by this program's
+//!   grantee PDA, so the vault never owes more than it reserved and nobody loses more than
+//!   collateral. The 0.10% open fee goes to the Tempo treasury.
+//! * Every exit (`close`, `knockout`, `settle_cut`, `settle_outcome`) pays the trader from escrow,
+//!   then gives back the reserve: `repay(amount, loss)` with `amount + loss == reserve` (the vault
+//!   pulls `amount` from the escrow, which the grantee PDA owns), and any collateral the trader
+//!   lost plus borrow fees go to the Tempo treasury as a plain transfer.
 use anchor_lang::prelude::*;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
+use onair_math::perps::{self as pm, Side};
 
 declare_id!("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH");
+
+use onair_core::Config as CoreConfig;
+use onair_markets::pm_amm::accounts::Market as PmMarket;
+use onair_markets::MarketLink;
+use onair_proof::Verdict;
+use quorum_vaults::{Allowance, Vault};
+
+pub mod seeds {
+    pub const MARKET: &[u8] = b"perp";
+    pub const ESCROW: &[u8] = b"escrow";
+    pub const POSITION: &[u8] = b"position";
+}
+
+pub mod kind {
+    /// K = 3, up to 20x.
+    pub const CONTINUOUS: u8 = 0;
+    /// K = 2, up to 5x.
+    pub const MOMENT: u8 = 1;
+}
+
+pub mod settle_kind {
+    pub const NONE: u8 = 0;
+    /// Scheduled end reached: settled at the average mark.
+    pub const CUT: u8 = 1;
+    /// A Verdict landed with Yes or No: settled at 1.0 or 0.
+    pub const OUTCOME: u8 = 2;
+    /// A Verdict landed void: collateral back, no pnl, no borrow.
+    pub const VOID: u8 = 3;
+}
+
+pub mod exit {
+    pub const CLOSE: u8 = 0;
+    pub const KNOCKOUT: u8 = 1;
+    pub const CUT: u8 = 2;
+    pub const OUTCOME: u8 = 3;
+    pub const VOID: u8 = 4;
+}
+
+pub const RING_LEN: usize = 256;
+pub const BUCKETS: usize = 32;
+pub const TWAP_WINDOW_SECS: u32 = 15;
+pub const MAX_STALENESS_SECS: u32 = 30;
+pub const BUCKET_SECS: u32 = 30;
+/// Opens stop this long before the scheduled cut (close-only near the end).
+pub const CLOSE_ONLY_SECS: u32 = 60;
+/// A single freeze can reach at most this far ahead (one watch window plus slack).
+pub const MAX_FREEZE_SECS: i64 = 120;
+const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
+
+#[zero_copy]
+#[derive(Default, Debug)]
+pub struct MarkSample {
+    pub ts: i64,
+    /// pm-AMM spot, ppm.
+    pub spot: u32,
+    /// TWAP mark at this sample, ppm.
+    pub mark: u32,
+}
+
+#[zero_copy]
+#[derive(Default, Debug)]
+pub struct MarkBucket {
+    /// Aligned bucket start; 0 = empty.
+    pub start: i64,
+    pub min: u32,
+    pub max: u32,
+}
+
+/// One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 5 KB).
+#[account(zero_copy)]
+pub struct PerpMarket {
+    pub keeper: Pubkey,
+    pub mint: Pubkey,
+    pub escrow: Pubkey,
+    pub tempo_vault: Pubkey,
+    pub pm_market: Pubkey,
+    pub market_link: Pubkey,
+    /// onair_proof Verdict subject for settle_outcome (the market link).
+    pub subject: Pubkey,
+    pub cut_ts: i64,
+    pub frozen_until: i64,
+    pub last_mark_ts: i64,
+    pub settled_at: i64,
+    pub last_mark: u64,
+    pub settle_mark: u64,
+    /// Open notional per side.
+    pub oi_long: u64,
+    pub oi_short: u64,
+    pub total_collateral: u64,
+    pub total_reserved: u64,
+    pub fees_collected: u64,
+    pub next_position_id: u64,
+    pub twap_window_secs: u32,
+    pub max_staleness_secs: u32,
+    pub bucket_secs: u32,
+    pub close_only_secs: u32,
+    pub open_positions: u32,
+    pub ring_head: u16,
+    pub ring_len: u16,
+    pub open_fee_bps: u16,
+    pub borrow_bps_hour: u16,
+    pub sym: [u8; 16],
+    pub mode: u8,
+    pub kind: u8,
+    pub settle_kind: u8,
+    pub is_house: u8,
+    pub max_leverage: u8,
+    pub gain_cap_k: u8,
+    pub bump: u8,
+    pub escrow_bump: u8,
+    pub _pad: [u8; 12],
+    pub ring: [MarkSample; RING_LEN],
+    pub buckets: [MarkBucket; BUCKETS],
+}
+
+impl PerpMarket {
+    pub const SIZE: usize = core::mem::size_of::<PerpMarket>();
+
+    fn newest_first(&self) -> impl Iterator<Item = &MarkSample> + '_ {
+        let len = self.ring_len as usize;
+        let head = self.ring_head as usize;
+        (0..len).map(move |i| &self.ring[(head + RING_LEN - i) % RING_LEN])
+    }
+
+    /// Record a spot sample; a second sample in the same second overwrites the first.
+    fn push_spot(&mut self, now: i64, spot: u32) {
+        if self.ring_len > 0 && self.ring[self.ring_head as usize].ts == now {
+            self.ring[self.ring_head as usize].spot = spot;
+            return;
+        }
+        if self.ring_len > 0 {
+            self.ring_head = ((self.ring_head as usize + 1) % RING_LEN) as u16;
+        }
+        if (self.ring_len as usize) < RING_LEN {
+            self.ring_len += 1;
+        }
+        self.ring[self.ring_head as usize] = MarkSample { ts: now, spot, mark: spot };
+    }
+
+    fn twap(&self, now: i64) -> Option<u64> {
+        pm::twap(self.newest_first().map(|s| (s.ts, s.spot as u64)), now, self.twap_window_secs as i64)
+    }
+
+    fn record_mark(&mut self, now: i64, mark: u32) {
+        let head = self.ring_head as usize;
+        self.ring[head].mark = mark;
+        let w = self.bucket_secs as i64;
+        let start = now - now.rem_euclid(w);
+        let idx = (now.div_euclid(w) as usize) % BUCKETS;
+        let b = &mut self.buckets[idx];
+        if b.start != start {
+            *b = MarkBucket { start, min: mark, max: mark };
+        } else {
+            b.min = b.min.min(mark);
+            b.max = b.max.max(mark);
+        }
+        self.last_mark = mark as u64;
+        self.last_mark_ts = now;
+    }
+
+    /// Mark-history evidence that `ko_yes` was reached at or after `since`.
+    pub fn crossed_since(&self, side: Side, ko_yes: u64, since: i64) -> bool {
+        for s in self.newest_first() {
+            if s.ts < since {
+                break;
+            }
+            if pm::is_knocked(side, ko_yes, s.mark as u64) {
+                return true;
+            }
+        }
+        self.buckets
+            .iter()
+            .any(|b| b.start != 0 && b.start > since && pm::range_crossed(side, ko_yes, b.min as u64, b.max as u64))
+    }
+
+    fn fresh_mark(&self, now: i64) -> Result<u64> {
+        require!(
+            self.last_mark_ts > 0 && now - self.last_mark_ts <= self.max_staleness_secs as i64,
+            PerpsError::StaleMark
+        );
+        Ok(self.last_mark)
+    }
+}
+
+/// PDA seeds: [POSITION, perp_market, owner, id (u64 le)]. Closed (rent to owner) on exit.
+#[account]
+#[derive(InitSpace)]
+pub struct PerpPosition {
+    pub market: Pubkey,
+    pub owner: Pubkey,
+    pub id: u64,
+    pub side: u8,
+    pub leverage: u8,
+    pub bump: u8,
+    /// Collateral at risk (the open fee was paid on top).
+    pub collateral: u64,
+    pub notional: u64,
+    /// Entry mark, YES ppm.
+    pub entry: u64,
+    /// Knock-out trigger, YES ppm.
+    pub ko_yes: u64,
+    /// Max gain, reserved from Tempo.
+    pub reserve: u64,
+    pub open_fee: u64,
+    pub borrow_bps_hour: u16,
+    pub opened_at: i64,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug)]
+pub struct CreatePerpArgs {
+    pub sym: [u8; 16],
+    pub kind: u8,
+    pub mode: u8,
+    /// Scheduled end; close-only from cut_ts - 60 s, settle at the average mark after it.
+    pub cut_ts: i64,
+    /// Signs freeze_moment on house channels.
+    pub keeper: Pubkey,
+    pub is_house: bool,
+    pub borrow_bps_hour: u16,
+}
+
+#[event]
+pub struct PerpMarketCreated {
+    pub perp: Pubkey,
+    pub sym: [u8; 16],
+    pub market_link: Pubkey,
+    pub pm_market: Pubkey,
+    pub mode: u8,
+    pub kind: u8,
+    pub max_leverage: u8,
+    pub gain_cap_k: u8,
+    pub cut_ts: i64,
+    pub is_house: bool,
+}
+#[event]
+pub struct MarkPoked {
+    pub perp: Pubkey,
+    pub ts: i64,
+    pub spot: u64,
+    pub mark: u64,
+}
+#[event]
+pub struct PositionOpened {
+    pub perp: Pubkey,
+    pub position: Pubkey,
+    pub owner: Pubkey,
+    pub id: u64,
+    pub side: u8,
+    pub leverage: u8,
+    pub collateral: u64,
+    pub notional: u64,
+    pub entry: u64,
+    pub ko_yes: u64,
+    pub reserve: u64,
+    pub open_fee: u64,
+    pub mode: u8,
+}
+#[event]
+pub struct PositionClosed {
+    pub perp: Pubkey,
+    pub position: Pubkey,
+    pub owner: Pubkey,
+    pub id: u64,
+    /// See `exit`.
+    pub reason: u8,
+    pub mark: u64,
+    pub payout: u64,
+    /// payout - collateral, before borrow (borrow reported apart).
+    pub pnl: i64,
+    pub borrow_fee: u64,
+    pub vault_repaid: u64,
+    pub vault_loss: u64,
+    pub vault_income: u64,
+    pub mode: u8,
+}
+#[event]
+pub struct MomentFrozen {
+    pub perp: Pubkey,
+    pub until: i64,
+}
+#[event]
+pub struct PerpSettled {
+    pub perp: Pubkey,
+    pub kind: u8,
+    pub settle_mark: u64,
+    pub at: i64,
+}
+
+#[error_code]
+pub enum PerpsError {
+    #[msg("only the Onair admin may do this")]
+    NotAdmin,
+    #[msg("unknown mode")]
+    BadMode,
+    #[msg("unknown perp kind")]
+    BadKind,
+    #[msg("mint does not match the mode or the vault")]
+    WrongMint,
+    #[msg("market link does not match")]
+    WrongLink,
+    #[msg("cut time must be in the future and no later than the pm-AMM end")]
+    BadCut,
+    #[msg("pm-AMM market has no live price")]
+    MarkUnavailable,
+    #[msg("mark is stale; poke it first")]
+    StaleMark,
+    #[msg("unknown side")]
+    BadSide,
+    #[msg("leverage out of range for this market")]
+    BadLeverage,
+    #[msg("leverage too high this close to an edge")]
+    LeverageTooHighHere,
+    #[msg("zero collateral")]
+    ZeroCollateral,
+    #[msg("mark moved past your limit")]
+    Slippage,
+    #[msg("trades are close-only right now")]
+    CloseOnly,
+    #[msg("wallet is excluded from trading")]
+    Excluded,
+    #[msg("Onair is paused")]
+    Paused,
+    #[msg("market already settled; use settle")]
+    AlreadySettled,
+    #[msg("market past its cut; use settle_cut")]
+    PastCut,
+    #[msg("not past the cut yet")]
+    BeforeCut,
+    #[msg("position is not knocked out")]
+    NotKnocked,
+    #[msg("only the position owner may close")]
+    NotOwner,
+    #[msg("only the keeper may freeze")]
+    NotKeeper,
+    #[msg("freeze is only for house channels")]
+    NotHouse,
+    #[msg("freeze too long")]
+    FreezeTooLong,
+    #[msg("verdict is not usable yet")]
+    VerdictNotReady,
+    #[msg("escrow does not cover open obligations")]
+    EscrowShort,
+    #[msg("token account does not match")]
+    WrongTokenAccount,
+    #[msg("vault does not match")]
+    WrongVault,
+    #[msg("math overflow")]
+    Overflow,
+}
+
+fn map_quote_err(e: pm::PerpError) -> Error {
+    match e {
+        pm::PerpError::BadMark => PerpsError::MarkUnavailable.into(),
+        pm::PerpError::BadLeverage => PerpsError::BadLeverage.into(),
+        pm::PerpError::LeverageTooHighHere => PerpsError::LeverageTooHighHere.into(),
+        pm::PerpError::ZeroCollateral => PerpsError::ZeroCollateral.into(),
+        pm::PerpError::Overflow => PerpsError::Overflow.into(),
+    }
+}
+
+/// Accounts every exit needs to pay the trader and square up with Tempo.
+#[derive(Clone)]
+struct ExitAccounts<'info> {
+    perp_key: Pubkey,
+    position_key: Pubkey,
+    owner_token: AccountInfo<'info>,
+    escrow: AccountInfo<'info>,
+    tempo_vault: AccountInfo<'info>,
+    allowance: AccountInfo<'info>,
+    tempo_treasury: AccountInfo<'info>,
+    grantee_auth: AccountInfo<'info>,
+    grantee_bump: u8,
+    qv_program: Pubkey,
+    token_program: AccountInfo<'info>,
+}
+
+impl<'info> ExitAccounts<'info> {
+    fn grantee_transfer(&self, to: &AccountInfo<'info>, amount: u64) -> Result<()> {
+        if amount == 0 {
+            return Ok(());
+        }
+        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[self.grantee_bump]]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                self.token_program.key(),
+                Transfer { from: self.escrow.clone(), to: to.clone(), authority: self.grantee_auth.clone() },
+                signer,
+            ),
+            amount,
+        )
+    }
+}
+
+/// Pay out a settlement, square up with Tempo and update market totals.
+fn finish_exit(x: &ExitAccounts, m: &mut PerpMarket, p: &PerpPosition, s: pm::Settlement, reason: u8, mark: u64) -> Result<()> {
+    x.grantee_transfer(&x.owner_token, s.payout)?;
+    let back = core::cmp::min(s.to_vault, p.reserve);
+    let loss = p.reserve - back;
+    let income = s.to_vault - back;
+    if p.reserve > 0 {
+        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[x.grantee_bump]]];
+        quorum_vaults::cpi::repay(
+            CpiContext::new_with_signer(
+                x.qv_program,
+                quorum_vaults::cpi::accounts::Repay {
+                    vault: x.tempo_vault.clone(),
+                    allowance: x.allowance.clone(),
+                    source: x.escrow.clone(),
+                    treasury: x.tempo_treasury.clone(),
+                    grantee_auth: x.grantee_auth.clone(),
+                    token_program: x.token_program.clone(),
+                },
+                signer,
+            ),
+            back,
+            loss,
+        )?;
+    }
+    x.grantee_transfer(&x.tempo_treasury, income)?;
+
+    m.total_collateral = m.total_collateral.checked_sub(p.collateral).ok_or(PerpsError::Overflow)?;
+    m.total_reserved = m.total_reserved.checked_sub(p.reserve).ok_or(PerpsError::Overflow)?;
+    match Side::from_u8(p.side) {
+        Some(Side::Long) => m.oi_long = m.oi_long.saturating_sub(p.notional),
+        _ => m.oi_short = m.oi_short.saturating_sub(p.notional),
+    }
+    m.open_positions = m.open_positions.saturating_sub(1);
+    m.fees_collected = m.fees_collected.saturating_add(s.borrow);
+    let pnl = s.payout as i128 + s.borrow as i128 - p.collateral as i128;
+    emit!(PositionClosed {
+        perp: x.perp_key,
+        position: x.position_key,
+        owner: p.owner,
+        id: p.id,
+        reason,
+        mark,
+        payout: s.payout,
+        pnl: pnl as i64,
+        borrow_fee: s.borrow,
+        vault_repaid: back,
+        vault_loss: loss,
+        vault_income: income,
+        mode: m.mode,
+    });
+    Ok(())
+}
+
+fn borrow_due(p: &PerpPosition, until: i64) -> Result<u64> {
+    let elapsed = until.saturating_sub(p.opened_at).max(0) as u64;
+    pm::borrow_fee(p.notional, p.borrow_bps_hour, elapsed).ok_or_else(|| PerpsError::Overflow.into())
+}
+
+fn settle_at(p: &PerpPosition, mark: u64, borrow: u64, knocked_before: bool) -> Result<pm::Settlement> {
+    let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+    pm::settle(side, p.entry, p.ko_yes, mark, p.collateral, p.leverage, p.reserve, borrow, knocked_before)
+        .ok_or_else(|| PerpsError::Overflow.into())
+}
+
+/// Settle one position at the latched result (cut mark, outcome or void).
+fn settle_latched(x: &ExitAccounts, m: &mut PerpMarket, p: &PerpPosition) -> Result<()> {
+    let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+    let (s, reason) = if m.settle_kind == settle_kind::VOID {
+        (pm::settle_void(p.collateral, p.reserve).ok_or(PerpsError::Overflow)?, exit::VOID)
+    } else {
+        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
+        // borrow runs until the latch (or the cut, whichever came first)
+        let until = m.settled_at.min(m.cut_ts);
+        let s = settle_at(p, m.settle_mark, borrow_due(p, until)?, evidence)?;
+        let r = if s.knocked {
+            exit::KNOCKOUT
+        } else if m.settle_kind == settle_kind::CUT {
+            exit::CUT
+        } else {
+            exit::OUTCOME
+        };
+        (s, r)
+    };
+    let mark = m.settle_mark;
+    finish_exit(x, m, p, s, reason, mark)
+}
 
 #[program]
 pub mod onair_perps {
     use super::*;
-    pub fn ping(_ctx: Context<Ping>) -> Result<()> { Ok(()) }
+
+    /// Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets.
+    pub fn create_market(ctx: Context<CreatePerpMarket>, args: CreatePerpArgs) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let mint = ctx.accounts.mint.key();
+        let expected = match args.mode {
+            0 => ctx.accounts.core_config.pts_mint,
+            1 => NATIVE_MINT,
+            _ => return err!(PerpsError::BadMode),
+        };
+        require_keys_eq!(mint, expected, PerpsError::WrongMint);
+        require_keys_eq!(ctx.accounts.tempo_vault.mint, mint, PerpsError::WrongMint);
+        let link = &ctx.accounts.market_link;
+        require_keys_eq!(link.mint, mint, PerpsError::WrongMint);
+        require!(link.mode == args.mode, PerpsError::WrongLink);
+        require!(args.cut_ts > now && args.cut_ts <= link.end_ts, PerpsError::BadCut);
+        let (max_lev, k) = match args.kind {
+            kind::CONTINUOUS => (pm::MAX_LEVERAGE, pm::K_CONTINUOUS),
+            kind::MOMENT => (pm::MOMENT_MAX_LEVERAGE, pm::K_MOMENT),
+            _ => return err!(PerpsError::BadKind),
+        };
+        let mut m = ctx.accounts.perp_market.load_init()?;
+        m.keeper = args.keeper;
+        m.mint = mint;
+        m.escrow = ctx.accounts.escrow.key();
+        m.tempo_vault = ctx.accounts.tempo_vault.key();
+        m.pm_market = link.pm_market;
+        m.market_link = link.key();
+        m.subject = link.key();
+        m.cut_ts = args.cut_ts;
+        m.twap_window_secs = TWAP_WINDOW_SECS;
+        m.max_staleness_secs = MAX_STALENESS_SECS;
+        m.bucket_secs = BUCKET_SECS;
+        m.close_only_secs = CLOSE_ONLY_SECS;
+        m.open_fee_bps = pm::OPEN_FEE_BPS;
+        m.borrow_bps_hour = args.borrow_bps_hour;
+        m.sym = args.sym;
+        m.mode = args.mode;
+        m.kind = args.kind;
+        m.settle_kind = settle_kind::NONE;
+        m.is_house = args.is_house as u8;
+        m.max_leverage = max_lev;
+        m.gain_cap_k = k;
+        m.bump = ctx.bumps.perp_market;
+        m.escrow_bump = ctx.bumps.escrow;
+        emit!(PerpMarketCreated {
+            perp: ctx.accounts.perp_market.key(),
+            sym: args.sym,
+            market_link: link.key(),
+            pm_market: link.pm_market,
+            mode: args.mode,
+            kind: args.kind,
+            max_leverage: max_lev,
+            gain_cap_k: k,
+            cut_ts: args.cut_ts,
+            is_house: args.is_house,
+        });
+        Ok(())
+    }
+
+    /// Read the pm-AMM pool, record a spot sample and update the 15 s average mark.
+    /// Permissionless; clients bundle it in front of open and close.
+    pub fn poke_mark(ctx: Context<PokeMark>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let pmk = &ctx.accounts.pm_market;
+        require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
+        let spot = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64)
+            .ok_or(PerpsError::MarkUnavailable)?;
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        m.push_spot(now, spot as u32);
+        let mark = m.twap(now).ok_or(PerpsError::MarkUnavailable)?;
+        m.record_mark(now, mark as u32);
+        emit!(MarkPoked { perp: ctx.accounts.perp_market.key(), ts: now, spot, mark });
+        Ok(())
+    }
+
+    /// Open a long (YES) or short (NO) at the current mark. `limit_mark` bounds slippage:
+    /// longs need mark <= limit, shorts mark >= limit. Pays collateral plus the 0.10% fee.
+    pub fn open(ctx: Context<Open>, side: u8, collateral: u64, leverage: u8, limit_mark: u64) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(!ctx.accounts.core_config.paused, PerpsError::Paused);
+        require!(ctx.accounts.excluded.data_is_empty(), PerpsError::Excluded);
+        let side_e = Side::from_u8(side).ok_or(PerpsError::BadSide)?;
+        let perp_key = ctx.accounts.perp_market.key();
+        let (quote, entry, id, borrow_bps, mode) = {
+            let m = ctx.accounts.perp_market.load()?;
+            require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+            require!(now < m.cut_ts - m.close_only_secs as i64, PerpsError::CloseOnly);
+            require!(now >= m.frozen_until, PerpsError::CloseOnly);
+            let entry = m.fresh_mark(now)?;
+            match side_e {
+                Side::Long => require!(entry <= limit_mark, PerpsError::Slippage),
+                Side::Short => require!(entry >= limit_mark, PerpsError::Slippage),
+            }
+            let q = pm::quote_open(side_e, entry, collateral, leverage, m.gain_cap_k, m.open_fee_bps, m.max_leverage)
+                .map_err(map_quote_err)?;
+            (q, entry, m.next_position_id, m.borrow_bps_hour, m.mode)
+        };
+
+        // collateral to escrow, fee to the Tempo treasury
+        let tp = ctx.accounts.token_program.key();
+        token::transfer(
+            CpiContext::new(
+                tp,
+                Transfer {
+                    from: ctx.accounts.owner_token.to_account_info(),
+                    to: ctx.accounts.escrow.to_account_info(),
+                    authority: ctx.accounts.owner.to_account_info(),
+                },
+            ),
+            quote.collateral,
+        )?;
+        if quote.fee > 0 {
+            token::transfer(
+                CpiContext::new(
+                    tp,
+                    Transfer {
+                        from: ctx.accounts.owner_token.to_account_info(),
+                        to: ctx.accounts.tempo_treasury.to_account_info(),
+                        authority: ctx.accounts.owner.to_account_info(),
+                    },
+                ),
+                quote.fee,
+            )?;
+        }
+        // reserve the max gain from Tempo
+        if quote.reserve > 0 {
+            let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
+            quorum_vaults::cpi::draw(
+                CpiContext::new_with_signer(
+                    ctx.accounts.quorum_vaults_program.key(),
+                    quorum_vaults::cpi::accounts::Draw {
+                        vault: ctx.accounts.tempo_vault.to_account_info(),
+                        allowance: ctx.accounts.allowance.to_account_info(),
+                        treasury: ctx.accounts.tempo_treasury.to_account_info(),
+                        destination: ctx.accounts.escrow.to_account_info(),
+                        grantee_auth: ctx.accounts.grantee_auth.to_account_info(),
+                        token_program: ctx.accounts.token_program.to_account_info(),
+                    },
+                    signer,
+                ),
+                quote.reserve,
+            )?;
+        }
+
+        {
+            let mut m = ctx.accounts.perp_market.load_mut()?;
+            m.total_collateral = m.total_collateral.checked_add(quote.collateral).ok_or(PerpsError::Overflow)?;
+            m.total_reserved = m.total_reserved.checked_add(quote.reserve).ok_or(PerpsError::Overflow)?;
+            match side_e {
+                Side::Long => m.oi_long = m.oi_long.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
+                Side::Short => m.oi_short = m.oi_short.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
+            }
+            m.open_positions += 1;
+            m.next_position_id += 1;
+            m.fees_collected = m.fees_collected.saturating_add(quote.fee);
+            // solvency: escrow holds every open position's collateral plus reserved gain
+            ctx.accounts.escrow.reload()?;
+            let owed = m.total_collateral.checked_add(m.total_reserved).ok_or(PerpsError::Overflow)?;
+            require!(ctx.accounts.escrow.amount >= owed, PerpsError::EscrowShort);
+        }
+
+        let p = &mut ctx.accounts.position;
+        p.market = perp_key;
+        p.owner = ctx.accounts.owner.key();
+        p.id = id;
+        p.side = side;
+        p.leverage = leverage;
+        p.bump = ctx.bumps.position;
+        p.collateral = quote.collateral;
+        p.notional = quote.notional;
+        p.entry = entry;
+        p.ko_yes = quote.ko_yes;
+        p.reserve = quote.reserve;
+        p.open_fee = quote.fee;
+        p.borrow_bps_hour = borrow_bps;
+        p.opened_at = now;
+        emit!(PositionOpened {
+            perp: perp_key,
+            position: p.key(),
+            owner: p.owner,
+            id,
+            side,
+            leverage,
+            collateral: quote.collateral,
+            notional: quote.notional,
+            entry,
+            ko_yes: quote.ko_yes,
+            reserve: quote.reserve,
+            open_fee: quote.fee,
+            mode,
+        });
+        Ok(())
+    }
+
+    /// Owner closes at the current mark (allowed while frozen; not after the cut).
+    pub fn close(ctx: Context<Exit>) -> Result<()> {
+        require_keys_eq!(ctx.accounts.signer.key(), ctx.accounts.position.owner, PerpsError::NotOwner);
+        let now = Clock::get()?.unix_timestamp;
+        let p: PerpPosition = (**ctx.accounts.position).clone();
+        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        require!(now < m.cut_ts, PerpsError::PastCut);
+        let mark = m.fresh_mark(now)?;
+        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
+        let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
+        let reason = if s.knocked { exit::KNOCKOUT } else { exit::CLOSE };
+        finish_exit(&x, &mut m, &p, s, reason, mark)
+    }
+
+    /// Keeper knocks out a position whose mark history reached its trigger, or whose equity
+    /// (collateral + pnl - borrow) is gone. The trader loses the collateral, nothing more.
+    pub fn knockout(ctx: Context<Exit>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let p: PerpPosition = (**ctx.accounts.position).clone();
+        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+        let mut knocked = m.crossed_since(side, p.ko_yes, p.opened_at);
+        let mut mark = m.last_mark;
+        if !knocked && m.settle_kind == settle_kind::NONE {
+            if let Ok(fresh) = m.fresh_mark(now) {
+                mark = fresh;
+                knocked = settle_at(&p, fresh, borrow_due(&p, now)?, false)?.knocked;
+            }
+        }
+        require!(knocked, PerpsError::NotKnocked);
+        let s = settle_at(&p, mark, 0, true)?;
+        finish_exit(&x, &mut m, &p, s, exit::KNOCKOUT, mark)
+    }
+
+    /// House channels: the keeper makes the perp close-only until `until` (each watch window),
+    /// so nobody trades on a faster replay.
+    pub fn freeze_moment(ctx: Context<FreezeMoment>, until: i64) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        require_keys_eq!(ctx.accounts.keeper.key(), m.keeper, PerpsError::NotKeeper);
+        require!(m.is_house == 1, PerpsError::NotHouse);
+        require!(until <= now + MAX_FREEZE_SECS, PerpsError::FreezeTooLong);
+        m.frozen_until = m.frozen_until.max(until);
+        emit!(MomentFrozen { perp: ctx.accounts.perp_market.key(), until: m.frozen_until });
+        Ok(())
+    }
+
+    /// After the scheduled cut: latch the average mark (if nothing settled the perp yet) and
+    /// settle one position at the latched result. Permissionless.
+    pub fn settle_cut(ctx: Context<Exit>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let perp_key = ctx.accounts.perp_market.key();
+        let p: PerpPosition = (**ctx.accounts.position).clone();
+        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        if m.settle_kind == settle_kind::NONE {
+            require!(now >= m.cut_ts, PerpsError::BeforeCut);
+            require!(
+                m.last_mark_ts > 0 && m.last_mark_ts >= m.cut_ts - m.max_staleness_secs as i64,
+                PerpsError::StaleMark
+            );
+            m.settle_kind = settle_kind::CUT;
+            m.settle_mark = m.last_mark;
+            m.settled_at = now;
+            emit!(PerpSettled { perp: perp_key, kind: settle_kind::CUT, settle_mark: m.settle_mark, at: now });
+        }
+        settle_latched(&x, &mut m, &p)
+    }
+
+    /// When the market's Verdict (subject = market link) is provisional or final: latch 1.0 for
+    /// Yes, 0 for No, or void (collateral back), then settle one position. Permissionless.
+    pub fn settle_outcome(ctx: Context<SettleOutcome>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let perp_key = ctx.accounts.exit.perp_market.key();
+        let p: PerpPosition = (**ctx.accounts.exit.position).clone();
+        let x = ctx.accounts.exit.exit_accounts(ctx.bumps.exit.grantee_auth);
+        let mut m = ctx.accounts.exit.perp_market.load_mut()?;
+        if m.settle_kind == settle_kind::NONE {
+            let v = &ctx.accounts.verdict;
+            require_keys_eq!(v.subject, m.subject, PerpsError::VerdictNotReady);
+            require!(
+                v.status == onair_proof::status::PROVISIONAL || v.status == onair_proof::status::FINAL,
+                PerpsError::VerdictNotReady
+            );
+            let (k, mark) = match v.outcome {
+                onair_proof::outcome::YES => (settle_kind::OUTCOME, pm::ONE),
+                onair_proof::outcome::NO => (settle_kind::OUTCOME, 0),
+                onair_proof::outcome::VOID => (settle_kind::VOID, 0),
+                _ => return err!(PerpsError::VerdictNotReady),
+            };
+            m.settle_kind = k;
+            m.settle_mark = mark;
+            m.settled_at = now;
+            emit!(PerpSettled { perp: perp_key, kind: k, settle_mark: mark, at: now });
+        }
+        settle_latched(&x, &mut m, &p)
+    }
 }
 
 #[derive(Accounts)]
-pub struct Ping {}
+#[instruction(args: CreatePerpArgs)]
+pub struct CreatePerpMarket<'info> {
+    #[account(mut, address = core_config.admin @ PerpsError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(init, payer = admin, space = 8 + PerpMarket::SIZE, seeds = [seeds::MARKET, market_link.key().as_ref()], bump)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    pub market_link: Box<Account<'info, MarketLink>>,
+    pub mint: Box<Account<'info, Mint>>,
+    #[account(init, payer = admin, seeds = [seeds::ESCROW, perp_market.key().as_ref()], bump, token::mint = mint, token::authority = grantee_auth)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    #[account(seeds = [quorum_vaults::seeds::VAULT, &[quorum_vaults::kind::TEMPO], &[args.mode]], bump = tempo_vault.bump, seeds::program = quorum_vaults::ID)]
+    pub tempo_vault: Box<Account<'info, Vault>>,
+    /// CHECK: this program's grantee PDA; owns every escrow.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct PokeMark<'info> {
+    #[account(mut)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    #[account(constraint = pm_market.key() == perp_market.load()?.pm_market @ PerpsError::WrongLink)]
+    pub pm_market: Box<Account<'info, PmMarket>>,
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    /// CHECK: onair_core Excluded PDA for the owner; must not exist.
+    #[account(seeds = [onair_core::seeds::EXCLUDED, owner.key().as_ref()], bump, seeds::program = onair_core::ID)]
+    pub excluded: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    #[account(
+        init, payer = owner, space = 8 + PerpPosition::INIT_SPACE,
+        seeds = [seeds::POSITION, perp_market.key().as_ref(), owner.key().as_ref(), &perp_market.load()?.next_position_id.to_le_bytes()],
+        bump
+    )]
+    pub position: Box<Account<'info, PerpPosition>>,
+    #[account(mut, constraint = owner_token.owner == owner.key() @ PerpsError::WrongTokenAccount,
+        constraint = owner_token.mint == perp_market.load()?.mint @ PerpsError::WrongTokenAccount)]
+    pub owner_token: Box<Account<'info, TokenAccount>>,
+    #[account(mut, address = perp_market.load()?.escrow @ PerpsError::WrongTokenAccount)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    #[account(mut, address = perp_market.load()?.tempo_vault @ PerpsError::WrongVault)]
+    pub tempo_vault: Box<Account<'info, Vault>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::ALLOWANCE, tempo_vault.key().as_ref(), crate::ID.as_ref()], bump = allowance.bump, seeds::program = quorum_vaults::ID)]
+    pub allowance: Box<Account<'info, Allowance>>,
+    /// CHECK: Tempo treasury, matched to the vault.
+    #[account(mut, address = tempo_vault.treasury @ PerpsError::WrongVault)]
+    pub tempo_treasury: UncheckedAccount<'info>,
+    /// CHECK: this program's grantee PDA, signs the draw.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
+    pub system_program: Program<'info, System>,
+    pub token_program: Program<'info, Token>,
+}
+
+/// Shared by close, knockout and settle_cut (and embedded in settle_outcome).
+#[derive(Accounts)]
+pub struct Exit<'info> {
+    #[account(mut)]
+    pub signer: Signer<'info>,
+    #[account(mut)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    #[account(mut, close = owner, constraint = position.market == perp_market.key() @ PerpsError::WrongLink)]
+    pub position: Box<Account<'info, PerpPosition>>,
+    /// CHECK: receives the position's rent; must be the position owner.
+    #[account(mut, address = position.owner @ PerpsError::NotOwner)]
+    pub owner: UncheckedAccount<'info>,
+    #[account(mut, constraint = owner_token.owner == position.owner @ PerpsError::WrongTokenAccount,
+        constraint = owner_token.mint == perp_market.load()?.mint @ PerpsError::WrongTokenAccount)]
+    pub owner_token: Box<Account<'info, TokenAccount>>,
+    #[account(mut, address = perp_market.load()?.escrow @ PerpsError::WrongTokenAccount)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    #[account(mut, address = perp_market.load()?.tempo_vault @ PerpsError::WrongVault)]
+    pub tempo_vault: Box<Account<'info, Vault>>,
+    #[account(mut, seeds = [quorum_vaults::seeds::ALLOWANCE, tempo_vault.key().as_ref(), crate::ID.as_ref()], bump = allowance.bump, seeds::program = quorum_vaults::ID)]
+    pub allowance: Box<Account<'info, Allowance>>,
+    /// CHECK: Tempo treasury.
+    #[account(mut, address = tempo_vault.treasury @ PerpsError::WrongVault)]
+    pub tempo_treasury: UncheckedAccount<'info>,
+    /// CHECK: this program's grantee PDA.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
+    pub token_program: Program<'info, Token>,
+}
+
+impl<'info> Exit<'info> {
+    fn exit_accounts(&self, grantee_bump: u8) -> ExitAccounts<'info> {
+        ExitAccounts {
+            perp_key: self.perp_market.key(),
+            position_key: self.position.key(),
+            owner_token: self.owner_token.to_account_info(),
+            escrow: self.escrow.to_account_info(),
+            tempo_vault: self.tempo_vault.to_account_info(),
+            allowance: self.allowance.to_account_info(),
+            tempo_treasury: self.tempo_treasury.to_account_info(),
+            grantee_auth: self.grantee_auth.to_account_info(),
+            grantee_bump,
+            qv_program: self.quorum_vaults_program.key(),
+            token_program: self.token_program.to_account_info(),
+        }
+    }
+}
+
+#[derive(Accounts)]
+pub struct SettleOutcome<'info> {
+    pub exit: Exit<'info>,
+    #[account(seeds = [onair_proof::seeds::VERDICT, exit.perp_market.load()?.subject.as_ref()], bump = verdict.bump, seeds::program = onair_proof::ID)]
+    pub verdict: Box<Account<'info, Verdict>>,
+}
+
+#[derive(Accounts)]
+pub struct FreezeMoment<'info> {
+    pub keeper: Signer<'info>,
+    #[account(mut)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+}
