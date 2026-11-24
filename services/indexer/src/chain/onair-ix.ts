@@ -11,6 +11,7 @@
 import { AccountRole, address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { DEFAULT_PUBKEY, base58Encode, pubkeyBytes } from "./idl-codec.ts";
 import {
+  ChainError,
   COMMIT_KIND,
   u64le,
   GRADE,
@@ -42,7 +43,14 @@ export interface OpenCallParams {
   holderThreshold?: bigint;
   seedEach?: bigint;
   rideRung?: boolean;
+  /** The stream's mode (read from chain when omitted): Real mode appends the resolver registry (wave 1f). */
+  mode?: number;
 }
+
+/** onair_proof params::MIN_PANEL and REAL_MIN_RESOLVERS (MIN_PANEL + 3). */
+export const MIN_PANEL = 3;
+export const REAL_MIN_RESOLVERS = 6;
+const MODE_REAL = 1;
 
 export interface SettleFeedParams {
   payer: TransactionSigner;
@@ -117,6 +125,51 @@ export class OnairIx {
     return [subject];
   }
 
+  /**
+   * Earliest unix second a verdict may be written for `subject` (wave 1f): a Call's lock_at, a MarketLink's end_ts;
+   * null for a subject the program does not time. Every verdict writer (settle_feed, reveal, post_ai_verdict, Void
+   * included) is refused before it (SubjectNotReady) and for a subject that does not exist (WrongSubject, thrown here).
+   */
+  async subjectNotBefore(subject: string): Promise<number | null> {
+    const raw = await this.client.fetchRaw(subject);
+    if (!raw || raw.data.length === 0 || raw.owner === DEFAULT_PUBKEY) {
+      throw new ChainError(`subject ${subject} does not exist (WrongSubject)`, { program: this.client.ids.onair_proof, errorName: "WrongSubject", permanent: true });
+    }
+    const isAcc = (program: "onair_calls" | "onair_markets", name: string) => {
+      const disc = this.client.codec(program).accountDiscriminator(name);
+      return raw.data.length >= 8 && disc.every((b, i) => raw.data[i] === b);
+    };
+    if (isAcc("onair_calls", "Call")) return Number(this.client.codec("onair_calls").decodeAccount(raw.data, "Call")!.data.lock_at as bigint);
+    if (raw.owner === this.client.ids.onair_markets && isAcc("onair_markets", "MarketLink")) {
+      return Number(this.client.codec("onair_markets").decodeAccount(raw.data, "MarketLink")!.data.end_ts as bigint);
+    }
+    return null;
+  }
+
+  /**
+   * Waits until a verdict for `subject` can be written (the chain clock has reached subjectNotBefore), at most
+   * `maxWaitMs`; past that it throws a retryable ChainError named SubjectNotReady (the program's own error).
+   */
+  async whenSubjectReady(subject: string, maxWaitMs = 0, pollMs = 500): Promise<void> {
+    const at = await this.subjectNotBefore(subject);
+    if (at === null) return;
+    const end = Date.now() + maxWaitMs;
+    for (;;) {
+      const now = await this.client.now();
+      if (now >= at) return;
+      if (Date.now() + Math.min(pollMs, (at - now) * 1000) > end) {
+        throw new ChainError(`no verdict for ${subject} before ${at} (chain clock ${now}) (SubjectNotReady)`, { program: this.client.ids.onair_proof, errorName: "SubjectNotReady", permanent: false });
+      }
+      await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(100, (at - now) * 1000))));
+    }
+  }
+
+  /** Resolvers in the onair_proof registry with weight > 0 (the Real-mode open gate counts them). */
+  async stakedResolvers(): Promise<number> {
+    const reg = await this.client.account<{ entries: { wallet: string; weight: bigint }[] }>("onair_proof", await this.client.pdas.proof.registry(), "ResolverRegistry");
+    return reg ? reg.entries.filter((e) => BigInt(e.weight) > 0n).length : 0;
+  }
+
   /** `ix` with read-only accounts appended after its IDL accounts. */
   static withRemaining(ix: Instruction, extra: string[]): Instruction {
     return { ...ix, accounts: [...(ix.accounts ?? []), ...extra.map((a) => ({ address: address(a), role: AccountRole.READONLY }))] } as Instruction;
@@ -124,8 +177,13 @@ export class OnairIx {
 
   /* ---------------- onair_calls ---------------- */
 
+  /**
+   * open_call. Real mode (wave 1f) needs the onair_proof ResolverRegistry as the first trailing account (not in the
+   * IDL) holding REAL_MIN_RESOLVERS staked resolvers, else TooFewResolvers; Play passes nothing.
+   */
   async openCall(p: OpenCallParams, seedAccounts: Record<string, string> = {}): Promise<Instruction> {
-    return this.client.ix(
+    const mode = p.mode ?? (await this.stream(p.stream)).mode;
+    const ix = await this.client.ix(
       "onair_calls",
       "open_call",
       {
@@ -139,6 +197,12 @@ export class OnairIx {
       },
       { signer: p.signer, stream: p.stream, call: p.call, ...seedAccounts },
     );
+    return OnairIx.withRemaining(ix, await this.realOpenAccounts(mode));
+  }
+
+  /** Trailing accounts of a Real-mode open (open_call, create_market): the resolver registry; none for Play. */
+  async realOpenAccounts(mode: number): Promise<string[]> {
+    return mode === MODE_REAL ? [await this.client.pdas.proof.registry()] : [];
   }
 
   /** Accounts open_call needs to draw a Sentinel seed through the standing allowance. */
@@ -257,7 +321,10 @@ export class OnairIx {
     return { snapshot, snapshot_payer: snap.payer };
   }
 
-  /** open_dispute: bond from the disputer's mode token account; commits a panel slot and a DrawSnapshot (disputer pays). */
+  /**
+   * open_dispute: bond from the disputer's mode token account; commits a panel slot and a DrawSnapshot (disputer pays).
+   * Refused (NotEnoughResolvers, no bond taken) when fewer than MIN_PANEL resolvers could be drawn (wave 1f).
+   */
   async openDispute(o: { disputer: TransactionSigner; subject: string; claimedOutcome: number; from?: string }): Promise<Instruction> {
     const creator = await this.client.subjectCreator(o.subject);
     const verdict = await this.client.pdas.proof.verdict(creator, o.subject);

@@ -1,0 +1,73 @@
+/** Wave 1f client rules in the shared instruction builders: Real opens carry the registry, verdicts wait for the subject. */
+import { generateKeyPairSigner } from "@solana/kit";
+import { describe, expect, it } from "vitest";
+import { ChainError, OnairClient } from "../src/chain/onair-client.ts";
+import { OnairIx, REAL_MIN_RESOLVERS } from "../src/chain/onair-ix.ts";
+
+/** An OnairClient whose chain reads come from a map (no RPC), with a settable clock. */
+function fakeChain(accounts: Record<string, { owner: string; data: Uint8Array }>, clock: { t: number }) {
+  const client = new OnairClient({ rpcUrl: "http://127.0.0.1:1" });
+  client.fetchRaw = async (a: string) => (accounts[a] ? { ...accounts[a]!, lamports: 1n } : null);
+  client.now = async () => clock.t;
+  return { client, ixs: new OnairIx(client) };
+}
+
+function account(client: OnairClient, program: "onair_calls" | "onair_markets", name: string, fields: Record<string, bigint>, size = 600) {
+  const codec = client.codec(program);
+  const data = new Uint8Array(size);
+  data.set(codec.accountDiscriminator(name), 0);
+  const dv = new DataView(data.buffer);
+  for (const [f, v] of Object.entries(fields)) dv.setBigInt64(codec.fieldOffset(name, f), v, true);
+  return data;
+}
+
+describe("wave 1f: shared instruction builders", () => {
+  it("reads the subject's ready time at the offsets onair_proof uses (Call lock_at 89, MarketLink end_ts 248)", async () => {
+    const { client } = fakeChain({}, { t: 0 });
+    expect(client.codec("onair_calls").fieldOffset("Call", "lock_at")).toBe(89);
+    expect(client.codec("onair_markets").fieldOffset("MarketLink", "end_ts")).toBe(248);
+    expect(client.codec("onair_proof").errorFor(6047)?.name).toBe("SubjectNotReady");
+    expect(client.codec("onair_calls").errorFor(6044)?.name).toBe("TooFewResolvers");
+    expect(client.codec("onair_markets").errorFor(6019)?.name).toBe("TooFewResolvers");
+  });
+
+  it("waits for a call to lock and a market to end, refuses a missing subject, and leaves other subjects alone", async () => {
+    const clock = { t: 1_000 };
+    const base = fakeChain({}, clock);
+    const [call, link, other] = (await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()])).map((k) => k.address as string) as [string, string, string];
+    const accounts = {
+      [call]: { owner: base.client.ids.onair_calls, data: account(base.client, "onair_calls", "Call", { lock_at: 1_002n }) },
+      [link]: { owner: base.client.ids.onair_markets, data: account(base.client, "onair_markets", "MarketLink", { end_ts: 5_000n }) },
+      [other]: { owner: base.client.ids.onair_core, data: new Uint8Array(64) },
+    };
+    const { client, ixs } = fakeChain(accounts, clock);
+    void client;
+    expect(await ixs.subjectNotBefore(call)).toBe(1_002);
+    expect(await ixs.subjectNotBefore(link)).toBe(5_000);
+    expect(await ixs.subjectNotBefore(other)).toBeNull();
+    const ghost = (await generateKeyPairSigner()).address;
+    await expect(ixs.subjectNotBefore(ghost)).rejects.toMatchObject({ errorName: "WrongSubject", permanent: true });
+    // Not ready and no time to wait: a retryable SubjectNotReady.
+    const early = await ixs.whenSubjectReady(link, 0).catch((e: unknown) => e);
+    expect(early).toBeInstanceOf(ChainError);
+    expect(early).toMatchObject({ errorName: "SubjectNotReady", permanent: false });
+    // Ready once the chain clock reaches lock_at.
+    setTimeout(() => (clock.t = 1_002), 150);
+    await ixs.whenSubjectReady(call, 5_000, 50);
+    await ixs.whenSubjectReady(other, 0);
+  });
+
+  it("appends the resolver registry to Real open_call only", async () => {
+    const { client, ixs } = fakeChain({}, { t: 0 });
+    const signer = await generateKeyPairSigner();
+    const [stream, call] = (await Promise.all([generateKeyPairSigner(), generateKeyPairSigner()])).map((k) => k.address as string) as [string, string];
+    const registry = await client.pdas.proof.registry();
+    const args = { signer, stream, call, questionHash: new Uint8Array(32), secretHash: new Uint8Array(32) };
+    const real = await ixs.openCall({ ...args, mode: 1 });
+    expect(real.accounts!.at(-1)!.address).toBe(registry);
+    const play = await ixs.openCall({ ...args, mode: 0 });
+    expect(play.accounts!.length).toBe(real.accounts!.length - 1);
+    expect(play.accounts!.some((a) => a.address === registry)).toBe(false);
+    expect(REAL_MIN_RESOLVERS).toBe(6);
+  });
+});

@@ -98,7 +98,8 @@ status: "pending" | "provisional" | "final" | "disputed" | "overturned", lapsed?
 `lapsed: true` (and a verdict step detail saying which panel was never drawn) when a `VerdictLapsed`
 event exists for the verdict; a lapsed review or (since wave 1e) a lapsed dispute is `final` with
 outcome VOID. `voided: true` whenever the verdict's outcome is VOID (the subject refunds; `outcome`
-stays a side for the contract type, so read `voided` first). The verdict is
+stays a side for the contract type, so read `voided` first). Since wave 1f no verdict exists for a call before its
+lock or for a market before its end (the program refuses the write). The verdict is
 found by its `subject` field, so the creator-seeded verdict PDA needs no derivation here.
 
 `Resolver`: `{ name, wallet, tier, stake, accuracy, votes, house?, status: "panel" | "active" }`.
@@ -109,6 +110,8 @@ votes: { uphold, reject }, panel }`. On chain a dispute that OVERTURNED the verd
 dispute (no panel drawn within 6 h; since wave 1e the verdict becomes VOID, anything unpaid refunds, and
 the bond goes back) has `lapsed: true, voided: true`; its status is `upheld` when the opener claimed VOID,
 otherwise `rejected`.
+Since wave 1f a dispute fewer than 3 resolvers could hear is refused when opened (no bond taken), so it
+never appears here and the verdict keeps its normal path.
 
 `WalletState`: `{ address, balance: { play, real }, positions: Position[], pnl30: { play, real } }`.
 Positions cover calls (`kind: "call"`, status `open | pending | won | lost | closed`), rides and

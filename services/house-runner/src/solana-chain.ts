@@ -4,7 +4,8 @@
  *
  *   commitHouseConfig  onair_proof commit_questions(subject = config root, kind CONFIG_ROOT)
  *   commitPack         onair_proof commit_questions(subject = pack root, kind CONFIG_ROOT)
- *   openCall           onair_calls open_call + onair_proof commit_questions(kind WINDOW) in one tx.
+ *   openCall           onair_calls open_call + onair_proof commit_questions(kind WINDOW) in one tx
+ *                      (a Real-mode stream also passes the resolver registry: TooFewResolvers below 6).
  *                      The on-chain sealed secret is the window commitment
  *                      sha256("ONAIR_WINDOW_V1\0" || call || secret) (SIGNED_MESSAGES.md 3).
  *   lockCall           onair_calls lock_call (permissionless; records the drand round)
@@ -234,7 +235,7 @@ export class SolanaHouseChain implements ChainAdapter {
       const hash = windowCommitment(call, secret);
       const seedEach = this.o.seedEach ?? 0n;
       const open = await this.ixs.openCall(
-        { signer: keeper, stream, call, questionHash: sha256(utf8(a.question)), secretHash: hash, seedEach },
+        { signer: keeper, stream, call, questionHash: sha256(utf8(a.question)), secretHash: hash, seedEach, mode: s.mode },
         seedEach > 0n ? await this.ixs.seedAccounts(s.mode) : {},
       );
       const commit = await this.ixs.commitQuestions({ payer: keeper, signer: this.feedSigner, creator, subject: call, kind: COMMIT_KIND.WINDOW, hash });
@@ -273,7 +274,10 @@ export class SolanaHouseChain implements ChainAdapter {
       if (c.phase === CALL_PHASE.OPEN) {
         await this.whenDue(async () => this.client.send([await this.ixs.lockCall(call, c.stream)], { payer: keeper }));
       }
+      // A verdict is only ever written for a LOCKED call (lock_call needs lock_at, the same gate onair_proof applies
+      // since wave 1f: SubjectNotReady before it), so the house never writes ahead of the subject.
       const locked = (await this.client.account<CallAccount>("onair_calls", call, "Call"))!;
+      if (locked.phase !== CALL_PHASE.LOCKED) throw new Error(`call ${call} is not locked (phase ${locked.phase}); no verdict before lock`);
       if (locked.drand_round !== v.drandRound) {
         // A house call settles only on grade R with its own drand round. With no verdict written,
         // settle_call voids it (NO_REVEAL) after the reveal deadline; the keeper cranks that.
