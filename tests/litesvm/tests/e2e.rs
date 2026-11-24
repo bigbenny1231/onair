@@ -464,50 +464,11 @@ fn perp_cut_mark_manipulation_refused() {
 }
 
 fn resolve_ix(env: &PerpEnv, k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: onair_markets::ID,
-        accounts: onair_markets::accounts::Resolve {
-            cranker: *cranker,
-            link: k.link,
-            authority: k.authority,
-            pm_market: k.pm_market,
-            verdict: env.verdict_of(&k.link),
-            pm_amm_program: ph::pm_amm_id(),
-        }
-        .to_account_metas(None),
-        data: onair_markets::instruction::Resolve {}.data(),
-    }
+    env.resolve_ix(k, cranker)
 }
 
 fn collect_ix(env: &PerpEnv, k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: onair_markets::ID,
-        accounts: onair_markets::accounts::CollectLiquidity {
-            cranker: *cranker,
-            link: k.link,
-            authority: k.authority,
-            pm_market: k.pm_market,
-            collateral_mint: env.pts_mint,
-            yes_mint: k.yes_mint,
-            no_mint: k.no_mint,
-            pm_vault: k.pm_vault,
-            stage: k.stage,
-            lp_yes: k.lp_yes,
-            lp_no: k.lp_no,
-            ret: k.ret,
-            lp_position: k.lp_position,
-            oracle_vault: env.oracle_vault,
-            allowance: ph::allowance(&env.oracle_vault, &onair_markets::ID),
-            oracle_treasury: env.oracle_treasury,
-            grantee_auth: ph::grantee(&onair_markets::ID),
-            quorum_vaults_program: quorum_vaults::ID,
-            pm_amm_program: ph::pm_amm_id(),
-            system_program: ph::system(),
-            token_program: ph::spl_token(),
-        }
-        .to_account_metas(None),
-        data: onair_markets::instruction::CollectLiquidity {}.data(),
-    }
+    env.collect_ix(k, cranker)
 }
 
 /// (e) A market resolved from a real verdict: Grade M with the models split goes to a review panel of
