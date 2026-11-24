@@ -119,6 +119,8 @@ export interface ChainAdapter {
    */
   /** The frame root committed on chain for a subject (onair_proof FrameRoot), 64 hex, or null when none is committed yet. */
   committedFrameRoot?(subject: string): Promise<string | null>;
+  /** FrameRoot.frame_count for a subject (how many frames the root covers), or null when none is committed. */
+  committedFrameCount?(subject: string): Promise<number | null>;
   unsupportedMove?(vault: VaultKind, move: VaultMoveWire): string | null;
   seedCall(args: SeedArgs, intent: SignedIntent): Promise<TxResult>;
   proposeMove(args: ProposeArgs, intent: SignedIntent): Promise<TxResult & { proposalId: string }>;

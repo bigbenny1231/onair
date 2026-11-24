@@ -56,6 +56,7 @@ else if (chainMode === "solana") {
           return rows.filter((d) => d.status === undefined || d.status === "open").length;
         }
       : undefined,
+    idxUrl ? { url: idxUrl, token: env.INDEXER_INTERNAL_TOKEN?.trim() || undefined } : undefined,
   );
 } else {
   logger.log("error", `AGENTS_CHAIN must be logging or solana, not ${chainMode}`);
@@ -116,7 +117,7 @@ const server = createAgentsServer(runner, token, logger, {
 // The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the
 // proof worker, host packs from the house runner. Off when none of its sources is configured.
 const feeder = new EventFeeder(
-  { indexerUrl, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
+  { indexerUrl, indexerToken: env.INDEXER_INTERNAL_TOKEN?.trim() || undefined, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
   {
     handle: (e) => runner.handle(e),
     chain: chainReader,

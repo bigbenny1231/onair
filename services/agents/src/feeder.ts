@@ -38,6 +38,8 @@ export interface ChainReader {
 
 export interface FeederConfig {
   indexerUrl?: string;
+  /** The indexer's internal bearer token (INDEXER_INTERNAL_TOKEN): needed for its agent feeds (milestones, fee sweeps). */
+  indexerToken?: string;
   proofUrl?: string;
   houseUrl?: string;
   /** Poll interval for events and packs. */
@@ -242,6 +244,19 @@ export class EventFeeder {
         context.perps = perps
           .filter((p) => !p.settled && p.tempoVault === v.address)
           .map((p) => ({ market: p.market, reserved: p.reserved.toString(), cap: p.cap.toString(), openInterest: p.openInterest.toString() }));
+      }
+      if (kind === "herald" && this.cfg.indexerUrl) {
+        // Herald's inputs come from the indexer's agent feeds (P5-09): milestones of funded creator funds and the partner fees waiting in DBC pools.
+        const idx = this.cfg.indexerUrl.replace(/\/$/, "");
+        const headers = this.cfg.indexerToken ? { authorization: `Bearer ${this.cfg.indexerToken}` } : undefined;
+        const feed = async <T>(kind: string) => this.cached(`herald:${kind}`, scanMs, async () => {
+          const res = await this.fetchImpl(`${idx}/v1/events?kind=${kind}`, { signal: AbortSignal.timeout(8000), ...(headers ? { headers } : {}) });
+          if (!res.ok) throw new Error(`indexer ${kind}: HTTP ${res.status}`);
+          return (await res.json()) as T[];
+        }).catch((e) => { this.logger.log("warn", "herald feed unavailable", { kind, error: String(e) }); return [] as T[]; });
+        const [ms, fees] = await Promise.all([feed<{ coin: string; milestoneId: string; approvedByVote: boolean; requested: string; released: boolean; creator?: string }>("milestones"), feed<{ coin: string; accrued: string | null }>("fee_sweeps")]);
+        context.milestones = ms.map((m) => ({ coin: m.coin, milestoneId: m.milestoneId, approvedByVote: m.approvedByVote, requested: m.requested, released: m.released, ...(m.creator ? { destination: m.creator } : {}) }));
+        context.feeSweeps = fees.filter((f) => f.accrued !== null && f.accrued !== undefined).map((f) => ({ coin: f.coin, accrued: String(f.accrued) }));
       }
       if (kind === "oracle") {
         context.markets = markets

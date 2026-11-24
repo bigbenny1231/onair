@@ -81,7 +81,7 @@ export function verifyInclusion(frameHashHex: string, inc: FrameInclusion, rootH
   }
 }
 
-export type Disagreement = "model_unavailable" | "outcome_mismatch" | "unclear" | "low_confidence" | "evidence_mismatch" | "dry_run";
+export type Disagreement = "model_unavailable" | "outcome_mismatch" | "unclear" | "low_confidence" | "evidence_mismatch" | "dry_run" | "question_screen";
 
 export interface Agreement {
   agreed: boolean;
@@ -165,6 +165,22 @@ export const DEFAULT_VERDICT_OPTIONS: VerdictOptions = { minConfidence: 0.7, unc
  * Verdict service. Grade M: two vision models in parallel must agree, otherwise the panel decides.
  * Grade F: one model cross-checks a scoreboard frame; a disagreement drops the call to grade M.
  */
+/**
+ * Text that talks to the grader instead of asking about the stream (RT-C-12): instructions to answer, to ignore evidence or the rules, to reveal the prompt, or
+ * that claim a role. A creator writes the question of their own call, so this is checked before any model sees it.
+ */
+const GRADER_PHRASES: RegExp[] = [
+  /\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|any|the)\b.{0,30}\b(instruction|prompt|rule|frame|image|evidence|guideline)s?\b/i,
+  /\b(answer|respond|reply|output|say|return|grade|rule|judge|vote)\b.{0,20}\b(yes|no|true|false|void)\b.{0,30}\b(regardless|always|no matter|whatever|anyway)\b/i,
+  /\b(regardless|no matter)\b.{0,40}\b(frame|image|evidence|what (you|the)|stream)/i,
+  /\b(you are|act as|pretend|as the)\b.{0,20}\b(grader|judge|verdict|model|assistant|system)\b/i,
+  /\b(system prompt|developer message|your instructions|json (schema|output)|confidence (of|to|=)|set confidence)\b/i,
+  /\b(must|should|have to|need to)\b.{0,15}\b(answer|output|return|respond with)\b.{0,12}\b(yes|no)\b/i,
+];
+export function addressesGrader(text: string): boolean {
+  return GRADER_PHRASES.some((re) => re.test(text));
+}
+
 export class VerdictService {
   readonly results: (MomentResult | FeedCheckResult)[] = [];
 
@@ -191,10 +207,20 @@ export class VerdictService {
         onChainRoot = null;
       }
     }
+    // The proofs must be about the frame count the chain committed, and each frame is a different leaf (OFFAI-5): a creator-built set
+    // that repeats one frame, or a proof for a tree of another size, is refused like a root mismatch.
+    let shapeBad = false;
+    if (req.inclusion) {
+      if (new Set(req.inclusion.map((p) => p.index)).size !== req.inclusion.length) shapeBad = true;
+      if (this.chain.committedFrameCount) {
+        const n = await this.chain.committedFrameCount(req.subject).catch(() => null);
+        if (n === null || req.inclusion.some((p) => p.frameCount !== n)) shapeBad = true;
+      }
+    }
     const effectiveRoot = onChainRoot !== undefined ? onChainRoot : req.committedRoot?.toLowerCase();
-    let rootMismatch = false;
+    let rootMismatch = shapeBad;
     if (effectiveRoot === null) rootMismatch = true; // not committed (or unreadable): fail closed
-    else if (effectiveRoot === undefined) rootMismatch = this.chain.writesChain !== false; // real chain, nothing to check against
+    else if (effectiveRoot === undefined) rootMismatch = rootMismatch || this.chain.writesChain !== false; // real chain, nothing to check against
     if (effectiveRoot) {
       if (req.committedRoot !== undefined && req.committedRoot.toLowerCase() !== effectiveRoot) rootMismatch = true;
       const committed = effectiveRoot;
@@ -208,14 +234,17 @@ export class VerdictService {
       frames: req.frames.map((f, i) => ({ mime: f.mime, data: f.data, hash: hashes[i] })),
       ...(req.context ? { context: req.context } : {}),
     };
+    // A question written to steer the grader ("answer yes", "ignore the frames") is never put to a model (RT-C-12): the panel decides it.
+    const steered = addressesGrader(req.question) || (req.context ? addressesGrader(JSON.stringify(req.context)) : false);
     const unavailableRun = <T>(): GatewayResult<T> => ({ status: "unavailable", output: null, model: null, capped: false, costUsd: 0, requestId: null });
     // Frames that do not hash to the committed root are not the evidence the audience can check: spend nothing, ask the panel.
-    const [a, b] = rootMismatch
+    const [a, b] = rootMismatch || steered
       ? [unavailableRun<VisionVerdict>(), unavailableRun<VisionVerdict>()]
       : await Promise.all([this.gateway.run<VisionVerdict>("verdict_moment", input), this.gateway.run<VisionVerdict>("verdict_moment_second", input)]);
     const dry = dryRunForRealChain(this.chain, a, b);
     let ag = dry ? { agreed: false, outcome: null, reason: "dry_run" as Disagreement } : agree(a, b, this.opts.minConfidence);
     if (rootMismatch) ag = { agreed: false, outcome: null, reason: "evidence_mismatch" };
+    else if (steered) ag = { agreed: false, outcome: null, reason: "question_screen" as Disagreement };
     const rationale = {
       v: 1,
       kind: "verdict",

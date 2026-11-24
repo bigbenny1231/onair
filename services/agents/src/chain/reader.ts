@@ -17,7 +17,23 @@ export class SolanaChainReader implements ChainReader {
     private readonly client: OnairClient,
     /** Open disputes (from the indexer); 0 when no indexer is configured. */
     private readonly disputes?: () => Promise<number>,
+    /**
+     * The indexer's compact scan views for the vault tick (/v1/vault-state, /v1/perps?compact=1, /v1/markets?open=1, internal token): one HTTP read
+     * instead of three getProgramAccounts scans per tick (P6-13). Any failure falls back to the RPC scan below, so the tick never stalls on the indexer.
+     */
+    private readonly scan?: { url: string; token?: string; fetch?: typeof fetch },
   ) {}
+
+  private async viaIndexer<T>(path: string, map: (r: Record<string, unknown>) => T): Promise<T[] | undefined> {
+    if (!this.scan) return undefined;
+    try {
+      const f = this.scan.fetch ?? fetch;
+      const res = await f(`${this.scan.url.replace(/\/$/, "")}${path}`, { headers: this.scan.token ? { authorization: `Bearer ${this.scan.token}` } : {}, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return undefined;
+      const rows = (await res.json()) as unknown;
+      return Array.isArray(rows) ? (rows as Record<string, unknown>[]).map(map) : undefined;
+    } catch { return undefined; }
+  }
 
   async openDisputes(): Promise<number> {
     return this.disputes ? this.disputes() : 0;
@@ -48,6 +64,8 @@ export class SolanaChainReader implements ChainReader {
   }
 
   async vaults() {
+    const ix = await this.viaIndexer("/v1/vault-state", (r) => ({ address: str(r.address), kind: Number(r.kind), mode: Number(r.mode), free: big(r.free), reserved: big(r.reserved), outstanding: big(r.outstanding), paused: Boolean(r.paused), totalLoss: big(r.totalLoss) }));
+    if (ix) return ix;
     const rows = await this.client.accounts<Record<string, unknown>>("quorum_vaults", "Vault");
     return rows.map((r) => ({
       address: r.address,
@@ -62,6 +80,8 @@ export class SolanaChainReader implements ChainReader {
   }
 
   async perps() {
+    const ix = await this.viaIndexer("/v1/perps?compact=1", (r) => ({ market: str(r.market), tempoVault: str(r.tempoVault), reserved: big(r.reserved), openInterest: big(r.openInterest), cap: big(r.cap), settled: Boolean(r.settled) }));
+    if (ix) return ix;
     const rows = await this.client.accounts<Record<string, unknown>>("onair_perps", "PerpMarket");
     return rows.map((r) => ({
       market: r.address,
@@ -74,6 +94,8 @@ export class SolanaChainReader implements ChainReader {
   }
 
   async markets() {
+    const ix = await this.viaIndexer("/v1/markets?open=1", (r) => ({ link: str(r.link), mode: Number(r.mode), status: Number(r.status), endTs: Number(r.endTs), lpDeposited: big(r.lpDeposited), lpReturned: big(r.lpReturned), stage: str(r.stage), creator: str(r.creator) }));
+    if (ix) return ix;
     const rows = await this.client.accounts<Record<string, unknown>>("onair_markets", "MarketLink");
     return rows.map((r) => ({
       link: r.address,
