@@ -377,6 +377,17 @@ pub fn house_verdict_check(v: &onair_proof::Verdict, call: &Call, window: Option
     Ok(())
 }
 
+/// Reads the window Commitment PDA if it exists (owned by onair_proof with data).
+pub fn read_commitment(info: &AccountInfo) -> Result<Option<onair_proof::Commitment>> {
+    if info.owner == &onair_proof::ID && !info.data_is_empty() {
+        let data = info.try_borrow_data()?;
+        let mut slice: &[u8] = &data;
+        Ok(Some(onair_proof::Commitment::try_deserialize(&mut slice)?))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Reads the Verdict PDA if it exists (owned by onair_proof with data).
 pub fn read_verdict(info: &AccountInfo) -> Result<Option<onair_proof::Verdict>> {
     if info.owner == &onair_proof::ID && !info.data_is_empty() {

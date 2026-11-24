@@ -88,4 +88,6 @@ pub enum CallsError {
     HouseNeedsReplay,
     #[msg("A verdict exists for this call; it cannot void as stale")]
     VerdictInFlight,
+    #[msg("House calls need the window commitment account")]
+    WindowRequired,
 }

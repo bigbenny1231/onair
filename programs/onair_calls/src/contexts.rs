@@ -220,10 +220,12 @@ pub struct SettleCall<'info> {
     /// call]); may not exist yet (house no-reveal path). Writable: settle records the call's pot on it.
     #[account(mut, seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
     pub verdict: UncheckedAccount<'info>,
-    /// House Grade R: the window commitment sealed for this call (hash must equal call.secret_hash).
+    /// CHECK: onair_proof window Commitment PDA for this call (seeds [commit, stream.creator, call, WINDOW]).
+    /// Required on house streams, ignored otherwise; it may not exist on chain (then nothing was sealed for this
+    /// call and no Grade R verdict can match it). Read in the handler.
     #[account(seeds = [seeds::COMMIT, stream.creator.as_ref(), call.key().as_ref(), &[onair_proof::commit_kind::WINDOW]],
-        bump = window.bump, seeds::program = onair_proof::ID)]
-    pub window: Option<Box<Account<'info, onair_proof::Commitment>>>,
+        bump, seeds::program = onair_proof::ID)]
+    pub window: Option<UncheckedAccount<'info>>,
     /// Needed when the verdict has no pot recorded yet (with core_config and caller_auth).
     pub proof_program: Option<Program<'info, OnairProof>>,
     #[account(mut)]
