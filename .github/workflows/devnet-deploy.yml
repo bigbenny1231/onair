@@ -1,0 +1,102 @@
+# Builds the 7 Onair programs and deploys or upgrades them on Solana devnet.
+# Keys come from devnet/keys.enc, decrypted on the runner with the DEVNET_KEY_PASSPHRASE secret and
+# shredded at the end. Only public addresses are printed. Devnet only.
+#
+# Run: push a change to devnet/request-deploy on build/onair-v1.
+# Refuses to deploy unless every program's declare_id! matches devnet/pubkeys.json and its keypair.
+name: devnet-deploy
+on:
+  push:
+    branches: [build/onair-v1]
+    paths: [devnet/request-deploy]
+permissions:
+  contents: write
+concurrency: devnet-deploy
+env:
+  RPC: https://api.devnet.solana.com
+  IMAGE: solanafoundation/anchor:v1.0.2
+  PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check program IDs match devnet/pubkeys.json
+        run: |
+          set -euo pipefail
+          for p in $PROGRAMS; do
+            want=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
+            got=$(grep -oP 'declare_id!\("\K[1-9A-HJ-NP-Za-km-z]+' "programs/$p/src/lib.rs")
+            if [ "$want" != "$got" ]; then echo "::error::$p declare_id $got does not match devnet/pubkeys.json $want"; exit 1; fi
+          done
+          echo "program IDs match"
+      - name: Build programs
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD":/w -w /w "$IMAGE" bash -lc './scripts/chain/build.sh'
+          ls -l target/deploy/*.so
+      - name: Decrypt keys
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/k"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/k"
+          for n in deployer $PROGRAMS; do
+            pk=$(docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen pubkey "/k/$n.json")
+            want=$(jq -r --arg n "$n" '.[$n]' devnet/pubkeys.json)
+            [ "$pk" = "$want" ] || { echo "::error::keypair for $n does not match devnet/pubkeys.json"; exit 1; }
+          done
+          echo "keys decrypted and match the public addresses"
+      - name: Check balance and partner programs
+        run: |
+          set -euo pipefail
+          sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" "$@"; }
+          dep=$(jq -r .deployer devnet/pubkeys.json)
+          for i in 1 2 3; do sol airdrop 2 "$dep" >/dev/null 2>&1 && echo "airdrop ok" || true; done
+          echo "deployer balance: $(sol balance "$dep")"
+          for p in GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s; do
+            if sol account "$p" >/dev/null 2>&1; then echo "partner program $p present on devnet"; else echo "::warning::partner program $p not found on devnet"; fi
+          done
+          need=0
+          for p in $PROGRAMS; do s=$(stat -c %s "target/deploy/$p.so"); need=$((need + s * 5 / 4)); done
+          echo "program bytes with headroom: $need"
+      - name: Deploy or upgrade
+        run: |
+          set -euo pipefail
+          sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
+          echo "{" > devnet/deployed.json; first=1
+          for p in $PROGRAMS; do
+            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
+            size=$(stat -c %s "target/deploy/$p.so")
+            if sol program show "$id" >/dev/null 2>&1; then
+              echo "== upgrading $p ($id)"
+              sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
+                --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+            else
+              echo "== deploying $p ($id)"
+              sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
+                --max-len $((size * 5 / 4)) --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+            fi
+            [ $first -eq 1 ] || echo "," >> devnet/deployed.json
+            printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)" >> devnet/deployed.json
+            first=0
+          done
+          printf '\n}\n' >> devnet/deployed.json
+          sol program close --buffers --bypass-warning >/dev/null 2>&1 || true
+          echo "deployer balance after: $(sol balance)"
+      - name: Shred keys
+        if: always()
+        run: |
+          [ -d "$RUNNER_TEMP/k" ] && find "$RUNNER_TEMP/k" -type f -exec shred -u {} + || true
+      - name: Record deployed programs
+        run: |
+          cat devnet/deployed.json
+          git config user.name "onair-devnet-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add devnet/deployed.json
+          git commit -m "devnet: programs deployed" || exit 0
+          git pull --rebase origin build/onair-v1
+          git push origin HEAD:build/onair-v1
