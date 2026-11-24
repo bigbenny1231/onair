@@ -8,9 +8,12 @@ Each DBC segment i runs from sqrt price a to b with liquidity L:
     base sold   = L * (1/a - 1/b)        quote raised = L * (b - a)
 so its average price is a * b. Walking up the curve we pick b so that a * b equals the curve's true
 average price over that slice of supply, and L so the quote matches. Then the tokens sold and the
-quote raised agree with the curve's exact integral at every breakpoint, and the UI's prices (which
-read the curve) stay as shown. Only the start price is free; it is chosen to keep every breakpoint
-price within a fraction of a percent of the curve.
+quote raised agree with the curve's exact integral at every breakpoint, so what a buy costs (and so
+every level cost the UI shows) matches the curve within 0.04% past the first 1M tokens. Only the
+start price is free; it is chosen to minimise the worst spot-price error. A constant-product segment
+is more convex than s^1.6, so with 16 segments the spot price inside a segment can sit up to about
+1.6% off the curve (the error equioscillates across segments); more accuracy would need more points
+than DBC allows.
 
 The result is checked by replaying DBC's own integer swap math (Q64.64 sqrt prices, liquidity scaled
 by 2^64, rounding as in dynamic-bonding-curve/src/curve.rs) against the exact integral.
@@ -48,7 +51,10 @@ POOL = {
     "activation_type": 1,            # timestamp
     "collect_fee_mode": 0,           # trading fees in the quote token
     "migration_option": 1,           # DAMM v2
-    "migration_fee_option": 3,       # fixed 1% fee tier on the graduated pool
+    "migration_fee_option": 2,       # FixedBps100: the graduated DAMM v2 pool charges 1% (migrated_pool_fee stays zero)
+    "migration_fee": {"fee_percentage": 0, "creator_fee_percentage": 0},
+    "token_update_authority": 1,     # Immutable metadata
+    "base_fee_mode": 0,              # flat fee (scheduler with no periods)
     "base_fee_bps": 100,             # 1% curve trading fee
     "creator_trading_fee_percentage": 50,  # creator gets half of the partner's share of fees
     # 100% of the graduated LP is permanently locked (split between partner and creator positions).
@@ -174,7 +180,7 @@ def div_up(a, b):
 
 
 def dbc_buy(sqrt_price, curve, quote_in):
-    """Quote -> base through the curve the way DBC does it. Returns (base_out, new_sqrt_price)."""
+    """Quote -> base through the curve the way DBC does it. Gives (base_out, new_sqrt_price)."""
     total_out = 0
     left = quote_in
     s = sqrt_price
