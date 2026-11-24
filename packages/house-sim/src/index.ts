@@ -19,6 +19,7 @@ export { CARD_IDS, CARDS, isCardId, cardIndex } from "./botball/cards.ts";
 export type { CardId, CardParams } from "./botball/cards.ts";
 export { ChessSim, DEFAULT_CHESS_CONFIG, HOUSE_ENGINES, chessStatsDelta, uciToObj } from "./chess/sim.ts";
 export type { ChessState, ChessStats, ChessPly, ChessEvent, PlayerCfg, ChessConfig, MoveProvider } from "./chess/sim.ts";
+export * from "./chess/pairing.ts";
 export { UciClient, parseSearch, workerTransport, MATE_CP } from "./chess/uci.ts";
 export type { UciTransport, SearchResult, UciLine } from "./chess/uci.ts";
 export * from "./hilo/pack.ts";

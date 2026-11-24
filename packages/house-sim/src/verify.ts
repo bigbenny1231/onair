@@ -10,6 +10,7 @@ import { attestedMoveProvider, attestKeyFromParts, fallbackNodesFromParts, GATEW
 import type { ReplayBundle } from "./bundle.ts";
 import { BotballSim, initPhysics } from "./botball/sim.ts";
 import { ChessSim, type ChessState } from "./chess/sim.ts";
+import { headlineOverlaps, HEADLINE_SCHEDULE_PART, makePairing, parseHeadlineSchedule, wallMsOfTick, type PairingFn } from "./chess/pairing.ts";
 import type { UciClient } from "./chess/uci.ts";
 import { lockRound, QUICKNET, roundTimeMs, verifyBeacon, type DrandChain } from "./drand.ts";
 import {
@@ -118,7 +119,9 @@ class Fail extends Error {}
  * RT-C-1: re-derive the live world from the bound pre-beacon state. Returns the live state hash at every tick in `wanted`
  * (bind.tick <= tick <= target), or null when the live play had operator-chosen moves (LLM headline game) and cannot be replayed.
  */
-async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: number, wanted: Set<number>, engine: UciClient | undefined, attested?: () => ReturnType<typeof attestedMoveProvider>): Promise<{ bindHash: Uint8Array; at: Map<number, string> } | null> {
+class NotReplayable extends Error {}
+
+async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: number, wanted: Set<number>, engine: UciClient | undefined, attested: (() => ReturnType<typeof attestedMoveProvider>) | undefined, pairing?: PairingFn): Promise<{ bindHash: Uint8Array; at: Map<number, string> } | null> {
   const at = new Map<number, string>();
   const note = (tick: number, h: Uint8Array) => { if (wanted.has(tick)) at.set(tick, bytesToHex(h)); };
   const st = bind.state;
@@ -135,16 +138,19 @@ async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: numbe
   }
   if (st.channel === "engine-room") {
     const sim = ChessSim.restore(st.state);
+    if (pairing) sim.setPairing(pairing);
     if (sim.state.tick !== bind.tick) throw new Fail("bind tick matches the bound state");
     const bindHash = sim.stateHash();
-    const inputs = (ps: { kind: string }[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
-    // An LLM headline game replays only when the gateway's attestations pin every move (P4-01); otherwise it cannot be replayed.
-    const llm = inputs(sim.state.players) || inputs(sim.state.next);
-    if (llm && !attested) return { bindHash, at: new Map() };
     if (!engine) throw new Fail("an engine was supplied for Engine Room");
     note(sim.state.tick, bindHash);
-    const provider = llm ? attested!() : undefined;
-    while (sim.state.tick < target) { await sim.step(engine, provider); note(sim.state.tick, sim.stateHash()); }
+    // An LLM headline game replays only when the gateway's attestations pin every move (P4-01); otherwise it cannot be replayed.
+    const provider = attested ? attested() : async () => { throw new NotReplayable(); };
+    try {
+      while (sim.state.tick < target) { await sim.step(engine, provider); note(sim.state.tick, sim.stateHash()); }
+    } catch (e) {
+      if (e instanceof NotReplayable) return { bindHash, at: new Map() };
+      throw e;
+    }
     return { bindHash, at };
   }
   const h0 = structuredClone(st.state);
@@ -200,6 +206,9 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     }
     if (opts.expectedGatewayFingerprint !== undefined) check("config carries the pinned AI gateway fingerprint", (part(GATEWAY_FINGERPRINT_PART) ?? "").toLowerCase() === opts.expectedGatewayFingerprint.toLowerCase(), part(GATEWAY_FINGERPRINT_PART));
     const attestKey = attestKeyFromParts(bundle.configParts);
+    // P4-11: the headline schedule is committed and applied inside the sim, so a boundary inside a window replays exactly.
+    const schedule = parseHeadlineSchedule(part(HEADLINE_SCHEDULE_PART));
+    const pairing: PairingFn | undefined = ch === "engine-room" ? makePairing(schedule, clock!) : undefined;
 
     // 1. Open seal.
     const secret = hexToBytes(bundle.secret);
@@ -285,9 +294,13 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     }
     const fallbackNodes = fallbackNodesFromParts(bundle.configParts);
     const mkAttested = (withInputs: boolean) => () => attestedMoveProvider({ attestations: attestMap, key: attestKey!, configRoot: configRootBytes, windowId: bundle.windowId, engine: opts.engine!, fallbackNodes, used: usedPlies, ...(withInputs ? { inputs: bundle.inputs, startTick: bundle.startTick } : {}) });
-    const llmWindow = ch === "engine-room" && hasLlm(bundle.initial.channel === "engine-room" ? bundle.initial.state : undefined);
-    const llmBind = ch === "engine-room" && !!bundle.bind && hasLlm(bundle.bind.state.channel === "engine-room" ? bundle.bind.state.state : undefined);
-    if (llmWindow || llmBind) trust = attestKey ? "gateway-attested" : "operator-trusted";
+    const winMs = (t: number) => wallMsOfTick(clock!, t);
+    const sched = (fromTick: number, toTick: number) => ch === "engine-room" && !!schedule && headlineOverlaps(schedule, winMs(fromTick), winMs(toTick));
+    const llmWindow = ch === "engine-room" && (hasLlm(bundle.initial.channel === "engine-room" ? bundle.initial.state : undefined) || sched(bundle.startTick, bundle.startTick + ticksFor(ch, WATCH_MS)));
+    const llmBind = ch === "engine-room" && !!bundle.bind && (hasLlm(bundle.bind.state.channel === "engine-room" ? bundle.bind.state.state : undefined) || sched(bundle.bind.tick, bundle.startTick));
+    // Only a window that really has an input player's move is labelled by who chose it (set below once the replay has run).
+    const actualLlm = ch === "engine-room" && (hasLlm(bundle.initial.channel === "engine-room" ? bundle.initial.state : undefined) || hasLlm(bundle.bind?.state.channel === "engine-room" ? bundle.bind.state.state : undefined));
+    if (actualLlm) trust = attestKey ? "gateway-attested" : "operator-trusted";
 
     // 4. Re-run the window.
     let run: WindowRun;
@@ -296,7 +309,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       run = new BotballWindow(bundle.initial.snapshot, entropy, bundle.inputs, q.pred);
     } else if (bundle.initial.channel === "engine-room" && q.channel === "engine-room") {
       check("an engine was supplied for Engine Room", !!opts.engine);
-      run = new EngineWindow(bundle.initial.state, opts.engine!, entropy, bundle.inputs, q.pred, llmWindow && attestKey ? mkAttested(true)() : undefined);
+      run = new EngineWindow(bundle.initial.state, opts.engine!, entropy, bundle.inputs, q.pred, llmWindow && attestKey ? mkAttested(true)() : undefined, pairing);
     } else if (bundle.initial.channel === "hilo" && q.channel === "hilo") {
       check("answer reveal present", !!bundle.reveal);
       check("revealed answer and salt match the commitment", verifyReveal(q.entry, bundle.reveal!.answer, bundle.reveal!.salt));
@@ -365,7 +378,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       const maxBindMs = committedOpen !== null ? committedOpen + BEACON_MAX_DELAY_MS + START_GRACE_MS : MAX_BIND_REPLAY_MS;
       check("bind is within the committed replay bound of the start tick", bundle.startTick - bind.tick <= ticksFor(ch, maxBindMs), `${bundle.startTick - bind.tick} ticks vs ${ticksFor(ch, maxBindMs)}`);
       const wanted = new Set<number>([bundle.startTick]);
-      const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine, llmBind && attestKey ? mkAttested(false) : undefined);
+      const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine, llmBind && attestKey ? mkAttested(false) : undefined, pairing);
       check("bound live state replays", !!ev);
       if (bc) {
         const bcMsg = liveMsg(bc);
@@ -395,6 +408,10 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       const c = await run.step();
       if (c) verifyCkpt(ci++, c.tick, c.stateHash);
     }
+    // An LLM game that began mid-window (the schedule's boundary) is also attested: label by what was actually used.
+    if (ch === "engine-room" && !attestKey && bundle.inputs.length > 0) trust = "operator-trusted";
+    else if (ch === "engine-room" && attestKey && usedPlies.size > 0) trust = "gateway-attested";
+    else if (ch === "engine-room" && trust === "gateway-attested" && usedPlies.size === 0) trust = "deterministic";
     if (bundle.attestations) {
       const stray = bundle.attestations.filter((a) => !usedPlies.has(a.ply));
       check("every attestation matched a played LLM ply", stray.length === 0, stray.map((a) => a.ply).join(","));

@@ -193,3 +193,53 @@ describe("P4-06 the bind replay bound comes from the committed open timeout", ()
     expect(failed(await verify(huge, okOpts(huge, 10 * 60_000)))[0]).toBe("bind is within the committed replay bound of the start tick");
   }, 300_000);
 });
+
+describe("P4-11 the headline schedule is applied inside the sim", () => {
+  const schedule = { utc: "01:00", durationMs: 3_600_000, models: ["claude-haiku-5-5", "gemini-flash"] as [string, string] };
+  const clock = { epochMs: Date.UTC(2026, 11, 1, 0, 59, 0), baseTick: 0 };
+
+  it("pairs at the first game boundary after the hour starts and returns the house engines at the first boundary after it ends (no extra LLM games)", async () => {
+    const { ChessSim, makePairing } = await import("../src/index.ts");
+    const e = engine();
+    const sim = await ChessSim.create(e, { seed: seed("pairing") });
+    sim.setPairing(makePairing(schedule, clock));
+    const endGame = async (atTick: number) => {
+      sim.state.result = "1-0";
+      sim.state.rest = 0;
+      while (sim.state.tick < atTick) await sim.step(e, async () => undefined);
+      while (sim.state.tick % 2 !== 0 || (sim.state.result as string) !== "") await sim.step(e, async () => undefined);
+    };
+    // 00:59:00 + 30 s: before the hour: the game boundary swaps colours of the house engines, no LLM
+    sim.state.tick = 28;
+    await endGame(30);
+    expect(sim.state.players.every((p) => p.kind === "engine")).toBe(true);
+    // 01:00:40: the hour has started: the next boundary pairs the headline game
+    sim.state.tick = 98;
+    await endGame(100);
+    expect(sim.state.players.map((p) => p.name).sort()).toEqual(["claude-haiku-5-5", "gemini-flash"]);
+    expect(sim.state.players.every((p) => p.kind === "input")).toBe(true);
+    // still inside the hour: the next game is the headline pair again (colours alternate), not a house game
+    sim.state.tick = 998;
+    await endGame(1000);
+    expect(sim.state.players.every((p) => p.kind === "input")).toBe(true);
+    // 02:00:40 (past the end): the first boundary returns the house engines, and the one after that is house engines again
+    sim.state.tick = 3_698;
+    await endGame(3_700);
+    expect(sim.state.players.every((p) => p.kind === "engine")).toBe(true);
+    sim.state.tick = 3_798;
+    await endGame(3_800);
+    expect(sim.state.players.every((p) => p.kind === "engine")).toBe(true);
+  }, 120_000);
+
+  it("the schedule value is canonical and overlaps are exact", async () => {
+    const { headlineScheduleValue, parseHeadlineSchedule, headlineActiveAt, headlineOverlaps } = await import("../src/index.ts");
+    const v = headlineScheduleValue(schedule);
+    expect(parseHeadlineSchedule(v)).toEqual(schedule);
+    expect(parseHeadlineSchedule(v.replace("01:00", "1:00"))).toBeNull();
+    expect(parseHeadlineSchedule("none")).toBeNull();
+    expect(headlineActiveAt(schedule, Date.UTC(2026, 11, 1, 1, 0, 0))).toBe(true);
+    expect(headlineActiveAt(schedule, Date.UTC(2026, 11, 1, 2, 0, 0))).toBe(false);
+    expect(headlineOverlaps(schedule, Date.UTC(2026, 11, 1, 0, 59, 0), Date.UTC(2026, 11, 1, 1, 0, 30))).toBe(true);
+    expect(headlineOverlaps(schedule, Date.UTC(2026, 11, 1, 2, 0, 1), Date.UTC(2026, 11, 1, 2, 5, 0))).toBe(false);
+  });
+});
