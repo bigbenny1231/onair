@@ -1,5 +1,5 @@
 import { createPublicKey, randomBytes, verify } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { getAddressEncoder, getProgramDerivedAddress, address, type Address } from "@solana/kit";
 import type { ChainReader } from "./chain/calls.js";
@@ -51,27 +51,77 @@ function b58decode(s: string): Uint8Array {
   return Uint8Array.from(out);
 }
 
+/**
+ * Signatures already used, kept in memory and in an append-only file so a restart keeps the guard. One record per line,
+ * `<128 hex signature> <unix s>\n`. A line is only a record once its newline is on disk: on load a torn last line (a crash
+ * mid-append) is cut off, so the next append starts a fresh line and is never glued onto the fragment. Each append is
+ * fsynced before the request is accepted (a failed append refuses the request). The file stays bounded: expired entries
+ * are dropped when it loads and again whenever it has grown past twice the live entries (and at least COMPACT_MIN lines),
+ * by an atomic rewrite; the number of live entries is capped too.
+ */
+const COMPACT_MIN = 2000;
+const MAX_LIVE = 200_000;
 export class ReplayGuard {
   private readonly seen = new Map<string, number>();
+  private lines = 0;
+  private dirty = false;
+  /** What loading had to cut off (a torn tail) or skip. */
+  readonly repaired = { tornBytes: 0, badLines: 0 };
   /** `file`: signatures are appended here and reloaded at start, so a restart keeps the guard. */
   constructor(private readonly windowS = 300, private readonly file?: string) {
     if (file && existsSync(file)) {
       const cut = Math.floor(Date.now() / 1000) - 2 * windowS;
-      for (const line of readFileSync(file, "utf8").split("\n")) {
-        const [sig, t] = line.split(" ");
-        if (sig && /^[0-9a-f]{128}$/.test(sig) && Number(t) >= cut) this.seen.set(sig, Number(t));
+      const buf = readFileSync(file);
+      const text = buf.toString("utf8");
+      const lastNl = text.lastIndexOf("\n");
+      if (lastNl + 1 < text.length) {
+        const keep = Buffer.byteLength(text.slice(0, lastNl + 1));
+        this.repaired.tornBytes = buf.length - keep;
+        truncateSync(file, keep);
       }
-      // drop what has expired (atomic rewrite)
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, [...this.seen].map(([k, t]) => `${k} ${t}\n`).join(""), { mode: 0o600 });
-      renameSync(tmp, file);
+      for (const line of text.slice(0, lastNl + 1).split("\n")) {
+        if (!line) continue;
+        const m = /^([0-9a-f]{128}) (\d{1,12})$/.exec(line);
+        if (!m) { this.repaired.badLines++; continue; }
+        if (Number(m[2]) >= cut) this.seen.set(m[1]!, Number(m[2]));
+      }
+      this.rewrite();
     } else if (file) mkdirSync(dirname(file), { recursive: true });
+  }
+  /** Atomic rewrite with only the live entries. */
+  private rewrite(): void {
+    const file = this.file!;
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, [...this.seen].map(([k, t]) => `${k} ${t}\n`).join(""), { mode: 0o600 });
+    const fd = openSync(tmp, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, file);
+    this.lines = this.seen.size;
   }
   use(sig: string, nowS: number): boolean {
     for (const [k, t] of this.seen) if (t < nowS - 2 * this.windowS) this.seen.delete(k);
     if (this.seen.has(sig)) return false;
-    if (this.file) appendFileSync(this.file, `${sig} ${nowS}\n`, { mode: 0o600 });
+    if (this.seen.size >= MAX_LIVE) return false; // far more requests than any creator makes: refuse rather than grow without bound
+    if (this.file) {
+      if (this.dirty) {
+        // an earlier append failed part way: cut the fragment before writing on
+        const buf = readFileSync(this.file);
+        if (buf.length && buf[buf.length - 1] !== 0x0a) truncateSync(this.file, buf.lastIndexOf(0x0a) + 1);
+        this.dirty = false;
+      }
+      const fd = openSync(this.file, "a", 0o600);
+      try {
+        this.dirty = true;
+        writeSync(fd, `${sig} ${nowS}\n`);
+        fsyncSync(fd);
+        this.dirty = false;
+      } finally {
+        closeSync(fd);
+      }
+      this.lines += 1;
+    }
     this.seen.set(sig, nowS);
+    if (this.file && this.lines > Math.max(COMPACT_MIN, 2 * this.seen.size)) this.rewrite();
     return true;
   }
 }
@@ -108,7 +158,7 @@ export interface StudioIngress {
   open(streamId: string): Promise<IngestSession>;
 }
 
-/** The worker's own RTMP listener: one ffmpeg -listen 1 per session, on a port from a small pool. */
+/** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
 export function rtmpIngress(o: { listenUrl: string; publicUrl: string; portBase: number; ports: number }): StudioIngress {
   const used = new Set<number>();
   return {
