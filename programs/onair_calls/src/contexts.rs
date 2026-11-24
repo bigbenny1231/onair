@@ -586,8 +586,10 @@ pub struct CloseRidePosition<'info> {
     /// CHECK: must be the account that paid the rider position's rent.
     #[account(mut, address = rider.rent_payer @ CallsError::BadRentReceiver)]
     pub rent_receiver: UncheckedAccount<'info>,
-    /// The call that busted the ride, needed while the rider still has bust shares unclaimed.
-    pub bust_call: Option<Box<Account<'info, Call>>>,
+    /// CHECK: the call that busted the ride (key pinned to ride.bust_call in the handler), needed while the
+    /// rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
+    /// was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+    pub bust_call: Option<UncheckedAccount<'info>>,
     /// CHECK: onair_proof Verdict PDA of the busting call (checked in the handler).
     pub verdict: Option<UncheckedAccount<'info>>,
 }

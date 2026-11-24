@@ -710,20 +710,30 @@ pub mod onair_calls {
         require!(busted || a.rider.shares == 0, CallsError::CloseNotReady);
         let held = if busted { math(a.rider.shares.checked_add(a.rider.bust_shares))? } else { 0 };
         if held > 0 && !a.rider.dispute_claimed {
-            let call = a.bust_call.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
-            require_keys_eq!(call.key(), a.ride.bust_call, CallsError::BadRide);
-            let vinfo = a.verdict.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
-            let expected = Pubkey::find_program_address(&[seeds::VERDICT, a.stream.creator.as_ref(), call.key().as_ref()], &onair_proof::ID).0;
-            require_keys_eq!(vinfo.key(), expected, CallsError::BadVerdict);
-            let verdict = read_verdict(&vinfo.to_account_info())?;
-            let nothing_owed = match &verdict {
-                Some(v) if v.status == onair_proof::status::OVERTURNED => {
-                    call.outcome != v.original_outcome
-                        || rider_dispute_owed(call, held, v.outcome).map(|(o, _)| o == 0).unwrap_or(true)
-                }
-                _ => false,
-            };
-            require!(nothing_owed || claims_over(&verdict, call, now)?, CallsError::CloseNotReady);
+            let call_ai = a.bust_call.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
+            require_keys_eq!(call_ai.key(), a.ride.bust_call, CallsError::BadRide);
+            // A closed busting call (close_call needs claims_over first) leaves nothing claimable.
+            let call_closed = call_ai.owner == &anchor_lang::system_program::ID && call_ai.data_is_empty();
+            if !call_closed {
+                require_keys_eq!(*call_ai.owner, crate::ID, CallsError::BadRide);
+                let call: Call = {
+                    let data = call_ai.try_borrow_data()?;
+                    let mut slice: &[u8] = &data;
+                    Call::try_deserialize(&mut slice)?
+                };
+                let vinfo = a.verdict.as_ref().ok_or_else(|| error!(CallsError::CloseNotReady))?;
+                let expected = Pubkey::find_program_address(&[seeds::VERDICT, a.stream.creator.as_ref(), call_ai.key().as_ref()], &onair_proof::ID).0;
+                require_keys_eq!(vinfo.key(), expected, CallsError::BadVerdict);
+                let verdict = read_verdict(&vinfo.to_account_info())?;
+                let nothing_owed = match &verdict {
+                    Some(v) if v.status == onair_proof::status::OVERTURNED => {
+                        call.outcome != v.original_outcome
+                            || rider_dispute_owed(&call, held, v.outcome).map(|(o, _)| o == 0).unwrap_or(true)
+                    }
+                    _ => false,
+                };
+                require!(nothing_owed || claims_over(&verdict, &call, now)?, CallsError::CloseNotReady);
+            }
         }
         if a.rider.shares > 0 {
             a.ride.total_shares = math(a.ride.total_shares.checked_sub(a.rider.shares))?;
