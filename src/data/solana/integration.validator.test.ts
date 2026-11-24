@@ -110,7 +110,7 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
     const c = (await o.read.call(opened.call))!;
     await waitClock(c.lockAt); await send([await admin.lockCallIx(o.read, opened.call)], keeper);
     await waitClock(c.watchEndsAt);
-    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: opened.call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: await sha32("e") }), keeper);
+    await send(await admin.settleFeedIxs({ payer: keeper, feed, creatorAuthority: creator.address, subject: opened.call, mode: 0, outcome: OUTCOME.NO, evidenceRoot: await sha32("e"), read: o.read }), keeper);
     await send([await admin.settleCallIx(o.read, opened.call)], keeper);
 
     await until(async () => live?.status === "resolved" && api.wallet.get().positions.find((p) => p.id === r1.position.id)?.status === "won", 30_000, 300);

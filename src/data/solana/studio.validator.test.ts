@@ -12,7 +12,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { address, generateKeyPairSigner, getAddressEncoder, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes, type Address, type Instruction, type KeyPairSigner } from "@solana/kit";
 import type { Wallet } from "@wallet-standard/base";
-import { actions, admin, CALL_PHASE, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, Onair, OUTCOME, pda, PROGRAM_IDS, proofClient, toBase } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, Onair, OUTCOME, pda, PROGRAM_IDS, proofClient, toBase, verdictSubjectAccounts, withRemaining } from "@onair/sdk";
 import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
 import { solanaConfig } from "./config";
 import { createSolanaStudio } from "./studio";
@@ -159,10 +159,11 @@ describe.skipIf(!ENABLED)("Creator Studio on solana-test-validator", () => {
     const msg = bridgeProto.settleMessage({ programId: new Uint8Array(getAddressEncoder().encode(PROGRAM_IDS.proof)), grade: GRADE.FEED, mode: 0, subject: new Uint8Array(getAddressEncoder().encode(address(q1.callId))), outcome: OUTCOME.YES as 1, evidenceRoot: evidence, drandRound: 0n });
     const sig = bridge.sign(msg);
     const precompile: Instruction = { programAddress: address("Ed25519SigVerify111111111111111111111111111"), accounts: [], data: bridgeProto.ed25519InstructionData(bridge.publicKey, sig, msg) };
-    const settleFeed = proofClient.getSettleFeedInstruction({
+    // Wave 1e: the subject call and its Stream trail the IDL accounts (the program checks the verdict's mode).
+    const settleFeed = withRemaining(proofClient.getSettleFeedInstruction({
       payer: keeper, proofConfig: await pda.proof.config(), creator: creatorPda, verdict: await pda.proof.verdict(creatorPda, address(q1.callId)), instructions: INSTRUCTIONS_SYSVAR,
       subject: address(q1.callId), grade: GRADE.FEED, mode: 0, outcome: OUTCOME.YES, evidenceRoot: evidence, drandRound: 0n,
-    }, { programAddress: PROGRAM_IDS.proof });
+    }, { programAddress: PROGRAM_IDS.proof }), await verdictSubjectAccounts(o.read, address(q1.callId)));
     await send([precompile, settleFeed], keeper);
     // The host console settles the call from that verdict.
     await until(async () => { await shows.settle!(0); return true; }, 20_000, 1000);

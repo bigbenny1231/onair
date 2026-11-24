@@ -9,6 +9,7 @@ import { COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, PANEL_KIND, TOKEN_PROGRAM, typ
 import * as pda from "./pda";
 import { modeMint } from "./mode";
 import type { Reader } from "./accounts";
+import { verdictSubjectAccounts, withRemaining } from "./subject";
 
 const ids = () => pda.programIds();
 export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
@@ -41,21 +42,26 @@ export function ed25519Ix(pubkey: Uint8Array, signature: Uint8Array, message: Ui
   return { programAddress: ED25519_PROGRAM, accounts: [], data };
 }
 
-/** Grade F / R settle signed by the creator's feed key: [ed25519 precompile, settle_feed]. */
-export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPairSigner; creatorAuthority: Address; subject: Address; grade?: number; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; drandRound?: bigint }): Promise<Instruction[]> {
+/**
+ * Grade F / R settle signed by the creator's feed key: [ed25519 precompile, settle_feed].
+ * Since wave 1e the program also takes the subject (and a call's Stream) as trailing accounts and refuses a verdict
+ * under the wrong mode (BadMode): pass `read` (the subject is read) or `stream` (`null` when the subject is no call).
+ */
+export async function settleFeedIxs(i: { payer: TransactionSigner; feed: KeyPairSigner; creatorAuthority: Address; subject: Address; grade?: number; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; drandRound?: bigint; read?: Pick<Reader, "raw">; stream?: Address | null }): Promise<Instruction[]> {
   const grade = i.grade ?? GRADE.FEED;
   const drandRound = i.drandRound ?? 0n;
   const msg = settleMessage({ grade, mode: i.mode, subject: i.subject, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound });
   const sig = await signBytes(i.feed.keyPair.privateKey, msg);
   const pub = new Uint8Array(addrEnc.encode(i.feed.address));
   const creator = await pda.core.creator(i.creatorAuthority);
+  const extra = await verdictSubjectAccounts(i.read, i.subject, i.stream);
   return [
     ed25519Ix(pub, new Uint8Array(sig), msg),
-    proofIx.getSettleFeedInstruction({
+    withRemaining(proofIx.getSettleFeedInstruction({
       payer: i.payer, proofConfig: await pda.proof.config(), creator, verdict: await pda.proof.verdict(creator, i.subject),
       window: grade === GRADE.REPLAY ? await pda.proof.commit(creator, i.subject, COMMIT_KIND.WINDOW) : undefined, instructions: INSTRUCTIONS_SYSVAR,
       subject: i.subject, grade, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, drandRound,
-    }, { programAddress: ids().proof }),
+    }, { programAddress: ids().proof }), extra),
   ];
 }
 
@@ -71,9 +77,10 @@ export async function finalizeIx(creator: Address, subject: Address): Promise<In
  * and `confidenceBps >= ProofConfig.min_confidence_bps`; otherwise the verdict goes PENDING, commits a panel slot
  * and freezes the resolver registry into a DrawSnapshot paid by the verdict key. The snapshot account must be
  * passed exactly in the PENDING case (else BadSnapshot), so the builder reads the threshold from ProofConfig
- * unless `minConfidenceBps` is given. `creator` is the subject owner's Creator PDA (see subjectCreator).
+ * unless `minConfidenceBps` is given. `creator` is the subject owner's Creator PDA (see subjectCreator). The subject
+ * (and a call's Stream) are appended as trailing accounts (wave 1e): from `stream` when given, else read.
  */
-export async function postAiVerdictIx(read: Reader | null, i: { verdictKey: TransactionSigner; creator: Address; subject: Address; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; modelsAgree: boolean; confidenceBps: number; minConfidenceBps?: number }): Promise<{ ix: Instruction; pending: boolean }> {
+export async function postAiVerdictIx(read: Reader | null, i: { verdictKey: TransactionSigner; creator: Address; subject: Address; mode: ModeCode; outcome: number; evidenceRoot: Uint8Array; modelsAgree: boolean; confidenceBps: number; minConfidenceBps?: number; stream?: Address | null }): Promise<{ ix: Instruction; pending: boolean }> {
   let min = i.minConfidenceBps;
   if (min === undefined) {
     if (!read) throw new Error("postAiVerdictIx needs a reader or minConfidenceBps");
@@ -83,11 +90,12 @@ export async function postAiVerdictIx(read: Reader | null, i: { verdictKey: Tran
   }
   const pending = !(i.modelsAgree && i.confidenceBps >= min);
   const verdict = await pda.proof.verdict(i.creator, i.subject);
-  const ix = proofIx.getPostAiVerdictInstruction({
+  const extra = await verdictSubjectAccounts(read, i.subject, i.stream);
+  const ix = withRemaining(proofIx.getPostAiVerdictInstruction({
     verdictKey: i.verdictKey, proofConfig: await pda.proof.config(), creator: i.creator, verdict, registry: await pda.proof.registry(),
     snapshot: pending ? await pda.proof.snapshot(verdict) : undefined,
     subject: i.subject, mode: i.mode, outcome: i.outcome, evidenceRoot: i.evidenceRoot, modelsAgree: i.modelsAgree, confidenceBps: i.confidenceBps,
-  }, { programAddress: ids().proof });
+  }, { programAddress: ids().proof }), extra);
   return { ix, pending };
 }
 
@@ -119,15 +127,16 @@ export async function recommitPanelSlotIx(verdict: Address): Promise<Instruction
   return proofIx.getRecommitPanelSlotInstruction({ verdict, registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdict) }, { programAddress: ids().proof });
 }
 
-/** lapse_review (anyone, LAPSE_SECS after a Grade M verdict went PENDING with no review panel): FINAL VOID. */
+/** lapse_review (anyone, LAPSE_SECS after a Grade M verdict went PENDING with no review panel): FINAL VOID; releases the snapshot's seat locks in the registry. */
 export async function lapseReviewIx(read: Reader, verdict: Address): Promise<Instruction> {
-  return proofIx.getLapseReviewInstruction({ verdict, panel: await pda.proof.panel(verdict, PANEL_KIND.REVIEW), ...(await snapshotAccounts(read, verdict)) }, { programAddress: ids().proof });
+  return proofIx.getLapseReviewInstruction({ verdict, panel: await pda.proof.panel(verdict, PANEL_KIND.REVIEW), ...(await snapshotAccounts(read, verdict)), registry: await pda.proof.registry() }, { programAddress: ids().proof });
 }
 
 /**
- * lapse_dispute (anyone, LAPSE_SECS after a dispute opened with no panel): the verdict stands (FINAL, outcome
- * unchanged), the disputer's bond goes back to `disputerToken` (default: the disputer's mode ATA, which must exist)
- * and the creator's dispute hold is released.
+ * lapse_dispute (anyone, LAPSE_SECS after a dispute opened with no panel): since wave 1e the verdict becomes FINAL VOID
+ * (`original_outcome` keeps the creator's outcome; an unpaid subject refunds), the disputer's bond goes back to
+ * `disputerToken` (default: the disputer's mode ATA, which must exist), the creator's dispute hold is released and
+ * the snapshot's seat locks in the registry are freed.
  */
 export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disputerToken?: Address }): Promise<Instruction> {
   const v = await read.verdict(i.verdict);
@@ -140,6 +149,6 @@ export async function lapseDisputeIx(read: Reader, i: { verdict: Address; disput
     proofConfig: await pda.proof.config(), verdict: i.verdict, dispute: disputeAddr, panel: await pda.proof.panel(i.verdict, PANEL_KIND.DISPUTE),
     ...(await snapshotAccounts(read, i.verdict)), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
     proofAuth: await pda.proof.auth(), escrow: await pda.proof.escrow(mode), disputerToken: i.disputerToken ?? (await pda.ata(d.disputer, await modeMint(mode))),
-    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM,
+    coreProgram: ids().core, tokenProgram: TOKEN_PROGRAM, registry: await pda.proof.registry(),
   }, { programAddress: ids().proof });
 }

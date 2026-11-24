@@ -50,6 +50,11 @@ export const decode = {
 /** Single-account reads; null when the account does not exist. */
 export function reader(rpc: RpcT) {
   return {
+    /** Raw account (owner and data bytes); null when missing. */
+    raw: async (a: Address): Promise<{ owner: Address; data: Uint8Array } | null> => {
+      const { value } = await rpc.getAccountInfo(a, { encoding: "base64", commitment: "confirmed" }).send();
+      return value ? { owner: value.owner, data: new Uint8Array(b64.encode(value.data[0])) } : null;
+    },
     /** Program that owns an account (e.g. Token vs Token-2022 for a mint); null when missing. */
     ownerOf: async (a: Address): Promise<Address | null> => (await rpc.getAccountInfo(a, { encoding: "base64", commitment: "confirmed" }).send()).value?.owner ?? null,
     coreConfig: (a: Address) => one(rpc, a, K.getConfigDecoder()),
