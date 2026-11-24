@@ -21,6 +21,8 @@ import {
   UciClient,
   VERDICT_MS,
   WATCH_MS,
+  clockPartKey,
+  clockPartValue,
   type ConfigPart,
   type Coach,
   type DrandChain,
@@ -79,8 +81,9 @@ export class HouseRunner {
   readonly chain: ChainAdapter;
   readonly store: DiskStore;
   readonly log: (m: string) => void;
-  readonly configRoot: Uint8Array;
-  readonly parts: ConfigPart[];
+  /** Parts and root of the config committed on chain before any window opens (the house clocks are added at init()). */
+  configRoot: Uint8Array;
+  parts: ConfigPart[];
   readonly gateway: AiGateway | null;
   readonly ephemeralKey: boolean;
   channels: HouseChannel<unknown>[] = [];
@@ -150,7 +153,7 @@ export class HouseRunner {
 
   /** Build channels, resume from the last committed windows, commit the config, start the feed. */
   async init(): Promise<void> {
-    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
+    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, configParts: this.parts, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
     if (this.cfg.channels.includes("botball")) {
       await initPhysics();
       const coaches: [Coach, Coach] = this.gateway ? [new AiCoach(0, this.gateway, this.cfg.coachModel), new AiCoach(1, this.gateway, this.cfg.coachModel)] : [new ScriptedCoach(0), new ScriptedCoach(1)];
@@ -173,10 +176,16 @@ export class HouseRunner {
       const resumed = await c.resume();
       this.log(`[${c.name}] ${resumed ? `resumed at tick ${c.simTick()}, next window #${c.nextWindowId}` : "fresh start"}`);
     }
-    this.store.writeJson("config.json", { configRoot: bytesToHex(this.configRoot), parts: this.parts, feedKey: bytesToHex(this.signer.publicKey) });
-    await this.chain.commitHouseConfig({ configRoot: bytesToHex(this.configRoot), parts: this.parts });
+    // The house clock of every channel (tick baseTick happens at epochMs) goes into the config root, which is on chain before
+    // any window opens (openCall refuses until it is): a window's start tick is then a pure function of the call's lock_at.
     const now = this.clock.now();
     for (const c of this.channels) c.start(now);
+    this.parts = [...configParts(this.cfg, this.beacon.chain, !!this.gateway), ...this.channels.map((c) => ({ key: clockPartKey(c.name), value: clockPartValue(c.name, c.clock()) }))];
+    this.configRoot = houseConfigRoot(this.parts);
+    deps.configRoot = this.configRoot;
+    deps.configParts = this.parts;
+    this.store.writeJson("config.json", { configRoot: bytesToHex(this.configRoot), parts: this.parts, feedKey: bytesToHex(this.signer.publicKey) });
+    await this.chain.commitHouseConfig({ configRoot: bytesToHex(this.configRoot), parts: this.parts });
     if (!this.overrides.noServer) {
       this.server = new FeedServer({ store: this.store, hello: () => this.hello(), status: () => ({ ...this.hello(), now: this.clock.now() }), log: this.log });
       this.server.framesSource = () => {

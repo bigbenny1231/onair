@@ -23,6 +23,7 @@ import {
   roundTimeMs,
   secretHash as sealSecret,
   startTickFor,
+  tickAtMs,
   TICK_HZ,
   VERDICT_MS,
   windowEntropy,
@@ -31,7 +32,10 @@ import {
   type BundleQuestion,
   type ChannelName,
   type Checkpoint,
+  type ConfigPart,
   type FeedSigner,
+  type HouseClock,
+  type LiveCheckpoint,
   type Outcome,
   type ReplayBundle,
   type WindowInput,
@@ -39,7 +43,14 @@ import {
 } from "@onair/house-sim";
 import type { BeaconSource, ChainAdapter, Clock, DiskStore } from "./infra.ts";
 
-export type Phase = "idle" | "open" | "beacon" | "watch" | "verdict";
+/** "opening": open_call is in flight (the sim and the checkpoint stream keep running meanwhile). */
+export type Phase = "idle" | "opening" | "open" | "beacon" | "watch" | "verdict";
+
+/** open_call may take at most this long inside the channel (then the window is skipped and the call reconciled on chain). */
+export const OPEN_CALL_TIMEOUT_MS = 10_000;
+/** The chain's lock_at must land this far after the local open time (open_call latency included), else the window is skipped. */
+export const LOCK_MIN_AFTER_OPEN_MS = 8_000;
+export const LOCK_MAX_AFTER_OPEN_MS = OPEN_MS + OPEN_CALL_TIMEOUT_MS;
 
 export type FeedEvent = { type: string; channel: ChannelName; [k: string]: unknown };
 
@@ -49,7 +60,9 @@ export interface ChannelDeps {
   beacon: BeaconSource;
   chain: ChainAdapter;
   store: DiskStore;
+  /** Set by the runner once the clock parts are in (the root committed on chain before any window opens). */
   configRoot: Uint8Array;
+  configParts: ConfigPart[];
   emit: (e: FeedEvent) => void;
   log: (m: string) => void;
   publicBaseUrl: string;
@@ -69,6 +82,8 @@ export interface CurrentWindow {
   /** The one tick the window may start at: fixed from (openTick, drand round) before the beacon exists. */
   startTick: number;
   recorder: WindowRecorder;
+  /** True when the window's play depends on the operator (an LLM headline game): Play mode only, labelled operator-trusted. */
+  operatorTrusted: boolean;
   round?: number;
   beaconSig?: string;
   beaconError?: string;
@@ -87,6 +102,16 @@ export interface ChannelSave<S> {
   checkpointPrev: string;
   savedAtMs: number;
   sim: S;
+}
+
+/** open_call in flight. `res` is set when it has resolved or failed. */
+interface Opening {
+  windowId: number;
+  question: BundleQuestion;
+  secret: Uint8Array;
+  openAtMs: number;
+  operatorTrusted: boolean;
+  res?: { ok: true; value: void | { lockAtMs: number } } | { ok: false; error: string };
 }
 
 interface Inflight {
@@ -113,8 +138,9 @@ export abstract class HouseChannel<S> {
   settled: { windowId: number; outcome: Outcome; path: string }[] = [];
   /** Set when a step throws; the runner exits so the watchdog restarts from the last save. */
   fatal: Error | null = null;
-  /** Last signed live (out-of-window) checkpoint: the anchor a window's checkpoint 0 links to. */
-  private lastLive: { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string } | null = null;
+  /** Recent signed live (out-of-window) checkpoints, oldest first: the chain a window's anchor hangs off. */
+  private liveTail: LiveCheckpoint[] = [];
+  private opening: Opening | null = null;
   voidedWindows = 0;
   playedWindows = 0;
 
@@ -137,9 +163,13 @@ export abstract class HouseChannel<S> {
   protected async lockInputs(_cur: CurrentWindow): Promise<WindowInput[]> {
     return [];
   }
-  /** Whether a new window may open now (Engine Room: not while an LLM headline game is on, unless opted in). */
+  /** Whether a new window may open now (Engine Room: not while an LLM headline game is on, unless this is a Play-mode stream). */
   protected canOpen(): boolean {
     return true;
+  }
+  /** True while the window's play depends on the operator (Engine Room headline game): shown as operator-trusted. */
+  protected operatorTrusted(): boolean {
+    return false;
   }
   protected abstract makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial };
   /** After each in-window step (drain events, frames). */
@@ -162,6 +192,11 @@ export abstract class HouseChannel<S> {
     this.phaseEndsAt = now;
   }
 
+  /** The house clock committed in the config root: sim tick baseTick happens at epochMs. Valid after start(). */
+  clock(): HouseClock {
+    return { epochMs: this.epochMs, baseTick: this.baseTick };
+  }
+
   tickTime(tick: number): number {
     return this.epochMs + ((tick - this.baseTick) * 1000) / this.hz;
   }
@@ -171,10 +206,14 @@ export abstract class HouseChannel<S> {
       case "open":
       case "verdict":
         return this.phaseEndsAt;
+      case "opening":
+        return this.opening!.openAtMs + OPEN_CALL_TIMEOUT_MS;
       case "beacon": {
         const cur = this.cur!;
+        // Nothing to time out once the beacon is in hand; otherwise give the relays until the window's start time and a second.
+        if (cur.beaconSig) return Infinity;
         const t = roundTimeMs(this.deps.beacon.chain, cur.round!);
-        return cur.fetchStarted ? cur.lockAtMs + BEACON_TIMEOUT_MS : t;
+        return cur.fetchStarted ? Math.max(cur.lockAtMs + BEACON_TIMEOUT_MS, this.tickTime(cur.startTick) + 1000) : t;
       }
       default:
         return Infinity;
@@ -187,6 +226,14 @@ export abstract class HouseChannel<S> {
     try {
       let steps = 0;
       for (;;) {
+        if (this.phase === "opening") {
+          // open_call runs off the loop; look at its result between ticks (never block the sim or the checkpoint stream).
+          await new Promise<void>((r) => setImmediate(r));
+          if (this.opening!.res) {
+            await this.finishOpen();
+            continue;
+          }
+        }
         const tNext = this.tickTime(this.simTick() + 1);
         const tEvent = this.nextEventAt();
         if (Math.min(tNext, tEvent) > now) break;
@@ -210,9 +257,16 @@ export abstract class HouseChannel<S> {
       if (t > at) { this.phaseEndsAt = t; return; }
       return this.open(at);
     }
+    if (this.phase === "opening") {
+      const o = this.opening!;
+      if (o.res) return this.finishOpen();
+      this.opening = null;
+      return this.skipOpen(o, `open_call did not answer within ${OPEN_CALL_TIMEOUT_MS / 1000} s`, at);
+    }
     if (this.phase === "open") return this.lock(at);
     if (this.phase === "beacon") {
       const cur = this.cur!;
+      if (cur.beaconSig) return;
       if (!cur.fetchStarted) {
         cur.fetchStarted = true;
         const round = cur.round!;
@@ -264,26 +318,41 @@ export abstract class HouseChannel<S> {
     if (this.phase === "beacon" && this.cur) {
       const cur = this.cur;
       const t = this.simTick();
-      if (t === cur.startTick && cur.beaconSig && this.lastLive && this.lastLive.tick < t) return this.startWindow(at);
+      if (t === cur.startTick && cur.beaconSig) return this.startWindow(at);
       if (t >= cur.startTick) return this.voidWindow(at, t > cur.startTick ? `start tick ${cur.startTick} passed` : `drand round ${cur.round} not in hand at the committed start tick ${cur.startTick}${cur.beaconError ? ` (${cur.beaconError})` : ""}`);
     }
     this.sinceCkpt += 1;
     if (this.sinceCkpt >= CHECKPOINT_TICKS[this.name]) {
       this.sinceCkpt = 0;
-      this.signCheckpoint(this.cur?.windowId ?? Math.max(0, this.nextWindowId - 1), { tick: this.simTick(), stateHash: this.liveStateHash() }, null);
+      this.signLive();
     }
   }
 
-  private signCheckpoint(windowId: number, c: Checkpoint, cur: CurrentWindow | null): void {
+  /** Sign a live (out-of-window) checkpoint at the current tick; it joins the tail a window's anchor hangs off. */
+  private signLive(): LiveCheckpoint {
+    return this.signCheckpoint(this.cur?.windowId ?? Math.max(0, this.nextWindowId - 1), { tick: this.simTick(), stateHash: this.liveStateHash() }, null)!;
+  }
+
+  private signCheckpoint(windowId: number, c: Checkpoint, cur: CurrentWindow | null): LiveCheckpoint | null {
     const signed = this.ck.sign(windowId, c);
+    let live: LiveCheckpoint | null = null;
     if (cur) cur.recorder.addCheckpoint(signed);
-    else this.lastLive = { windowId, tick: signed.tick, stateHash: signed.stateHash, prevDigest: signed.prevDigest, sig: signed.sig };
+    else {
+      live = { windowId, tick: signed.tick, stateHash: signed.stateHash, prevDigest: signed.prevDigest, sig: signed.sig };
+      this.liveTail.push(live);
+      if (this.liveTail.length > 12) this.liveTail.shift();
+    }
     this.lastCheckpoint = { tick: signed.tick, stateHash: signed.stateHash, sig: signed.sig, windowId };
     this.deps.emit({ type: "checkpoint", channel: this.name, windowId, tick: signed.tick, stateHash: signed.stateHash, prevDigest: signed.prevDigest, sig: signed.sig, inWindow: !!cur });
+    return live;
   }
 
   /* ---- phases ---- */
 
+  /**
+   * Starts a window: draws the question, seals the secret and sends open_call WITHOUT waiting for it. The sim and the
+   * checkpoint stream keep running while it is in flight (phase "opening"); finishOpen() takes the result between ticks.
+   */
   private async open(at: number): Promise<void> {
     if (!this.canOpen()) {
       this.phaseEndsAt = at + VERDICT_MS;
@@ -292,38 +361,88 @@ export abstract class HouseChannel<S> {
     const windowId = this.nextWindowId++;
     const question = this.drawQuestion(windowId);
     const secret = randomBytes(32);
-    const recorder = new WindowRecorder({ channel: this.name, windowId, signer: this.deps.signer, configRoot: this.deps.configRoot, drandChain: this.deps.beacon.chain, sim: this.simInfo() });
     const openAtMs = Math.round(at);
-    let lockAtMs = openAtMs + OPEN_MS;
-    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs } satisfies Inflight);
+    const lockGuess = openAtMs + OPEN_MS;
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs: lockGuess } satisfies Inflight);
     // The call opens on chain first: open_call fixes lock_at from the block time, and the drand round (and so the start
-    // tick) must come from that lock_at, not from this process's clock. The open message is signed after, still long before
-    // the beacon exists.
+    // tick) come from that lock_at, never from this process's clock. Nothing is signed before the chain answers.
+    const o: Opening = { windowId, question, secret, openAtMs, operatorTrusted: this.operatorTrusted() };
+    this.opening = o;
+    this.phase = "opening";
     const secretHashHex = bytesToHex(sealSecret(secret));
-    const opened = await this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: secretHashHex, openAtMs, lockAtMs, secret });
-    if (opened && typeof opened.lockAtMs === "number") lockAtMs = opened.lockAtMs;
-    if (this.deps.chain.callFor && !this.deps.chain.callFor(this.name, windowId)) {
-      const reason = "the call could not be opened on chain";
-      this.deps.log(`[${this.name}] skip #${windowId}: ${reason}`);
-      this.phase = "verdict";
-      this.phaseEndsAt = at + VERDICT_MS;
-      this.voidedWindows += 1;
-      this.deps.emit({ type: "verdict", channel: this.name, windowId, outcome: "VOID", reason, question: { id: question.id, text: question.text } });
-      this.afterVerdict(null);
-      this.commit();
-      return;
+    void Promise.resolve()
+      .then(() => this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: secretHashHex, openAtMs, lockAtMs: lockGuess, secret }))
+      .then(
+        (value) => {
+          o.res = { ok: true, value };
+        },
+        (e: unknown) => {
+          o.res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+        },
+      );
+  }
+
+  /** open_call answered (or failed): check it, then seal the open message and start the open phase. */
+  private async finishOpen(): Promise<void> {
+    const o = this.opening!;
+    this.opening = null;
+    const at = o.openAtMs;
+    const res = o.res!;
+    if (!res.ok) return this.skipOpen(o, `open_call failed (${res.error})`, at);
+    const chain = this.deps.chain;
+    const onChain = !!chain.callFor; // adapters that write to a chain can tell whether the call exists
+    if (onChain && !chain.callFor!(this.name, o.windowId)) return this.skipOpen(o, "the call could not be opened on chain", at);
+    let lockAtMs = o.openAtMs + OPEN_MS;
+    const chainLock = res.value && typeof res.value.lockAtMs === "number" ? res.value.lockAtMs : null;
+    if (chainLock !== null) {
+      // Bound the chain's lock_at by the local clock: a validator clock a few seconds off would fix a drand round that is
+      // already public at true time (or leave a 0 s / minutes-long betting phase).
+      const skew = chainLock - o.openAtMs;
+      if (skew < LOCK_MIN_AFTER_OPEN_MS || skew > LOCK_MAX_AFTER_OPEN_MS) {
+        return this.skipOpen(o, `the chain's lock time is ${skew} ms after the open, outside ${LOCK_MIN_AFTER_OPEN_MS} to ${LOCK_MAX_AFTER_OPEN_MS} ms (clock skew)`, at, true);
+      }
+      lockAtMs = chainLock;
+    } else if (onChain) {
+      // The call exists but its lock_at is unknown: never play a window on a guessed clock. It is still OPEN: void it now.
+      return this.skipOpen(o, "the call's lock_at could not be read back from the chain", at, true);
     }
+    const { windowId, question, secret, openAtMs } = o;
+    const recorder = new WindowRecorder({ channel: this.name, windowId, signer: this.deps.signer, configRoot: this.deps.configRoot, configParts: this.deps.configParts, drandChain: this.deps.beacon.chain, sim: this.simInfo() });
     const openTick = this.simTick();
     const { sig } = recorder.sealOpen({ openAtMs, lockAtMs, openTick, question, secret });
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
-    const startTick = startTickFor(this.name, { openTick, openAtMs, roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
-    this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, round, recorder, inputs: [], display: {} };
+    const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
+    this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, operatorTrusted: o.operatorTrusted, round, inputs: [], display: o.operatorTrusted ? { trust: "operator-trusted" } : {} };
     this.phase = "open";
     this.phaseEndsAt = lockAtMs;
     this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs } satisfies Inflight);
     const open = recorder.open!;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, openTick, startTick, sig: bytesToHex(sig) });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, openTick, startTick, sig: bytesToHex(sig), ...(o.operatorTrusted ? { trust: "operator-trusted" } : {}) });
     this.onOpen(this.cur);
+  }
+
+  /**
+   * No window for this open: say VOID and move on. `voidOnChain` is for a call that did open (its lock_at is unusable);
+   * otherwise the open may or may not have landed (a send error, a timeout), so the adapter reconciles it on chain in the
+   * background and voids whatever it finds (abandonOpen). The inflight marker stays until that has run.
+   */
+  private async skipOpen(o: Opening, reason: string, at: number, voidOnChain = false): Promise<void> {
+    this.deps.log(`[${this.name}] skip #${o.windowId}: ${reason}`);
+    this.phase = "verdict";
+    this.phaseEndsAt = at + VERDICT_MS;
+    this.voidedWindows += 1;
+    this.deps.emit({ type: "verdict", channel: this.name, windowId: o.windowId, at: Math.round(at), outcome: "VOID", reason, advisory: true, question: { id: o.question.id, text: o.question.text } });
+    const chain = this.deps.chain;
+    const done: Promise<void> = voidOnChain ? chain.voidCall({ channel: this.name, windowId: o.windowId, reason }) : chain.abandonOpen ? chain.abandonOpen({ channel: this.name, windowId: o.windowId, reason }) : Promise.resolve();
+    this.afterVerdict(null);
+    this.commit();
+    // commit() cleared the inflight marker; keep it until the reconcile/void has run, so a restart in between still voids the window.
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId: o.windowId, openAtMs: o.openAtMs, lockAtMs: o.openAtMs + OPEN_MS } satisfies Inflight);
+    const clear = () => {
+      const cur = this.deps.store.readJson<Inflight | null>(`inflight/${this.name}.json`);
+      if (cur && cur.windowId === o.windowId) this.deps.store.remove(`inflight/${this.name}.json`);
+    };
+    void done.then(clear, (e: unknown) => this.deps.log(`[${this.name}] reconcile #${o.windowId} failed: ${e instanceof Error ? e.message : String(e)}`));
   }
 
   private async lock(at: number): Promise<void> {
@@ -334,21 +453,39 @@ export abstract class HouseChannel<S> {
       this.deps.emit({ type: "input", channel: this.name, windowId: cur.windowId, ...s });
     }
     this.phase = "beacon";
+    // A live checkpoint signed now is before the drand round (>= BEACON_MIN_DELAY_MS after lock): the window's pre-beacon anchor.
+    this.signLive();
+    this.sinceCkpt = 0;
     this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at) });
     await this.deps.chain.lockCall({ channel: this.name, windowId: cur.windowId, drandRound: cur.round!, lockAtMs: cur.lockAtMs });
   }
 
   private async startWindow(at: number): Promise<void> {
     const cur = this.cur!;
+    // The anchor: a signed live checkpoint AT the start tick, taken before the window reseeds. Its state hash is the
+    // initial snapshot's, so the snapshot hangs off the public checkpoint stream.
+    const anchorHash = this.liveStateHash();
+    const anchor = this.signCheckpoint(cur.windowId, { tick: this.simTick(), stateHash: anchorHash }, null)!;
+    const preBeacon = tickAtMs(this.name, this.clock(), roundTimeMs(this.deps.beacon.chain, cur.round!));
+    const before = this.liveTail.slice(0, -1);
+    let first = -1;
+    for (let i = before.length - 1; i >= 0; i--) if (before[i]!.tick <= preBeacon) { first = i; break; }
+    if (first < 0) return this.voidWindow(at, "no live checkpoint was signed before the drand round's time");
+    const prefix = before.slice(first);
     cur.recorder.setBeacon(cur.round!, cur.beaconSig!);
     const entropy = windowEntropy(hexToBytes(cur.beaconSig!), cur.secret);
     const { run, initial } = this.makeRun(cur, entropy, cur.inputs);
+    if (bytesToHex(run.initialStateHash) !== anchor.stateHash) throw new Error(`window #${cur.windowId}: the initial state hash differs from the live state at the start tick (sim restore mismatch)`);
     cur.run = run;
-    cur.recorder.start(run, initial, { ...this.lastLive! });
+    cur.recorder.start(run, initial, anchor, prefix);
+    if (this.operatorTrusted()) {
+      cur.operatorTrusted = true;
+      cur.display.trust = "operator-trusted";
+    }
     this.phase = "watch";
     this.prevEntropy = entropy;
     const call = this.deps.chain.callFor?.(this.name, cur.windowId);
-    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}) });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}), ...(cur.operatorTrusted ? { trust: "operator-trusted" } : {}) });
     const c0 = await run.begin();
     this.signCheckpoint(cur.windowId, c0, cur);
     this.sinceCkpt = 0;
@@ -387,6 +524,7 @@ export abstract class HouseChannel<S> {
       sig: bundle.verdict.sig,
       bundleUrl,
       ...(reveal ? { reveal } : {}),
+      ...(cur.operatorTrusted ? { trust: "operator-trusted" } : {}),
       summary: display.summary,
       ...(this.deps.chain.callFor?.(this.name, cur.windowId) ? { call: this.deps.chain.callFor!(this.name, cur.windowId) } : {}),
     });

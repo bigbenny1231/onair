@@ -27,18 +27,29 @@ describe("Engine Room channel", () => {
     expect(bundle.inputs).toHaveLength(0);
   });
 
-  it("headline game: no window opens on it by default (the operator's gateway picks the moves mid-window)", async () => {
+  it("headline game on a Real-mode stream: no window opens on it (the operator's gateway picks the moves mid-window)", async () => {
     const env = await makeEnv({
       channels: ["engine-room"],
       overrides: { engine, gateway: new AiGateway({ url: "http://127.0.0.1:1", deadlineMs: 200 }), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
       cfg: { headlineUtc: "" },
     });
+    (env.chain as { modeFor: () => string }).modeFor = () => "real";
     await env.runUntil(T0 + 40_000, 500);
     expect(env.of("phase", "engine-room").filter((e) => e.phase === "open")).toHaveLength(0);
     expect(env.of("ply", "engine-room").length).toBeGreaterThan(10); // the game itself still airs live
   });
 
-  it("headline game (HEADLINE_WINDOWS=true): LLM moves via the gateway become signed inputs (illegal tries counted) and replay", async () => {
+  it("headline game switched off (HEADLINE_WINDOWS=false): no window even in Play mode", async () => {
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, gateway: new AiGateway({ url: "http://127.0.0.1:1", deadlineMs: 200 }), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
+      cfg: { headlineUtc: "", headlineWindows: false },
+    });
+    await env.runUntil(T0 + 30_000, 500);
+    expect(env.of("phase", "engine-room").filter((e) => e.phase === "open")).toHaveLength(0);
+  });
+
+  it("headline game (Play mode, the default): LLM moves via the gateway become signed inputs (illegal tries counted) and replay", async () => {
     let calls = 0;
     // Mock gateway: the first try at each move is illegal, the second is a legal move of the live position.
     const envRef: { env?: Awaited<ReturnType<typeof makeEnv>> } = {};
@@ -56,13 +67,18 @@ describe("Engine Room channel", () => {
     const env = await makeEnv({
       channels: ["engine-room"],
       overrides: { engine, gateway, chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
-      cfg: { headlineUtc: "", headlineWindows: true },
+      cfg: { headlineUtc: "" },
     });
     envRef.env = env;
     await env.runUntil(T0 + 52_000, 500);
+    // Labelled operator-trusted on the feed events and the bundle.
+    const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
+    expect(open.trust).toBe("operator-trusted");
+    expect(env.of("verdict", "engine-room")[0]!.trust).toBe("operator-trusted");
     expect(calls).toBeGreaterThan(20);
     const bundle = JSON.parse(readFileSync(join(env.dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
     expect(bundle.inputs.length).toBe(15);
+    expect((bundle.display as { trust?: string }).trust).toBe("operator-trusted");
     for (const i of bundle.inputs) expect(i.payload).toMatch(/^move:[a-h][1-8][a-h][1-8][qrbn]? ill:1$/);
     const r = await verify(bundle, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey) });
     expect(failed(r)).toEqual([]);
