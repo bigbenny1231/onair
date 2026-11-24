@@ -98,7 +98,8 @@ export interface ChainPort {
   market(link: string): Promise<MarketView | undefined>;
   tokenBalance(owner: string, mint: string): Promise<bigint>;
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
-  coinPool(mint: string): Promise<{ quoteReserve: bigint } | undefined>;
+  /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
+  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView } | undefined>;
   verdict(subject: string): Promise<VerdictView | undefined>;
   frameRoot(subject: string): Promise<FrameRootView | undefined>;
   creator(authority: string): Promise<CreatorView | undefined>;

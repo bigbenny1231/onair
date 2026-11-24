@@ -9,7 +9,7 @@
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
  */
-import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
+import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
 import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
@@ -414,6 +414,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
   /** Tokens sold on the curve in millions, read from the DBC pool's quote reserve (no sample supply: unknown until read). */
   const supply = new Map<string, number>();
+  /** The pool's own curve, fee and price when it was read and its fee is the flat base fee: quotes from it are exact (P6-23), the rest are estimates. */
+  const dbcViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
   const QUOTE_PER_SOL: Record<Mode, number> = { play: 1e8, real: 1e9 };
   /** Inverse of the curve's area: SOL raised = 1e-2 x s^2.6 / 2.6 (s in millions, onair_math curve.rs). */
   const supplyAtRaise = (raisedSol: number) => Math.pow(Math.max(0, raisedSol) * 2.6 * 100, 1 / 2.6);
@@ -421,6 +423,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const mint = coinMint(sym, md); if (!mint) return;
     const pool = await port.coinPool(mint);
     if (pool) supply.set(sym, supplyAtRaise(Number(pool.quoteReserve) / QUOTE_PER_SOL[md]));
+    if (pool?.dbc) dbcViews.set(sym, pool.dbc); else dbcViews.delete(sym);
   }
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
@@ -530,7 +533,17 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
-  function coinQuote(sym: string, solIn: number) {
+  function coinQuote(sym: string, solIn: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean } {
+    const v = dbcViews.get(sym);
+    const mdq = mode.get();
+    if (v && solIn > 0) {
+      const r = dbcMath.dbcBuy(v, BigInt(Math.floor(solIn * QUOTE_PER_SOL[mdq])));
+      if (r) {
+        const tokens = Number(r.out) / 10 ** COIN_DECIMALS;
+        const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
+        return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (supply.get(sym) ?? 0) + tokens / 1e6, exact: true };
+      }
+    }
     const s0 = supply.get(sym);
     if (s0 === undefined) return { tokens: 0, avg: 0, impact: 0, after: 0 }; // pool not read yet: no number rather than a sample
     const fee = 0.99; // 1% creator fee on the input
@@ -539,7 +552,16 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const p0 = curvePrice(s0), p1 = curvePrice(s0 + dS);
     return { tokens, avg: tokens ? solIn / tokens : p0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: s0 + dS };
   }
-  function coinSellQuote(sym: string, tokens: number) {
+  function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
+    const v = dbcViews.get(sym);
+    if (v && tokens > 0) {
+      const r = dbcMath.dbcSell(v, BigInt(Math.floor(tokens * 10 ** COIN_DECIMALS)));
+      if (r) {
+        const sol = Number(r.out) / QUOTE_PER_SOL[mode.get()];
+        const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
+        return { sol, avg: tokens ? sol / tokens : 0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: Math.max(0, (supply.get(sym) ?? 0) - tokens / 1e6), exact: true };
+      }
+    }
     const s0 = supply.get(sym);
     if (s0 === undefined) return { sol: 0, avg: 0, impact: 0, after: 0 };
     const dS = Math.min(s0, tokens / 1e6);

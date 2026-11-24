@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, callsClient, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -418,7 +418,10 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async coinPool(mint) {
       const coin = await read.coin(await pda.coins.coin(A(mint)));
       const pool = coin && (await read.virtualPool(coin.pool));
-      return pool ? { quoteReserve: pool.poolState.quoteReserve } : undefined;
+      if (!coin || !pool) return undefined;
+      const cfg = await read.poolConfig(coin.dbcConfig).catch(() => null);
+      const dbc = cfg ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
+      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}) };
     },
     async verdict(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;

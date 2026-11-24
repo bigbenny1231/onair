@@ -83,8 +83,9 @@ export interface CoinService {
   price(sym: string): number;
   /** The curve itself: SOL per token at s million sold. */
   curvePrice(s: number): number;
-  quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number };
-  sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number };
+  /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
+  quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
+  sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };
   held(sym: string, mode: Mode): number;
   /**
    * Solana mode: has the coin's metadata (and image) changed since the screener judged it? The agents refetch the screened URI and compare digests

@@ -26,6 +26,7 @@ export * as pda from "./pda";
 export * from "./events";
 export * from "./mode";
 export * as math from "./math";
+export * as dbcMath from "./dbcMath";
 export * as admin from "./admin";
 export * from "./session";
 export * from "./frames";
