@@ -17,6 +17,11 @@ pub fn now() -> Result<i64> {
     Ok(Clock::get()?.unix_timestamp)
 }
 
+/// The stream's operator or the global keeper: people who run the stream may not bet or ride on it (P1-04).
+pub fn is_staff(owner: &Pubkey, stream: &Stream, config: &CallsConfig) -> bool {
+    *owner == config.keeper || (stream.operator != Pubkey::default() && *owner == stream.operator)
+}
+
 /// Stream authority, its operator, or the global keeper.
 pub fn is_runner(signer: &Pubkey, stream: &Stream, config: &CallsConfig) -> bool {
     *signer == stream.authority
@@ -233,6 +238,7 @@ pub fn apply_void(
 ) -> Result<Followups> {
     require!(call.phase == phase::OPEN || call.phase == phase::LOCKED, CallsError::WrongPhase);
     call.phase = phase::VOIDED;
+    call.void_reason = reason;
     call.outcome = onair_proof::outcome::VOID;
     call.settled_at = now;
     let mut repay = None;
@@ -311,6 +317,8 @@ pub fn apply_outcome(
                 r.index = 0;
                 r.status = ride_status::BUSTED;
                 r.bust_call = call_key;
+                // P1-05: every rider holding shares now may claim compensation if this verdict is overturned.
+                call.ride_claims_open = r.holders;
                 if stream.active_ride == r.key() {
                     stream.active_ride = Pubkey::default();
                 }
@@ -426,9 +434,35 @@ pub fn rider_block_lost(call: &Call) -> bool {
         && call.outcome != call.survive_side
 }
 
-/// Upper bound on what every claimant of the dispute budget (user positions and, when the ride
+/// What the Sentinel seed (a house call's `seed_each` on both sides) is owed after a dispute moved the outcome to
+/// `corrected`: what it would have received under the corrected outcome minus what it received (P1-03). Winners keep
+/// their payout, nothing is clawed back.
+pub fn seed_owed(call: &Call, corrected: u8) -> Result<u64> {
+    use onair_proof::outcome as o;
+    if call.seed_each == 0 {
+        return Ok(0);
+    }
+    let both = math(call.seed_each.checked_mul(2))?;
+    let received = match call.phase {
+        phase::SETTLED => math(m::payout(call.seed_each, call.pool(call.outcome), call.pool(other(call.outcome))))?,
+        phase::VOIDED => both,
+        _ => return err!(CallsError::WrongPhase),
+    };
+    let entitled = match corrected {
+        o::YES | o::NO => math(m::payout(call.seed_each, call.pool(corrected), call.pool(other(corrected))))?,
+        o::VOID => both,
+        _ => return err!(CallsError::BadVerdict),
+    };
+    Ok(entitled.saturating_sub(received))
+}
+
+/// Upper bound on what every claimant of the dispute budget (user positions, the Sentinel seed and, when the ride
 /// busted on a wrong verdict, the riders) can be owed after the outcome moved to `corrected`.
-fn dispute_cap(call: &Call, corrected: u8) -> Result<u64> {
+pub fn dispute_cap(call: &Call, corrected: u8) -> Result<u64> {
+    math(dispute_cap_users(call, corrected)?.checked_add(seed_owed(call, corrected)?))
+}
+
+fn dispute_cap_users(call: &Call, corrected: u8) -> Result<u64> {
     use onair_proof::outcome as o;
     let riders_lost = rider_block_lost(call);
     match corrected {
@@ -503,6 +537,74 @@ pub fn claims_over(verdict: &Option<onair_proof::Verdict>, call: &Call, now: i64
         Some(_) => false,
         None => grace,
     })
+}
+
+/// P1-04: books a resolved house call into the stream's rolling record of no-reveal voids (the low HOUSE_VOID_WINDOW bits,
+/// newest in bit 0). `open_call` refuses a house stream once HOUSE_VOID_CAP of its last HOUSE_VOID_WINDOW calls voided for
+/// no reveal, until HOUSE_VOID_COOLOFF_SECS pass since the last one.
+pub fn record_house_resolution(stream_key: Pubkey, stream: &mut Stream, voided_no_reveal: bool, now: i64) {
+    let mask = (1u32 << HOUSE_VOID_WINDOW) - 1;
+    stream.void_bits = ((stream.void_bits << 1) | voided_no_reveal as u32) & mask;
+    if voided_no_reveal {
+        stream.last_void_at = now;
+    }
+    emit!(HouseVoidRecorded { stream: stream_key, voided: voided_no_reveal, void_bits: stream.void_bits });
+}
+
+/// `open_call` on a house stream: refused while the record holds HOUSE_VOID_CAP no-reveal voids and the cooloff since the
+/// last one has not passed; once it has, the record starts over.
+pub fn house_void_gate(stream: &mut Stream, now: i64) -> Result<()> {
+    let mask = (1u32 << HOUSE_VOID_WINDOW) - 1;
+    if (stream.void_bits & mask).count_ones() >= HOUSE_VOID_CAP {
+        if now >= math(stream.last_void_at.checked_add(HOUSE_VOID_COOLOFF_SECS))? {
+            stream.void_bits = 0;
+        } else {
+            return err!(CallsError::HouseVoidRate);
+        }
+    }
+    Ok(())
+}
+
+/// A house call that voided because its operator withheld the reveal (no verdict by the deadline, or none at all).
+pub fn is_withhold_void(call: &Call) -> bool {
+    call.phase == phase::VOIDED && (call.void_reason == void_reason::NO_REVEAL || call.void_reason == void_reason::STALE)
+}
+
+/// What the players of a call put in: everything except the Sentinel's seeds (positions and the riders' block).
+pub fn players_total(call: &Call) -> Result<u64> {
+    math(math(call.total())?.checked_sub(math(call.seed_each.checked_mul(2))?))
+}
+
+/// A player's share of a house no-reveal void penalty: `void_penalty` pro rata to `stake` over everything the players put in
+/// (P1-04).
+pub fn void_penalty_share(call: &Call, stake: u64) -> Result<u64> {
+    let total = players_total(call)?;
+    if total == 0 {
+        return Ok(0);
+    }
+    math(m::mul_div(call.void_penalty, stake, total))
+}
+
+/// P1-05: the busting call's riders no longer hold it open: nobody still has an overturn claim to make, or the verdict was
+/// not overturned (nothing to claim), or RIDE_CLAIM_ESCAPE_SECS have passed since it settled.
+pub fn ride_claims_done(verdict: &Option<onair_proof::Verdict>, call: &Call, now: i64) -> Result<bool> {
+    let owed = matches!(verdict, Some(v) if v.status == onair_proof::status::OVERTURNED
+        && call.outcome == v.original_outcome && v.outcome != v.original_outcome)
+        && rider_block_lost(call);
+    Ok(!owed || call.ride_claims_open == 0 || now > math(call.settled_at.checked_add(RIDE_CLAIM_ESCAPE_SECS))?)
+}
+
+/// P1-11: a dispute budget (an overturned verdict's slash less the reward) or a house void penalty that is still owed to
+/// someone, so the call must not close before `sweep_dispute_remainder` ran. Only while the Dispute account is still
+/// there to sweep from (SWEEP_WINDOW_SECS after settling).
+pub fn remainder_pending(verdict: &Option<onair_proof::Verdict>, call: &Call, is_house: bool, now: i64) -> Result<bool> {
+    if now > math(call.settled_at.checked_add(SWEEP_WINDOW_SECS))? {
+        return Ok(false);
+    }
+    let overturn = matches!(verdict, Some(v) if v.status == onair_proof::status::OVERTURNED
+        && call.outcome == v.original_outcome && v.outcome != v.original_outcome);
+    let penalty = is_house && is_withhold_void(call) && (!call.void_penalty_set || call.void_penalty > call.void_penalty_paid);
+    Ok(overturn || penalty)
 }
 
 /// Pays `amount` out of the onair_core dispute pool into the mode escrow (the caller credits the

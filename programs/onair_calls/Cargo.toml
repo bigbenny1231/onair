@@ -29,6 +29,7 @@ anchor-spl.workspace = true
 onair-core = { path = "../onair_core", features = ["cpi"] }
 onair-proof = { path = "../onair_proof", features = ["cpi"] }
 quorum-vaults = { path = "../quorum_vaults", features = ["cpi"] }
+solana-sha256-hasher = { version = "3.1", features = ["sha2"] }
 ephemeral-rollups-sdk = { version = "=0.18.0", features = ["anchor"], optional = true }
 
 [lints.rust]

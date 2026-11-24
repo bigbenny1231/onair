@@ -61,7 +61,19 @@ pub mod onair_calls {
         c.fee_recipients = fee_recipients;
         c.paused = false;
         c.bump = ctx.bumps.config;
+        c.real_pot_cap = 0;
+        c.er_validator = Pubkey::default();
         emit!(CallsConfigSet { admin: c.admin, keeper, fee_recipients, paused: false });
+        Ok(())
+    }
+
+    /// Admin: the per-call pot cap of Real mode (0 = the 5 SOL default; P1-01) and the ER validator delegations are pinned
+    /// to (P1-13). `set_config`'s signature stays as it was.
+    pub fn set_extra_config(ctx: Context<SetConfig>, real_pot_cap: u64, er_validator: Pubkey) -> Result<()> {
+        let c = &mut ctx.accounts.config;
+        c.real_pot_cap = real_pot_cap;
+        c.er_validator = er_validator;
+        emit!(ExtraConfigSet { real_pot_cap, er_validator });
         Ok(())
     }
 
@@ -150,10 +162,14 @@ pub mod onair_calls {
 
     // ------------------------------------------------------------ streams
 
-    pub fn create_stream(ctx: Context<CreateStream>, id: u64, mode: u8, coin_mint: Option<Pubkey>) -> Result<()> {
+    /// `label` is the stream's slug; its sha256 is stored on chain (`Stream.label_hash`, P1-16) so a catalog entry can be
+    /// pinned to this stream by hash (an empty label stores no hash).
+    pub fn create_stream(ctx: Context<CreateStream>, id: u64, mode: u8, coin_mint: Option<Pubkey>, label: String) -> Result<()> {
         require!(!ctx.accounts.config.paused, CallsError::Paused);
         require!(mode <= MODE_REAL, CallsError::BadMode);
+        require!(label.len() <= 64, CallsError::LabelTooLong);
         let s = &mut ctx.accounts.stream;
+        s.label_hash = if label.is_empty() { [0u8; 32] } else { solana_sha256_hasher::hashv(&[label.as_bytes()]).to_bytes() };
         s.authority = ctx.accounts.authority.key();
         s.creator = ctx.accounts.creator.key();
         s.operator = Pubkey::default();
@@ -200,10 +216,18 @@ pub mod onair_calls {
                 onair_proof::staked_resolvers(reg)? >= onair_proof::params::REAL_MIN_RESOLVERS,
                 CallsError::TooFewResolvers
             );
+            // P1-01: the Real resolver pool (staked in wSOL) must cover the per-call pot cap.
+            require!(onair_proof::real_stake_capacity(reg)? >= a.config.pot_cap(), CallsError::RealStakeTooLow);
         }
 
         if is_house {
             require!(args.secret_hash != [0u8; 32], CallsError::MissingSecret);
+            // P1-04: a house stream that voided too many calls without revealing stays closed until the cooloff passes.
+            house_void_gate(&mut a.stream, now)?;
+            // P1-03: the house creator has a real bond behind its calls (an overturned house verdict slashes it).
+            let creator = a.creator.as_ref().ok_or_else(|| error!(CallsError::MissingCoreAccounts))?;
+            require_keys_eq!(creator.key(), a.stream.creator, CallsError::MissingCoreAccounts);
+            require!(creator.bond[mode as usize] > 0, CallsError::HouseBondRequired);
         }
         if args.holder_threshold > 0 {
             require!(a.stream.coin_mint != Pubkey::default(), CallsError::NoCoin);
@@ -250,6 +274,11 @@ pub mod onair_calls {
             a.call.yes_pool = args.seed_each;
             a.call.no_pool = args.seed_each;
             emit!(SeedDrawn { call: call_key, seed_each: args.seed_each, total });
+            // P1-03: the Sentinel's seed is capital a wrong house verdict would cost, so it counts as exposure on the
+            // house bond like a creator's pot does (the cap on bond fails the open when the bond is too small).
+            let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+            exposure_cpi(&core, call_key, a.stream.creator, mode, total, true)?;
+            a.call.exposure = total;
         }
 
         // Ride rung: the riders' block moves from the ride onto the survive side.
@@ -279,11 +308,14 @@ pub mod onair_calls {
                 c.no_pool = math(c.no_pool.checked_add(v))?;
             }
             emit!(RideRungOpened { ride: ride_key, call: call_key, rider_pool: v, index });
-            if !is_house && v > 0 {
+            if v > 0 {
                 let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
                 exposure_cpi(&core, call_key, a.stream.creator, mode, v, true)?;
-                a.call.exposure = v;
+                a.call.exposure = math(a.call.exposure.checked_add(v))?;
             }
+        }
+        if mode == onair_core::constants::MODE_REAL {
+            require!(math(a.call.total())? <= a.config.pot_cap(), CallsError::PotCapExceeded);
         }
 
         let c = &a.call;
@@ -320,6 +352,8 @@ pub mod onair_calls {
         let owner = a.wallet.owner;
         ensure_not_excluded(&a.excluded.to_account_info())?;
         require_keys_neq!(owner, a.stream.authority, CallsError::OwnStream);
+        // P1-04: the people who run the stream (its operator, the keeper) cannot bet on it.
+        require!(!is_staff(&owner, &a.stream, &a.config), CallsError::Excluded);
         let via_session = authorize(&a.signer.key(), &owner, &mut a.session, amount, now)?;
 
         if a.call.holder_threshold > 0 {
@@ -342,7 +376,8 @@ pub mod onair_calls {
             p.call = call_key;
             p.owner = owner;
             p.bump = ctx.bumps.position;
-            p.rent_payer = a.signer.key();
+            // P1-08: a session key's rent is the owner's money (the owner funded the key), so it goes back to the owner.
+            p.rent_payer = if via_session { owner } else { a.signer.key() };
             c.open_positions = math(c.open_positions.checked_add(1))?;
         }
         if side == m::SIDE_YES {
@@ -351,10 +386,12 @@ pub mod onair_calls {
             p.no_amount = math(p.no_amount.checked_add(amount))?;
         }
 
-        if !a.stream.is_house {
-            let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
-            exposure_cpi(&core, call_key, a.stream.creator, a.stream.mode, amount, true)?;
-            a.call.exposure = math(a.call.exposure.checked_add(amount))?;
+        // P1-03: house calls count exposure on the house bond like creator calls do.
+        let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+        exposure_cpi(&core, call_key, a.stream.creator, a.stream.mode, amount, true)?;
+        a.call.exposure = math(a.call.exposure.checked_add(amount))?;
+        if a.stream.mode == onair_core::constants::MODE_REAL {
+            require!(math(a.call.total())? <= a.config.pot_cap(), CallsError::PotCapExceeded);
         }
         emit!(CallPlaced {
             call: call_key,
@@ -509,6 +546,11 @@ pub mod onair_calls {
         run_followups!(a, call_key, mode, followups);
         if !defer {
             a.call.exposure = 0;
+        }
+        // P1-04: a resolved house call goes into the stream's record of no-reveal voids.
+        if is_house {
+            let voided = a.call.phase == phase::VOIDED && a.call.void_reason == void_reason::NO_REVEAL;
+            record_house_resolution(a.stream.key(), &mut a.stream, voided, now);
         }
         Ok(())
     }
@@ -685,10 +727,228 @@ pub mod onair_calls {
             amount,
         )?;
         a.call.dispute_paid = paid;
+        a.call.ride_claims_open = a.call.ride_claims_open.saturating_sub(1);
         a.rider.dispute_claimed = true;
         a.rider.dispute_payout = amount;
         a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
         emit!(RideDisputePaid { call: call_key, ride: a.ride.key(), owner: a.rider.owner, entitled: owed, amount });
+        Ok(())
+    }
+
+
+    // ------------------------------------------------------------ house void penalty, seed compensation, remainder
+
+    /// Permissionless. A house call that voided because its operator never revealed (P1-04) slashes
+    /// HOUSE_VOID_PENALTY_BPS of what its players put in off the house bond into the dispute pool, where `claim_void_penalty`
+    /// (positions) and `claim_void_penalty_ride` (the riders' block) pay it out pro rata, on top of the refund. Withholding a
+    /// reveal after seeing the outcome is no longer free. Runs once per call.
+    pub fn penalize_house_void(ctx: Context<PenalizeHouseVoid>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(a.stream.is_house && is_withhold_void(&a.call), CallsError::NoPenalty);
+        require!(!a.call.void_penalty_set && !a.call.remainder_swept, CallsError::NoPenalty);
+        let players = players_total(&a.call)?;
+        let requested = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
+        let mode = a.stream.mode;
+        let before = a.creator.bond[mode as usize];
+        let bump = [a.stream.caller_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+        onair_core::cpi::slash_house_bond(
+            CpiContext::new_with_signer(
+                onair_core::ID,
+                onair_core::cpi::accounts::SlashBond {
+                    config: a.core_config.to_account_info(),
+                    creator: a.creator.to_account_info(),
+                    caller_auth: a.caller_auth.to_account_info(),
+                    vault_auth: a.core_vault_auth.to_account_info(),
+                    bond_vault: a.bond_vault.to_account_info(),
+                    dispute_pool: a.dispute_pool.to_account_info(),
+                    token_program: a.token_program.to_account_info(),
+                },
+                signer,
+            ),
+            mode,
+            requested,
+        )?;
+        a.creator.reload()?;
+        let slashed = before.saturating_sub(a.creator.bond[mode as usize]);
+        a.call.void_penalty = slashed;
+        a.call.void_penalty_set = true;
+        emit!(HouseVoidPenalized { call: a.call.key(), requested, slashed, players_stake: players });
+        Ok(())
+    }
+
+    /// Permissionless crank. A position's share of the house void penalty (pro rata to its stake over everything the players
+    /// put in), from the onair_core dispute pool into the owner's wallet. On top of the refund `claim` pays.
+    pub fn claim_void_penalty(ctx: Context<ClaimVoidPenalty>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(is_withhold_void(&a.call) && a.call.void_penalty_set, CallsError::NoPenalty);
+        require!(!a.position.void_penalty_claimed, CallsError::AlreadyClaimed);
+        let stake = math(a.position.yes_amount.checked_add(a.position.no_amount))?;
+        let amount = void_penalty_share(&a.call, stake)?;
+        require!(amount > 0, CallsError::NothingOwed);
+        let paid = math(a.call.void_penalty_paid.checked_add(amount))?;
+        require!(paid <= a.call.void_penalty, CallsError::PoolExceeded);
+        dispute_pool_payout(
+            a.core_config.to_account_info(),
+            a.caller_auth.to_account_info(),
+            a.core_vault_auth.to_account_info(),
+            a.dispute_pool.to_account_info(),
+            a.escrow.to_account_info(),
+            a.token_program.to_account_info(),
+            a.stream.caller_bump,
+            a.stream.mode,
+            amount,
+        )?;
+        a.call.void_penalty_paid = paid;
+        a.position.void_penalty_claimed = true;
+        a.wallet.balance = math(a.wallet.balance.checked_add(amount))?;
+        emit!(VoidPenaltyClaimed { call: a.call.key(), owner: a.position.owner, amount, ride: false });
+        Ok(())
+    }
+
+    /// Permissionless crank. The riders' block's share of the house void penalty goes to the ride (it lifts the index, so every
+    /// rider gets their part), between rungs of a ride that has not busted.
+    pub fn claim_void_penalty_ride(ctx: Context<ClaimVoidPenaltyRide>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        require!(is_withhold_void(&a.call) && a.call.void_penalty_set, CallsError::NoPenalty);
+        require!(!a.call.void_penalty_ride_paid, CallsError::AlreadyClaimed);
+        require_keys_eq!(a.call.ride, a.ride.key(), CallsError::BadRide);
+        require!(a.ride.status != ride_status::BUSTED, CallsError::RideNotActive);
+        require!(a.ride.rung_call == Pubkey::default(), CallsError::RideLocked);
+        let players = players_total(&a.call)?;
+        let amount = if players == 0 { 0 } else { math(m::mul_div(a.call.void_penalty, a.call.rider_pool, players))? };
+        let paid = math(a.call.void_penalty_paid.checked_add(amount))?;
+        require!(paid <= a.call.void_penalty, CallsError::PoolExceeded);
+        a.call.void_penalty_ride_paid = true;
+        if amount == 0 {
+            return Ok(());
+        }
+        dispute_pool_payout(
+            a.core_config.to_account_info(),
+            a.caller_auth.to_account_info(),
+            a.core_vault_auth.to_account_info(),
+            a.dispute_pool.to_account_info(),
+            a.escrow.to_account_info(),
+            a.token_program.to_account_info(),
+            a.stream.caller_bump,
+            a.stream.mode,
+            amount,
+        )?;
+        a.call.void_penalty_paid = paid;
+        if a.ride.total_shares > 0 {
+            a.ride.balance = math(a.ride.balance.checked_add(amount))?;
+            let lift = math(m::mul_div(amount, m::INDEX_SCALE, a.ride.total_shares))?;
+            a.ride.index = math(a.ride.index.checked_add(lift))?;
+        } else {
+            a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(amount))?;
+        }
+        emit!(VoidPenaltyClaimed { call: a.call.key(), owner: a.ride.key(), amount, ride: true });
+        Ok(())
+    }
+
+    /// After a dispute overturned the verdict a house call settled on, the Sentinel's seed takes what it would have received
+    /// under the corrected outcome minus what it got back (P1-03), from the same dispute budget the positions and riders share
+    /// (the house bond's slash). The tokens land in the mode escrow and are booked to the Sentinel vault as a gain, so its NAV
+    /// is made whole. Permissionless crank.
+    pub fn claim_seed_dispute(ctx: Context<ClaimSeedDispute>) -> Result<()> {
+        let a = &mut *ctx.accounts;
+        let call_key = a.call.key();
+        let mode = a.stream.mode;
+        let v = &a.verdict;
+        let d = &a.dispute;
+        require!(
+            v.status == onair_proof::status::OVERTURNED && d.status == onair_proof::dispute_status::OVERTURNED,
+            CallsError::NotOverturned
+        );
+        require!(v.mode == mode, CallsError::BadVerdict);
+        require!(a.call.outcome == v.original_outcome && v.outcome != v.original_outcome, CallsError::NotOverturned);
+        require!(a.call.seed_each > 0 && !a.call.seed_dispute_claimed, CallsError::AlreadyClaimed);
+        let owed = seed_owed(&a.call, v.outcome)?;
+        let cap = dispute_cap(&a.call, v.outcome)?;
+        require!(owed > 0 && cap > 0, CallsError::NothingOwed);
+        let budget = d.slashed.saturating_sub(d.reward);
+        let amount = ((owed as u128) * (budget.min(cap) as u128) / (cap as u128)) as u64;
+        require!(amount > 0, CallsError::NothingOwed);
+        let paid = math(a.call.dispute_paid.checked_add(amount))?;
+        require!(paid <= budget, CallsError::PoolExceeded);
+        dispute_pool_payout(
+            a.core_config.to_account_info(),
+            a.caller_auth.to_account_info(),
+            a.core_vault_auth.to_account_info(),
+            a.dispute_pool.to_account_info(),
+            a.escrow.to_account_info(),
+            a.token_program.to_account_info(),
+            a.stream.caller_bump,
+            mode,
+            amount,
+        )?;
+        let (outcome, original_outcome) = (v.outcome, v.original_outcome);
+        let s = sentinel_accs(
+            &a.stream,
+            &Some(a.treasury.clone()),
+            &Some(a.sentinel_vault.clone()),
+            &Some(a.sentinel_allowance.clone()),
+            &Some(a.sentinel_treasury.clone()),
+            &Some(a.escrow.clone()),
+            &Some(a.grantee_auth.clone()),
+            &Some(a.token_program.clone()),
+            &Some(a.vaults_program.clone()),
+        )?;
+        // principal 0: nothing closes, the whole amount is booked as a gain (escrow -> vault treasury)
+        sentinel_repay(&s, 0, amount)?;
+        a.call.dispute_paid = paid;
+        a.call.seed_dispute_claimed = true;
+        emit!(SeedDisputePaid { call: call_key, entitled: owed, amount, outcome, original_outcome });
+        Ok(())
+    }
+
+    /// Permissionless, once claims are over (and any riders' escape passed). What no claimant took of an overturned verdict's
+    /// dispute budget, or of a house void penalty, goes to the onair_core forfeit counter (P1-11), where the admin may sweep
+    /// it, so the pool carries no dust nobody can ever claim. Runs once per call; `close_call` waits for it.
+    pub fn sweep_dispute_remainder(ctx: Context<SweepDisputeRemainder>) -> Result<()> {
+        let now = now()?;
+        let a = &mut *ctx.accounts;
+        require!(a.call.phase == phase::SETTLED || a.call.phase == phase::VOIDED, CallsError::WrongPhase);
+        require!(!a.call.remainder_swept, CallsError::AlreadyClaimed);
+        let verdict = read_verdict(&a.verdict.to_account_info())?;
+        require!(claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
+        require!(ride_claims_done(&verdict, &a.call, now)?, CallsError::RideClaimsOpen);
+        let mut amount = 0u64;
+        let mut kind = 0u8;
+        if let (Some(v), Some(d)) = (&verdict, a.dispute.as_ref()) {
+            let overturned = v.status == onair_proof::status::OVERTURNED
+                && d.status == onair_proof::dispute_status::OVERTURNED
+                && a.call.outcome == v.original_outcome
+                && v.outcome != v.original_outcome;
+            if overturned {
+                let budget = d.slashed.saturating_sub(d.reward);
+                amount = amount.saturating_add(budget.saturating_sub(a.call.dispute_paid));
+                kind = 1;
+            }
+        }
+        if a.stream.is_house && is_withhold_void(&a.call) {
+            require!(a.call.void_penalty_set, CallsError::NoPenalty);
+            amount = amount.saturating_add(a.call.void_penalty.saturating_sub(a.call.void_penalty_paid));
+            kind = 2;
+        }
+        a.call.remainder_swept = true;
+        if amount > 0 {
+            let bump = [a.stream.caller_bump];
+            let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+            onair_core::cpi::record_forfeit(
+                CpiContext::new_with_signer(
+                    onair_core::ID,
+                    onair_core::cpi::accounts::RecordForfeit {
+                        config: a.core_config.to_account_info(),
+                        caller_auth: a.caller_auth.to_account_info(),
+                    },
+                    signer,
+                ),
+                a.stream.mode,
+                amount,
+            )?;
+        }
+        emit!(RemainderSwept { call: a.call.key(), amount, kind });
         Ok(())
     }
 
@@ -712,6 +972,14 @@ pub mod onair_calls {
                 _ => false,
             };
         require!(dispute_done || claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
+        // P1-04: a house no-reveal void owes its players a share of the slashed bond; wait for it (or the long grace).
+        let stake = math(a.position.yes_amount.checked_add(a.position.no_amount))?;
+        let penalty_wait = a.stream.is_house
+            && is_withhold_void(&a.call)
+            && !a.position.void_penalty_claimed
+            && !(a.call.void_penalty_set && void_penalty_share(&a.call, stake)? == 0)
+            && now <= math(a.call.settled_at.checked_add(CLOSE_GRACE_SECS))?;
+        require!(!penalty_wait, CallsError::CloseNotReady);
         a.call.open_positions = math(a.call.open_positions.checked_sub(1))?;
         emit!(AccountClosed { account: a.position.key(), kind: 0, rent_to: a.position.rent_payer, dust: 0 });
         Ok(())
@@ -731,6 +999,13 @@ pub mod onair_calls {
         require!(a.call.exposure == 0, CallsError::CloseNotReady);
         let verdict = read_verdict(&a.verdict.to_account_info())?;
         require!(claims_over(&verdict, &a.call, now)?, CallsError::CloseNotReady);
+        // P1-05: every rider of a busted ride's call claims or closes first (or the 90-day escape passes).
+        require!(ride_claims_done(&verdict, &a.call, now)?, CallsError::RideClaimsOpen);
+        // P1-11: a dispute budget or void penalty that is still owed to someone is swept to the pool remainder first.
+        require!(
+            !remainder_pending(&verdict, &a.call, a.stream.is_house, now)? || a.call.remainder_swept,
+            CallsError::RemainderPending
+        );
         let used = math(a.call.paid_out.checked_add(a.call.fee_total))?;
         let dust = math(math(a.call.total())?.checked_sub(used))?;
         a.stream.protocol_fees = math(a.stream.protocol_fees.checked_add(dust))?;
@@ -771,10 +1046,16 @@ pub mod onair_calls {
                     _ => false,
                 };
                 require!(nothing_owed || claims_over(&verdict, &call, now)?, CallsError::CloseNotReady);
+                // P1-05: this rider is done with the busting call's dispute claims, so it no longer holds the call open.
+                let mut call = call;
+                call.ride_claims_open = call.ride_claims_open.saturating_sub(1);
+                let mut data = call_ai.try_borrow_mut_data()?;
+                call.try_serialize(&mut &mut data[..])?;
             }
         }
         if a.rider.shares > 0 {
             a.ride.total_shares = math(a.ride.total_shares.checked_sub(a.rider.shares))?;
+            a.ride.holders = a.ride.holders.saturating_sub(1);
         }
         a.ride.riders = math(a.ride.riders.checked_sub(1))?;
         if a.ride.total_shares == 0 && a.ride.status != ride_status::ACTIVE && a.ride.balance > 0 {
@@ -824,6 +1105,9 @@ pub mod onair_calls {
         let f = apply_void(call_key, &mut a.call, ride, reason, now)?;
         run_followups!(a, call_key, mode, f);
         a.call.exposure = 0;
+        if a.stream.is_house && reason == void_reason::STALE {
+            record_house_resolution(a.stream.key(), &mut a.stream, true, now);
+        }
         Ok(())
     }
 
@@ -883,6 +1167,8 @@ pub mod onair_calls {
         let owner = a.wallet.owner;
         ensure_not_excluded(&a.excluded.to_account_info())?;
         require_keys_neq!(owner, a.stream.authority, CallsError::OwnStream);
+        // P1-04: the people who run the stream (its operator, the keeper) cannot ride it.
+        require!(!is_staff(&owner, &a.stream, &a.config), CallsError::Excluded);
         let via_session = authorize(&a.signer.key(), &owner, &mut a.session, stake, now)?;
 
         let shares = math(m::ride_shares(stake, a.ride.index))?;
@@ -901,11 +1187,14 @@ pub mod onair_calls {
             } else {
                 c.no_pool = math(c.no_pool.checked_add(stake))?;
             }
-            if !a.stream.is_house {
-                let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
-                exposure_cpi(&core, rung, a.stream.creator, a.stream.mode, stake, true)?;
-                if let Some(c) = a.rung_call.as_mut() {
-                    c.exposure = math(c.exposure.checked_add(stake))?;
+            // P1-03: the house bond backs a house rung's riders' block like a creator's.
+            let core = core_accs(&a.stream, &a.core_config, &a.creator, &a.caller_auth, &a.core_program)?;
+            exposure_cpi(&core, rung, a.stream.creator, a.stream.mode, stake, true)?;
+            if let Some(c) = a.rung_call.as_mut() {
+                c.exposure = math(c.exposure.checked_add(stake))?;
+                if a.stream.mode == onair_core::constants::MODE_REAL {
+                    let total = math(c.total())?;
+                    require!(total <= a.config.pot_cap(), CallsError::PotCapExceeded);
                 }
             }
         } else {
@@ -915,16 +1204,22 @@ pub mod onair_calls {
         let index = a.ride.index;
         let rp = &mut a.rider;
         let fresh = rp.ride == Pubkey::default();
+        let was_empty = fresh || rp.shares == 0;
         if fresh {
             rp.ride = ride_key;
             rp.owner = owner;
             rp.entry_index = index;
-            rp.rent_payer = a.signer.key();
+            // P1-08: a session key's rent is the owner's money, so it goes back to the owner.
+            rp.rent_payer = if via_session { owner } else { a.signer.key() };
             rp.bump = ctx.bumps.rider;
         } else if rp.cashed_out || rp.shares == 0 {
             rp.entry_index = index;
             rp.cashed_out = false;
         }
+        if was_empty {
+            a.ride.holders = math(a.ride.holders.checked_add(1))?;
+        }
+        let rp = &mut a.rider;
         rp.shares = math(rp.shares.checked_add(shares))?;
         rp.stake = math(rp.stake.checked_add(stake))?;
         if fresh {
@@ -965,6 +1260,7 @@ pub mod onair_calls {
             a.ride.balance = a.ride.balance.checked_sub(value).ok_or_else(|| error!(CallsError::PoolExceeded))?;
         }
         a.ride.total_shares = math(a.ride.total_shares.checked_sub(shares))?;
+        a.ride.holders = a.ride.holders.saturating_sub(1);
         a.rider.shares = 0;
         if a.ride.status == ride_status::BUSTED {
             // The block was lost on this verdict; keep the shares on record so an overturn can still pay it.

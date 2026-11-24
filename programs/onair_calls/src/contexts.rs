@@ -606,6 +606,8 @@ pub struct CloseRidePosition<'info> {
     /// CHECK: the call that busted the ride (key pinned to ride.bust_call in the handler), needed while the
     /// rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself
     /// was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).
+    /// Writable: the rider's close counts down the call's open ride claims (P1-05).
+    #[account(mut)]
     pub bust_call: Option<UncheckedAccount<'info>>,
     /// CHECK: onair_proof Verdict PDA of the busting call (checked in the handler).
     pub verdict: Option<UncheckedAccount<'info>>,
@@ -621,4 +623,151 @@ pub struct CloseRide<'info> {
     /// CHECK: must be the account that paid the ride's rent.
     #[account(mut, address = ride.rent_payer @ CallsError::BadRentReceiver)]
     pub rent_receiver: UncheckedAccount<'info>,
+}
+
+// ---------------------------------------------------------------- house void penalty, seed compensation, remainder
+
+/// P1-04: slashes the house bond for a house call that voided with no reveal.
+#[derive(Accounts)]
+pub struct PenalizeHouseVoid<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    #[account(mut, address = stream.creator @ CallsError::MissingCoreAccounts)]
+    pub creator: Box<Account<'info, onair_core::Creator>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the slash_house_bond CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core bond vault for the stream's mode (core checks its seeds).
+    #[account(mut)]
+    pub bond_vault: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    pub token_program: Interface<'info, TokenInterface>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+/// P1-04: a position's share of a house void penalty.
+#[derive(Accounts)]
+pub struct ClaimVoidPenalty<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(mut, has_one = call)]
+    pub position: Box<Account<'info, Position>>,
+    #[account(mut, constraint = wallet.owner == position.owner && wallet.mode == stream.mode @ CallsError::Unauthorized)]
+    pub wallet: Box<Account<'info, Wallet>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the dispute_payout CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::TREASURY, &[stream.mode]], bump = treasury.bump)]
+    pub treasury: Box<Account<'info, Treasury>>,
+    /// CHECK: the mode's escrow, which receives the payout and backs the wallet credit.
+    #[account(mut, address = treasury.escrow @ CallsError::BadEscrow)]
+    pub escrow: UncheckedAccount<'info>,
+    #[account(address = treasury.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+/// P1-04: the riders' block's share of a house void penalty goes to its ride.
+#[derive(Accounts)]
+pub struct ClaimVoidPenaltyRide<'info> {
+    #[account(mut)]
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(mut, has_one = stream)]
+    pub ride: Box<Account<'info, RideRound>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the dispute_payout CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::TREASURY, &[stream.mode]], bump = treasury.bump)]
+    pub treasury: Box<Account<'info, Treasury>>,
+    /// CHECK: the mode's escrow, which receives the payout and backs the ride's balance.
+    #[account(mut, address = treasury.escrow @ CallsError::BadEscrow)]
+    pub escrow: UncheckedAccount<'info>,
+    #[account(address = treasury.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+/// P1-03: the Sentinel seed's compensation after an overturned house verdict.
+#[derive(Accounts)]
+pub struct ClaimSeedDispute<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump = verdict.bump,
+        seeds::program = onair_proof::ID, constraint = verdict.creator == stream.creator @ CallsError::BadVerdict)]
+    pub verdict: Box<Account<'info, onair_proof::Verdict>>,
+    #[account(seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump, seeds::program = onair_proof::ID)]
+    pub dispute: Box<Account<'info, onair_proof::Dispute>>,
+    #[account(seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the dispute_payout CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core vault owner PDA (core checks its seeds).
+    pub core_vault_auth: UncheckedAccount<'info>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: UncheckedAccount<'info>,
+    #[account(seeds = [seeds::TREASURY, &[stream.mode]], bump = treasury.bump)]
+    pub treasury: Box<Account<'info, Treasury>>,
+    /// CHECK: the mode's escrow (the payout lands here and moves on to the Sentinel vault's treasury).
+    #[account(mut, address = treasury.escrow @ CallsError::BadEscrow)]
+    pub escrow: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub sentinel_vault: Box<Account<'info, quorum_vaults::Vault>>,
+    #[account(mut)]
+    pub sentinel_allowance: Box<Account<'info, quorum_vaults::Allowance>>,
+    /// CHECK: vault treasury, checked against the vault.
+    #[account(mut)]
+    pub sentinel_treasury: UncheckedAccount<'info>,
+    /// CHECK: GRANTEE_AUTH PDA, checked by quorum_vaults.
+    pub grantee_auth: UncheckedAccount<'info>,
+    #[account(address = treasury.token_program)]
+    pub token_program: Interface<'info, TokenInterface>,
+    pub vaults_program: Program<'info, QuorumVaults>,
+    pub core_program: Program<'info, OnairCore>,
+}
+
+/// P1-11: records the unclaimed remainder of a call's dispute budget / void penalty as forfeited.
+#[derive(Accounts)]
+pub struct SweepDisputeRemainder<'info> {
+    pub stream: Box<Account<'info, Stream>>,
+    #[account(mut, has_one = stream)]
+    pub call: Box<Account<'info, Call>>,
+    /// CHECK: onair_proof Verdict PDA for this call (may not exist).
+    #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
+    pub verdict: UncheckedAccount<'info>,
+    /// The call's Dispute, when it had one.
+    #[account(seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump, seeds::program = onair_proof::ID)]
+    pub dispute: Option<Box<Account<'info, onair_proof::Dispute>>>,
+    #[account(mut, seeds = [seeds::CORE_CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, onair_core::Config>>,
+    /// CHECK: this program's CALLER_AUTH PDA (signs the record_forfeit CPI).
+    #[account(seeds = [seeds::CALLER_AUTH], bump = stream.caller_bump)]
+    pub caller_auth: UncheckedAccount<'info>,
+    pub core_program: Program<'info, OnairCore>,
 }

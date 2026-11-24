@@ -68,6 +68,25 @@ pub const MIN_RIDE_STAKE: u64 = 1_000_000;
 /// How long after settling an account must wait before close when no FINAL verdict proves that no
 /// dispute payout can still be claimed (7 days, well past the dispute window and panel votes).
 pub const CLOSE_GRACE_SECS: i64 = 7 * 24 * 3600;
+/// P1-05: a busted ride's riders keep their overturn claim this long after the call settled (the call cannot close
+/// before every rider claimed or closed, unless this long passed).
+pub const RIDE_CLAIM_ESCAPE_SECS: i64 = 90 * 24 * 3600;
+/// P1-11: how long after settling a call's dispute remainder can still be swept (onair_proof closes the Dispute 120 days
+/// after the ruling, so the sweep window ends before it).
+pub const SWEEP_WINDOW_SECS: i64 = 100 * 24 * 3600;
+/// P1-04: a house call that reaches its reveal deadline unrevealed voids AND slashes this share (bps) of its players'
+/// stake from the house bond into the dispute pool, claimable by that call's players on top of their refund.
+pub const HOUSE_VOID_PENALTY_BPS: u64 = 1_000;
+/// P1-04: among a house stream's last HOUSE_VOID_WINDOW resolved calls, this many no-reveal voids close the stream to new
+/// calls (`HouseVoidRate`) until HOUSE_VOID_COOLOFF_SECS pass since the last one.
+pub const HOUSE_VOID_WINDOW: u32 = 20;
+pub const HOUSE_VOID_CAP: u32 = 3;
+pub const HOUSE_VOID_COOLOFF_SECS: i64 = 3_600;
+/// P1-01: per-call pot ceiling in Real mode when CallsConfig.real_pot_cap is 0 (5 SOL). A Real call opens only while the
+/// Real resolver registry stakes at least this much wSOL.
+pub const REAL_POT_CAP_DEFAULT: u64 = 5_000_000_000;
+/// P1-13: how long a Call may stay delegated to the ER before anyone can pull it back (`undelegate_stale_call`).
+pub const ER_MAX_SECS: i64 = 6 * 3600;
 
 /// Program config. PDA [CONFIG].
 #[account]
@@ -80,6 +99,17 @@ pub struct CallsConfig {
     pub fee_recipients: [Pubkey; 3],
     pub paused: bool,
     pub bump: u8,
+    // ---- appended (zero-residual round) ----
+    /// P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT).
+    pub real_pot_cap: u64,
+    /// P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused).
+    pub er_validator: Pubkey,
+}
+
+impl CallsConfig {
+    pub fn pot_cap(&self) -> u64 {
+        if self.real_pot_cap == 0 { REAL_POT_CAP_DEFAULT } else { self.real_pot_cap }
+    }
 }
 
 /// One per mode. PDA [TREASURY, [mode]]. Holds the escrow token account every Wallet balance,
@@ -134,6 +164,13 @@ pub struct Stream {
     /// CPIs without re-deriving them (a wrong account then fails the CPI signer check).
     pub caller_bump: u8,
     pub grantee_bump: u8,
+    // ---- appended (zero-residual round) ----
+    /// P1-16: sha256 of the stream's slug, set at create_stream (the web pins a catalog entry to its stream by it).
+    pub label_hash: [u8; 32],
+    /// P1-04: house streams: bit i = 1 when the i-th most recent resolved call voided for no reveal (low 20 bits).
+    pub void_bits: u32,
+    /// P1-04: when the last no-reveal void happened.
+    pub last_void_at: i64,
 }
 
 /// PDA [CALL, stream, index_le].
@@ -191,6 +228,26 @@ pub struct Call {
     /// The ride index the riders' block was valued at when the rung opened (it does not move during
     /// the rung). A rider's share of a busted block is shares x rider_index / 1e9.
     pub rider_index: u64,
+    // ---- appended (zero-residual round) ----
+    /// P1-05: riders that held shares when this call busted its ride and have neither claimed their overturn
+    /// compensation nor closed their position yet. close_call waits for 0 (or RIDE_CLAIM_ESCAPE_SECS).
+    pub ride_claims_open: u32,
+    /// Why the call voided (void_reason::*), set by every void.
+    pub void_reason: u8,
+    /// P1-04: house no-reveal void: bond slashed into the dispute pool for this call's players (0 until
+    /// `penalize_house_void` ran), and how much of it was claimed so far.
+    pub void_penalty: u64,
+    pub void_penalty_paid: u64,
+    /// `penalize_house_void` ran (the penalty is final, even when it slashed 0).
+    pub void_penalty_set: bool,
+    /// The riders' block's share of the penalty was credited to the ride.
+    pub void_penalty_ride_paid: bool,
+    /// P1-03: the Sentinel took its seed compensation after an overturn.
+    pub seed_dispute_claimed: bool,
+    /// P1-11: the unclaimed dispute remainder was recorded as forfeited in onair_core.
+    pub remainder_swept: bool,
+    /// P1-13: when the call was delegated to the ER (0 = not delegated).
+    pub delegated_at: i64,
 }
 
 impl Call {
@@ -218,8 +275,11 @@ pub struct Position {
     pub dispute_claimed: bool,
     pub dispute_payout: u64,
     // ---- appended (audit fixes) ----
-    /// Who paid this account's rent (the owner or their session signer); close_position refunds them.
+    /// Who paid this account's rent (the owner; a session key's rent is the owner's money); close_position refunds them.
     pub rent_payer: Pubkey,
+    // ---- appended (zero-residual round) ----
+    /// P1-04: the position took its share of a house no-reveal void penalty.
+    pub void_penalty_claimed: bool,
 }
 
 /// A Ride on a stream. PDA [RIDE, stream, id_le]. Rungs are consecutive calls of the stream
@@ -247,6 +307,9 @@ pub struct RideRound {
     pub rent_payer: Pubkey,
     /// The rung call that busted the ride (default = not busted). Riders' dispute claims point here.
     pub bust_call: Pubkey,
+    // ---- appended (zero-residual round) ----
+    /// P1-05: riders whose position holds shares right now (the busting call counts them as open claims).
+    pub holders: u32,
 }
 
 /// PDA [RIDER, ride, owner].
