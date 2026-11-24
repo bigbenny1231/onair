@@ -136,3 +136,21 @@ describe("P5-16 the published fixture feed key", () => {
     expect(out[0].message).toContain("not on any creator account");
   });
 });
+
+/* ---------------- P5-10 relay sends the indexer's internal token ---------------- */
+import { IndexerClient } from "../src/indexer.ts";
+describe("P5-10 relay -> indexer bearer token", () => {
+  it("every read and the admin write carry INDEXER_INTERNAL_TOKEN when set", async () => {
+    const seen: { url: string; auth?: string }[] = [];
+    const f = (async (url: string, init?: any) => { seen.push({ url: String(url), auth: init?.headers?.authorization }); return new Response("[]", { status: 200 }); }) as unknown as typeof fetch;
+    const ix = new IndexerClient("http://indexer:8080", "admin-token", f, 0, "internal-token");
+    await ix.creatorByFeedKey("k", 0);
+    await ix.putQuestion("ab".repeat(32), "text");
+    expect(seen.map((s) => s.auth)).toEqual(["Bearer internal-token", "Bearer internal-token"]);
+    const plain = new IndexerClient("http://indexer:8080", "admin-token", f, 0);
+    seen.length = 0;
+    await plain.creatorByFeedKey("k", 0);
+    await plain.putQuestion("ab".repeat(32), "text");
+    expect(seen.map((s) => s.auth)).toEqual([undefined, "Bearer admin-token"]);
+  });
+});

@@ -15,6 +15,18 @@ export interface ApiOptions {
   db: Db;
   ingestor?: Ingestor;
   adminToken?: string | null;
+  /**
+   * Bearer token for the internal routes (INDEXER_INTERNAL_TOKEN, P5-10): /v1/admin/* (the admin token also works there) and
+   * the agents' scan routes (/v1/vault-state, /v1/perps?compact=1, /v1/markets?open=1, /v1/events?kind=...). Unset: those scan
+   * routes answer 401 to everyone (fail closed).
+   */
+  internalToken?: string | null;
+  /** Aggregate computations that may run at once across all routes (default 4); more answer 503. */
+  scanConcurrency?: number;
+  /** Accrued partner fees of DBC pools, for GET /v1/events?kind=fee_sweeps (RPC; bounded and cached here). */
+  poolFees?: (pools: string[]) => Promise<Map<string, { baseFee: string; quoteFee: string }>>;
+  /** Streams one wallet may follow (default 200). */
+  maxFollows?: number
   /** Allowed CORS origin ("*" by default: the API is public, read-only data). */
   corsOrigin?: string;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
@@ -73,30 +85,73 @@ function mode(q: URLSearchParams): Mode {
   if (m !== "play" && m !== "real") throw new HttpError(400, "mode must be play or real");
   return m;
 }
-/** Bounded memo with per-key in-flight sharing: the same key is computed at most once per `ttlMs`. */
-class TtlCache<T> {
-  private hits = new Map<string, { at: number; v: T }>();
+/**
+ * Bounded memo with per-key in-flight sharing: the same key is computed at most once per `ttlMs`. Segmented LRU (P5-19): a
+ * new key sits in a probation segment and is promoted to the protected one by a second hit, so a flood of one-shot keys only
+ * evicts other one-shot keys and never the hot entries a normal page keeps asking for.
+ */
+export class TtlCache<T> {
+  private probation = new Map<string, { at: number; v: T }>();
+  private protectedSeg = new Map<string, { at: number; v: T }>();
   private flights = new Map<string, Promise<T>>();
   private readonly ttlMs: number;
   private readonly max: number;
+  private readonly protectedMax: number;
   constructor(ttlMs: number, max = 2000) {
     this.ttlMs = ttlMs;
     this.max = max;
+    this.protectedMax = Math.max(1, Math.floor(max * 0.8));
+  }
+  get size(): number {
+    return this.probation.size + this.protectedSeg.size;
+  }
+  private peek(key: string): { at: number; v: T } | undefined {
+    const hit = this.protectedSeg.get(key) ?? this.probation.get(key);
+    return hit && Date.now() - hit.at < this.ttlMs ? hit : undefined;
   }
   /** True when `get(key)` would be answered without new work: a fresh entry or a computation already in flight. */
   fresh(key: string): boolean {
-    const hit = this.hits.get(key);
-    return (!!hit && Date.now() - hit.at < this.ttlMs) || this.flights.has(key);
+    return !!this.peek(key) || this.flights.has(key);
+  }
+  /** A hit refreshes recency; a probation hit is promoted (the protected segment demotes its least recent into probation). */
+  private touch(key: string): void {
+    const prot = this.protectedSeg.get(key);
+    if (prot) {
+      this.protectedSeg.delete(key);
+      this.protectedSeg.set(key, prot);
+      return;
+    }
+    const pro = this.probation.get(key);
+    if (!pro) return;
+    this.probation.delete(key);
+    this.protectedSeg.set(key, pro);
+    if (this.protectedSeg.size > this.protectedMax) {
+      const k = this.protectedSeg.keys().next().value!;
+      this.probation.set(k, this.protectedSeg.get(k)!);
+      this.protectedSeg.delete(k);
+    }
+  }
+  private evict(): void {
+    while (this.size > this.max) {
+      const k = this.probation.size ? this.probation.keys().next().value! : this.protectedSeg.keys().next().value!;
+      if (this.probation.size) this.probation.delete(k);
+      else this.protectedSeg.delete(k);
+    }
   }
   async get(key: string, compute: () => Promise<T>): Promise<T> {
-    const hit = this.hits.get(key);
-    if (hit && Date.now() - hit.at < this.ttlMs) return hit.v;
+    const hit = this.peek(key);
+    if (hit) {
+      this.touch(key);
+      return hit.v;
+    }
     const live = this.flights.get(key);
     if (live) return live;
     const p = compute()
       .then((v) => {
-        this.hits.set(key, { at: Date.now(), v });
-        if (this.hits.size > this.max) this.hits.delete(this.hits.keys().next().value!);
+        this.protectedSeg.delete(key);
+        this.probation.delete(key);
+        this.probation.set(key, { at: Date.now(), v });
+        this.evict();
         return v;
       })
       .finally(() => this.flights.delete(key));
@@ -109,7 +164,8 @@ class TtlCache<T> {
 const FIXED_TOPICS = new Set(["events", "vaultlog", "disputes"]);
 export function validTopic(t: string): boolean {
   if (FIXED_TOPICS.has(t)) return true;
-  const m = /^(call|ride|wallet):(.+)$/.exec(t);
+  // live:<stream> pings when a stream goes live (P5-15); follows:<wallet> pings for every stream that wallet follows.
+  const m = /^(call|ride|wallet|live|follows):(.+)$/.exec(t);
   return !!m && ADDR.test(m[2]!);
 }
 const MAX_WS_CLIENTS = 2000;
@@ -118,7 +174,6 @@ const WS_INTERNAL_RESERVE = 50;
 const DEFAULT_WS_PER_IP = 20;
 const WS_SKIP_BYTES = 1024 * 1024;
 const WS_TERMINATE_BYTES = 4 * 1024 * 1024;
-const HEAVY_CONCURRENCY = 2;
 const HELD_MINTS_TTL_MS = 60_000;
 const HELD_MINTS_CONCURRENCY = 4;
 const LEADERBOARD_TTL_MS = 5_000;
@@ -148,6 +203,9 @@ class RateLimit {
  */
 export const QUESTION_META_DOMAIN = "onair-question-meta-v1";
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
+export const FOLLOW_DOMAIN = "onair-follow-v1";
+export const PACK_BACKUP_DOMAIN = "onair-pack-backup-v1";
+const n0 = (v: unknown) => Number(v ?? 0);
 const TEMPLATE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const found = <T>(v: T | null | undefined, what: string): T => {
@@ -197,12 +255,45 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // Cache hits and joins of an in-flight computation do no work and are not charged against the compute buckets.
   const readsByIp = new RateLimit(3000, 60_000);
   const computeByIp = { scan: new RateLimit(120, 60_000), board: new RateLimit(60, 60_000), events: new RateLimit(60, 60_000) };
-  let heavyRunning = 0;
+  /** Aggregate computations in flight across ALL routes (P5-19): past the cap a miss answers 503 instead of queueing more SQL. */
+  let scanRunning = 0;
+  const scanCap = o.scanConcurrency ?? 4;
+  const withScanSlot = async <T,>(compute: () => Promise<T>): Promise<T> => {
+    if (scanRunning >= scanCap) throw new HttpError(503, "busy, try again shortly");
+    scanRunning++;
+    try {
+      return await compute();
+    } finally {
+      scanRunning--;
+    }
+  };
+  /** The one way an aggregate route computes: per-address reads gate, cache with in-flight sharing, per-address compute bucket on a miss, global cap. */
+  const scan = async <T,>(req: IncomingMessage, family: keyof typeof computeByIp, key: string, compute: () => Promise<T>, cache: TtlCache<unknown> = scanCache): Promise<T> => {
+    heavyGate(req, family, cache.fresh(key));
+    return (await cache.get(key, () => withScanSlot(compute))) as T;
+  };
+  /** Streams that exist in the indexed set, refreshed at most every 5 s with one shared query: an unknown stream is answered from memory. */
+  let knownAt = 0;
+  let known = new Set<string>();
+  let knownFlight: Promise<void> | null = null;
+  const streamKnown = async (id: string): Promise<boolean> => {
+    if (Date.now() - knownAt >= 5000) {
+      knownFlight ??= views.streamIds().then((ids) => { known = new Set(ids); knownAt = Date.now(); }).finally(() => { knownFlight = null; });
+      await knownFlight;
+    }
+    return known.has(id);
+  };
   const heavyGate = (req: IncomingMessage, family: keyof typeof computeByIp, cached: boolean) => {
     const who = clientIp(req, o.trustProxy ?? true);
     if (who.internal) return;
     if (!readsByIp.take(who.ip)) throw new HttpError(429, "slow down");
     if (!cached && !computeByIp[family].take(who.ip)) throw new HttpError(429, "slow down");
+  };
+  const bearer = (req: IncomingMessage) => /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ""))?.[1] ?? "";
+  const sameToken = (given: string, want?: string | null) => !!want && !!given && Buffer.byteLength(given) === Buffer.byteLength(want) && timingSafeEqual(Buffer.from(given), Buffer.from(want));
+  /** P5-10: the agents' scan routes and the admin routes are not public. No token configured: nobody gets in. */
+  const internalOnly = (req: IncomingMessage) => {
+    if (!sameToken(bearer(req), o.internalToken)) throw new HttpError(401, "unauthorized");
   };
   const routes: [string, RegExp, string[], Handler][] = [];
   const route = (method: string, path: string, h: Handler) => {
@@ -212,7 +303,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   };
 
   route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
-  route("GET", "/v1/catalog", async (_p, _q, req) => (heavyGate(req, "scan", scanCache.fresh("catalog")), scanCache.get("catalog", () => views.catalog())));
+  route("GET", "/v1/catalog", async (_p, _q, req) => scan(req, "scan", "catalog", () => views.catalog()));
   route("GET", "/v1/questions/:hash", async (p) => {
     if (!/^[0-9a-f]{64}$/.test(p.hash ?? "")) throw new HttpError(400, "hash must be 64 lowercase hex characters");
     return found(await views.question(p.hash!), "question");
@@ -222,29 +313,55 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const held = await heldMints(wallet).catch(() => []);
     return views.badges(wallet, held, q.get("stream") ? addr(q.get("stream")!, "stream") : undefined);
   });
-  route("GET", "/v1/streams", async () => views.streams());
+  route("GET", "/v1/streams", async (_p, _q, req) => scan(req, "scan", "streams", () => views.streams()));
   route("GET", "/v1/streams/:id", async (p) => found(await views.stream(addr(p.id, "stream")), "stream"));
   route("GET", "/v1/streams/:id/call", async (p) => found(await views.currentCall(addr(p.id, "stream")), "call"));
   route("GET", "/v1/streams/:id/calls", async (p, q) => views.callHistory(addr(p.id, "stream"), intParam(q, "limit", 50, 500)));
   route("GET", "/v1/streams/:id/ride", async (p) => found((await views.rides(addr(p.id, "stream")))[0], "ride"));
-  route("GET", "/v1/streams/:id/markets", async (p) => views.markets(addr(p.id, "stream")));
-  route("GET", "/v1/creators", async () => views.creators());
+  // Markets of one stream: the same cache entry as /v1/markets?stream=<id>. A stream that is not in the indexed set is an
+  // empty list from memory, never a cache entry or a query (random keys cannot evict the hot ones or cost SQL).
+  const marketsOf = async (req: IncomingMessage, st: string | undefined): Promise<unknown> => {
+    if (st && !(await streamKnown(st))) {
+      heavyGate(req, "scan", true);
+      return [];
+    }
+    return scan(req, "scan", `markets:${st ?? ""}`, () => views.markets(st));
+  };
+  route("GET", "/v1/streams/:id/markets", async (p, _q, req) => marketsOf(req, addr(p.id, "stream")));
+  route("GET", "/v1/creators", async (_p, _q, req) => scan(req, "scan", "creators", () => views.creators()));
   route("GET", "/v1/creators/:id", async (p) => found(await views.creator(addr(p.id, "creator")), "creator"));
   route("GET", "/v1/creators/:id/bridge-calls", async (p) => views.bridgeCalls(addr(p.id, "creator")));
   route("GET", "/v1/calls/:id", async (p) => found(await views.call(addr(p.id, "call")), "call"));
-  route("GET", "/v1/rides", async (_p, q) => views.rides(q.get("stream") ? addr(q.get("stream")!, "stream") : undefined));
-  route("GET", "/v1/markets", async (_p, q, req) => {
+  route("GET", "/v1/rides", async (_p, q, req) => {
     const st = q.get("stream") ? addr(q.get("stream")!, "stream") : undefined;
-    heavyGate(req, "scan", scanCache.fresh(`markets:${st ?? ""}`));
-    return scanCache.get(`markets:${st ?? ""}`, () => views.markets(st));
+    if (st && !(await streamKnown(st))) return (heavyGate(req, "scan", true), []);
+    return scan(req, "scan", `rides:${st ?? ""}`, () => views.rides(st));
   });
-  route("GET", "/v1/perps", async () => views.perps());
-  route("GET", "/v1/coins", async () => views.coins());
-  route("GET", "/v1/vaults", async () => views.vaults());
+  route("GET", "/v1/markets", async (_p, q, req) => {
+    // ?open=1: the agents' compact view (internal token): open markets and any with liquidity still lent out.
+    if (q.get("open") === "1") {
+      internalOnly(req);
+      return scan(req, "scan", "markets-compact", () => views.marketsCompact());
+    }
+    return marketsOf(req, q.get("stream") ? addr(q.get("stream")!, "stream") : undefined);
+  });
+  route("GET", "/v1/perps", async (_p, q, req) => {
+    if (q.get("compact") === "1") {
+      internalOnly(req);
+      return scan(req, "scan", "perps-compact", () => views.perpsCompact());
+    }
+    return scan(req, "scan", "perps", () => views.perps());
+  });
+  route("GET", "/v1/vault-state", async (_p, _q, req) => {
+    internalOnly(req);
+    return scan(req, "scan", "vault-state", () => views.vaultState());
+  });
+  route("GET", "/v1/coins", async (_p, _q, req) => scan(req, "scan", "coins", () => views.coins()));
+  route("GET", "/v1/vaults", async (_p, _q, req) => scan(req, "scan", "vaults", () => views.vaults()));
   route("GET", "/v1/vaults/log", async (_p, q) => views.vaultLog(q.get("vault") ? addr(q.get("vault")!, "vault") : undefined, intParam(q, "limit", 100, 1000)));
   route("GET", "/v1/proofs/:callId", async (p) => found(await views.proof(addr(p.callId, "call")), "proof"));
-  route("GET", "/v1/resolvers", async () => views.resolvers());
-  route("GET", "/v1/disputes", async () => views.disputes());
+  route("GET", "/v1/resolvers", async (_p, _q, req) => scan(req, "scan", "resolvers", () => views.resolvers()));
+  route("GET", "/v1/disputes", async (_p, _q, req) => scan(req, "scan", "disputes", () => views.disputes()));
   route("GET", "/v1/wallets/:addr", async (p) => views.holdings(addr(p.addr, "wallet")));
   route("GET", "/v1/leaderboard", async (_p, q, req) => {
     const m = mode(q);
@@ -253,18 +370,31 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     heavyGate(req, "board", leaderboardCache.fresh(`${m}:${days}`));
     // One computation per (mode, days): the ranking is built once at full depth and every `limit` is a slice of it, so
     // varying `limit` never costs another query (RT-D-7). Distinct computations in flight are capped.
-    const full = (await leaderboardCache.get(`${m}:${days}`, async () => {
-      if (heavyRunning >= HEAVY_CONCURRENCY) throw new HttpError(503, "busy, try again shortly");
-      heavyRunning++;
-      try {
-        return await views.leaderboard(m, days, 500);
-      } finally {
-        heavyRunning--;
-      }
-    })) as unknown[];
+    const full = (await leaderboardCache.get(`${m}:${days}`, () => withScanSlot(() => views.leaderboard(m, days, 500)))) as unknown[];
     return full.slice(0, limit);
   });
   route("GET", "/v1/events", async (_p, q, req) => {
+    // ?kind=...: the agents' feeds (internal token), cached like the other scans.
+    const kind = q.get("kind");
+    if (kind !== null) {
+      internalOnly(req);
+      const since = Number(q.get("sinceSlot") ?? 0);
+      if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, "sinceSlot must be a non-negative integer");
+      const limit = intParam(q, "limit", 100, 1000);
+      if (kind === "feed_checks") return scan(req, "events", `feed_checks:${since}:${limit}`, () => views.feedChecks(since, limit));
+      if (kind === "milestones") return scan(req, "events", "milestones", () => views.milestones());
+      if (kind === "fee_sweeps") {
+        return scan(req, "events", "fee_sweeps", async () => {
+          const coins = await views.coinPools();
+          const fees = (await o.poolFees?.(coins.map((c) => String(c.pool)).filter(Boolean)).catch(() => undefined)) ?? new Map();
+          return coins.map((c) => {
+            const f = fees.get(String(c.pool));
+            return { ...c, accrued: f ? f.quoteFee : null, baseFee: f?.baseFee ?? null, quoteFee: f?.quoteFee ?? null };
+          });
+        });
+      }
+      throw new HttpError(400, "kind must be feed_checks, milestones or fee_sweeps");
+    }
     heavyGate(req, "events", false); // an uncached query: every request is real work
     const where: string[] = ["true"];
     const params: unknown[] = [];
@@ -285,10 +415,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
   });
   route("POST", "/v1/admin/meta", async (_p, _q, req) => {
-    const token = o.adminToken;
-    const auth = req.headers.authorization ?? "";
-    const given = Buffer.from(auth.replace(/^Bearer /, ""));
-    if (!token || given.length !== Buffer.byteLength(token) || !timingSafeEqual(given, Buffer.from(token))) throw new HttpError(401, "unauthorized");
+    // The admin token (kept) or the internal token (P5-10) opens the admin routes.
+    if (!sameToken(bearer(req), o.adminToken) && !sameToken(bearer(req), o.internalToken)) throw new HttpError(401, "unauthorized");
     const b = (await body(req)) as { items?: { kind: string; id: string; data: Record<string, unknown> }[] } & { kind?: string; id?: string; data?: Record<string, unknown> };
     const items = b.items ?? [b as { kind: string; id: string; data: Record<string, unknown> }];
     for (const it of items) {
@@ -355,6 +483,112 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     return { ok: true };
   });
 
+  /* ---------------- wallet-signed writes: follows (P5-15) and pack backups (P5-07) ---------------- */
+
+  // Same scheme as POST /v1/questions: a JSON message `{ domain, wallet, ..., ts }` signed (Ed25519, hex) by the wallet, fresh
+  // within 300 s, not signed before this process started, and never accepted twice.
+  const edOk = (wallet: string, message: string, sigHex: string): boolean => {
+    try {
+      const pub = Buffer.from(getAddressEncoder().encode(wallet as Address));
+      return edVerify(null, Buffer.from(message, "utf8"), createPublicKey({ key: Buffer.concat([SPKI_ED25519, pub]), format: "der", type: "spki" }), Buffer.from(sigHex, "hex"));
+    } catch {
+      return false;
+    }
+  };
+  const signedSeen = new Map<string, number>();
+  /** `check` runs on the verified message BEFORE the signature is marked as used, so a message refused for what it says can still be used where it fits. */
+  const readSigned = (b: { message?: unknown; signature?: unknown } | null, domain: string, check?: (m: Record<string, unknown>) => void): { m: Record<string, unknown>; wallet: string; sig: string } => {
+    if (!b || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "message and signature are required");
+    if (b.message.length > 2048) throw new HttpError(400, "message is too long");
+    if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new HttpError(400, "signature must be 64 bytes of hex");
+    let m: Record<string, unknown>;
+    try { m = JSON.parse(b.message) as Record<string, unknown>; } catch { throw new HttpError(400, "message is not JSON"); }
+    if (!m || typeof m !== "object" || m.domain !== domain) throw new HttpError(400, "wrong domain");
+    const wallet = addr(typeof m.wallet === "string" ? m.wallet : undefined, "wallet");
+    if (typeof m.ts !== "number" || Math.abs(Date.now() / 1000 - m.ts) > 300) throw new HttpError(400, "message is too old or from the future");
+    if (m.ts < startedAtS) throw new HttpError(400, "message was signed before this service started; sign it again");
+    if (!edOk(wallet, b.message, b.signature)) throw new HttpError(401, "bad signature");
+    check?.(m);
+    const sig = b.signature.toLowerCase();
+    const nowMs = Date.now();
+    for (const [k, t] of signedSeen) if (nowMs - t > 330_000) signedSeen.delete(k); else break;
+    if (signedSeen.has(sig)) throw new HttpError(409, "this signed message was already received");
+    signedSeen.set(sig, nowMs);
+    if (signedSeen.size > 10_000) signedSeen.delete(signedSeen.keys().next().value!);
+    return { m, wallet, sig };
+  };
+
+  const followByIp = new RateLimit(60, 60_000);
+  const followByWallet = new RateLimit(30, 60_000);
+  const maxFollows = o.maxFollows ?? 200;
+  const followRoute = (method: "POST" | "DELETE") => async (_p: Record<string, string>, _q: URLSearchParams, req: IncomingMessage) => {
+    if (!followByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
+    const action = method === "POST" ? "follow" : "unfollow";
+    // The method and the signed action must agree: a signed "follow" cannot be replayed as an unfollow (or the other way).
+    const { m, wallet } = readSigned((await body(req, 4 * 1024)) as { message?: unknown; signature?: unknown } | null, FOLLOW_DOMAIN, (x) => {
+      if (x.action !== action) throw new HttpError(400, `this route takes action "${action}"`);
+    });
+    const stream = addr(typeof m.stream === "string" ? m.stream : undefined, "stream");
+    if (!followByWallet.take(wallet)) throw new HttpError(429, "slow down");
+    if (!(await streamKnown(stream))) throw new HttpError(404, "stream not found");
+    if (method === "POST") {
+      if (!(await o.db.addFollow(wallet, stream, maxFollows))) throw new HttpError(409, `a wallet may follow at most ${maxFollows} streams`);
+      return { ok: true, following: true };
+    }
+    await o.db.removeFollow(wallet, stream);
+    return { ok: true, following: false };
+  };
+  route("POST", "/v1/follows", followRoute("POST"));
+  route("DELETE", "/v1/follows", followRoute("DELETE"));
+  route("GET", "/v1/follows/:wallet", async (p, _q, req) => {
+    const wallet = addr(p.wallet, "wallet");
+    heavyGate(req, "scan", true);
+    return (await o.db.followsOf(wallet)).map((f) => ({ stream: f.stream, since: f.since }));
+  });
+
+  // Encrypted pack backups: the browser derives a key from a wallet signature and stores ONLY ciphertext here, so losing
+  // localStorage does not lose the answers. The owner is the creator that FIRST committed that hash (a later copy of the
+  // hash by another creator does not make them the owner).
+  const PACK_MAX_BYTES = 8 * 1024;
+  const packPutByIp = new RateLimit(20, 60_000);
+  const packPutByWallet = new RateLimit(10, 60_000);
+  const packGetByIp = new RateLimit(120, 60_000);
+  const commitmentParam = (v: string | undefined) => {
+    if (!v || !/^[0-9a-f]{64}$/.test(v)) throw new HttpError(400, "commitment must be 64 lowercase hex characters");
+    return v;
+  };
+  route("PUT", "/v1/pack-backups/:commitment", async (p, _q, req) => {
+    if (!packPutByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
+    const commitment = commitmentParam(p.commitment);
+    const b = (await body(req, 16 * 1024)) as { message?: unknown; signature?: unknown; ciphertext?: unknown } | null;
+    if (!b || typeof b.ciphertext !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(b.ciphertext) || b.ciphertext.length % 4 !== 0) throw new HttpError(400, "ciphertext must be base64");
+    const bytes = Buffer.from(b.ciphertext, "base64");
+    if (bytes.length === 0 || bytes.length > PACK_MAX_BYTES) throw new HttpError(413, `ciphertext must be 1 to ${PACK_MAX_BYTES} bytes`);
+    const { m, wallet } = readSigned(b, PACK_BACKUP_DOMAIN, (x) => {
+      if (x.commitment !== commitment) throw new HttpError(400, "the signed commitment does not match the path");
+      if (x.ciphertextSha256 !== createHash("sha256").update(bytes).digest("hex")) throw new HttpError(400, "ciphertextSha256 does not match the ciphertext");
+    });
+    if (!packPutByWallet.take(wallet)) throw new HttpError(429, "slow down");
+    // Who owns this commitment: the creator that committed this hash first.
+    const rows = (await o.db.accountsByName("Commitment", "AND data->>'hash' = $2", [commitment])).sort((x, y) => n0(x.data.committed_at) - n0(y.data.committed_at) || x.address.localeCompare(y.address));
+    const first = rows[0];
+    if (!first) throw new HttpError(404, "no commitment with this hash is on chain");
+    const creator = await o.db.account(String(first.data.creator));
+    if (!creator || creator.data.authority !== wallet) throw new HttpError(403, "only the creator that made this commitment may store its backup");
+    // Replace semantics, and never backwards: an older (replayed or stale) signed message cannot put an older ciphertext back.
+    const stored = (await o.db.meta("pack_backup", [commitment])).get(commitment);
+    if (stored && typeof stored.ts === "number" && (m.ts as number) <= stored.ts) throw new HttpError(409, "a newer backup is already stored");
+    await o.db.replaceMeta("pack_backup", commitment, { ciphertext: b.ciphertext, wallet, ts: m.ts as number, size: bytes.length });
+    return { ok: true, size: bytes.length };
+  });
+  route("GET", "/v1/pack-backups/:commitment", async (p, _q, req) => {
+    if (!packGetByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
+    const commitment = commitmentParam(p.commitment);
+    const d = (await o.db.meta("pack_backup", [commitment])).get(commitment);
+    if (!d) throw new HttpError(404, "no backup for this commitment");
+    return { commitment, ciphertext: d.ciphertext, wallet: d.wallet, ts: d.ts };
+  });
+
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     // Nothing in here may reject: an escaped error would be an unhandled rejection (RT-D-1).
     try {
@@ -367,6 +601,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   });
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader("access-control-allow-origin", o.corsOrigin ?? "*");
+    res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
     res.setHeader("access-control-allow-headers", "content-type, authorization");
     if (req.method === "OPTIONS") return void res.writeHead(204).end();
     const url = parseTarget(req.url);
@@ -481,8 +716,29 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   ticker.unref();
   server.on("close", () => clearInterval(ticker));
 
+  // P5-15: a stream "goes live" when it opens a call after LIVE_GAP_MS without one. Pings go to live:<stream> and, for every wallet
+  // that follows the stream, to follows:<wallet>. Only calls opened in the last two minutes count (a backfill pings nobody).
+  const LIVE_GAP_MS = 10 * 60_000;
+  const lastCallAt = new Map<string, number>();
+  const pingLive = (a: AccountRow) => {
+    const stream = String(a.data.stream);
+    const openedMs = Number(a.data.opened_at ?? 0) * 1000;
+    const nowMs = Date.now();
+    if (Number(a.data.phase) !== 0 || nowMs - openedMs > 120_000) return;
+    const prev = lastCallAt.get(stream);
+    lastCallAt.set(stream, nowMs);
+    if (lastCallAt.size > 5000) lastCallAt.delete(lastCallAt.keys().next().value!);
+    if (prev !== undefined && nowMs - prev < LIVE_GAP_MS) return;
+    const ping = { type: "live", stream, call: a.address, at: nowMs };
+    push(`live:${stream}`, ping);
+    if ([...subs.values()].some((set) => [...set].some((t) => t.startsWith("follows:")))) {
+      o.db.followersOf(stream).then((ws) => { for (const w of ws) if (wants(`follows:${w}`)) push(`follows:${w}`, ping); }).catch((e) => o.log?.("follow ping failed", { error: String(e) }));
+    }
+  };
+
   if (o.ingestor) {
     o.ingestor.on("account", (a: AccountRow) => {
+      if (a.name === "Call") pingLive(a);
       if (a.name === "Call") schedule(`call:${a.data.stream}`, () => views.currentCall(String(a.data.stream)));
       if (a.name === "RideRound") schedule(`ride:${a.data.stream}`, async () => (await views.rides(String(a.data.stream)))[0]);
       if (a.name === "Dispute" || a.name === "Panel") schedule("disputes", () => views.disputes());

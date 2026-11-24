@@ -16,7 +16,7 @@ process.on("uncaughtException", (e) => log("uncaughtException (kept serving)", {
 process.on("unhandledRejection", (e) => log("unhandledRejection (kept serving)", { error: String((e as Error)?.stack ?? e).slice(0, 2000) }));
 
 const cfg = loadConfig();
-const indexer = new IndexerClient(cfg.indexerUrl, cfg.indexerAdminToken);
+const indexer = new IndexerClient(cfg.indexerUrl, cfg.indexerAdminToken, fetch, 15_000, cfg.indexerInternalToken);
 const moderator =
   cfg.moderation === "gateway" && cfg.gatewayUrl
     ? new GatewayModerator({ url: cfg.gatewayUrl, token: cfg.gatewayToken, deadlineMs: cfg.moderationDeadlineMs, onError: cfg.moderationOnError, log })

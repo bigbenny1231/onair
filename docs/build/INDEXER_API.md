@@ -163,6 +163,53 @@ Body: one item `{ "kind", "id", "data" }` or `{ "items": [...] }`, at most 64 KB
 stored. `question` items are keyed by the question hash (hex) and hold `{ text }`; coins by base
 mint; resolvers by wallet; the rest by account address.
 
+### Internal routes (bearer token, P5-10)
+
+`Authorization: Bearer $INDEXER_INTERNAL_TOKEN` (24+ characters; unset = these routes answer 401 to everyone). They are
+internal only: Caddy never proxies them (`/api/v1/admin*`, `/api/v1/vault-state`, `/api/v1/internal*`, and any request carrying
+`compact`, `open=1` or `kind=` is answered 404 at the edge). The relay, agents and house send the token; `POST /v1/admin/meta` also
+takes the older `INDEXER_ADMIN_TOKEN`. u64 values are decimal strings.
+
+| Route | Answer |
+|---|---|
+| `GET /v1/vault-state` | `[{ address, kind, mode, free, reserved, outstanding, paused, totalLoss, totalGain, slot }]` (the vault agents' inputs; replaces a Vault getProgramAccounts scan) |
+| `GET /v1/perps?compact=1` | `[{ market, tempoVault, reserved, openInterest, cap, settled, slot }]` |
+| `GET /v1/markets?open=1` | `[{ link, mode, status, endTs, lpDeposited, lpReturned, stage, creator, slot }]` for open markets and any with liquidity still lent out |
+| `GET /v1/events?kind=feed_checks&sinceSlot=&limit=` | Grade F `VerdictSettled` events as `{ subject, outcome, status, mode, evidenceRoot, settledAt, disputeEndsAt, creator, signature, slot }`: the FeedChecker's scoreboard cross-check requests |
+| `GET /v1/events?kind=milestones` | Herald's milestone state: `{ coin, fund, milestoneId, approvedByVote, requested, released: false, creator, quoteMint }` for the next milestone of every funded, raising CreatorFund |
+| `GET /v1/events?kind=fee_sweeps` | per coin `{ coin, baseMint, mode, pool, holderFund, holderFundIn, holderFundOut, accrued, baseFee, quoteFee }`; `accrued` (= `quoteFee`) is the DBC pool's partner quote fee read by RPC (null when the pool cannot be read) |
+
+### Aggregate routes: abuse bounds (P5-19)
+
+Every aggregate route (`catalog`, `streams`, `creators`, `markets`, `streams/:id/markets`, `rides`, `perps`, `coins`, `vaults`,
+`resolvers`, `disputes`, `leaderboard`) answers from a 2 s cache with one shared computation per key, takes a token from the
+caller's generous per-address reads bucket, and only a cache MISS takes one from the compute bucket. At most `scanConcurrency` (4)
+aggregate computations run at once across all routes (more answer 503). A `stream` that is not in the indexed set is answered
+(`[]`) from memory: no query and no cache entry, so random keys cost nothing and cannot evict hot entries (the cache is a segmented
+LRU: a key hit twice is protected from one-shot keys).
+
+### Pack backups (P5-07)
+
+The browser stores a wallet-key-encrypted copy of a pack's answers so losing localStorage does not lose them. Only ciphertext is stored.
+
+- `PUT /v1/pack-backups/:commitment` (`:commitment` = 64 lowercase hex, the `hash` of the pack's on-chain Commitment). Body
+  `{ message, signature, ciphertext }`: `ciphertext` is base64, 1 to 8192 bytes; `message` is JSON
+  `{ "domain": "onair-pack-backup-v1", "wallet", "commitment", "ciphertextSha256" (hex sha256 of the raw ciphertext), "ts" (unix s), "nonce" }`
+  signed by the wallet (Ed25519, 64 bytes hex). `ts` must be within 300 s, newer than any stored backup, and later than the
+  service start; the wallet must be the authority of the creator that committed that hash FIRST (a later copy of the hash by another
+  creator is not the owner). Replace semantics. 20 per minute per address, 10 per wallet.
+- `GET /v1/pack-backups/:commitment` returns `{ commitment, ciphertext, wallet, ts }` or 404 (ciphertext only; 120 per minute per address).
+
+### Follows (P5-15)
+
+- `POST /v1/follows` and `DELETE /v1/follows`: body `{ message, signature }`, `message` JSON
+  `{ "domain": "onair-follow-v1", "wallet", "stream", "action": "follow" | "unfollow" (must match the method), "ts", "nonce" }`
+  signed by `wallet` (same freshness and replay rules as `POST /v1/questions`; send a random `nonce` so two identical actions in
+  one second are not taken for a replay). The stream must be indexed; at most 200 streams per wallet (409 past it).
+- `GET /v1/follows/:wallet` returns `[{ stream, since }]` (public, like the on-chain accounts it points at).
+- WebSocket topics: `live:<stream>` and `follows:<wallet>` push `{ "type": "live", "stream", "call", "at" }` when the stream opens a
+  call after 10 minutes without one (`follows:<wallet>` for every stream that wallet follows).
+
 ## App client
 
 The app's Solana data layer (`src/data/solana`, `VITE_DATA=solana`) reads this API at
@@ -196,6 +243,8 @@ topics per socket, messages up to 16 KB.
 | `vaultlog` | on any quorum_vaults event | last 20 `VaultLogEntry` |
 | `disputes` | on a Dispute or Panel change | `Dispute[]` |
 | `wallet:<addr>` | on any account change whose `owner` is the wallet | `WalletState` |
+| `live:<stream>` | a stream opens a call after 10 minutes without one | `{ type: "live", stream, call, at }` |
+| `follows:<addr>` | the same, for every stream the wallet follows | same |
 
 Bursts are coalesced: one recompute per topic per 150 ms.
 
@@ -214,13 +263,14 @@ npm run migrate                                                              # m
 | `SOLANA_WS_URL` | RPC URL with port + 1 | websocket subscriptions |
 | `PORT`, `HOST` | 8790, 0.0.0.0 | compose sets 8080 |
 | `INDEXER_ADMIN_TOKEN` | unset | enables `POST /v1/admin/meta` |
+| `INDEXER_INTERNAL_TOKEN` | unset | bearer token of the internal routes (admin meta, the agents' compact views); 24+ characters |
 | `INDEXER_CORS_ORIGIN` | `*` | |
 | `ONAIR_PROGRAM_IDS` | ids in the IDLs | JSON map of program name to id |
 | `INDEXER_BACKFILL_LIMIT` | 20000 | signatures per program per backfill, newest first |
 | `INDEXER_FINALITY_MS` | 4000 | finality pass period |
 
-Tables (`migrations/001_init.sql`): `txs`, `events` (cascade on tx delete), `accounts`, `cursors`,
-`feed_sigs`, `offchain_meta`, `schema_migrations`.
+Tables (`migrations/`): `txs`, `events` (cascade on tx delete), `accounts`, `cursors`,
+`feed_sigs`, `offchain_meta`, `follows` (003), `schema_migrations`.
 
 ## Shared chain code
 

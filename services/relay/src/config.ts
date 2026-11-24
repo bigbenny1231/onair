@@ -11,6 +11,8 @@ export interface RelayConfig {
   indexerUrl: string;
   /** Bearer token for POST /v1/admin/meta: the relay publishes house question text it has hashed itself. */
   indexerAdminToken: string;
+  /** INDEXER_INTERNAL_TOKEN: the indexer's internal bearer token (P5-10), sent on every indexer request. */
+  indexerInternalToken: string;
   /** "gateway" (services/ai-gateway chat_moderation, local model first) or "logging" (log every line, show it). */
   moderation: "gateway" | "logging";
   gatewayUrl: string;
@@ -70,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     houseHttpUrl: houseHttp,
     indexerUrl: env.INDEXER_URL ?? "",
     indexerAdminToken: env.INDEXER_ADMIN_TOKEN ?? "",
+    indexerInternalToken: env.INDEXER_INTERNAL_TOKEN ?? "",
     moderation,
     gatewayUrl: env.GATEWAY_URL ?? "",
     gatewayToken: env.GATEWAY_TOKEN ?? "",

@@ -744,6 +744,112 @@ export class Views {
     return { address: wallet, balance, positions, pnl30 };
   }
 
+  /* ---- compact scan views for the agents (P5-09): raw u64 as decimal strings, no joins, one query each ---- */
+
+  /** Every stream address (cheap; used to answer an unknown stream without touching the database again). */
+  async streamIds(): Promise<string[]> {
+    return (await this.db.accountsByName("Stream")).map((r) => r.address);
+  }
+
+  /** What the vault agents decide from, instead of a getProgramAccounts scan of Vault accounts. */
+  async vaultState(): Promise<Json[]> {
+    return (await this.db.accountsByName("Vault")).map((r) => ({
+      address: r.address,
+      kind: n(r.data.kind),
+      mode: n(r.data.mode),
+      free: String(r.data.free ?? "0"),
+      reserved: String(r.data.reserved ?? "0"),
+      outstanding: String(r.data.outstanding ?? "0"),
+      paused: Boolean(r.data.paused),
+      totalLoss: String(r.data.total_loss ?? "0"),
+      totalGain: String(r.data.total_gain ?? "0"),
+      slot: r.slot,
+    }));
+  }
+
+  /** Tempo's inputs per PerpMarket: reserve, open interest, cap, settled. */
+  async perpsCompact(): Promise<Json[]> {
+    return (await this.db.accountsByName("PerpMarket")).map((r) => ({
+      market: r.address,
+      tempoVault: String(r.data.tempo_vault ?? ""),
+      reserved: String(r.data.total_reserved ?? "0"),
+      openInterest: (BigInt(String(r.data.oi_long ?? "0")) + BigInt(String(r.data.oi_short ?? "0"))).toString(),
+      cap: String(r.data.oi_cap ?? "0"),
+      settled: n(r.data.settle_kind) !== 0,
+      slot: r.slot,
+    }));
+  }
+
+  /** Oracle's inputs per MarketLink: the open ones and any with liquidity still lent out (lp_deposited > lp_returned). */
+  async marketsCompact(): Promise<Json[]> {
+    const out: Json[] = [];
+    for (const r of await this.db.accountsByName("MarketLink")) {
+      const d = r.data;
+      const lent = BigInt(String(d.lp_deposited ?? "0")) > BigInt(String(d.lp_returned ?? "0"));
+      if (n(d.status) !== 0 && !lent) continue;
+      out.push({
+        link: r.address,
+        mode: n(d.mode),
+        status: n(d.status),
+        endTs: n(d.end_ts),
+        lpDeposited: String(d.lp_deposited ?? "0"),
+        lpReturned: String(d.lp_returned ?? "0"),
+        stage: String(d.stage ?? ""),
+        creator: String(d.creator ?? ""),
+        slot: r.slot,
+      });
+    }
+    return out;
+  }
+
+  /** Grade F verdicts settled since `sinceSlot` (the FeedChecker's scoreboard cross-check requests), newest first. */
+  async feedChecks(sinceSlot: number, limit: number): Promise<Json[]> {
+    const rows = await this.db.events("name = 'VerdictSettled' AND (data->>'grade')::int = 0 AND slot >= $1", [sinceSlot], limit);
+    return rows.map((e) => ({
+      subject: String(e.data.verdict_subject),
+      outcome: n(e.data.outcome),
+      status: n(e.data.status),
+      mode: n(e.data.mode),
+      evidenceRoot: String(e.data.evidence_root ?? ""),
+      settledAt: n(e.data.settled_at),
+      disputeEndsAt: n(e.data.dispute_ends_at),
+      creator: String(e.data.creator),
+      signature: e.signature,
+      slot: e.slot,
+    }));
+  }
+
+  /**
+   * Herald's milestone state: for each funded CreatorFund still RAISING (goal reached, deadline passed) its NEXT milestone,
+   * the share it would release, and whether an executed passing holder vote for it exists and is not yet consumed.
+   */
+  async milestones(nowMs = Date.now()): Promise<Json[]> {
+    const nowS = nowMs / 1000;
+    const out: Json[] = [];
+    for (const f of await this.db.accountsByName("CreatorFund", "AND (data->>'status')::int = 0")) {
+      const d = f.data;
+      const raised = BigInt(String(d.raised ?? "0"));
+      if (raised < BigInt(String(d.goal ?? "0")) || nowS < n(d.deadline)) continue;
+      const idx = n(d.next_milestone);
+      const count = n(d.milestone_count);
+      if (idx >= count) continue;
+      const bps = (d.milestones_bps as unknown[] | undefined) ?? [];
+      const requested = idx + 1 === count ? raised - BigInt(String(d.released ?? "0")) : (raised * BigInt(String(bps[idx] ?? "0"))) / 10_000n;
+      const votes = await this.db.accountsByName("Vote", "AND data->>'target' = $2", [f.address]);
+      const approved = votes.some((v) => n(v.data.action) === 4 && n(v.data.param) === idx && n(v.data.status) === 1 && !v.data.consumed);
+      out.push({ coin: String(d.coin), fund: f.address, milestoneId: String(idx), approvedByVote: approved, requested: requested.toString(), released: false, creator: String(d.creator), quoteMint: String(d.quote_mint) });
+    }
+    return out;
+  }
+
+  /** The DBC pool and holder fund of every coin: the pool's partner fees (what Herald may sweep) are read from the pool by `poolFees`. */
+  async coinPools(): Promise<Json[]> {
+    return (await this.db.accountsByName("Coin")).map((r) => ({
+      coin: r.address, baseMint: String(r.data.base_mint), mode: n(r.data.mode), pool: String(r.data.pool ?? ""), holderFund: String(r.data.holder_fund ?? ""),
+      holderFundIn: String(r.data.holder_fund_in ?? "0"), holderFundOut: String(r.data.holder_fund_out ?? "0"),
+    }));
+  }
+
   /** Call pnl per wallet over a window, from settled calls (Play and Real ranked separately). */
   async leaderboard(mode: Mode, days = 30, limit = 50, nowMs = Date.now()): Promise<Json[]> {
     const modeCode = mode === "play" ? 0 : 1;
