@@ -46,7 +46,7 @@ pub const PERP_LIQUIDITY: u64 = 200_000 * UNIT;
 pub const CREATOR_BOND: u64 = 10_000_000 * UNIT;
 
 /// Smallest first Oracle deposit pm-AMM accepts (MIN_DEPOSIT), used by the plain `create_market` helper.
-pub const FIRST_DEPOSIT: u64 = 1_000;
+pub const FIRST_DEPOSIT: u64 = onair_markets::MIN_SEED;
 
 pub fn pk(s: &str) -> Pubkey {
     Pubkey::from_str(s).unwrap()
@@ -359,10 +359,16 @@ impl Env {
     }
 
     pub fn deposit_ix(&self, k: &MarketKeys, amount: u64) -> Instruction {
+        self.deposit_ix_as(k, &self.admin.pubkey(), &self.creator.pubkey(), amount, None)
+    }
+
+    /// The Oracle deposit signed by `funder` (the Onair admin, or the market's creator wallet `creator`, P2-09), with
+    /// the funder's collateral account when a seed-skew fee is due (P2-08).
+    pub fn deposit_ix_as(&self, k: &MarketKeys, funder: &Pubkey, creator: &Pubkey, amount: u64, payer_token: Option<Pubkey>) -> Instruction {
         Instruction {
             program_id: onair_markets::ID,
             accounts: onair_markets::accounts::DepositLiquidity {
-                admin: self.admin.pubkey(),
+                admin: *funder,
                 core_config: core_config(),
                 link: k.link,
                 authority: k.authority,
@@ -379,9 +385,10 @@ impl Env {
                 pm_amm_program: pm_amm_id(),
                 system_program: system(),
                 token_program: spl_token(),
-                core_creator: self.core_creator_of(k),
+                core_creator: pda(&[onair_core::seeds::CREATOR, creator.as_ref()], &onair_core::ID),
                 caller_auth: markets_caller(),
                 onair_core_program: onair_core::ID,
+                payer_token,
             }
             .to_account_metas(None),
             data: onair_markets::instruction::DepositLiquidity { amount }.data(),

@@ -220,8 +220,12 @@ describe("wave 1g clients", () => {
     const callerAuth = await pda.markets.callerAuth();
     expect(callerAuth).toBe((await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.markets, seeds: ["onair_caller"] }))[0]);
     const dep = await admin.depositLiquidityIx({ admin: signer(A), marketId: 42n, mode: 0, amount: 5n, creator: B });
-    expect(keysOf(dep).slice(-3)).toEqual([creator, callerAuth, PROGRAM_IDS.core]);
-    expect(dep.accounts!.at(-3)!.role).toBe(AccountRole.WRITABLE);
+    // the last account is the optional payer_token (P2-08): the program id when absent
+    expect(keysOf(dep).slice(-4, -1)).toEqual([creator, callerAuth, PROGRAM_IDS.core]);
+    expect(keysOf(dep).at(-1)).toBe(PROGRAM_IDS.markets);
+    expect(dep.accounts!.at(-4)!.role).toBe(AccountRole.WRITABLE);
+    const fee = await admin.depositLiquidityIx({ admin: signer(A), marketId: 42n, mode: 0, amount: 5n, creator: B, payerToken: A });
+    expect(keysOf(fee).at(-1)).toBe(A);
     const col = await admin.collectLiquidityIx({ cranker: signer(A), marketId: 42n, mode: 0, creator: B });
     expect(keysOf(col).slice(-4)).toEqual([await pda.core.config(), creator, callerAuth, PROGRAM_IDS.core]);
     expect(keysOf(col)).toContain(await pda.markets.lpYes(k.link));
@@ -286,7 +290,8 @@ describe("wave 1g clients", () => {
 
   it("decodes MarketLink.void_at and VoidRefunded, and has copy for the new errors", () => {
     const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
-    new DataView(link.buffer).setBigInt64(link.length - 8, 1_700_009_999n, true);
+    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64)
+    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2, 1_700_009_999n, true);
     expect(marketsClient.getMarketLinkDecoder().decode(link).voidAt).toBe(1_700_009_999n);
     const ev = marketsClient.getVoidRefundedEventEncoder().encode({ link: A, holder: B, yes: 10n, no: 4n, payout: 7n });
     const line = `Program data: ${getBase64Decoder().decode(ev)}`;

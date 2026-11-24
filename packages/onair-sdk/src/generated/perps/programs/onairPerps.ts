@@ -44,6 +44,7 @@ import {
 } from "../accounts";
 import {
   getCloseInstructionAsync,
+  getCloseWithLimitInstructionAsync,
   getCreateMarketInstructionAsync,
   getFreezeMomentInstruction,
   getKnockoutInstructionAsync,
@@ -52,6 +53,7 @@ import {
   getSettleCutInstructionAsync,
   getSettleOutcomeInstructionAsync,
   parseCloseInstruction,
+  parseCloseWithLimitInstruction,
   parseCreateMarketInstruction,
   parseFreezeMomentInstruction,
   parseKnockoutInstruction,
@@ -60,11 +62,13 @@ import {
   parseSettleCutInstruction,
   parseSettleOutcomeInstruction,
   type CloseAsyncInput,
+  type CloseWithLimitAsyncInput,
   type CreateMarketAsyncInput,
   type FreezeMomentInput,
   type KnockoutAsyncInput,
   type OpenAsyncInput,
   type ParsedCloseInstruction,
+  type ParsedCloseWithLimitInstruction,
   type ParsedCreateMarketInstruction,
   type ParsedFreezeMomentInstruction,
   type ParsedKnockoutInstruction,
@@ -204,6 +208,7 @@ export function identifyOnairPerpsEvent(
 
 export enum OnairPerpsInstruction {
   Close,
+  CloseWithLimit,
   CreateMarket,
   FreezeMoment,
   Knockout,
@@ -227,6 +232,17 @@ export function identifyOnairPerpsInstruction(
     )
   ) {
     return OnairPerpsInstruction.Close;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([103, 223, 94, 243, 30, 125, 153, 155]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsInstruction.CloseWithLimit;
   }
   if (
     containsBytes(
@@ -318,6 +334,9 @@ export type ParsedOnairPerpsInstruction<
       instructionType: OnairPerpsInstruction.Close;
     } & ParsedCloseInstruction<TProgram>)
   | ({
+      instructionType: OnairPerpsInstruction.CloseWithLimit;
+    } & ParsedCloseWithLimitInstruction<TProgram>)
+  | ({
       instructionType: OnairPerpsInstruction.CreateMarket;
     } & ParsedCreateMarketInstruction<TProgram>)
   | ({
@@ -349,6 +368,13 @@ export function parseOnairPerpsInstruction<TProgram extends string>(
       return {
         instructionType: OnairPerpsInstruction.Close,
         ...parseCloseInstruction(instruction),
+      };
+    }
+    case OnairPerpsInstruction.CloseWithLimit: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairPerpsInstruction.CloseWithLimit,
+        ...parseCloseWithLimitInstruction(instruction),
       };
     }
     case OnairPerpsInstruction.CreateMarket: {
@@ -432,6 +458,11 @@ export type OnairPerpsPluginInstructions = {
     input: CloseAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCloseInstructionAsync> & SelfPlanAndSendFunctions;
+  closeWithLimit: (
+    input: CloseWithLimitAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseWithLimitInstructionAsync> &
+    SelfPlanAndSendFunctions;
   createMarket: (
     input: CreateMarketAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -495,6 +526,14 @@ export function onairPerpsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getCloseInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeWithLimit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseWithLimitInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

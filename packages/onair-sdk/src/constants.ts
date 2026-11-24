@@ -93,8 +93,29 @@ export const MIN_CUT_GAP_SECS = 300;
 export const CUT_GAP_DIVISOR = 4;
 /** Wave 1h: settle_cut averages the mark over this long before the cut (keepers keep poking through it). */
 export const CUT_TWAP_SECS = 120;
-/** Wave 1h: after this long past the cut, settle_cut takes a partial-weight average. */
-export const CUT_GRACE_SECS = 3_600;
+/** Wave 1h / P2-07: after this long past the cut, settle_cut takes a partial-weight average (at least CUT_MIN_PARTIAL_SECS of the window). */
+export const CUT_GRACE_SECS = 300;
+/** P2-07: the least TWAP weight (seconds of CUT_TWAP_SECS) a post-grace settle_cut accepts. */
+export const CUT_MIN_PARTIAL_SECS = 60;
+/** P2-05: one perp market may reserve at most this share (bps) of the Tempo allowance's max_outstanding. */
+export const PER_MARKET_DRAW_BPS = 2_500;
+/** P2-04: the Oracle's first deposit into a market is at least this (Play: 1 PTS, Real: 0.01 SOL), in base units. */
+export const MIN_SEED = { 0: 1_000_000n, 1: 10_000_000n } as const;
+/** P2-09: the most Oracle liquidity a market takes when its creator (not the Onair admin) funds it: 10,000 PTS / 5 SOL. */
+export const MAX_CREATOR_SEED = { 0: 10_000_000_000n, 1: 5_000_000_000n } as const;
+/** P2-08: skew fee = seed * (2|p - 0.5|)^2 * 70%, paid by a non-house creator's funder on the first deposit. */
+export function skewFee(seed: bigint, priceBps: number): bigint {
+  const d = BigInt(Math.abs(priceBps - 5_000) * 2);
+  return (seed * d * d * 7_000n) / 1_000_000_000_000n;
+}
+/** P2-01 / P2-02 (quorum_vaults): withdrawals price lent funds at (1 - exit haircut); a vault's default haircut is 10%, max 50%. */
+export const DEFAULT_EXIT_HAIRCUT_BPS = 1_000;
+export const MAX_EXIT_HAIRCUT_BPS = 5_000;
+/** P2-01: a withdrawal waits while paying it would leave free funds under this share of NAV. */
+export const VAULT_MIN_FREE_BPS = 2_000;
+/** P2-02: one quorum MarkNav moves NAV at most this share of base NAV, spaced 300 s; deposits pay the pre-mark-down NAV for a day. */
+export const QUORUM_MAX_STEP_BPS = 2_500;
+export const DEPOSIT_ANCHOR_SECS = 86_400;
 /** Wave 1h: open notional per side is capped at this share (bps) of the pool depth at the cut (PerpMarket.oi_cap). */
 export const OI_CAP_BPS = 100;
 /** pm-AMM prices and perp marks are YES ppm: 1_000_000 is 100%. */

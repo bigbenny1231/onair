@@ -81,6 +81,8 @@ export const ONAIR_PERPS_ERROR__MARK_WARMING_UP = 0x178e; // 6030
 export const ONAIR_PERPS_ERROR__MARK_LAGGING = 0x178f; // 6031
 /** OpenInterestCap: open interest on this side is at its cap for the pool's depth */
 export const ONAIR_PERPS_ERROR__OPEN_INTEREST_CAP = 0x1790; // 6032
+/** MarketDrawCap: this market already holds its share of the Tempo allowance; try a smaller position or wait for exits */
+export const ONAIR_PERPS_ERROR__MARKET_DRAW_CAP = 0x1791; // 6033
 
 export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__ALREADY_SETTLED
@@ -95,6 +97,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__EXCLUDED
   | typeof ONAIR_PERPS_ERROR__FREEZE_TOO_LONG
   | typeof ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE
+  | typeof ONAIR_PERPS_ERROR__MARKET_DRAW_CAP
   | typeof ONAIR_PERPS_ERROR__MARK_LAGGING
   | typeof ONAIR_PERPS_ERROR__MARK_UNAVAILABLE
   | typeof ONAIR_PERPS_ERROR__MARK_WARMING_UP
@@ -132,6 +135,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__EXCLUDED]: `wallet is excluded from trading`,
     [ONAIR_PERPS_ERROR__FREEZE_TOO_LONG]: `freeze too long`,
     [ONAIR_PERPS_ERROR__LEVERAGE_TOO_HIGH_HERE]: `leverage too high this close to an edge`,
+    [ONAIR_PERPS_ERROR__MARKET_DRAW_CAP]: `this market already holds its share of the Tempo allowance; try a smaller position or wait for exits`,
     [ONAIR_PERPS_ERROR__MARK_LAGGING]: `the pool is away from the mark and the mark is still catching up; poke again later`,
     [ONAIR_PERPS_ERROR__MARK_UNAVAILABLE]: `pm-AMM market has no live price`,
     [ONAIR_PERPS_ERROR__MARK_WARMING_UP]: `the average mark does not cover its window yet; poke again later`,

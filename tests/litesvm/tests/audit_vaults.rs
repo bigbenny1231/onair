@@ -535,7 +535,7 @@ fn pcv3_cancel_withdraw_unblocks_the_queue() {
     let alw = v.grant(5_500 * PTS, 5_500 * PTS);
     let gauth = v.grantee_auth();
     let pool = v.env.token_account(&v.mint.clone(), &gauth, 0);
-    v.draw(pool, 5_000 * PTS).unwrap(); // free = 1000
+    v.draw(pool, 4_000 * PTS).unwrap(); // free = 2000 (P2-01: B's exit must leave 20% of NAV free, so lend less)
     v.env.warp(3_601);
     let before = v.env.balance(&b.tokens);
     let _ = v.process(5, &[(rw, &whale), (rb, &b)]);
@@ -587,7 +587,8 @@ fn pcv1_no_deposit_or_crank_in_the_marks_second_and_marks_are_spaced() {
     r.unwrap();
     v.env.warp(3_601);
     let s1 = v.signers[1].insecure_clone();
-    v.mark(&s1, 100 * PTS as i64).unwrap();
+    // P2-02: a withdrawal is queued, so a solo mark may raise NAV 0.5% of base (50 PTS) at most
+    v.mark(&s1, 50 * PTS as i64).unwrap();
     expect_err(v.deposit(&a, 1 * PTS), e(VaultError::NavJustMarked), "deposit right after a mark");
     expect_err(v.process(1, &[(ra, &a)]), e(VaultError::NavJustMarked), "crank right after a mark");
     expect_err(v.mark(&s1, 150 * PTS as i64), e(VaultError::MarkTooSoon), "second mark inside the interval");

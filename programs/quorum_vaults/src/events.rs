@@ -142,6 +142,7 @@ pub struct AllowanceSet {
     pub max_outstanding: u64,
     pub outstanding: u64,
     pub proposal: u64,
+    pub exit_haircut_bps: u16,
 }
 #[event]
 pub struct FundsReturned {

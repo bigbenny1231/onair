@@ -350,7 +350,9 @@ impl V {
 fn step_mark(v: &mut V, who: &Keypair, up: bool) -> TxResult {
     let vault = v.vault();
     let nav = vault.nav().unwrap() as i128 - vault.nav_adjust as i128; // base NAV, the mark limit is measured on it
-    let step = (nav as u128 * vault.max_mark_step_bps as u128 / 10_000) as i64;
+    // P2-02: while a withdrawal is queued an upward solo mark is held to 0.5% of base NAV
+    let bps = if up && vault.queued_shares > 0 { vault.max_mark_step_bps.min(50) } else { vault.max_mark_step_bps };
+    let step = (nav as u128 * bps as u128 / 10_000) as i64;
     let new = if up { vault.nav_adjust + step } else { vault.nav_adjust - step };
     v.mark(who, new)
 }

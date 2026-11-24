@@ -78,8 +78,8 @@ house bond against `HOUSE_MARKET_LIQUIDITY` at start and shows any shortfall on 
 Wave 1h: a perp's cut must sit at or before `latest_cut = end_ts - max(300 s, a quarter of the time left)`
 when it is listed (`BadCut` otherwise; `OnairIx.latestCut` and the SDK's `latestCut` / `cutCheck` mirror it).
 `settle_cut` averages the 120 s before the cut, so the 5 s poke loop has to keep running through that whole
-stretch; once `CUT_GRACE_SECS` (3600 s) have passed after the cut, `settle_cut` takes a partial-weight
-average instead of refusing. `open` and `close` are refused `MarkLagging` while the newest spot is a full
+stretch; once `CUT_GRACE_SECS` (300 s, P2-07) have passed after the cut, `settle_cut` takes a partial-weight
+average (at least `CUT_MIN_PARTIAL_SECS`, 60 s, of the window) instead of refusing. `open` and `close` are refused `MarkLagging` while the newest spot is a full
 step from its anchor; the next poke clears it, so clients retry after a few seconds (the app retries up to
 3 times, 3 s apart). Each side's open notional is capped at 2 x `oi_cap` x its price (`OpenInterestCap`),
 where `oi_cap` is 1% of the pool depth at the cut. `settle_outcome` takes the verdict account as optional:

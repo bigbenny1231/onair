@@ -603,8 +603,10 @@ export const MIN_CUT_GAP_SECS = 300;
 export const CUT_GAP_DIVISOR = 4;
 /** Wave 1h: settle_cut averages the 120 s before the cut, so pokes must keep coming through it. */
 export const CUT_TWAP_SECS = 120;
-/** Wave 1h: past this long after the cut, settle_cut takes a partial-weight average. */
-export const CUT_GRACE_SECS = 3_600;
+/** Wave 1h / P2-07: past this long after the cut (5 minutes), settle_cut takes a partial-weight average of at least 60 s. */
+export const CUT_GRACE_SECS = 300;
+/** P2-07: the least TWAP weight (seconds of the 120 s window) a post-grace settle_cut accepts. */
+export const CUT_MIN_PARTIAL_SECS = 60;
 
 /** Latest cut for a perp listed at `now` on a market ending at `endTs` (onair_perps latest_cut). */
 export function latestCut(now: number, endTs: number): number {
