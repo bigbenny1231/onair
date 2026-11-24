@@ -12,6 +12,7 @@ import {
   houseConfigRoot,
   initPhysics,
   LocalTestBeacon,
+  randomBytes,
   OPEN_MS,
   PHYSICS_VERSION,
   ScriptedCoach,
@@ -113,7 +114,7 @@ export class HouseRunner {
     if (o.beacon) this.beacon = o.beacon;
     else if (cfg.beaconMode === "local") {
       this.log("BEACON_MODE=local: using the LOCAL TEST BEACON (not drand). Bundles from this run only verify against that test chain.");
-      this.beacon = new LocalBeaconSource(new LocalTestBeacon("house-runner-local"), this.clock);
+      this.beacon = new LocalBeaconSource(new LocalTestBeacon(process.env.LOCAL_BEACON_SEED ?? `house-runner-local:${bytesToHex(randomBytes(16))}`), this.clock);
     } else this.beacon = new HttpBeaconSource({ urls: cfg.drandUrls });
     this.chain =
       o.chain ??
@@ -160,7 +161,7 @@ export class HouseRunner {
       this.engine = this.overrides.engine ?? new UciClient(nodeStockfishTransport());
       this.ownsEngine = !this.overrides.engine;
       await this.engine.init();
-      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc });
+      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc, headlineWindows: this.cfg.headlineWindows });
       await this.engineRoom.init(this.overrides.seed, this.overrides.chessPlayers);
       this.channels.push(this.engineRoom as HouseChannel<unknown>);
     }

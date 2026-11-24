@@ -14,6 +14,8 @@ export interface RunnerConfig {
   headlineModels: [string, string];
   /** Daily headline game start, "HH:MM" UTC; empty disables it. */
   headlineUtc: string;
+  /** HEADLINE_WINDOWS=true: open calls on LLM headline games too (the model's moves are operator-trusted; off by default). */
+  headlineWindows: boolean;
   /** Windows per Botball match before a fresh kickoff. */
   botballMatchWindows: number;
   channels: ("botball" | "engine-room" | "hilo")[];
@@ -34,6 +36,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const beaconMode = env.BEACON_MODE === "local" ? "local" : "drand";
   if (env.HOUSE_CLOCK === "chain" && (beaconMode !== "local" || env.CHAIN_ADAPTER !== "solana" || !env.SOLANA_RPC_URL))
     throw new Error("HOUSE_CLOCK=chain is for local validator runs only: it needs BEACON_MODE=local, CHAIN_ADAPTER=solana and SOLANA_RPC_URL");
+  // The local test beacon is not drand: whoever knows its seed knows every window's entropy. Only a local validator may use it.
+  if (beaconMode === "local" && env.CHAIN_ADAPTER === "solana") {
+    let host = "";
+    try {
+      host = new URL(env.SOLANA_RPC_URL ?? "").hostname.replace(/^\[|\]$/g, "");
+    } catch {
+      throw new Error("BEACON_MODE=local with CHAIN_ADAPTER=solana needs a valid SOLANA_RPC_URL");
+    }
+    const loopback = host === "localhost" || host === "::1" || host === "0.0.0.0" || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "host.docker.internal";
+    if (!loopback && env.ONAIR_CLUSTER !== "localnet")
+      throw new Error(`BEACON_MODE=local is the LOCAL TEST BEACON (not drand) and is refused against ${host || "this RPC"}: use it only with a local validator (loopback RPC, or ONAIR_CLUSTER=localnet)`);
+  }
   return {
     dataDir,
     port,
@@ -46,6 +60,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     coachModel: env.COACH_MODEL ?? "claude-haiku-5-5",
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
+    headlineWindows: env.HEADLINE_WINDOWS === "true",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),
     channels: channels as RunnerConfig["channels"],
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,

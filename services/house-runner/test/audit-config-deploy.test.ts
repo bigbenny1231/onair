@@ -2,8 +2,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { QUICKNET, lockRound, OPEN_MS } from "@onair/house-sim";
+import { bytesToHex, lockRound, verify } from "@onair/house-sim";
 import { loadConfig } from "../src/config.ts";
+import { LoggingChainAdapter, loadFeedSigner } from "../src/infra.ts";
+import { makeEnv, T0, testBeacon, testSigner } from "./helpers.ts";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const compose = readFileSync(resolve(repo, "deploy/docker-compose.yml"), "utf8");
@@ -14,7 +16,16 @@ const block = (name: string) => {
 
 describe("OFF-HOUSE-KEEPERS-10", () => {
   it("BEACON_MODE=local with a mainnet RPC is refused", () => {
-    expect(() => loadConfig({ BEACON_MODE: "local", CHAIN_ADAPTER: "solana", SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com" })).toThrow();
+    expect(() => loadConfig({ BEACON_MODE: "local", CHAIN_ADAPTER: "solana", SOLANA_RPC_URL: "https://api.mainnet-beta.solana.com" })).toThrow(/LOCAL TEST BEACON/);
+  });
+  it("BEACON_MODE=local is accepted on a loopback validator, or when the cluster is declared localnet", () => {
+    expect(loadConfig({ BEACON_MODE: "local", CHAIN_ADAPTER: "solana", SOLANA_RPC_URL: "http://127.0.0.1:8899" }).beaconMode).toBe("local");
+    expect(loadConfig({ BEACON_MODE: "local", CHAIN_ADAPTER: "solana", SOLANA_RPC_URL: "http://validator:8899", ONAIR_CLUSTER: "localnet" }).beaconMode).toBe("local");
+    expect(() => loadConfig({ BEACON_MODE: "local", CHAIN_ADAPTER: "solana", SOLANA_RPC_URL: "http://validator:8899" })).toThrow();
+    expect(loadConfig({ BEACON_MODE: "local" }).beaconMode).toBe("local"); // offline logging run
+  });
+  it("the Solana adapter refuses an in-memory feed key", () => {
+    expect(() => loadFeedSigner({ CHAIN_ADAPTER: "solana" }, () => undefined)).toThrow(/HOUSE_FEED_KEY_FILE/);
   });
 });
 
@@ -44,16 +55,36 @@ describe("OFF-HOUSE-KEEPERS-14", () => {
 });
 
 describe("OFF-HOUSE-KEEPERS-4", () => {
-  it("system-clock runner: a 0.4-2.0 s open-tx confirmation lag must not change the drand round for more than 5% of windows", () => {
-    let diff = 0, n = 0;
-    for (let ms = 0; ms < 3000; ms += 25) for (const lag of [400, 800, 1200, 1600, 2000]) {
-      const openAt = 1_764_000_000_000 + ms;
-      const runnerRound = lockRound(QUICKNET, openAt + OPEN_MS);
-      const chainLockAt = (Math.floor((openAt + lag) / 1000) + 12) * 1000; // open_call: block time (whole s) + OPEN_SECS
-      if (lockRound(QUICKNET, chainLockAt) !== runnerRound) diff++;
-      n++;
+  it("the drand round (and so the window) comes from the chain's lock_at, whatever lag the open tx had: no mismatch in any window", async () => {
+    // A chain whose open_call lands 0.4-2.0 s after the runner's clock and takes lock_at from whole-second block time.
+    let n = 0;
+    const lags = [400, 800, 1200, 1600, 2000];
+    const chain = new LoggingChainAdapter();
+    const openLog: { lockAtMs: number }[] = [];
+    const wrapped = Object.create(chain) as LoggingChainAdapter;
+    wrapped.openCall = async (a) => {
+      await chain.openCall(a);
+      const lag = lags[n++ % lags.length]!;
+      const res = { lockAtMs: (Math.floor((a.openAtMs + lag) / 1000) + 12) * 1000 };
+      openLog.push(res);
+      return res;
+    };
+    const env = await makeEnv({ channels: ["hilo"], overrides: { chain: wrapped } });
+    await env.runUntil(T0 + 200_000);
+    const locks = env.events.filter((e) => e.type === "phase" && e.phase === "lock");
+    expect(locks.length).toBeGreaterThanOrEqual(4);
+    locks.forEach((l, i) => {
+      expect(l.lockAtMs).toBe(openLog[i]!.lockAtMs);
+      expect(l.drandRound).toBe(lockRound(testBeacon.chain, openLog[i]!.lockAtMs));
+    });
+    // Every played window's bundle verifies against that round.
+    const verdicts = env.of("verdict", "hilo").filter((v) => v.outcome !== "VOID");
+    expect(verdicts.length).toBeGreaterThanOrEqual(3);
+    for (const v of verdicts) {
+      const b = JSON.parse(readFileSync(resolve(env.dataDir, "bundles", "hilo", `${v.windowId}.json`), "utf8"));
+      expect(b.open.lockAtMs).toBe(openLog[(v.windowId as number) - 1]!.lockAtMs);
+      const r = await verify(b, { chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey) });
+      expect(r.checks.filter((c) => !c.ok)).toEqual([]);
     }
-    console.log(`round mismatch ${((100 * diff) / n).toFixed(1)}%`);
-    expect(diff / n).toBeLessThan(0.05);
-  });
+  }, 120_000);
 });

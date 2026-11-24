@@ -14,7 +14,8 @@
 	}
 
 	# House runner live feed (wave 2): Botball, Engine Room, Higher or Lower.
-	handle /live/* {
+	# handle_path strips /live: the runner serves /feed, /status and /bundles at its root.
+	handle_path /live/* {
 		reverse_proxy house-runner:8090
 	}
 

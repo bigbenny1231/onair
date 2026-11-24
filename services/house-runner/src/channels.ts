@@ -186,10 +186,12 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   headlineModels: [string, string];
   headlineUtc: string;
   headlineDay = "";
+  headlineWindows: boolean;
   private pendingPlayers: [PlayerCfg, PlayerCfg] | null = null;
 
-  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string }) {
+  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean }) {
     super("engine-room", deps);
+    this.headlineWindows = opts.headlineWindows ?? false;
     this.engine = opts.engine;
     this.gateway = opts.gateway;
     this.headlineModels = opts.headlineModels;
@@ -239,6 +241,8 @@ export class EngineChannel extends HouseChannel<EngineSave> {
 
   /** Pairing changes touch sim state, so they only happen between windows. */
   private applyPendingPlayers(): void {
+    // Never queue an LLM pairing while a window is open or playing (it could start inside the window).
+    if (this.cur && !this.headlineWindows) return;
     const now = new Date(this.deps.clock.now());
     const day = now.toISOString().slice(0, 10);
     if (this.gateway && this.headlineUtc && this.headlineDay !== day) {
@@ -264,8 +268,15 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return { channel: "engine-room", id: q.id, text: q.text, pred: q.pred };
   }
 
-  protected canStartAt(tick: number): boolean {
-    return tick % 2 === 0;
+  /**
+   * No call opens while an LLM headline game is on, or queued to start (finding 8): the model's move is picked by the
+   * operator's gateway after the window has started, so any legal move would verify. The headline game still airs live.
+   * HEADLINE_WINDOWS=true opts in to windows on it (operator-trusted moves).
+   */
+  protected canOpen(): boolean {
+    if (this.headlineWindows) return true;
+    const inputs = (ps: PlayerCfg[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
+    return !inputs(this.sim.state.players) && !inputs(this.sim.state.next) && !inputs(this.pendingPlayers);
   }
 
   protected makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial } {

@@ -34,12 +34,18 @@ export class FeedServer {
   private deps: FeedServerDeps;
   /** Extra batched content added at flush time (Botball frames). */
   framesSource: (() => FeedEvent[]) | null = null;
+  /** Connection caps (finding 12): a flood of sockets must not take the feed (and the sim loop sharing this process) down. */
+  readonly maxClients: number;
+  readonly maxPerIp: number;
+  private perIp = new Map<string, number>();
 
-  constructor(deps: FeedServerDeps) {
+  constructor(deps: FeedServerDeps, limits: { maxClients?: number; maxPerIp?: number } = {}) {
     this.deps = deps;
+    this.maxClients = limits.maxClients ?? 2000;
+    this.maxPerIp = limits.maxPerIp ?? 20;
     this.http = createServer((req, res) => this.route(req, res));
     this.wss = new WebSocketServer({ server: this.http, path: "/feed", maxPayload: 4096 });
-    this.wss.on("connection", (ws) => this.onConnection(ws));
+    this.wss.on("connection", (ws, req) => this.onConnection(ws, req));
   }
 
   listen(port: number, host = "0.0.0.0"): Promise<number> {
@@ -85,9 +91,32 @@ export class FeedServer {
     }
   }
 
-  private onConnection(ws: WebSocket): void {
+  /** Caddy puts the viewer's address in X-Forwarded-For; this port is only reachable through it (internal network). */
+  private ipOf(req: IncomingMessage): string {
+    const xff = req.headers["x-forwarded-for"];
+    const first = (Array.isArray(xff) ? xff[0] : xff)?.split(",")[0]?.trim();
+    return first || req.socket.remoteAddress || "?";
+  }
+
+  private onConnection(ws: WebSocket, req: IncomingMessage): void {
+    const ip = this.ipOf(req);
+    const n = this.perIp.get(ip) ?? 0;
+    if (this.clients.size >= this.maxClients || n >= this.maxPerIp) {
+      ws.close(1013, "too many connections");
+      return;
+    }
+    this.perIp.set(ip, n + 1);
     const client: Client = { ws, channels: new Set(CHANNELS) };
     this.clients.add(client);
+    let released = false;
+    const release = () => {
+      this.clients.delete(client);
+      if (released) return;
+      released = true;
+      const left = (this.perIp.get(ip) ?? 1) - 1;
+      if (left <= 0) this.perIp.delete(ip);
+      else this.perIp.set(ip, left);
+    };
     ws.send(JSON.stringify({ type: "hello", ...this.deps.hello() }));
     ws.on("message", (data) => {
       try {
@@ -99,8 +128,8 @@ export class FeedServer {
         // ignore malformed client messages
       }
     });
-    ws.on("close", () => this.clients.delete(client));
-    ws.on("error", () => this.clients.delete(client));
+    ws.on("close", release);
+    ws.on("error", release);
   }
 
   private route(req: IncomingMessage, res: ServerResponse): void {
@@ -115,8 +144,12 @@ export class FeedServer {
     if (url.pathname === "/feed-key") return send(200, JSON.stringify(this.deps.hello()));
     let m = /^\/bundles\/(botball|engine-room|hilo)\/(\d{1,15})\.json$/.exec(url.pathname);
     if (m) {
-      const body = this.deps.store.readBundle(m[1] as ChannelName, Number(m[2]));
-      return body ? send(200, body) : send(404, JSON.stringify({ error: "no such bundle" }));
+      // Async read: a flood of bundle requests must not block the tick loop on this thread.
+      void this.deps.store.readBundleAsync(m[1] as ChannelName, Number(m[2])).then(
+        (body) => (body ? send(200, body) : send(404, JSON.stringify({ error: "no such bundle" }))),
+        () => send(500, JSON.stringify({ error: "read failed" })),
+      );
+      return;
     }
     m = /^\/packs\/([A-Za-z0-9_-]{1,80})\.json$/.exec(url.pathname);
     if (m) {

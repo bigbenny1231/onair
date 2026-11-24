@@ -4,14 +4,15 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   BEACON_MAX_DELAY_MS,
   BEACON_MIN_DELAY_MS,
-  BEACON_TIMEOUT_MS,
   bytesToHex,
   digest,
   encodeCheckpoint,
   hexToBytes,
   lockRound,
   OPEN_MS,
+  roundTimeMs,
   secretHash,
+  START_GRACE_MS,
   VERDICT_MS,
   verify,
   verifySig,
@@ -44,8 +45,10 @@ describe("house runner: Botball and Higher or Lower on a manual clock", () => {
         expect(l.at).toBe((o.openAtMs as number) + OPEN_MS);
         const wait = (w.at as number) - (l.at as number);
         expect(wait).toBeGreaterThanOrEqual(BEACON_MIN_DELAY_MS);
-        expect(wait).toBeLessThanOrEqual(BEACON_MAX_DELAY_MS + 150); // + clock step and one tick
-        expect((w.at as number) >= (l.roundAtMs as number)).toBe(true);
+        // The window starts at the tick fixed at open: START_GRACE_MS after the round lands (to within one tick), never at "beacon arrival".
+        expect(wait).toBeLessThanOrEqual(BEACON_MAX_DELAY_MS + START_GRACE_MS + 150);
+        expect((w.at as number) >= (l.roundAtMs as number) + START_GRACE_MS - 1000).toBe(true);
+        expect(w.startTick).toBe(o.startTick);
         expect(Math.abs((v.at as number) - (w.at as number) - WATCH_MS)).toBeLessThanOrEqual(1);
         expect(Math.abs((opens[i + 1]!.openAtMs as number) - (v.at as number) - VERDICT_MS)).toBeLessThanOrEqual(1);
         expect(v.windowId).toBe(o.windowId);
@@ -123,12 +126,15 @@ describe("house runner: void and resume", () => {
     await env.runUntil(T0 + 90_000);
     const vs = env.of("verdict", "hilo");
     expect(vs[0]!.outcome).toBe("VOID");
-    expect(vs[0]!.at).toBe(T0 + OPEN_MS + BEACON_TIMEOUT_MS);
+    // No beacon in hand at the committed start tick: void right there (the window never slides to a later start).
+    const roundAt = roundTimeMs(testBeacon.chain, round);
+    expect(Math.abs((vs[0]!.at as number) - (roundAt + START_GRACE_MS))).toBeLessThanOrEqual(1000);
+    expect(vs[0]!.advisory).toBe(true);
     expect(env.chain.calls.filter((c) => c.kind === "voidCall")).toHaveLength(1);
     expect(existsSync(join(env.dataDir, "bundles", "hilo", "1.json"))).toBe(false);
     const open2 = phase(env.events, "hilo", "open")[1]!;
     expect(open2.windowId).toBe(2);
-    expect(open2.openAtMs).toBe(T0 + OPEN_MS + BEACON_TIMEOUT_MS + VERDICT_MS);
+    expect(open2.openAtMs).toBe((vs[0]!.at as number) + VERDICT_MS);
     expect(vs[1]!.outcome).not.toBe("VOID");
     // The voided question is skipped; its answer is never revealed.
     expect((phase(env.events, "hilo", "open")[1]!.question as { id: number }).id).toBe(1);

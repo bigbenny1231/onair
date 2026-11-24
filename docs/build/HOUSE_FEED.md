@@ -33,7 +33,7 @@ u16  questionId          2   table id (Botball 101-108, Engine Room 201-207) or 
 [32] configRoot         32   house config root (below)
 ```
 
-The window starts at exactly `startTick = openTick + ceil((roundTimeMs(round) + 2500 - openAtMs) * hz / 1000)`
+The window starts at exactly `startTick = openTick + ceil((roundTimeMs(round) + 3000 - openAtMs) * hz / 1000)`
 (Engine Room rounds up to an even tick), so the operator cannot choose the start after the beacon is known. If the
 beacon is not in hand at that tick the window voids; it never slides. A bundle's `liveAnchor` is the last signed live
 checkpoint before the start; checkpoint 0 links to it by `prevDigest`, which ties the snapshot to the public checkpoint chain.

@@ -14,7 +14,7 @@ export const CHECKPOINT_MS = 2_000;
  * The window starts this long after its drand round lands (and never earlier or later): the start tick is a pure
  * function of the signed open message and the round, so the operator cannot choose it once the beacon is known.
  */
-export const START_GRACE_MS = 2_500;
+export const START_GRACE_MS = 3_000;
 
 export const CHANNELS = ["botball", "engine-room", "hilo"] as const;
 export type ChannelName = (typeof CHANNELS)[number];
