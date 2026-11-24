@@ -18,19 +18,25 @@ golden test win, and this file needs fixing.
 
 ## Messages
 
-### Open (sent at window open, 142 bytes)
+### Open (sent at window open, 150 bytes)
 
 ```
 "ONAIR/HOUSE/OPEN/v1"   19
 u8   channel             1
 u64  windowId            8
 i64  openAtMs            8   unix ms
-i64  lockAtMs            8   = openAtMs + 12000
+i64  lockAtMs            8   the call's on-chain lock_at (whole seconds, from the Call account after open_call)
+u64  openTick            8   live sim tick at open; with the drand round it fixes the window's start tick (below)
 [32] secretHash         32   sha256("ONAIR/HOUSE/SECRET/v1" || secret32)
 u16  questionId          2   table id (Botball 101-108, Engine Room 201-207) or pack index (Higher or Lower)
 [32] questionHash       32   sha256(UTF-8 question text)
 [32] configRoot         32   house config root (below)
 ```
+
+The window starts at exactly `startTick = openTick + ceil((roundTimeMs(round) + 3000 - openAtMs) * hz / 1000)`
+(Engine Room rounds up to an even tick), so the operator cannot choose the start after the beacon is known. If the
+beacon is not in hand at that tick the window voids; it never slides. A bundle's `liveAnchor` is the last signed live
+checkpoint before the start; checkpoint 0 links to it by `prevDigest`, which ties the snapshot to the public checkpoint chain.
 
 ### Input (a coach card or an LLM chess move)
 

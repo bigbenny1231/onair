@@ -70,21 +70,23 @@ describe("AI coach", () => {
   const ctx = { team: 0 as const, windowId: 7, score: [0, 1] as [number, number], cards: ["press", "counter"] as ["press", "counter"], stats: { goals: [0, 1] as [number, number], shots: [2, 3] as [number, number], kicks: [5, 5] as [number, number], possession: [100, 120] as [number, number], half: [90, 130] as [number, number] }, matchSeconds: 120 };
 
   it("uses the model's card when the gateway answers in time", async () => {
-    let got: { job?: string; model?: string } = {};
+    let got: { job?: string; input?: { team?: string; cards?: string[] }; requestId?: string; path?: string } = {};
     const url = await serve((body, res) => {
       got = JSON.parse(body);
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ text: '```json\n{"card": "long_ball", "reason": "Their back line is high, go over it."}\n```' }));
+      res.end(JSON.stringify({ status: "ok", job: "coach_pick", output: { card: "long_ball", reason: "Their back line is high, go over it." }, model: "m", provider: null }));
     });
     const coach = new AiCoach(0, new AiGateway({ url, deadlineMs: 2000 }), "claude-haiku-5-5");
     const pick = await coach.pick(ctx);
     expect(pick).toEqual({ card: "long_ball", reason: "Their back line is high, go over it.", source: "ai" });
-    expect(got.job).toBe("house.coach");
-    expect(got.model).toBe("claude-haiku-5-5");
+    // The gateway's own request shape (services/ai-gateway POST /v1/run).
+    expect(got.job).toBe("coach_pick");
+    expect(got.input?.team).toBe("red");
+    expect(got.input?.cards).toContain("long_ball");
   });
 
   it("falls back to the scripted pick when the gateway misses its deadline or answers nonsense", async () => {
-    const slow = await serve((_b, res) => setTimeout(() => res.end(JSON.stringify({ text: '{"card":"press"}' })), 600));
+    const slow = await serve((_b, res) => setTimeout(() => res.end(JSON.stringify({ status: "ok", output: { card: "press", reason: "" } })), 600));
     const coach = new AiCoach(0, new AiGateway({ url: slow, deadlineMs: 150 }), "m");
     const t = Date.now();
     const pick = await coach.pick(ctx);
@@ -93,9 +95,11 @@ describe("AI coach", () => {
     expect(pick.source).toBe("scripted");
     expect(coach.fallbacks).toBe(1);
 
-    const junk = await serve((_b, res) => res.end(JSON.stringify({ text: '{"card":"teleport"}' })));
+    const junk = await serve((_b, res) => res.end(JSON.stringify({ status: "ok", output: { card: "teleport", reason: "" } })));
     expect((await new AiCoach(0, new AiGateway({ url: junk }), "m").pick(ctx)).source).toBe("scripted");
     expect((await new AiCoach(0, new AiGateway({ url: "http://127.0.0.1:1" }), "m").pick(ctx)).source).toBe("scripted");
+    const held = await serve((_b, res) => res.end(JSON.stringify({ status: "held", output: { card: "press", reason: "" } })));
+    expect((await new AiCoach(0, new AiGateway({ url: held }), "m").pick(ctx)).source).toBe("scripted");
     expect(parseCoachReply("no json here")).toBeNull();
   });
 });

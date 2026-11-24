@@ -129,16 +129,24 @@ services:
 
   house-runner:
     profiles: [wave2]
-    build: ../services/house-runner
+    build:
+      # Repository root: the runner imports packages/house-sim by path.
+      context: ..
+      dockerfile: services/house-runner/Dockerfile
     image: onair/house-runner:local
     restart: unless-stopped
     environment:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
+      AI_GATEWAY_URL: http://ai-gateway:8787
+      AI_GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
       CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}
+      # "drand" (quicknet over HTTP). "local" is the LOCAL TEST BEACON and is refused unless the RPC is a local validator.
+      BEACON_MODE: ${HOUSE_BEACON_MODE:-drand}
       HOUSE_KEEPER_KEYPAIR: ${HOUSE_KEEPER_KEYPAIR:-}
+      # Required with CHAIN_ADAPTER=solana (an in-memory key is refused): the house creator's feed key.
       HOUSE_FEED_KEY_FILE: ${HOUSE_FEED_KEY_FILE:-}
       HOUSE_AUTHORITY: ${HOUSE_AUTHORITY:-}
       HOUSE_STREAMS: ${HOUSE_STREAMS:-}
@@ -146,11 +154,16 @@ services:
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
       AGENTS_URL: http://agents:8788
-      GATEWAY_URL: http://ai-gateway:8787
+      # Where viewers fetch replay bundles: Caddy serves the runner under /live (prefix stripped).
+      PUBLIC_BASE_URL: https://${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}/live
+      # Bundles, resume state, private pack secrets and the call map survive restarts on this volume.
+      DATA_DIR: /data
       PORT: "8090"
     volumes:
-      # Keeper keypair and feed key files, readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
+      # Only the house keys (HOUSE_FEED_KEY_FILE, HOUSE_KEEPER_KEYPAIR, e.g. /keys/house-feed.hex and
+      # /keys/house-keeper.json), readable by uid 1000 only, never committed. Not the keeper's or anyone else's key.
+      - ./keys/house:/keys:ro
+      - house_data:/data
     networks: [internal, egress]
     cpus: 1.5
     mem_limit: 1g
@@ -304,5 +317,6 @@ volumes:
   caddy_config: {}
   ollama_models: {}
   gateway_data: {}
+  house_data: {}
   postgres_data: {}
   proof_data: {}

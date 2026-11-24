@@ -12,7 +12,7 @@ npm test                         # vitest: timing, commit/reveal, checkpoints, b
 npm run typecheck
 ```
 
-Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s without it), watch 30 s, verdict 4 s.
+Window cycle: open 12 s (the call opens on chain first and the drand round comes from the chain's `lock_at`), lock, drand round 2 to 5 s later, watch 30 s from a start tick fixed at open (the round's time + 3 s; no beacon in hand at that tick voids the window, it never slides), verdict 4 s.
 
 ## Environment
 
@@ -25,11 +25,13 @@ Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s witho
 | `BEACON_MODE` | `drand` | `local` uses the LOCAL TEST BEACON (not drand) for offline runs |
 | `HOUSE_CLOCK` | `system` | `chain` times windows from the local validator's Clock sysvar instead of wall time. Only with `BEACON_MODE=local`, `CHAIN_ADAPTER=solana` and `SOLANA_RPC_URL`: a loaded solana-test-validator lags wall time by a second or two, which would make the runner and `lock_call` fix different beacon rounds and void every window. Used by `scripts/dev/fullstack.sh` |
 | `DRAND_URLS` | api.drand.sh, drand.cloudflare.com, api2/api3.drand.sh | relays, tried in order; every round is BLS-verified |
-| `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess; without it coaches are scripted and chess is engine only |
+| `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess via the gateway's `POST /v1/run` (`coach_pick`, `headline_chess`); without it coaches are scripted and chess is engine only |
 | `AI_DEADLINE_MS` | `2000` | per-call deadline before the fallback |
 | `COACH_MODEL`, `HEADLINE_WHITE_MODEL`, `HEADLINE_BLACK_MODEL` | `claude-haiku-5-5`, `claude-haiku-5-5`, `gemini-flash` | model names passed to the gateway |
 | `ENGINE_HEADLINE_UTC` | `01:00` | daily headline game start (needs the gateway) |
 | `HOUSE_CHANNELS` | `botball,engine-room,hilo` | which channels to run |
+| `HEADLINE_WINDOWS` | `false` | `true` opens calls on LLM headline games too. Off by default: the gateway picks the model's move after the window starts, so any legal move would verify. The game still airs live |
+| `LOCAL_BEACON_SEED` | random per process | seed of the LOCAL TEST BEACON (`BEACON_MODE=local`, which is refused against a non-local RPC unless `ONAIR_CLUSTER=localnet`) |
 | `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
 
 Node's `fetch` ignores `HTTPS_PROXY`; behind a proxy set `NODE_USE_ENV_PROXY=1` (Node 22.21+).

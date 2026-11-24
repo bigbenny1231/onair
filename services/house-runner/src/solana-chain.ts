@@ -113,6 +113,8 @@ export class SolanaHouseChain implements ChainAdapter {
   private creator: string | null = null;
   private readonly queues = new Map<string, Promise<void>>();
   private calls: Record<string, Record<string, string>> = {};
+  /** Calls the runner voided: settle() refuses them even if asked later (persisted with the call map). */
+  private voided = new Set<string>();
   readonly failures: { step: string; error: string; at: number }[] = [];
   /** Last house bond check per mode (wave 1g), shown on /status. */
   bond: { mode: "play" | "real"; ok: boolean; bond: string; exposure: string; room: string; planned: string; message: string }[] = [];
@@ -125,7 +127,12 @@ export class SolanaHouseChain implements ChainAdapter {
     this.ixs = new OnairIx(this.client);
     this.feedAddress = base58Encode(o.feed.publicKey);
     this.feedSigner = signerFromEd25519(this.feedAddress, (m) => o.feed.sign(m));
-    if (o.stateFile && existsSync(o.stateFile)) this.calls = JSON.parse(readFileSync(o.stateFile, "utf8")) as typeof this.calls;
+    if (o.stateFile && existsSync(o.stateFile)) {
+      const saved = JSON.parse(readFileSync(o.stateFile, "utf8")) as Record<string, unknown>;
+      const { __voided, ...calls } = saved as { __voided?: string[] } & typeof this.calls;
+      this.calls = calls;
+      this.voided = new Set(__voided ?? []);
+    }
   }
 
   /**
@@ -174,6 +181,24 @@ export class SolanaHouseChain implements ChainAdapter {
     return { keeper: this.keeper, creator: this.creator };
   }
 
+  /** Like enqueue, but resolves with the step's value (undefined when it failed; the failure is logged and kept in `failures`). */
+  private enqueueValue<T>(lane: string, name: string, step: () => Promise<T>): Promise<T | undefined> {
+    const prev = this.queues.get(lane) ?? Promise.resolve();
+    let out: T | undefined;
+    const next = prev.then(async () => {
+      try {
+        out = await step();
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.failures.push({ step: name, error: msg, at: Date.now() });
+        if (this.failures.length > 200) this.failures.shift();
+        this.log(`[chain] ${name} failed: ${msg}`);
+      }
+    });
+    this.queues.set(lane, next);
+    return next.then(() => out);
+  }
+
   private enqueue(lane: string, name: string, step: Step): Promise<void> {
     const prev = this.queues.get(lane) ?? Promise.resolve();
     const next = prev.then(async () => {
@@ -198,9 +223,17 @@ export class SolanaHouseChain implements ChainAdapter {
     if (this.o.stateFile) {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(this.calls));
+      writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500) }));
       renameSync(tmp, this.o.stateFile);
     }
+  }
+
+  private persist(): void {
+    if (!this.o.stateFile) return;
+    mkdirSync(dirname(this.o.stateFile), { recursive: true });
+    const tmp = `${this.o.stateFile}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ ...this.calls, __voided: [...this.voided].slice(-500) }));
+    renameSync(tmp, this.o.stateFile);
   }
 
   private stream(channel: ChannelName): string {
@@ -228,7 +261,8 @@ export class SolanaHouseChain implements ChainAdapter {
     const { keeper, creator } = await this.ready();
     const subject = base58Encode(fromHex(rootHex));
     const commitment = await this.client.pdas.proof.commit(creator, subject, COMMIT_KIND.CONFIG_ROOT);
-    const existing = await this.client.account<{ hash: Uint8Array }>("onair_proof", commitment, "Commitment");
+    // A System-owned account someone pre-funded at this PDA is not a commitment: send the commit and let `init` take it over.
+    const existing = (await this.client.existsOwned("onair_proof", commitment)) ? await this.client.account<{ hash: Uint8Array }>("onair_proof", commitment, "Commitment") : null;
     if (existing) {
       if (toHex(existing.hash) !== rootHex) throw new Error(`${what} commitment ${commitment} holds a different hash`);
       return;
@@ -238,8 +272,16 @@ export class SolanaHouseChain implements ChainAdapter {
     this.log(`[chain] ${what} ${rootHex.slice(0, 16)}… committed (${r.signature})`);
   }
 
+  /** Set once commitHouseConfig is asked for; windows open only after the config root is on chain (finding 11). */
+  private configRequested = false;
+  private configCommitted = false;
+
   commitHouseConfig(a: { configRoot: string }): Promise<void> {
-    return this.enqueue("config", "commitHouseConfig", () => this.commitRoot(a.configRoot, "house config root"));
+    this.configRequested = true;
+    return this.enqueue("config", "commitHouseConfig", async () => {
+      await this.commitRoot(a.configRoot, "house config root");
+      this.configCommitted = true;
+    });
   }
 
   commitPack(a: { packId: string; root: string; count: number }): Promise<void> {
@@ -248,11 +290,15 @@ export class SolanaHouseChain implements ChainAdapter {
 
   /* ---------------- windows ---------------- */
 
-  openCall(a: OpenCallArgs): Promise<void> {
+  openCall(a: OpenCallArgs): Promise<void | { lockAtMs: number }> {
     const secret = a.secret;
-    return this.enqueue(a.channel, `openCall ${a.channel} #${a.windowId}`, async () => {
+    // Own lane: opening the next window never waits behind the previous window's settle retries.
+    return this.enqueueValue(`${a.channel}:open`, `openCall ${a.channel} #${a.windowId}`, async () => {
       if (!secret) throw new Error("openCall needs the window secret to seal the on-chain commitment");
-      if (this.callFor(a.channel, a.windowId)) return;
+      if (this.configRequested && !this.configCommitted) await this.queues.get("config");
+      if (this.configRequested && !this.configCommitted) throw new Error("the house config root is not committed on chain yet; no window opens before it");
+      const known = this.callFor(a.channel, a.windowId);
+      if (known) return this.lockOf(known);
       const { keeper, creator } = await this.ready();
       const stream = this.stream(a.channel);
       const s = await this.client.account<StreamAccount>("onair_calls", stream, "Stream");
@@ -268,7 +314,14 @@ export class SolanaHouseChain implements ChainAdapter {
       const r = await this.client.send([open, commit], { payer: keeper, computeUnits: 400_000 });
       this.saveCall(a.channel, a.windowId, call);
       this.log(`[chain] open ${a.channel} #${a.windowId} -> call ${call} (${r.signature})`);
+      return this.lockOf(call);
     });
+  }
+
+  /** The chain's own lock time (ms) for a call: the drand round and the window start both derive from it. */
+  private async lockOf(call: string): Promise<{ lockAtMs: number } | void> {
+    const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
+    if (c && c.lock_at) return { lockAtMs: Number(c.lock_at) * 1000 };
   }
 
   lockCall(a: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void> {
@@ -297,6 +350,10 @@ export class SolanaHouseChain implements ChainAdapter {
       const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
       if (!c) throw new Error(`call ${call} does not exist`);
       if (c.phase === CALL_PHASE.SETTLED || c.phase === CALL_PHASE.VOIDED) return;
+      if (this.voided.has(call)) {
+        this.log(`[chain] ${a.channel} #${a.windowId} was voided by the runner; no verdict is written for it`);
+        return;
+      }
       if (c.phase === CALL_PHASE.OPEN) {
         await this.whenDue(async () => this.client.send([await this.ixs.lockCall(call, c.stream)], { payer: keeper }));
       }
@@ -314,7 +371,9 @@ export class SolanaHouseChain implements ChainAdapter {
       const verdictAddr = await this.client.pdas.proof.verdict(s.creator, call);
       const window = await this.client.pdas.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
       const outcome = a.outcome === "YES" ? OUTCOME.YES : OUTCOME.NO;
-      if (!(await this.client.fetchRaw(verdictAddr))) {
+      // Owned by onair_proof, not merely present: lamports sent to the PDA's address make a System-owned account there,
+      // which is no verdict (init converts it), so it must not stop the house from writing one.
+      if (!(await this.client.existsOwned("onair_proof", verdictAddr))) {
         const w = await this.client.account<{ revealed: boolean }>("onair_proof", window, "Commitment");
         if (!w) throw new Error(`window commitment for ${call} is missing`);
         if (!w.revealed) {
@@ -368,6 +427,8 @@ export class SolanaHouseChain implements ChainAdapter {
       const call = this.callFor(a.channel, a.windowId);
       if (!call) return; // never opened on chain: nothing to refund
       const { keeper } = await this.ready();
+      this.voided.add(call);
+      this.persist();
       await this.voidNow(call, keeper);
     });
   }

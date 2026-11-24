@@ -335,6 +335,16 @@ export class OnairClient {
     return { data: Uint8Array.from(Buffer.from(value.data[0], "base64")), owner: value.owner, lamports: BigInt(value.lamports) };
   }
 
+  /**
+   * True when `addr` holds an account owned by `program`. A pre-funded System-owned address (anyone can send lamports
+   * to a PDA's address) is NOT an account of the program: account() throws on it, existsOwned() says false so callers
+   * treat it as absent and let the program's `init` convert it.
+   */
+  async existsOwned(program: OnairProgram, addr: string): Promise<boolean> {
+    const raw = await this.fetchRaw(addr);
+    return !!raw && raw.owner === this.ids[program] && raw.data.length > 0;
+  }
+
   /** Decoded account, or null when it does not exist. `name` checks the type. */
   async account<T = Record<string, unknown>>(program: OnairProgram, addr: string, name?: string): Promise<T | null> {
     const raw = await this.fetchRaw(addr);

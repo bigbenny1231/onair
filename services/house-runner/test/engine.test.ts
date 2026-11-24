@@ -27,22 +27,36 @@ describe("Engine Room channel", () => {
     expect(bundle.inputs).toHaveLength(0);
   });
 
-  it("headline game: LLM moves via the gateway become signed inputs (illegal tries counted) and replay", async () => {
+  it("headline game: no window opens on it by default (the operator's gateway picks the moves mid-window)", async () => {
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, gateway: new AiGateway({ url: "http://127.0.0.1:1", deadlineMs: 200 }), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
+      cfg: { headlineUtc: "" },
+    });
+    await env.runUntil(T0 + 40_000, 500);
+    expect(env.of("phase", "engine-room").filter((e) => e.phase === "open")).toHaveLength(0);
+    expect(env.of("ply", "engine-room").length).toBeGreaterThan(10); // the game itself still airs live
+  });
+
+  it("headline game (HEADLINE_WINDOWS=true): LLM moves via the gateway become signed inputs (illegal tries counted) and replay", async () => {
     let calls = 0;
     // Mock gateway: the first try at each move is illegal, the second is a legal move of the live position.
     const envRef: { env?: Awaited<ReturnType<typeof makeEnv>> } = {};
-    const fetchImpl = async (_url: string, init: { body: string }) => {
+    const fetchImpl = async (url: string, init: { body: string }) => {
       calls += 1;
-      const { input } = JSON.parse(init.body) as { input: string };
-      const { attempt } = JSON.parse(input) as { attempt: number };
+      expect(url).toBe("http://gateway.test/v1/run");
+      const body = JSON.parse(init.body) as { job: string; requestId: string; input: { legalMoves: string[]; side: string } };
+      expect(body.job).toBe("headline_chess");
+      const attempt = Number(/-(\d+)$/.exec(body.requestId)![1]);
       const legal = envRef.env!.runner.engineRoom!.sim.legalMoves();
-      return { ok: true, status: 200, json: async () => ({ text: attempt === 1 ? "a1a1" : `I play ${legal[legal.length - 1]}` }) };
+      expect(body.input.legalMoves).toEqual(legal.slice(0, 256));
+      return { ok: true, status: 200, json: async () => ({ status: "ok", output: { move: attempt === 1 ? "a1a1" : legal[legal.length - 1] } }) };
     };
     const gateway = new AiGateway({ url: "http://gateway.test", deadlineMs: 2000, fetchImpl });
     const env = await makeEnv({
       channels: ["engine-room"],
       overrides: { engine, gateway, chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
-      cfg: { headlineUtc: "" },
+      cfg: { headlineUtc: "", headlineWindows: true },
     });
     envRef.env = env;
     await env.runUntil(T0 + 52_000, 500);

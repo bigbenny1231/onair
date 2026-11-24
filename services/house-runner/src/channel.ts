@@ -21,6 +21,8 @@ import {
   OPEN_MS,
   randomBytes,
   roundTimeMs,
+  secretHash as sealSecret,
+  startTickFor,
   TICK_HZ,
   VERDICT_MS,
   windowEntropy,
@@ -60,7 +62,12 @@ export interface CurrentWindow {
   question: BundleQuestion;
   secret: Uint8Array;
   openAtMs: number;
+  /** The call's lock time: the chain's lock_at when the adapter reports it (read after open_call), else openAtMs + OPEN_MS. */
   lockAtMs: number;
+  /** Sim tick at open, signed in the open message. */
+  openTick: number;
+  /** The one tick the window may start at: fixed from (openTick, drand round) before the beacon exists. */
+  startTick: number;
   recorder: WindowRecorder;
   round?: number;
   beaconSig?: string;
@@ -106,6 +113,10 @@ export abstract class HouseChannel<S> {
   settled: { windowId: number; outcome: Outcome; path: string }[] = [];
   /** Set when a step throws; the runner exits so the watchdog restarts from the last save. */
   fatal: Error | null = null;
+  /** Last signed live (out-of-window) checkpoint: the anchor a window's checkpoint 0 links to. */
+  private lastLive: { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string } | null = null;
+  voidedWindows = 0;
+  playedWindows = 0;
 
   constructor(name: ChannelName, deps: ChannelDeps) {
     this.name = name;
@@ -126,8 +137,8 @@ export abstract class HouseChannel<S> {
   protected async lockInputs(_cur: CurrentWindow): Promise<WindowInput[]> {
     return [];
   }
-  /** Whether a window may start at the current sim tick (Engine Room needs an even tick). */
-  protected canStartAt(_tick: number): boolean {
+  /** Whether a new window may open now (Engine Room: not while an LLM headline game is on, unless opted in). */
+  protected canOpen(): boolean {
     return true;
   }
   protected abstract makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial };
@@ -248,9 +259,14 @@ export abstract class HouseChannel<S> {
       return;
     }
     await this.stepLive();
-    // The window starts on the first tick boundary after the beacon is in hand; the state at this
-    // boundary is its initial state and its 30 s run from here.
-    if (this.phase === "beacon" && this.cur?.beaconSig && this.canStartAt(this.simTick())) return this.startWindow(at);
+    // The window starts at the one tick fixed at open (openTick + the drand round's time + START_GRACE_MS), never
+    // earlier or later, so the operator cannot choose it once the beacon is known. No beacon in hand then: void.
+    if (this.phase === "beacon" && this.cur) {
+      const cur = this.cur;
+      const t = this.simTick();
+      if (t === cur.startTick && cur.beaconSig && this.lastLive && this.lastLive.tick < t) return this.startWindow(at);
+      if (t >= cur.startTick) return this.voidWindow(at, t > cur.startTick ? `start tick ${cur.startTick} passed` : `drand round ${cur.round} not in hand at the committed start tick ${cur.startTick}${cur.beaconError ? ` (${cur.beaconError})` : ""}`);
+    }
     this.sinceCkpt += 1;
     if (this.sinceCkpt >= CHECKPOINT_TICKS[this.name]) {
       this.sinceCkpt = 0;
@@ -261,6 +277,7 @@ export abstract class HouseChannel<S> {
   private signCheckpoint(windowId: number, c: Checkpoint, cur: CurrentWindow | null): void {
     const signed = this.ck.sign(windowId, c);
     if (cur) cur.recorder.addCheckpoint(signed);
+    else this.lastLive = { windowId, tick: signed.tick, stateHash: signed.stateHash, prevDigest: signed.prevDigest, sig: signed.sig };
     this.lastCheckpoint = { tick: signed.tick, stateHash: signed.stateHash, sig: signed.sig, windowId };
     this.deps.emit({ type: "checkpoint", channel: this.name, windowId, tick: signed.tick, stateHash: signed.stateHash, prevDigest: signed.prevDigest, sig: signed.sig, inWindow: !!cur });
   }
@@ -268,34 +285,57 @@ export abstract class HouseChannel<S> {
   /* ---- phases ---- */
 
   private async open(at: number): Promise<void> {
+    if (!this.canOpen()) {
+      this.phaseEndsAt = at + VERDICT_MS;
+      return;
+    }
     const windowId = this.nextWindowId++;
     const question = this.drawQuestion(windowId);
     const secret = randomBytes(32);
     const recorder = new WindowRecorder({ channel: this.name, windowId, signer: this.deps.signer, configRoot: this.deps.configRoot, drandChain: this.deps.beacon.chain, sim: this.simInfo() });
     const openAtMs = Math.round(at);
-    const lockAtMs = openAtMs + OPEN_MS;
-    const { msg, sig } = recorder.sealOpen({ openAtMs, lockAtMs, question, secret });
-    this.cur = { windowId, question, secret, openAtMs, lockAtMs, recorder, inputs: [], display: {} };
+    let lockAtMs = openAtMs + OPEN_MS;
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs } satisfies Inflight);
+    // The call opens on chain first: open_call fixes lock_at from the block time, and the drand round (and so the start
+    // tick) must come from that lock_at, not from this process's clock. The open message is signed after, still long before
+    // the beacon exists.
+    const secretHashHex = bytesToHex(sealSecret(secret));
+    const opened = await this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: secretHashHex, openAtMs, lockAtMs, secret });
+    if (opened && typeof opened.lockAtMs === "number") lockAtMs = opened.lockAtMs;
+    if (this.deps.chain.callFor && !this.deps.chain.callFor(this.name, windowId)) {
+      const reason = "the call could not be opened on chain";
+      this.deps.log(`[${this.name}] skip #${windowId}: ${reason}`);
+      this.phase = "verdict";
+      this.phaseEndsAt = at + VERDICT_MS;
+      this.voidedWindows += 1;
+      this.deps.emit({ type: "verdict", channel: this.name, windowId, outcome: "VOID", reason, question: { id: question.id, text: question.text } });
+      this.afterVerdict(null);
+      this.commit();
+      return;
+    }
+    const openTick = this.simTick();
+    const { sig } = recorder.sealOpen({ openAtMs, lockAtMs, openTick, question, secret });
+    const round = lockRound(this.deps.beacon.chain, lockAtMs);
+    const startTick = startTickFor(this.name, { openTick, openAtMs, roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
+    this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, round, recorder, inputs: [], display: {} };
     this.phase = "open";
     this.phaseEndsAt = lockAtMs;
     this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs } satisfies Inflight);
     const open = recorder.open!;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, sig: open.sig });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, openTick, startTick, sig: bytesToHex(sig) });
     this.onOpen(this.cur);
-    await this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: open.secretHash, openAtMs, lockAtMs, openMsg: msg, openSig: sig, secret });
   }
 
   private async lock(at: number): Promise<void> {
     const cur = this.cur!;
-    cur.round = lockRound(this.deps.beacon.chain, cur.lockAtMs);
     cur.inputs = await this.lockInputs(cur);
     for (const inp of cur.inputs) {
       const s = cur.recorder.addInput(inp);
       this.deps.emit({ type: "input", channel: this.name, windowId: cur.windowId, ...s });
     }
     this.phase = "beacon";
-    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round), at: Math.round(at) });
-    await this.deps.chain.lockCall({ channel: this.name, windowId: cur.windowId, drandRound: cur.round, lockAtMs: cur.lockAtMs });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at) });
+    await this.deps.chain.lockCall({ channel: this.name, windowId: cur.windowId, drandRound: cur.round!, lockAtMs: cur.lockAtMs });
   }
 
   private async startWindow(at: number): Promise<void> {
@@ -304,7 +344,7 @@ export abstract class HouseChannel<S> {
     const entropy = windowEntropy(hexToBytes(cur.beaconSig!), cur.secret);
     const { run, initial } = this.makeRun(cur, entropy, cur.inputs);
     cur.run = run;
-    cur.recorder.start(run, initial);
+    cur.recorder.start(run, initial, { ...this.lastLive! });
     this.phase = "watch";
     this.prevEntropy = entropy;
     const call = this.deps.chain.callFor?.(this.name, cur.windowId);
@@ -325,6 +365,7 @@ export abstract class HouseChannel<S> {
     const { bundle, verdictMsg, verdictSig } = cur.recorder.finish({ outcome, finalStateHash, ...(reveal ? { reveal } : {}), display });
     const path = this.deps.store.writeBundle(bundle);
     const bundleUrl = `${this.deps.publicBaseUrl}/bundles/${this.name}/${cur.windowId}.json`;
+    this.playedWindows += 1;
     this.settled.push({ windowId: cur.windowId, outcome, path });
     if (this.settled.length > 50) this.settled.shift();
     // The window's last checkpoint was 2 s before its end: sign the final state now to keep the cadence.
@@ -362,7 +403,8 @@ export abstract class HouseChannel<S> {
     this.phase = "verdict";
     this.phaseEndsAt = at + VERDICT_MS;
     this.cur = null;
-    this.deps.emit({ type: "verdict", channel: this.name, windowId: cur.windowId, at: Math.round(at), outcome: "VOID", reason, secret: bytesToHex(cur.secret), question: { id: cur.question.id, text: cur.question.text } });
+    this.voidedWindows += 1;
+    this.deps.emit({ type: "verdict", channel: this.name, windowId: cur.windowId, at: Math.round(at), outcome: "VOID", reason: `${reason}. Entries are refunded on chain: before lock at once, after lock when the reveal deadline passes.`, advisory: true, secret: bytesToHex(cur.secret), question: { id: cur.question.id, text: cur.question.text } });
     await this.deps.chain.voidCall({ channel: this.name, windowId: cur.windowId, reason });
     this.afterVerdict(null);
     this.commit();
@@ -422,6 +464,8 @@ export abstract class HouseChannel<S> {
       drandRound: this.cur?.round ?? null,
       lastCheckpoint: this.lastCheckpoint,
       lastSettled: this.settled.at(-1) ?? null,
+      voidedWindows: this.voidedWindows,
+      playedWindows: this.playedWindows,
       fatal: this.fatal?.message ?? null,
     };
   }

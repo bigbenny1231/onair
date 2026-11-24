@@ -10,6 +10,11 @@ export const BEACON_MAX_DELAY_MS = 5_000;
 /** If the beacon cannot be fetched and verified this long after its round time, the window voids. */
 export const BEACON_TIMEOUT_MS = 10_000;
 export const CHECKPOINT_MS = 2_000;
+/**
+ * The window starts this long after its drand round lands (and never earlier or later): the start tick is a pure
+ * function of the signed open message and the round, so the operator cannot choose it once the beacon is known.
+ */
+export const START_GRACE_MS = 3_000;
 
 export const CHANNELS = ["botball", "engine-room", "hilo"] as const;
 export type ChannelName = (typeof CHANNELS)[number];
@@ -39,4 +44,16 @@ export function checkpointOffsets(channel: ChannelName): number[] {
   const out: number[] = [];
   for (let t = 0; t <= WATCH_TICKS[channel]; t += CHECKPOINT_TICKS[channel]) out.push(t);
   return out;
+}
+
+/**
+ * The only tick a window may start at: the first tick START_GRACE_MS after the drand round's time, counted from the
+ * sim tick signed in the open message (`openTick` at `openAtMs`). Engine Room starts on an even tick. Integer math only,
+ * so Node and every browser agree. verify() recomputes this from the bundle.
+ */
+export function startTickFor(channel: ChannelName, p: { openTick: number; openAtMs: number; roundAtMs: number }): number {
+  const ms = Math.max(0, Math.round(p.roundAtMs) + START_GRACE_MS - Math.round(p.openAtMs));
+  let t = p.openTick + Math.floor((ms * TICK_HZ[channel] + 999) / 1000);
+  if (channel === "engine-room" && t % 2 !== 0) t += 1;
+  return t;
 }

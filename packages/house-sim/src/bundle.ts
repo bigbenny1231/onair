@@ -49,12 +49,17 @@ export interface ReplayBundle {
   configRoot: string;
   sim: { version: string; physics?: string; engine?: string };
   drandChain: DrandChain;
-  open: { openAtMs: number; lockAtMs: number; secretHash: string; questionId: number; questionHash: string; sig: string };
+  open: { openAtMs: number; lockAtMs: number; openTick: number; secretHash: string; questionId: number; questionHash: string; sig: string };
   question: BundleQuestion;
   drand: { round: number; signature: string };
   /** Window secret revealed at verdict, hex (32 bytes). */
   secret: string;
   startTick: number;
+  /**
+   * The last signed live checkpoint before the window (same continuous chain; checkpoint 0 links to it by prevDigest).
+   * It ties the initial snapshot to the public feed: anyone who recorded the live feed can compare it.
+   */
+  liveAnchor: { windowId: number; tick: number; stateHash: string; prevDigest: string; sig: string };
   initial: BundleInitial;
   inputs: SignedInput[];
   checkpoints: SignedCheckpoint[];

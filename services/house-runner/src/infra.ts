@@ -1,5 +1,6 @@
 /** Clock, feed key, beacon sources, chain adapter and disk stores for the house runner. */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   BEACON_MIN_DELAY_MS,
@@ -115,6 +116,8 @@ export function loadFeedSigner(env: NodeJS.ProcessEnv, log: (m: string) => void)
     if (seed.length !== 32) throw new Error("HOUSE_FEED_KEY_FILE must hold a 32-byte hex Ed25519 seed");
     return { signer: signerFromSeed(seed), ephemeral: false };
   }
+  // A throwaway key can never be the house creator's registered feed key: with the Solana adapter that is a misconfiguration.
+  if (env.CHAIN_ADAPTER === "solana") throw new Error("CHAIN_ADAPTER=solana needs HOUSE_FEED_KEY_FILE (the house creator's feed key); an in-memory key would sign windows nobody can verify");
   log("No HOUSE_FEED_KEY_FILE: using an in-memory feed key for this process only (local runs).");
   return { signer: signerFromSeed(randomBytes(32)), ephemeral: true };
 }
@@ -212,8 +215,6 @@ export interface OpenCallArgs {
   secretHash: string;
   openAtMs: number;
   lockAtMs: number;
-  openMsg: Uint8Array;
-  openSig: Uint8Array;
   /**
    * The window secret (appended in wave 2). The Solana adapter needs it at open to seal the on-chain
    * window commitment sha256("ONAIR_WINDOW_V1\0" || call || secret). It stays in this process and is
@@ -241,7 +242,8 @@ export interface SettleArgs {
 export interface ChainAdapter {
   commitHouseConfig(args: { configRoot: string; parts: { key: string; value: string }[] }): Promise<void>;
   commitPack(args: { packId: string; root: string; count: number }): Promise<void>;
-  openCall(args: OpenCallArgs): Promise<void>;
+  /** Resolves once the call exists on chain, with the chain's own lock time when it has one (the drand round comes from it). */
+  openCall(args: OpenCallArgs): Promise<void | { lockAtMs: number }>;
   lockCall(args: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void>;
   settle(args: SettleArgs): Promise<void>;
   voidCall(args: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
@@ -278,7 +280,7 @@ export class LoggingChainAdapter implements ChainAdapter {
   commitPack(a: Parameters<ChainAdapter["commitPack"]>[0]) {
     return this.record("commitPack", a);
   }
-  openCall(a: OpenCallArgs) {
+  openCall(a: OpenCallArgs): Promise<void | { lockAtMs: number }> {
     const { secret: _sealed, ...rest } = a;
     return this.record("openCall", rest);
   }
@@ -323,6 +325,16 @@ export class DiskStore {
   readBundle(channel: ChannelName, windowId: number): string | null {
     const p = this.bundlePath(channel, windowId);
     return existsSync(p) ? readFileSync(p, "utf8") : null;
+  }
+
+  async readBundleAsync(channel: ChannelName, windowId: number): Promise<string | null> {
+    const p = this.bundlePath(channel, windowId);
+    try {
+      return await readFile(p, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
   }
 
   writeJson(rel: string, value: unknown): void {
