@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export CARGO_TARGET_DIR="$ROOT/target/idl-build"
 progs=${*:-onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins}
-mkdir -p idls
+mkdir -p idls "$CARGO_TARGET_DIR"
 for p in $progs; do
   echo "== idl $p"
   (cd "programs/$p" && anchor idl build -p "$p" -o "$ROOT/idls/$p.json" >/dev/null 2>"$CARGO_TARGET_DIR/$p.idl.log") \
