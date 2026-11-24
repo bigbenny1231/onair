@@ -9,4 +9,4 @@ if [ -n "${HTTPS_PROXY:-}" ]; then
   [ -d /root/.ccr ] && PROXY_ARGS+=(-v /root/.ccr:/root/.ccr:ro -e SSL_CERT_FILE=/root/.ccr/ca-bundle.crt -e CARGO_HTTP_CAINFO=/root/.ccr/ca-bundle.crt)
 fi
 exec docker run --rm --network host -v "$ROOT":/w -v onair-cargo:/root/.cargo/registry "${PROXY_ARGS[@]}" \
-  -w /w solanafoundation/anchor:v1.0.2 bash -lc "$*"
+  -w /w solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b bash -lc "$*"
