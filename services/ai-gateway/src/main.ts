@@ -1,0 +1,23 @@
+import { buildFromEnv } from "./app.js";
+import { createGatewayServer } from "./server.js";
+
+const { gateway, token, logger, dryRun, missing } = buildFromEnv();
+if (!token && process.env.GATEWAY_ALLOW_NO_AUTH !== "true") {
+  logger.log("error", "GATEWAY_TOKEN is required (set GATEWAY_ALLOW_NO_AUTH=true only for local development)");
+  process.exit(1);
+}
+const port = Number(process.env.PORT ?? 8787);
+const host = process.env.HOST ?? "0.0.0.0";
+const server = createGatewayServer({ gateway, token, logger });
+server.listen(port, host, () => {
+  logger.log("info", "ai-gateway listening", {
+    port,
+    dryRun,
+    capUsd: gateway.config.monthlyCapUsd,
+    fingerprint: gateway.fingerprint().hash,
+    notConfigured: missing,
+  });
+});
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  process.on(sig, () => server.close(() => process.exit(0)));
+}
