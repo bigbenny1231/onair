@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { fmt, money, streams, useWallet, vaults } from "@/data";
+import { fmt, money, onChain, streams, useWallet, vaults } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
 import { Chip, Glow, Sparkline, Stat, Tabs } from "@/components/ui";
@@ -22,7 +22,10 @@ export default function Portfolio() {
   const open = mine.filter((p) => p.status === "open" || p.status === "pending");
   const calls = mine.filter((p) => p.kind === "call" && (p.status === "won" || p.status === "lost"));
   const won = calls.filter((p) => p.status === "won").length;
-  const pnlSeries = useMemo(() => { const now = Math.floor(Date.now() / 1000); let v = 0; return Array.from({ length: 30 }, (_, i) => { v += (Math.sin(i * 1.7) + 0.9) * (mode === "play" ? 80 : 0.8); return { time: now - (30 - i) * 86400, value: +v.toFixed(2) }; }); }, [mode]);
+  const pnlSeries = useMemo(() => (onChain ? realPnl(mine) : samplePnl(mode)), [mode, mine]);
+  // Mock mode shows a sample history under the session's own calls; on chain only the wallet's own record.
+  const past = onChain ? { won: 0, total: 0 } : { won: 123, total: 212 };
+  const hitRate = past.total + calls.length ? Math.round(((past.won + won) / (past.total + calls.length)) * 100) : 0;
   return (
     <Page className="pt-8">
       <section className={cn("relative overflow-hidden rounded-[28px] p-6 md:p-9", "surface")}>
@@ -31,14 +34,16 @@ export default function Portfolio() {
           <div>
             <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · devnet test SOL, no value"}</Chip>
             <div className="mt-4 text-[46px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Ticker value={w.balance[mode]} format={(n) => money(n, mode)} flash /></div>
-            <p className="mt-3 text-[14px] text-fg-3">{mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`}</p>
+            <p className="mt-3 text-[14px] text-fg-3">{onChain
+              ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.eligible ? " · eligibility pass active" : ""}`)
+              : (mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`)}</p>
           </div>
           <ModeSwitch />
         </div>
         <div className="relative mt-8 grid grid-cols-2 gap-6 md:grid-cols-4">
           <Stat label="P&L · 30d" value={`${w.pnl30[mode] >= 0 ? "+" : ""}${money(w.pnl30[mode], mode)}`} tone={w.pnl30[mode] >= 0 ? "yes" : "no"} />
-          <Stat label="Calls won" value={`${123 + won} / ${212 + calls.length}`} sub={`${Math.round(((123 + won) / (212 + calls.length)) * 100)}% hit rate`} />
-          <Stat label="Best streak" value="9 straight" />
+          <Stat label="Calls won" value={`${past.won + won} / ${past.total + calls.length}`} sub={`${hitRate}% hit rate`} />
+          <Stat label="Best streak" value={onChain ? `${bestStreak(calls)} straight` : "9 straight"} />
           <Stat label="Open positions" value={open.length} />
         </div>
       </section>
@@ -116,3 +121,19 @@ function VaultsTab() {
     </div>
   );
 }
+
+/** Mock mode: a sample 30-day curve. */
+function samplePnl(mode: "play" | "real") { const now = Math.floor(Date.now() / 1000); let v = 0; return Array.from({ length: 30 }, (_, i) => { v += (Math.sin(i * 1.7) + 0.9) * (mode === "play" ? 80 : 0.8); return { time: now - (30 - i) * 86400, value: +v.toFixed(2) }; }); }
+/** On chain: cumulative result of the wallet's settled positions, per day over 30 days. */
+function realPnl(ps: Position[]) {
+  const now = Math.floor(Date.now() / 1000), day = 86400;
+  const done = ps.filter((p) => (p.status === "won" || p.status === "lost" || p.status === "closed") && p.payout != null);
+  let v = 0;
+  return Array.from({ length: 30 }, (_, i) => {
+    const from = now - (30 - i) * day, to = from + day;
+    for (const p of done) { const t = p.at / 1000; if (t >= from && t < to) v += (p.payout ?? 0) - p.size; }
+    return { time: from, value: +v.toFixed(2) };
+  });
+}
+/** Longest run of won calls, oldest first. */
+function bestStreak(calls: Position[]) { let best = 0, run = 0; for (const p of [...calls].sort((a, b) => a.at - b.at)) { run = p.status === "won" ? run + 1 : 0; best = Math.max(best, run); } return best; }

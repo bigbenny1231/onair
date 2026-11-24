@@ -1,9 +1,11 @@
 /**
- * Indexer REST client (docs/build/INDEXER_API.md) and the catalog that maps app ids to on-chain accounts.
- * Every method gives undefined when no indexer is configured or the call fails, so callers fall back to
- * RPC reads (getProgramAccounts / single accounts) through the ChainPort.
+ * Indexer REST client for the routes services/indexer serves (docs/build/INDEXER_API.md) and the catalog that
+ * maps app ids to on-chain accounts. The indexer already answers in the app's contract shapes: amounts are
+ * SOL-equivalent numbers (Play points / 100), times unix ms, outcomes "YES" / "NO", ids are addresses.
+ * Every method gives undefined when no indexer is configured or the call fails, so callers fall back to RPC
+ * reads (getProgramAccounts / single accounts) through the ChainPort.
  */
-import type { Mode } from "../types";
+import type { Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, Resolver, Ride, SegmentMarket, Vault, VaultLogEntry } from "../types";
 
 export type PerMode = Partial<Record<Mode, string>>;
 export interface Catalog {
@@ -16,18 +18,30 @@ export interface Catalog {
 }
 export const emptyCatalog = (): Catalog => ({ streams: [], markets: [], perps: [], coins: [], vaults: [] });
 
-export interface IxCall { address: string; index: number; phase: number; outcome: number; question: string | null; questionHash: string; openedAt: number; lockAt: number; watchStartsAt: number; watchEndsAt: number; drandRound: number; yesPool: string; noPool: string; ride: string | null; mode: Mode; settledAt: number }
-export interface IxRide { address: string; id: number; status: number; surviveSide: number; question: string | null; index: string; rungs: number; riders: number; balance: string; rungCall: string | null; history: { rung: number; call: string; survived: boolean; step: string }[] }
-export interface IxWallet { balances: Record<Mode, string>; eligible: boolean; pnl30: Record<Mode, string> }
-export interface IxPosition { id: string; kind: "call" | "ride" | "perp" | "market" | "coin" | "vault"; mode: Mode; status: "open" | "won" | "lost" | "closed"; at: number; tx: string; [k: string]: unknown }
-export interface IxMarket { link: string; pmMarket: string; stream: string; mode: Mode; kind: number; status: number; outcome: number; yesPriceBps: number; volume: string; endTs: number }
-export interface IxPerp { address: string; sym: string; mode: Mode; mark: string; change24h: number; oiLong: string; oiShort: string; borrowBpsHour: number; moment: boolean; settled: boolean }
-export interface IxCoin { mint: string; sym: string; mode: Mode; supply: string; holders: number; change24h: number; graduated: boolean; topHolders: { owner: string; amount: string }[] }
-export interface IxVault { address: string; kind: number; mode: Mode; tvl: string; navChange30d: number; drawdown: number; agents: number; quorum: [number, number]; series: number[] }
-export interface IxVaultLog { id: string; vault: string; agent: string; text: string; signed: [number, number]; tx: string; at: number }
-export interface IxProof { subject: string; grade: number; status: number; outcome: number; confidenceBps: number; modelsAgree: boolean; evidenceRoot: string; frameRoot: string | null; frameCount: number; drandRound: number; settledAt: number; disputeEndsAt: number; slot: number; tx: string | null; feedSig: string | null; panel: { wallet: string; vote: number; stake: string }[] }
-export interface IxResolver { wallet: string; stake: string; votesCorrect: number; votesWrong: number; votesMissed: number; joinedAt: number; onPanel: boolean }
-export interface IxDispute { address: string; subject: string; call: string; question: string | null; disputer: string; bond: string; mode: Mode; status: number; openedAt: number; endsAt: number; votes: { uphold: number; reject: number }; panel: number }
+/** `GET /v1/streams/:id/calls`, `/v1/calls/:id`: a LiveCall whose id and streamId are addresses. */
+export type IxCall = LiveCall;
+/** `GET /v1/streams/:id/ride`: a Ride plus its on-chain status; history callIds are call addresses. */
+export type IxRide = Ride & { status: "active" | "busted" | "ended" };
+/** A Position with sizes and payouts in SOL-equivalent; callId / streamId / rideId are addresses. */
+export type IxPosition = Position & { pnl?: number };
+/** `GET /v1/wallets/:addr`: balances and pnl in SOL-equivalent. */
+export interface IxWallet { address: string; balance: Record<Mode, number>; positions: IxPosition[]; pnl30: Record<Mode, number> }
+/** SegmentMarket keyed by MarketLink address; `yes` is meta while open (0 to 1), 1 or 0 once resolved. */
+export type IxMarket = SegmentMarket & { resolved: boolean };
+/** Perp keyed by PerpMarket address; `mark` and series values in cents (YES scale), change24h a fraction. */
+export type IxPerp = Perp & { id: string; settled: boolean };
+export type IxCoin = Coin & { mint: string };
+/** Vault keyed by address; navChange30d and drawdown are fractions; `kind` is the vault kind. */
+export type IxVault = Vault & { kind: number; mode: Mode; paused: boolean };
+/** Vault log entry; `vault` is the vault address. */
+export type IxVaultLog = VaultLogEntry;
+export type IxProof = Proof & { feedKey?: string; status: "pending" | "provisional" | "final" | "disputed" | "overturned"; mode: Mode };
+/** Resolver with its wallet; accuracy is a fraction. */
+export type IxResolver = Resolver & { wallet: string };
+/** Dispute whose callId is the call address. */
+export type IxDispute = Dispute;
+export interface IxLeader { rank: number; wallet: string; name: string; pnl: number; wins: number; calls: number; staked: number; winRate: number }
+export interface IxBadges { wallet: string; holder: boolean; coins: { mint: string; sym: string }[]; resolver: boolean; creator: boolean }
 
 export type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
@@ -43,19 +57,20 @@ export class Indexer {
   }
   catalog = () => this.get<Catalog>("/v1/catalog");
   calls = (stream: string, limit = 12) => this.get<IxCall[]>(`/v1/streams/${stream}/calls?limit=${limit}`);
-  currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/rides/current`);
+  currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/ride`);
   question = (hash: string) => this.get<{ text: string }>(`/v1/questions/${hash}`);
   wallet = (owner: string) => this.get<IxWallet>(`/v1/wallets/${owner}`);
-  positions = (owner: string) => this.get<IxPosition[]>(`/v1/wallets/${owner}/positions`);
   markets = () => this.get<IxMarket[]>("/v1/markets");
   perps = () => this.get<IxPerp[]>("/v1/perps");
-  marks = (perp: string, from: number) => this.get<{ time: number; value: string }[]>(`/v1/perps/${perp}/marks?from=${from}`);
   coins = () => this.get<IxCoin[]>("/v1/coins");
   vaults = () => this.get<IxVault[]>("/v1/vaults");
-  vaultLog = () => this.get<IxVaultLog[]>("/v1/vaults/log");
-  proof = (subject: string) => this.get<IxProof>(`/v1/proofs/${subject}`);
+  vaultLog = (limit = 60) => this.get<IxVaultLog[]>(`/v1/vaults/log?limit=${limit}`);
+  proof = (callAddress: string) => this.get<IxProof>(`/v1/proofs/${callAddress}`);
   resolvers = () => this.get<IxResolver[]>("/v1/resolvers");
   disputes = () => this.get<IxDispute[]>("/v1/disputes");
+  leaderboard = (mode: Mode, days = 30, limit = 50) => this.get<IxLeader[]>(`/v1/leaderboard?mode=${mode}&days=${days}&limit=${limit}`);
+  creator = (id: string) => this.get<{ id: string; authority: string; feedKey: string }>(`/v1/creators/${id}`);
+  badges = (wallet: string, stream?: string) => this.get<IxBadges>(`/v1/badges/${wallet}${stream ? `?stream=${stream}` : ""}`);
 }
 
 /** Catalog from the indexer, else the static catalog file, else empty (every chain lookup then misses). */

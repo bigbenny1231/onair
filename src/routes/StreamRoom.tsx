@@ -174,8 +174,8 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
   const [text, setText] = useState("");
   useEffect(() => { const el = ref.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length]);
   const v = useShowCoin(coin);
-  /** Deterministic: about a third of chatters are holders, with a level from their name. */
-  const flairOf = (who: string) => { if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
+  /** On chain: the relay's holder badge (indexer). Mock: about a third of chatters are holders, with a level from their name. */
+  const flairOf = (who: string, holder?: boolean) => { if (holder !== undefined) return who === "you" ? v?.lvl.idx ?? (holder ? 0 : -1) : holder ? 0 : -1; if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
       <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges", l: "Challenges" }]} />
@@ -189,8 +189,8 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
                 <Identicon seed={m.who} kind={m.who === "you" ? "you" : "holder"} tone={m.who === "you" ? "#ff4f1a" : undefined} size={18} className="mt-px" />
                 <div className="min-w-0">
                 {m.kind === "call" ? (
-                  <span className="-mt-0.5 inline-flex items-center gap-2 rounded-[10px] bg-white/[.03] px-2 py-1"><span className={cn("rounded-[5px] px-1.5 text-[10.5px] font-bold", m.side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white")}>{m.side}</span><span className={cn("font-semibold", m.who === "you" ? "text-tally" : "text-fg-2")}>{m.who}</span><span className="num text-fg-3">{fmt(m.amount ?? 0)} pts</span></span>
-                ) : <>{coin && <HolderFlair sym={coin} idx={flairOf(m.who)} />}<span className="font-semibold" style={{ color: m.who === "you" ? "#ff4f1a" : hueFor(m.who) }}>{m.who}</span> <span className="text-fg-1/90">{m.text}</span></>}
+                  <span className="-mt-0.5 inline-flex items-center gap-2 rounded-[10px] bg-white/[.03] px-2 py-1"><span className={cn("rounded-[5px] px-1.5 text-[10.5px] font-bold", m.side === "YES" ? "bg-yes text-ink-0" : "bg-no text-white")}>{m.side}</span><span className={cn("font-semibold", m.who === "you" ? "text-tally" : "text-fg-2")}>{m.who}</span><span className="num text-fg-3">{m.mode === "real" ? money(m.amount ?? 0, "real") : `${fmt(m.amount ?? 0)} pts`}</span></span>
+                ) : <>{coin && <HolderFlair sym={coin} idx={flairOf(m.who, m.holder)} />}<span className="font-semibold" style={{ color: m.who === "you" ? "#ff4f1a" : hueFor(m.who) }}>{m.who}</span> <span className="text-fg-1/90">{m.text}</span></>}
                 </div>
               </motion.div>
             ))}

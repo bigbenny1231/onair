@@ -41,7 +41,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     if (!b) { setReplay("idle"); toast({ title: "Replay posts when the window settles", tone: "neutral" }); return; }
     const r = await api.house.verify(b);
     setReplay(r.ok ? "ok" : "bad");
-    toast({ title: r.ok ? "Replay matches" : "Replay does not match", body: r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute.", tone: r.ok ? "yes" : "no" });
+    toast({ title: r.ok ? "Replay matches" : "Replay does not match", body: r.detail ?? (r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute."), tone: r.ok ? "yes" : "no" });
   };
   const verifyClip = async () => {
     setClip("running");

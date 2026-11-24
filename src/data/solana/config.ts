@@ -5,13 +5,14 @@
  *   VITE_CLUSTER        devnet | localnet | mainnet (burner Play keys and airdrops only off mainnet)
  *   VITE_INDEXER_URL    indexer REST base (docs/build/INDEXER_API.md); empty = getProgramAccounts fallback
  *   VITE_CATALOG_URL    catalog JSON when there is no indexer (default ./catalog.json)
+ *   VITE_RELAY_URL      services/relay base (http or ws): live house feed, room chat, replay bundles; empty = local sim, no chat
  *   VITE_PROOF_URL      proof worker HTTP base for Verify clip (docs/build/PROOF_WORKER.md; default /proof)
  *   VITE_SESSION_KEYS   on | off: one approval, then calls and rides are signed by an in-memory session key
  *   VITE_SESSION_CAP    session spend cap in base units (default 10000000000 = 10,000 pts or 10 SOL)
  */
 export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
-  indexerUrl?: string; catalogUrl: string; proofUrl: string;
+  indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
 }
 
@@ -28,6 +29,7 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     rpcUrl, cluster,
     wsUrl: over.wsUrl ?? env.VITE_RPC_WS ?? wsFor(rpcUrl),
     indexerUrl: over.indexerUrl ?? (env.VITE_INDEXER_URL || undefined),
+    relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),
     catalogUrl: over.catalogUrl ?? env.VITE_CATALOG_URL ?? "./catalog.json",
     proofUrl: over.proofUrl ?? env.VITE_PROOF_URL ?? "/proof",
     sessionKeys: over.sessionKeys ?? env.VITE_SESSION_KEYS !== "off",

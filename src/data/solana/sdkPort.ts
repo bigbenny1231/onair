@@ -112,6 +112,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       }
       return a;
     },
+    signMessage: (message) => wallet.signMessage(message),
     nowSecs,
 
     async stream(address) {

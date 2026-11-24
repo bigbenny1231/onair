@@ -46,7 +46,8 @@ export function useLiveCall(streamId: string) {
 
 export function useChat(streamId: string, max = 60) {
   const [msgs, set] = useState<ChatMsg[]>([]);
-  useEffect(() => { set(seedChat()); return api.streams.subscribeChat(streamId, (m) => set((xs) => [...xs.slice(-max + 1), m])); }, [streamId, max]);
+  // Mock mode opens on sample lines; on chain the room starts empty and fills with real messages.
+  useEffect(() => { set(DATA_SOURCE === "mock" ? seedChat() : []); return api.streams.subscribeChat(streamId, (m) => set((xs) => [...xs.slice(-max + 1), m])); }, [streamId, max]);
   return msgs;
 }
 
