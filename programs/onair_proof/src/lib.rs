@@ -191,13 +191,15 @@ fn check_subject_mode(subject: &Pubkey, mode: u8, rem: &[AccountInfo]) -> Result
     Ok(())
 }
 
-/// Resolvers in the registry with weight > 0. `info` must be the ResolverRegistry: owned by this program with
-/// its discriminator (only `initialize` creates one, at the [b"resolvers"] PDA). For the Real-mode open gate.
+/// Resolvers in the registry with weight > 0, for the Real-mode open gate. `info` counts only if it is the
+/// ResolverRegistry: owned by this program with its discriminator (only `initialize` creates one, at the
+/// [b"resolvers"] PDA); any other account counts 0, so the caller refuses with its own error.
 pub fn staked_resolvers(info: &AccountInfo) -> Result<usize> {
-    require_keys_eq!(*info.owner, crate::ID, ProofError::NotEnoughResolvers);
+    if *info.owner != crate::ID {
+        return Ok(0);
+    }
     let data = info.try_borrow_data()?;
-    let reg = ResolverRegistry::try_deserialize(&mut &data[..]).map_err(|_| error!(ProofError::NotEnoughResolvers))?;
-    Ok(reg.entries.iter().filter(|e| e.weight > 0).count())
+    Ok(ResolverRegistry::try_deserialize(&mut &data[..]).map_or(0, |reg| reg.entries.iter().filter(|e| e.weight > 0).count()))
 }
 
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");

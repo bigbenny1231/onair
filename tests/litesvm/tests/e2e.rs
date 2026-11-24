@@ -428,6 +428,12 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     env.ok(&[ix], &t, &[]);
 
     let cr = env.keeper.insecure_clone();
+    // The verdict can only be written once the market ended (wave 1f).
+    let end = env.pm_market(&k).end_ts;
+    let now = env.now();
+    if now <= end {
+        env.warp(end - now + 1);
+    }
     env.set_verdict(k.link, outcome::YES, status::PENDING);
     env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
     env.set_verdict(k.link, outcome::YES, status::FINAL); // review panel, then finalize after the window
@@ -437,11 +443,6 @@ fn e_market_resolved_from_real_review_panel_verdict() {
         env.get_anchor(&ph::pda(&[onair_proof::seeds::PANEL, env.verdict_of(&k.link).as_ref(), &[panel_kind::REVIEW]], &onair_proof::ID));
     assert!(panel.tallied && panel.result == outcome::YES);
 
-    let end = env.pm_market(&k).end_ts;
-    let now = env.now();
-    if now <= end {
-        env.warp(end - now + 1);
-    }
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let pm = env.pm_market(&k);
     assert!(pm.resolved && pm.winning_side == 1);

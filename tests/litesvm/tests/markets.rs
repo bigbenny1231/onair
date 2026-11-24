@@ -11,6 +11,12 @@ use onair_markets::{status, FeesRouted, LiquidityCollected, MarketCreated, Marke
 use solana_instruction::Instruction;
 use solana_signer::Signer;
 
+/// An account of an unrelated program: onair_proof reads no mode or timing from it (simulates a subject it
+/// could not read when the verdict was written, to reach the consumers' backstops).
+fn foreign_account() -> solana_account::Account {
+    solana_account::Account { lamports: 1_000_000, data: vec![1u8; 8], owner: Pubkey::new_from_array([9u8; 32]), executable: false, rent_epoch: 0 }
+}
+
 fn resolve_ix(env: &Env, k: &MarketKeys, cranker: &Pubkey) -> Instruction {
     Instruction {
         program_id: onair_markets::ID,
@@ -189,7 +195,6 @@ fn create_market_guards() {
 #[test]
 fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let mut env = Env::new();
-    // ends in 1200 s: the verdict's 600 s dispute window closes before the market does
     let k = env.create_market(9_010, 1_200, 5000);
     // Oracle vault liquidity through the grantee draw, deposited by the market authority
     let meta = env.deposit(&k, 1_000 * UNIT);
@@ -231,13 +236,15 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let wrong = env.token_account(&t1.pubkey(), 0);
     env.fails(&[route_ix(&env, &k, &cr.pubkey(), wrong)], &cr, &[], "WrongTokenAccount");
 
-    // resolve needs a final verdict and the pm-AMM end time
+    // resolve needs a final verdict, and the verdict can only be written once the market ended (wave 1f)
     env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "AccountNotInitialized");
+    let auth = env.creator.pubkey();
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 0, onair_proof::outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::SubjectNotReady));
+    env.warp(1_201);
     env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
     env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
     env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
-    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotEnded");
-    env.warp(601);
     let ot_before_collect = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     println!("resolve CU {}", meta.compute_units_consumed);
@@ -277,20 +284,18 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
 #[test]
 fn void_verdict_leaves_pm_amm_unresolved() {
     let mut env = Env::new();
-    // ends in 1200 s: the FINAL verdict (600 s dispute window) lands before the market ends
     let k = env.create_market(9_020, 1_200, 5000);
     env.deposit(&k, 500 * UNIT);
+    // A verdict, Void included, is written only once the market ended (wave 1f).
+    env.warp(1_201);
     env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
     let cr = env.keeper.insecure_clone();
-    // void needs no end time: holders redeem pairs on pm-AMM
+    // void leaves pm-AMM unresolved: holders redeem pairs on pm-AMM
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
     assert!(!env.pm_market(&k).resolved);
-    // Finding 3 (reviewer test c): the Oracle principal comes back from a voided market. Not before
-    // the market's end time (pm-AMM refuses LP withdrawals while trading is open).
-    env.fails(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[], "VoidBeforeEnd");
-    env.warp(601);
+    // Finding 3 (reviewer test c): the Oracle principal comes back from a voided market.
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
@@ -315,10 +320,10 @@ fn void_market_after_trading_returns_oracle_funds() {
     let (y1, n1) = env.trader_accounts(&t1.pubkey(), &k);
     let ix = env.swap_ix(&k, &t1.pubkey(), c1, y1, n1, true, 200 * UNIT);
     env.ok(&[ix], &t1, &[]);
+    env.warp(401);
     env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
     let cr = env.keeper.insecure_clone();
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
-    env.warp(401);
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
@@ -336,8 +341,8 @@ fn no_verdict_resolves_no_side() {
     let mut env = Env::new();
     let k = env.create_market(9_030, 400, 3000);
     env.deposit(&k, 500 * UNIT);
-    env.set_verdict(k.link, onair_proof::outcome::NO, onair_proof::status::FINAL);
     env.warp(401);
+    env.set_verdict(k.link, onair_proof::outcome::NO, onair_proof::status::FINAL);
     let cr = env.keeper.insecure_clone();
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let m = env.pm_market(&k);
@@ -365,12 +370,13 @@ fn wrong_mode_verdict_is_refused_at_write_and_voids_the_market_only_once_final()
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!(raw[onair_proof::params::MARKET_LINK_MODE_OFFSET], link.mode);
     assert_eq!(link.mode, 0);
+    env.warp(401);
     let auth = env.creator.pubkey();
     let r = env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 1, onair_proof::outcome::YES, 0);
     h::expect_code(r, u32::from(onair_proof::ProofError::BadMode));
-    // Backstop: the link is unreadable while the verdict is written (simulated).
+    // Backstop: the link is unreadable while the verdict is written (simulated by an account of another program).
     let saved = env.svm.get_account(&k.link).unwrap();
-    env.svm.set_account(k.link, solana_account::Account::default()).unwrap();
+    env.svm.set_account(k.link, foreign_account()).unwrap();
     h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 1, onair_proof::outcome::YES, 0));
     env.svm.set_account(k.link, saved).unwrap();
     let cr = env.keeper.insecure_clone();
@@ -384,7 +390,6 @@ fn wrong_mode_verdict_is_refused_at_write_and_voids_the_market_only_once_final()
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
     assert!(!env.pm_market(&k).resolved);
-    env.warp(401);
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT);
     assert_eq!(env.oracle.state(&env.svm).outstanding, 0);
@@ -410,6 +415,7 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let rs: Vec<_> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let ck = env.creator.insecure_clone();
     h::bond(&mut env.svm, &ck, 0, 1_000 * UNIT);
+    env.warp(1_201);
     env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
     let auth = env.creator.pubkey();
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
@@ -426,7 +432,6 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
     assert_eq!(disp.slashed, 200 * UNIT);
     let cr = env.keeper.insecure_clone();
-    env.warp(1_201);
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let m = env.pm_market(&k);
     assert!(m.resolved);
@@ -444,6 +449,11 @@ fn unheard_market_dispute_lapses_to_void() {
     let mut env = Env::new();
     let k = env.create_market(9_103, 1_200, 5000);
     env.deposit(&k, 1_000 * UNIT);
+    // A dispute opens only while a panel could be drawn (wave 1f); nobody draws one here.
+    for _ in 0..3 {
+        env.stack.resolver(&mut env.svm);
+    }
+    env.warp(1_201);
     env.set_verdict(k.link, outcome::YES, vs::PROVISIONAL);
     let auth = env.creator.pubkey();
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
@@ -461,4 +471,91 @@ fn unheard_market_dispute_lapses_to_void() {
     let link: MarketLink = env.get_anchor(&k.link);
     assert_eq!((link.status, link.outcome), (status::VOID, outcome::VOID));
     assert!(!env.pm_market(&k).resolved);
+}
+
+// ------------------------------------------------------------------ wave 1f regressions
+
+/// Wave 1f item 1: no verdict on a market before its end (onair_proof reads MarketLink.end_ts at its pinned
+/// offset), nor on a market that does not exist yet (its link address is predictable). Backstop for an early
+/// verdict that still lands: it never resolves the market, which voids once the verdict is FINAL.
+#[test]
+fn verdict_before_the_market_ends_or_exists_is_refused_and_an_early_one_voids() {
+    let mut env = Env::new();
+    let auth = env.creator.pubkey();
+    // Not created yet: refused.
+    let future = MarketKeys::derive(9_111);
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &future.link, onair_proof::grade::FEED, 0, onair_proof::outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::WrongSubject));
+    let k = env.create_market(9_111, 400, 5000);
+    assert_eq!(k.link, future.link);
+    env.deposit(&k, 500 * UNIT);
+    let raw = env.svm.get_account(&k.link).unwrap().data;
+    let link: MarketLink = env.get_anchor(&k.link);
+    let o = onair_proof::params::MARKET_LINK_END_TS_OFFSET;
+    assert_eq!(i64::from_le_bytes(raw[o..o + 8].try_into().unwrap()), link.end_ts);
+    let r = env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 0, onair_proof::outcome::YES, 0);
+    h::expect_code(r, u32::from(onair_proof::ProofError::SubjectNotReady));
+    // Backstop: an early Yes lands while the link is unreadable (simulated).
+    let saved = env.svm.get_account(&k.link).unwrap();
+    env.svm.set_account(k.link, foreign_account()).unwrap();
+    h::ok(env.stack.settle_feed(&mut env.svm, &auth, &k.link, onair_proof::grade::FEED, 0, onair_proof::outcome::YES, 0));
+    env.svm.set_account(k.link, saved).unwrap();
+    let cr = env.keeper.insecure_clone();
+    env.warp(401);
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
+    assert!(v.settled_at < link.end_ts);
+    h::set_time(&mut env.svm, v.dispute_ends_at.max(link.end_ts));
+    h::ok(env.stack.finalize(&mut env.svm, &k.link));
+    let meta = env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    assert_eq!(events::<MarketResolved>(&meta.logs).pop().unwrap().outcome, onair_proof::outcome::VOID);
+    assert!(!env.pm_market(&k).resolved);
+    let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
+    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT);
+    env.check_vaults();
+}
+
+/// Wave 1f item 2: a Real-mode market opens only with the onair_proof ResolverRegistry passed (first trailing
+/// account) holding at least REAL_MIN_RESOLVERS staked resolvers. Play mode is not gated.
+#[test]
+fn real_market_opens_only_with_enough_staked_resolvers() {
+    use solana_instruction::AccountMeta;
+    let mut env = Env::new();
+    let c = env.creator.insecure_clone();
+    let native = onair_core::constants::NATIVE_MINT;
+    if !env.exists(&native) {
+        let ma = env.mint_auth.pubkey();
+        env.set_mint(native, &ma, 9);
+    }
+    let k = MarketKeys::derive(9_120);
+    let end = env.now() + 900;
+    let real_ix = |env: &Env, reg: Option<Pubkey>| {
+        let mut ix = create_ix(env, &k, &c.pubkey(), end, native);
+        let d = onair_markets::instruction::CreateMarket {
+            market_id: k.market_id,
+            end_ts: end,
+            name: "Real market".into(),
+            initial_price_bps: 5000,
+            kind: onair_markets::kind::STREAM,
+            mode: 1,
+            stream: Pubkey::new_unique(),
+            segment: 1,
+        };
+        ix.data = d.data();
+        if let Some(r) = reg {
+            ix.accounts.push(AccountMeta::new_readonly(r, false));
+        }
+        ix
+    };
+    env.fails(&[real_ix(&env, None)], &c, &[], "TooFewResolvers");
+    env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
+    env.fails(&[real_ix(&env, Some(h::p::proof_config()))], &c, &[], "TooFewResolvers");
+    for _ in 0..onair_proof::params::REAL_MIN_RESOLVERS - 1 {
+        env.stack.resolver(&mut env.svm);
+    }
+    env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
+    env.stack.resolver(&mut env.svm);
+    let meta = env.ok(&[real_ix(&env, Some(h::p::registry()))], &c, &[]);
+    assert_eq!(events::<MarketCreated>(&meta.logs).pop().unwrap().mode, 1);
+    // Play needs neither: every other market in this suite opens in Play with no registry passed.
 }
