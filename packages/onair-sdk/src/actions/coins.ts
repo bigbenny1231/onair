@@ -5,7 +5,7 @@
  */
 import { getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import * as ix from "../generated/coins/instructions";
-import { DBC_POOL_AUTHORITY, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, modeCode, type ModeCode, type ModeName } from "../constants";
+import { FUND_STATUS, VOTE_ACTION, VOTE_STATUS, DBC_POOL_AUTHORITY, SYSTEM_PROGRAM as SYSTEM_PROGRAM_ADDR, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, modeCode, type ModeCode, type ModeName } from "../constants";
 import * as pda from "../pda";
 import type { Reader } from "../accounts";
 
@@ -98,4 +98,128 @@ export async function claimPositionFeeIx(i: {
     dammPoolAuthority: dammAuth, dammPool: i.dammPool, position: i.position, tokenAVault: i.tokenAVault, tokenBVault: i.tokenBVault,
     tokenAMint: i.tokenAMint, tokenBMint: i.tokenBMint, positionNftAccount: i.positionNftAccount, dammEventAuthority: dammEvents, payer: i.payer,
   }, prog());
+}
+// ------------------------------------------------------------------ holder votes and creator funds (P6-02 / P6-03)
+
+import { ensureAtaIx } from "../mode";
+
+export { VOTE_ACTION, VOTE_STATUS, FUND_STATUS };
+
+/** sha256 of a UTF-8 title or question (what the program stores as title_hash / question_hash). */
+export async function textHash(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", te.encode(text)));
+}
+
+async function quoteProgram(read: Pick<Reader, "ownerOf">, quoteMint: Address): Promise<Address> {
+  return (await read.ownerOf(quoteMint)) === TOKEN_2022_PROGRAM ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM;
+}
+async function coinOrThrow(read: Pick<Reader, "coin">, coin: Address) {
+  const c = await read.coin(coin);
+  if (!c) throw new Error("coin not found");
+  return c;
+}
+
+/**
+ * Opens a holder vote on `coin`. The creator (or keeper) may open any action; a holder at the proposer level may open Signal and
+ * SpawnMarket votes (then `proposerToken` is the holder's own base-mint token account, attached automatically). Gives the vote address.
+ */
+export async function createVoteIx(read: Pick<Reader, "coin">, i: { proposer: TransactionSigner; coin: Address; action: number; target?: Address; amount?: bigint; param?: bigint; questionHash: Uint8Array; durationSecs: number | bigint }): Promise<{ ix: Instruction; vote: Address; id: bigint }> {
+  const c = await coinOrThrow(read, i.coin);
+  const vote = await pda.coins.vote(i.coin, c.nextVote);
+  const privileged = c.creator === i.proposer.address;
+  const instruction = ix.getCreateVoteInstruction({
+    config: await pda.coins.config(), coin: i.coin, vote, escrow: await pda.coins.voteEscrow(vote), baseMint: c.baseMint,
+    // the creator needs no holder token account; the keeper is told apart on chain by its address, so a non-creator passes its own
+    proposerToken: privileged ? undefined : await pda.ata(i.proposer.address, c.baseMint, TOKEN_2022_PROGRAM),
+    proposer: i.proposer, baseTokenProgram: TOKEN_2022_PROGRAM,
+    voteAction: i.action, target: i.target ?? (SYSTEM_PROGRAM_ADDR as Address), amount: i.amount ?? 0n, param: i.param ?? 0n, questionHash: i.questionHash, durationSecs: i.durationSecs,
+  }, prog());
+  return { ix: instruction, vote, id: c.nextVote };
+}
+
+/** Locks `amount` base tokens on `option` (0 = yes for fund and milestone votes) until the vote ends. */
+export async function castVoteIx(read: Pick<Reader, "coin">, i: { voter: TransactionSigner; coin: Address; vote: Address; option: 0 | 1; amount: bigint }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
+  return ix.getCastVoteInstruction({
+    config: await pda.coins.config(), coin: i.coin, vote: i.vote, escrow: await pda.coins.voteEscrow(i.vote), lock: await pda.coins.lock(i.vote, i.voter.address),
+    voterToken: await pda.ata(i.voter.address, c.baseMint, TOKEN_2022_PROGRAM), baseMint: c.baseMint, voter: i.voter, baseTokenProgram: TOKEN_2022_PROGRAM, option: i.option, amount: i.amount,
+  }, prog());
+}
+
+/** After the vote ended: the voter's locked tokens go back and the lock closes (rent to the voter). */
+export async function unlockVoteIx(read: Pick<Reader, "coin">, i: { voter: TransactionSigner; coin: Address; vote: Address }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
+  return ix.getUnlockInstruction({
+    vote: i.vote, escrow: await pda.coins.voteEscrow(i.vote), lock: await pda.coins.lock(i.vote, i.voter.address), voterToken: await pda.ata(i.voter.address, c.baseMint, TOKEN_2022_PROGRAM),
+    baseMint: c.baseMint, voter: i.voter, baseTokenProgram: TOKEN_2022_PROGRAM,
+  }, prog());
+}
+
+/** Permissionless: settles an ended vote (passed / failed). */
+export async function executeVoteIx(vote: Address): Promise<Instruction> {
+  return ix.getExecuteVoteInstruction({ config: await pda.coins.config(), vote }, prog());
+}
+
+/** The coin's creator opens a fund: `goal` quote base units by `deadline` (unix s), released in 1 to 4 milestones whose bps sum to 10,000. Gives the fund address. */
+export async function createFundIx(read: Pick<Reader, "coin" | "ownerOf">, i: { creator: TransactionSigner; coin: Address; goal: bigint; deadline: bigint | number; milestonesBps: number[]; titleHash: Uint8Array }): Promise<{ ix: Instruction; fund: Address; id: bigint }> {
+  const c = await coinOrThrow(read, i.coin);
+  const fund = await pda.coins.fund(i.coin, c.nextFund);
+  const instruction = ix.getCreateFundInstruction({
+    coin: i.coin, fund, vault: await pda.coins.fundVault(fund), quoteMint: c.quoteMint, creator: i.creator, quoteTokenProgram: await quoteProgram(read, c.quoteMint),
+    goal: i.goal, deadline: i.deadline, milestonesBps: i.milestonesBps, titleHash: i.titleHash,
+  }, prog());
+  return { ix: instruction, fund, id: c.nextFund };
+}
+
+/** Back a fund with `amount` of its quote token from the backer's own token account (Real: wrap first with wrapSolIxs). */
+export async function contributeIx(read: Pick<Reader, "ownerOf">, i: { backer: TransactionSigner; fund: Address; quoteMint: Address; amount: bigint }): Promise<Instruction> {
+  const tp = await quoteProgram(read, i.quoteMint);
+  return ix.getContributeInstruction({
+    fund: i.fund, vault: await pda.coins.fundVault(i.fund), contribution: await pda.coins.contribution(i.fund, i.backer.address),
+    source: await pda.ata(i.backer.address, i.quoteMint, tp), quoteMint: i.quoteMint, backer: i.backer, quoteTokenProgram: tp, amount: i.amount,
+  }, prog());
+}
+
+/** Settles the fund's next milestone with its executed RELEASE_MILESTONE vote (permissionless; pays the creator's own token account). */
+export async function releaseMilestoneIx(read: Pick<Reader, "ownerOf">, i: { fund: Address; vote: Address; creator: Address; quoteMint: Address }): Promise<Instruction> {
+  const tp = await quoteProgram(read, i.quoteMint);
+  return ix.getReleaseMilestoneInstruction({
+    fund: i.fund, vault: await pda.coins.fundVault(i.fund), vote: i.vote, creatorToken: await pda.ata(i.creator, i.quoteMint, tp), quoteMint: i.quoteMint, quoteTokenProgram: tp,
+  }, prog());
+}
+
+/** A backer's pro-rata refund once the fund failed or missed its goal; creates the backer's token account first when missing. */
+export async function refundFundIxs(read: Pick<Reader, "ownerOf">, i: { backer: TransactionSigner; fund: Address; quoteMint: Address }): Promise<Instruction[]> {
+  const tp = await quoteProgram(read, i.quoteMint);
+  const { ix: ata, ata: backerToken } = await ensureAtaIx(i.backer, i.backer.address, i.quoteMint, tp);
+  return [ata, ix.getRefundInstruction({
+    fund: i.fund, vault: await pda.coins.fundVault(i.fund), contribution: await pda.coins.contribution(i.fund, i.backer.address), backerToken, quoteMint: i.quoteMint, backer: i.backer, quoteTokenProgram: tp,
+  }, prog())];
+}
+
+async function partnerClaimAccounts(read: Pick<Reader, "coin" | "ownerOf">, coin: Address) {
+  const c = await coinOrThrow(read, coin);
+  return {
+    config: await pda.coins.config(), coin, feeClaimer: await pda.coins.feeClaimer(), dbcConfig: c.dbcConfig, pool: c.pool, holderFund: c.holderFund,
+    quoteVault: await pda.dbc.quoteVault(c.quoteMint, c.pool), quoteMint: c.quoteMint, quoteTokenProgram: await quoteProgram(read, c.quoteMint), dbcEventAuthority: await pda.dbc.eventAuthority(),
+  };
+}
+/** Permissionless: the DBC pool's partner surplus (quote left after the curve) goes into the coin's holder fund. */
+export async function claimPartnerSurplusIx(read: Pick<Reader, "coin" | "ownerOf">, coin: Address): Promise<Instruction> {
+  return ix.getClaimPartnerSurplusInstruction(await partnerClaimAccounts(read, coin), prog());
+}
+/** Permissionless: the pool's migration fee share goes into the coin's holder fund. */
+export async function claimMigrationFeeIx(read: Pick<Reader, "coin" | "ownerOf">, coin: Address): Promise<Instruction> {
+  return ix.getClaimMigrationFeeInstruction(await partnerClaimAccounts(read, coin), prog());
+}
+
+/** Pays an executed HOLDER_BASE_SPEND vote: `amount` base tokens from the coin's holder base account to the vote's target token account. */
+export async function holderBaseSpendIx(read: Pick<Reader, "coin">, i: { coin: Address; vote: Address; destination: Address }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
+  return ix.getHolderBaseSpendInstruction({ coin: i.coin, vote: i.vote, holderBase: await pda.coins.holderBase(i.coin), destination: i.destination, baseMint: c.baseMint, baseTokenProgram: TOKEN_2022_PROGRAM }, prog());
+}
+/** Pays an executed HOLDER_FUND_SPEND vote from the holder fund to the vote's target token account. */
+export async function fundSpendIx(read: Pick<Reader, "coin" | "ownerOf">, i: { coin: Address; vote: Address; destination: Address }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
+  return ix.getFundSpendInstruction({ coin: i.coin, vote: i.vote, holderFund: c.holderFund, destination: i.destination, quoteMint: c.quoteMint, quoteTokenProgram: await quoteProgram(read, c.quoteMint) }, prog());
 }

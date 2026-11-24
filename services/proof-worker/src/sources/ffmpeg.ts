@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { PassThrough, Readable } from "node:stream";
 import { JpegSplitter } from "./jpeg.js";
 import { AsyncQueue } from "./queue.js";
+import type { Cidr } from "./cidr.js";
 import { startRtmpGate } from "./rtmpgate.js";
 import type { CapturedFrame, FrameSource } from "./types.js";
 
@@ -40,6 +41,10 @@ export interface FfmpegSourceOptions {
   /** Segment files kept before ffmpeg reuses a name (32 x 2 s = 64 s of history). */
   segmentWrap?: number;
   now?: () => number;
+  /** Listener: only these address ranges may connect (PROOF_RTMP_ALLOW_CIDRS; unset = all). */
+  allowCidrs?: Cidr[];
+  /** Listener: a publisher that drops may reconnect with the same key within this long and the run (and its segment list) continues (default 10 s). */
+  reconnectGraceMs?: number;
   /** Tests only: let ffmpeg's own (unauthenticated) listener face the network. */
   ungatedListen?: boolean;
 }
@@ -178,6 +183,8 @@ export class FfmpegFrameSource implements FrameSource {
         host: u.hostname.replace(/^\[|\]$/g, ""),
         port: Number(u.port || 1935),
         streamName: name,
+        allowCidrs: this.o.allowCidrs,
+        reconnectGraceMs: this.o.reconnectGraceMs ?? 10_000,
         onPublish: (flv) => {
           if (this.closed) { flv.destroy(); return; }
           launch(this.o.input, () => void gate.close(), flv);

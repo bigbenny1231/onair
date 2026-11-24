@@ -4,6 +4,7 @@
  */
 import { bytesToHex, canonicalJson, pubkeyBytes, randomBytes, toBase58 } from "./bytes.ts";
 import { verifyAgainstChain, type CallChain } from "./chain.ts";
+import type { ClockGuard } from "./clockguard.ts";
 import { MemoryLedger, type SubjectLedger } from "./ledger.ts";
 import { templateById, validateCall, type CallSpec, type SeqEvent } from "./calls.ts";
 import type { FeedKey } from "./keystore.ts";
@@ -67,6 +68,8 @@ export interface BridgeOptions {
   ledger?: SubjectLedger;
   /** Reads the Call account for relay calls. Without it relay calls are refused unless trustRelayCalls. */
   chain?: CallChain;
+  /** Compares this machine's clock with the chain's; while the skew is above 2 s nothing is signed and no relay call is taken (RT-C-7). */
+  clockGuard?: ClockGuard;
   /** Accept relay calls without a chain check (local development only). */
   trustRelayCalls?: boolean;
   /** Settle frames above this size go without inline leaf messages (default MAX_SETTLE_FRAME_BYTES). */
@@ -171,6 +174,7 @@ export class Bridge {
     });
     this.timer = setInterval(() => this.tick(), this.o.tickMs ?? 250);
     this.timer.unref?.();
+    this.o.clockGuard?.start();
     await this.o.source.start({ raw: (r) => this.handleRaw(r), log: this.o.log, now: () => this.now() });
     this.o.log(`[bridge] session ${this.sessionHex} started for ${this.game}, feed key ${this.o.key.publicKeyBase58}`);
   }
@@ -178,6 +182,7 @@ export class Bridge {
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.o.clockGuard?.stop();
     await this.o.source.stop();
     this.tick();
     this.o.recorder?.write({ t: "end", atMs: this.now(), lastSeq: this.seq });
@@ -248,6 +253,7 @@ export class Bridge {
       this.o.log(`[calls] refused ${spec?.subject ?? "?"}: ${error}`);
       return { ok: false, error };
     };
+    if (this.o.clockGuard?.refusing()) return refuse("this machine's clock is out of step with the chain's; sync it (NTP)");
     const err = this.precheck(spec);
     if (err) return refuse(err);
     const key = canon(spec.subject);
@@ -315,6 +321,8 @@ export class Bridge {
     const now = this.now();
     const watermark = this.o.mapper.watermark();
     const maxLagMs = this.o.maxLagMs ?? 120_000;
+    // A clock that is out of step with the chain's would shift every window edge: judge nothing (the calls stay open) until it is synced.
+    if (this.o.clockGuard?.refusing()) return;
     for (const c of this.calls.values()) {
       if (c.settled || (c.retryAt !== undefined && now < c.retryAt)) continue;
       try {

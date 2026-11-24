@@ -92,7 +92,10 @@ function setup(over: { now?: number; fetch?: Parameters<typeof createSolanaServi
   let clock = (over.now ?? T0 + 2) * 1000;
   const mode = { m: "play" as Mode, subs: new Set<() => void>() };
   const api = createSolanaServices({
-    port, indexer: over.indexer ?? new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch, now: () => clock, pollMs: 60_000,
+    port, indexer: over.indexer ?? new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch,
+    // house channels take calls only while their live feed flows (P6-22): the fixture's feed is up
+    feed: { live: () => true, questions: new Map(), subscribe: () => () => undefined, subscribeCoaches: () => () => undefined, coaches: () => [] } as never,
+    now: () => clock, pollMs: 60_000,
     mode: { get: () => mode.m, subscribe: (cb) => { mode.subs.add(cb); return () => mode.subs.delete(cb); } },
   });
   return { port, api, setClock: (s: number) => { clock = s * 1000; } };

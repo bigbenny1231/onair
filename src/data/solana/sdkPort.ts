@@ -4,11 +4,11 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, callsClient, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
-import type { CallView, ChainPort, TxResult, WithdrawRequestView } from "./port";
+import type { CallView, ChainPort, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
 import { slippageBps } from "../settings";
 import type { WalletManager } from "./wallet";
 import { clearHint, ensureSalt, loadHint, loadSalt, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
@@ -239,6 +239,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     clearHint(owner);
     return "swept";
   }
+  wallet.beforeDisconnect = async () => { if (wallet.session) await endSessionQuiet(); };
   const spend = (amount: bigint) => { if (wallet.session) wallet.session.spent += amount; };
 
   async function callView(address: string): Promise<CallView | undefined> {
@@ -397,6 +398,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const [ip, ir, pts, lam, wsol] = await Promise.all([internal(owner, "play"), internal(owner, "real"), tokenBal(owner, await modeMint(0)), onair.client.lamports(A(owner)), tokenBal(owner, await modeMint(1))]);
       return { play: ip + pts, real: ir + lam + wsol };
     },
+    async wrappedSol(owner) { return tokenBal(owner, await modeMint(1)); },
     async appBalances(owner) { const [play, real] = await Promise.all([internal(owner, "play"), internal(owner, "real")]); return { play, real }; },
     async eligible(owner) { return !!(await read.profile(await pda.core.profile(A(owner))))?.eligible; },
     async perp(address) {
@@ -416,7 +418,10 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async coinPool(mint) {
       const coin = await read.coin(await pda.coins.coin(A(mint)));
       const pool = coin && (await read.virtualPool(coin.pool));
-      return pool ? { quoteReserve: pool.poolState.quoteReserve } : undefined;
+      if (!coin || !pool) return undefined;
+      const cfg = await read.poolConfig(coin.dbcConfig).catch(() => null);
+      const dbc = cfg ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
+      return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}) };
     },
     async verdict(subject) {
       const k = await proofKeys(subject); if (!k) return undefined;
@@ -648,6 +653,81 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     async vaultRequestWithdraw({ kind, mode: m, shares }) { return send([await admin.requestWithdrawIx(read, { owner: signer(), kind, mode: code(m), shares })]); },
     async vaultCancelWithdraw({ kind, mode: m, request }) { return send([await admin.cancelWithdrawIx({ owner: signer(), kind, mode: code(m), request: A(request) })]); },
+    async vaultNav({ kind, mode: m }) {
+      const vaultAddr = await pda.vaults.vault(kind, code(m));
+      const v = await read.vault(vaultAddr); if (!v) return undefined;
+      const supply = BigInt((await onair.rpc.getTokenSupply(v.shareMint, { commitment: "confirmed" }).send()).value.amount);
+      return { assets: math.vaultNav(v), shares: supply };
+    },
+
+    // ---- P6-02 / P6-03: instructions that had no path in the app
+    async claimDisputeRefund({ verdict }) { return send([await actions.proof.claimDisputeRefundIx(read, { verdict: A(verdict), disputer: signer() })]); },
+    async refundsDue(owner) {
+      return (await list.disputes()).filter(({ data: x }) => x.disputer === owner && x.refundOwed > 0n).map(({ address, data: x }) => ({ dispute: address, verdict: x.verdict, amount: x.refundOwed, mode: mOf(x.mode) }));
+    },
+    async resolverSelf(owner) {
+      const r = await read.resolver(await pda.proof.resolver(A(owner)));
+      return r ? { stake: r.stake, exitRequestedAt: Number(r.exitRequestedAt) } : undefined;
+    },
+    async requestUnstakeResolver() { return send([await actions.proof.requestUnstakeResolverIx(signer())]); },
+    async unstakeResolver() { return send([await actions.proof.unstakeResolverIx(signer())]); },
+    async coinVotes({ mint, owner }) {
+      const coin = await pda.coins.coin(A(mint));
+      const rows = await list.votesOf(coin);
+      const out: CoinVoteView[] = [];
+      for (const { address: a, data: v } of rows) {
+        const lock = owner ? await safe(async () => read.voteLock(await pda.coins.lock(a, A(owner)))) : undefined;
+        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
+      }
+      return out.sort((x, y) => y.id - x.id);
+    },
+    async coinFunds({ mint, owner }) {
+      const coin = await pda.coins.coin(A(mint));
+      const rows = await list.fundsOf(coin);
+      const out: CoinFundView[] = [];
+      for (const { address: a, data: f } of rows) {
+        const c = owner ? await safe(async () => read.contribution(await pda.coins.contribution(a, A(owner)))) : undefined;
+        out.push({ address: a, id: Number(f.id), creator: f.creator, titleHash: hex(f.titleHash), goal: f.goal, raised: f.raised, released: f.released, deadline: Number(f.deadline) * 1000, status: f.status, backers: f.backers, milestoneCount: f.milestoneCount, nextMilestone: f.nextMilestone, lastReleaseAt: Number(f.lastReleaseAt) * 1000, failMarkedAt: Number(f.failMarkedAt) * 1000, ...(c && c.amount > 0n ? { mine: c.amount } : {}) });
+      }
+      return out.sort((x, y) => y.id - x.id);
+    },
+    async castCoinVote({ mint, vote, option, amount }) { return send([await actions.coins.castVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote), option, amount })]); },
+    async executeCoinVote({ vote }) { return send([await actions.coins.executeVoteIx(A(vote))]); },
+    async unlockCoinVote({ mint, vote }) { return send([await actions.coins.unlockVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote) })]); },
+    async proposeCoinVote({ mint, action, questionHash, durationSecs }) {
+      const v = await actions.coins.createVoteIx(read, { proposer: signer(), coin: await pda.coins.coin(A(mint)), action, questionHash, durationSecs });
+      return { ...(await send([v.ix])), vote: v.vote };
+    },
+    async contributeToFund({ mint, fund, amount, mode: m }) {
+      const s = signer();
+      const c = await read.coin(await pda.coins.coin(A(mint)));
+      if (!c) throw new Error("This coin is not on chain");
+      // Real funds are wrapped SOL: top the wSOL account up first, like every other Real spend
+      const have = m === "real" ? await tokenBal(s.address, c.quoteMint) : 0n;
+      const pre = m === "real" ? await wrapSolIxs(s, amount > have ? amount - have : 0n) : [];
+      return send([...pre, await actions.coins.contributeIx(read, { backer: s, fund: A(fund), quoteMint: c.quoteMint, amount })]);
+    },
+    async refundFund({ mint, fund }) {
+      const c = await read.coin(await pda.coins.coin(A(mint)));
+      if (!c) throw new Error("This coin is not on chain");
+      return send(await actions.coins.refundFundIxs(read, { backer: signer(), fund: A(fund), quoteMint: c.quoteMint }));
+    },
+    async releaseFundMilestone({ mint, fund, vote }) {
+      const c = await read.coin(await pda.coins.coin(A(mint)));
+      const f = await read.fund(A(fund));
+      if (!c || !f) throw new Error("This fund is not on chain");
+      return send([await actions.coins.releaseMilestoneIx(read, { fund: A(fund), vote: A(vote), creator: f.creator, quoteMint: c.quoteMint })]);
+    },
+    async claimCoinPartner({ mint, kind }) {
+      const coin = await pda.coins.coin(A(mint));
+      return send([await (kind === "surplus" ? actions.coins.claimPartnerSurplusIx(read, coin) : actions.coins.claimMigrationFeeIx(read, coin))]);
+    },
+    async payCoinSpend({ mint, vote, kind }) {
+      const coin = await pda.coins.coin(A(mint));
+      const v = await read.vote(A(vote));
+      if (!v) throw new Error("This vote is not on chain");
+      return send([await (kind === "base" ? actions.coins.holderBaseSpendIx(read, { coin, vote: A(vote), destination: v.target }) : actions.coins.fundSpendIx(read, { coin, vote: A(vote), destination: v.target }))]);
+    },
   };
 
   async function waitSig(sig: string) {

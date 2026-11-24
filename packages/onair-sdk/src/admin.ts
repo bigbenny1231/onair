@@ -170,9 +170,9 @@ export async function createFundedMarketIxs(i: Parameters<typeof createMarketIx>
  * lookup table (paid by the admin; the pair is about 1.8 KB without one, over the 1232-byte limit) and sends both in one
  * transaction paid by the creator, signed by the creator and the admin.
  */
-export async function openFundedMarket(client: OnairClient, i: Parameters<typeof createFundedMarketIxs>[0], opts: { computeUnits?: number } = {}): Promise<SendResult> {
+export async function openFundedMarket(client: OnairClient, i: Parameters<typeof createFundedMarketIxs>[0], opts: { computeUnits?: number; /** who creates and pays the lookup table (default: the admin; a browser creator passes itself, the admin being a remote co-signer) */ lookupAuthority?: TransactionSigner } = {}): Promise<SendResult> {
   const ixs = await createFundedMarketIxs(i);
-  const lookupTables = await ensureLookupTable(client, i.admin, lookupAddressesFor(ixs));
+  const lookupTables = await ensureLookupTable(client, opts.lookupAuthority ?? i.admin, lookupAddressesFor(ixs));
   return client.send(ixs, i.creator, { computeUnits: opts.computeUnits ?? 800_000, lookupTables });
 }
 

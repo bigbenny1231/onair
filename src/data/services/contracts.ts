@@ -28,6 +28,12 @@ export interface StreamService {
   subscribeCall(streamId: string, cb: (c: LiveCall) => void): Unsub;
   subscribeChat(streamId: string, cb: (m: ChatMsg) => void): Unsub;
   sendChat(streamId: string, text: string): void;
+  /** Solana mode: follow a stream with a signed message to the indexer; `follows` lists the app stream ids this wallet follows. */
+  follow?(streamId: string): Promise<void>;
+  unfollow?(streamId: string): Promise<void>;
+  follows?(): Promise<string[]>;
+  /** Solana mode: called with a followed stream's app id when it goes live (indexer push, topic follows:<wallet>). */
+  subscribeLive?(cb: (streamId: string) => void): Unsub;
 }
 
 export interface ChatMsg {
@@ -83,9 +89,25 @@ export interface CoinService {
   price(sym: string): number;
   /** The curve itself: SOL per token at s million sold. */
   curvePrice(s: number): number;
-  quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number };
-  sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number };
+  /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
+  quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
+  sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };
   held(sym: string, mode: Mode): number;
+  /**
+   * Solana mode: has the coin's metadata (and image) changed since the screener judged it? The agents refetch the screened URI and compare digests
+   * (cached 5 min there). "changed": the screening no longer describes what the page shows, and buying is refused until it is screened again.
+   */
+  screening?(sym: string, mode: Mode): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown" } | undefined>;
+  /** Solana mode: lock the wallet's tokens of `sym` on a side of a holder vote (option 0 is the first option), until the vote ends. */
+  castVote?(input: { sym: string; voteId: string; option: 0 | 1; mode: Mode }): Promise<{ tx: string; locked: number }>;
+  /** Solana mode: settle an ended vote, or take the tokens a lock holds back once it ended. */
+  settleVote?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: back a creator fund (a viewer challenge) with `amount` in the mode's unit. */
+  backFund?(input: { sym: string; fundId: string; amount: number; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: a backer's refund of a failed or unfunded fund. */
+  refundFund?(input: { sym: string; fundId: string; mode: Mode }): Promise<{ tx: string; refunded: number }>;
+  /** Solana mode: every fund of a coin, newest first (the stream room lists them as challenges). */
+  funds?(sym: string, mode: Mode): Promise<(NonNullable<Coin["fund"]> & { chain: NonNullable<NonNullable<Coin["fund"]>["chain"]> })[]>;
   buy(input: { sym: string; sol: number; mode: Mode }): Promise<Receipt>;
   sell(input: { sym: string; tokens: number; mode: Mode }): Promise<{ sol: number; tx: string; note?: string }>;
 }
@@ -97,7 +119,7 @@ export interface VaultService {
   subscribeLog(cb: (e: VaultLogEntry) => void): Unsub;
   log(): VaultLogEntry[];
   /** Solana mode: the exit queue. `mine` is the owner's shares and queued withdraw requests; request / cancel move shares in and out of the queue. */
-  mine?(id: string, mode: Mode): Promise<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>;
+  mine?(id: string, mode: Mode): Promise<{ shares: number; /** what the held shares are worth now (the vault's NAV, in the mode's unit); absent when the NAV cannot be read */ value?: number; requests: { id: string; shares: number; value?: number; readyAt: number }[] }>;
   requestWithdraw?(input: { id: string; mode: Mode; fraction: number }): Promise<{ tx: string }>;
   cancelWithdraw?(input: { id: string; mode: Mode; request: string }): Promise<{ tx: string }>;
 }
@@ -121,6 +143,13 @@ export interface ResolverService {
   /** Joining takes Silver rep and a stake. The stake is paid in points (PTS) in both modes (10,000 by default, read from the chain on solana). */
   requirements(mode: Mode): { stake: number; tier: "Silver"; yourTier: "Bronze" | "Silver" | "Gold" };
   join(input: { stake: number; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: the wallet's own resolver stake and where its exit stands (undefined when it is not staked). `exitReadyAt` is unix ms. */
+  self?(): Promise<{ stake: number; exitRequestedAt?: number; exitReadyAt?: number } | undefined>;
+  /** Solana mode: announce an exit (the stake stays drawable for the exit delay), then take the stake back with `unstake`. */
+  requestExit?(): Promise<{ tx: string }>;
+  unstake?(): Promise<{ tx: string }>;
+  /** Solana mode: pull the bond or reward a ruling parked in the escrow for this wallet (claim_dispute_refund). */
+  claimRefund?(input: { disputeId: string }): Promise<{ tx: string }>;
   /** Bond is 10% of the pot, at least 0.05 and at most 0.5 SOL-equivalent (5 to 50 dispute units: 0.01 SOL in Real, 1 point in Play). */
   disputeBond(callId: string): number;
   openDispute(input: { callId: string; mode: Mode }): Promise<Dispute>;
@@ -159,7 +188,8 @@ export interface StudioState {
 export interface StudioService {
   state(): StudioState;
   subscribe(cb: () => void): Unsub;
-  goLive(): Promise<{ ingestUrl: string; streamKey: string }>;
+  /** Solana mode: `allowScreenShare` lets the worker use a screen share when there is no camera (off by default; frames are public). */
+  goLive(opts?: { allowScreenShare?: boolean }): Promise<{ ingestUrl: string; streamKey: string }>;
   endLive(): Promise<void>;
   /** `key` (appended): the Bridge's public key, pasted by the streamer; it becomes the feed key on chain. */
   connectGame(input: { game: string; key?: string }): Promise<{ key: string }>;
@@ -193,10 +223,39 @@ export interface CreatorDispute {
   /** What the console can crank: seat the panel, rule once it closed, or lapse it once no panel came in time. */
   next?: "draw" | "rule" | "lapse";
 }
+/** What the Studio's Launch tab puts on air (P6-01). */
+export type LaunchTemplate = "call" | "seg" | "ou" | "h2h" | "show" | "perp" | "chal" | "vote";
+export interface LaunchInput {
+  template: LaunchTemplate;
+  /** The question or title typed in step 2. */
+  question: string;
+  /** The Settings step's length. */
+  dur: "30s" | "5m" | "Segment" | "Stream";
+  /** The Settings step's max exposure, SOL-equivalent. */
+  exposure: number;
+  mode: Mode;
+}
+export interface LaunchResult {
+  /** What was opened on chain. */
+  kind: "call" | "market" | "perp" | "show" | "fund" | "vote";
+  /** Its address (call, market link, perp market, fund or vote). */
+  id: string;
+  tx: string;
+  /** Toast title and body. */
+  title: string; body: string;
+}
 export interface ShowService {
+  /**
+   * Solana mode: really open what the Launch tab's template names, on chain (call: open_call + proof worker; segment, over/under, head to head: a funded
+   * market; season perp: a funded market and its perp; game show: the next question of the committed pack; viewer challenge: a one-milestone creator
+   * fund on the creator's coin; holder vote: a coin vote). Absent in mock mode, where the tab only shows its sample toast.
+   */
+  launch?(input: LaunchInput): Promise<LaunchResult>;
   /** Salts and hashes every answer, then posts the pack's root before air. */
   commitPack(input: { title: string; questions: { q: string; answer: Side; /** Bridge-judged question: the game template and params published with the text. */ template?: string; params?: Record<string, unknown> }[] }): Promise<ShowPack>;
   pack(): ShowPack | undefined;
+  /** Solana mode: find this wallet's newest pack again from its encrypted backup (the browser copy was lost). Undefined when there is none. */
+  recoverPack?(): Promise<ShowPack | undefined>;
   /**
    * Solana mode: open ONE call whose question is a Bridge template's canonical sentence (sha256 of it goes on chain) and publish template and params
    * with it, so the creator's Bridge pins the call and judges it from the signed game feed (Grade F). Absent in mock mode.
@@ -227,7 +286,7 @@ export interface HouseService {
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */
-  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string; detail?: string }>;
+  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string; detail?: string; /** Solana mode: "re-run" when the window was replayed from its seed, "signature chain" when only the signed checkpoints were checked. */ method?: "re-run" | "signature chain" }>;
 }
 
 export interface WalletState {
@@ -238,6 +297,8 @@ export interface WalletState {
   claimable?: { wins: number; disputes: number };
   /** Solana mode: what the app wallet (the internal balance) holds per mode, SOL-equivalent, as opposed to the owner's own tokens. */
   appWallet?: Record<Mode, number>;
+  /** Solana mode, Real: wrapped SOL in the owner's own token account (a sale whose unwrap did not go through); Withdraw turns it into SOL. */
+  wrappedSol?: number;
 }
 export interface WalletService {
   get(): WalletState;

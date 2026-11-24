@@ -1,6 +1,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
+import { inCidrs, netBucket, type Cidr } from "./cidr.js";
 
 /**
  * The RTMP ingest in front of ffmpeg (OFF-PROOF-BRIDGE-11, round 2). ffmpeg's `-listen 1` takes whatever path the first
@@ -31,6 +32,25 @@ export interface RtmpGateOptions {
   /** Pre-publish sockets allowed at once, in all and per remote address. */
   maxPreAuth?: number;
   maxPreAuthPerIp?: number;
+  /**
+   * Only these address ranges may connect at all (PROOF_RTMP_ALLOW_CIDRS: the LiveKit egress range). Unset or empty: every address
+   * (an OBS ingest faces the internet). A connection from outside is closed at accept, before it holds a slot.
+   */
+  allowCidrs?: Cidr[];
+  /**
+   * Sockets that finished the handshake but have not published ("protected": never evicted by a plain newcomer): at most this many
+   * in all (default 16) and per /24 (IPv4) or /64 (IPv6) (default 2). A newcomer that completes a handshake at the cap takes the slot
+   * of the OLDEST protected socket of the heaviest network, so a stall from many addresses cannot lock a real encoder out (RT-D-8).
+   */
+  maxProtected?: number;
+  maxProtectedPerNet?: number;
+  /**
+   * How long after the publisher drops a reconnect with the same key may resume the same FLV stream, ms (default 0: the stream
+   * ends at once). Timestamps continue after the last tag, so the downstream demuxer sees one monotonic timeline (P6-16).
+   */
+  reconnectGraceMs?: number;
+  /** Called when a publisher resumed within the grace (the stream is the one `onPublish` got). */
+  onResume?: () => void;
   /** A socket that has not sent a valid RTMP C0/C1 handshake within this time is dropped, ms (default 5000). */
   handshakeTimeoutMs?: number;
   /** A socket that finished the handshake but has not sent `connect` within this time is dropped, ms (default 5000). */
@@ -219,6 +239,14 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
   /** Pre-publish sockets that sent a valid RTMP handshake (C0/C1): never evicted to make room for someone else. */
   const handshaken = new Set<Socket>();
   let publisher: Socket | null = null;
+  /** The FLV stream of the current publisher, kept open through the reconnect grace. */
+  let liveFlv: PassThrough | null = null;
+  let graceTimer: NodeJS.Timeout | null = null;
+  let lastTs = 0;
+  const grace = o.reconnectGraceMs ?? 0;
+  const maxProtected = o.maxProtected ?? 16;
+  const maxProtectedPerNet = o.maxProtectedPerNet ?? 2;
+  const allow = o.allowCidrs?.length ? o.allowCidrs : null;
   const maxPre = o.maxPreAuth ?? 64;
   const maxPerIp = o.maxPreAuthPerIp ?? 16;
 
@@ -227,6 +255,26 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
     for (const [s, sip] of preAuth) if (!handshaken.has(s) && pred(sip)) return s;
     return null;
   };
+  /**
+   * Makes room for `client` among the protected (handshaken, not yet publishing) sockets: its own network never holds more than
+   * maxProtectedPerNet, and in all there are at most maxProtected; room is made by dropping the oldest protected socket of the
+   * network that holds the most (the newcomer's own network when it is at its cap).
+   */
+  const admitProtected = (client: Socket, ip: string) => {
+    const bucket = netBucket(ip);
+    const count = (b: string) => { let n = 0; for (const s of handshaken) if (netBucket(preAuth.get(s) ?? "?") === b) n++; return n; };
+    const oldestOf = (b: string): Socket | null => { for (const s of handshaken) if (netBucket(preAuth.get(s) ?? "?") === b) return s; return null; };
+    if (count(bucket) >= maxProtectedPerNet) { const v = oldestOf(bucket); if (v) dropOne(v, "too many stalled connections from this network; dropping its oldest"); }
+    while (handshaken.size >= maxProtected) {
+      const per = new Map<string, number>();
+      for (const s of handshaken) { const b = netBucket(preAuth.get(s) ?? "?"); per.set(b, (per.get(b) ?? 0) + 1); }
+      let heavy = ""; let n = -1;
+      for (const [b, c] of per) if (c > n) { heavy = b; n = c; }
+      const v = oldestOf(heavy);
+      if (!v) break;
+      dropOne(v, "too many stalled connections; dropping the heaviest network's oldest");
+    }
+  };
   const dropOne = (s: Socket, why: string) => { o.onReject?.(why); s.destroy(); preAuth.delete(s); handshaken.delete(s); };
 
   const server = createServer((client) => {
@@ -234,6 +282,7 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
     client.once("close", () => sockets.delete(client));
     client.on("error", () => client.destroy());
     const ip = client.remoteAddress ?? "?";
+    if (allow && !inCidrs(ip, allow)) { o.onReject?.("address not allowed"); client.destroy(); return; }
     // Admission is by fairness, never by age: one address cannot push another's socket out, and a socket that has
     // already shown a valid handshake is never the one dropped. A newcomer is refused only when nothing can be evicted.
     const perIp = new Map<string, number>();
@@ -269,13 +318,24 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
     let received = 0;
     const deadline = setTimeout(() => {
       if (!published) { o.onReject?.("no publish before the timeout"); client.destroy(); }
-    }, o.publishTimeoutMs ?? 10_000);
+    }, o.publishTimeoutMs ?? 5_000);
     deadline.unref?.();
+    let deliberate = false;
+    let tsBase = 0;
     client.once("close", () => {
       clearTimeout(deadline);
       if (published) {
         if (publisher === client) publisher = null;
-        flv?.end();
+        // A drop (not a deliberate unpublish) keeps the stream open for the reconnect grace: the same key may resume it.
+        if (grace > 0 && !deliberate && flv && flv === liveFlv && !flv.writableEnded) {
+          if (graceTimer) clearTimeout(graceTimer);
+          const f = flv;
+          graceTimer = setTimeout(() => { graceTimer = null; if (liveFlv === f && !publisher) { liveFlv = null; f.end(); } }, grace);
+          graceTimer.unref?.();
+        } else {
+          if (flv === liveFlv) liveFlv = null;
+          flv?.end();
+        }
       }
     });
     const send = (b: Buffer) => { if (!client.destroyed) client.write(b); };
@@ -311,13 +371,24 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
           clearTimeout(deadline);
           uncount();
           client.setTimeout(0);
-          flv = new PassThrough();
-          flv.write(FLV_HEADER);
+          const resuming = liveFlv !== null && !liveFlv.writableEnded;
+          if (resuming) {
+            // the same stream continues: the demuxer sees one timeline, so this publisher's times start after the last tag
+            if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+            flv = liveFlv!;
+            tsBase = lastTs + 40;
+          } else {
+            flv = new PassThrough();
+            flv.write(FLV_HEADER);
+            liveFlv = flv;
+            lastTs = 0;
+            tsBase = 0;
+          }
           send(Buffer.concat([
             control(4, Buffer.from([0, 0, 0, 0, 0, 1])), // StreamBegin(1)
             chunked(5, 20, 1, Buffer.concat([aStr("onStatus"), aNum(0), aNull(), aObj({ level: "status", code: "NetStream.Publish.Start", description: "Publishing." })])),
           ]));
-          o.onPublish(flv);
+          if (resuming) o.onResume?.(); else o.onPublish(flv);
         } else if (head.name === "releaseStream" || head.name === "FCPublish" || head.name === "getStreamLength") {
           if (head.txn > 0) send(chunked(3, 20, 0, Buffer.concat([aStr("_result"), aNum(head.txn), aNull(), aNull()])));
         } else throw new Drop(`command ${head.name.slice(0, 32)} before publish`);
@@ -325,13 +396,16 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
       }
       // publishing
       if (type === 8 || type === 9) {
-        if (!flv!.write(flvTag(type, ts, payload)) ) { client.pause(); flv!.once("drain", () => client.resume()); }
+        const t = (ts + tsBase) >>> 0;
+        if (t > lastTs) lastTs = t;
+        if (!flv!.write(flvTag(type, t, payload)) ) { client.pause(); flv!.once("drain", () => client.resume()); }
         if (flv!.writableLength > MAX_FLV_BACKLOG) throw new Drop("ingest consumer too slow");
       } else if (type === 18) {
-        flv!.write(flvTag(18, ts, scriptData(payload)));
+        // a resumed publisher repeats the stream's metadata; the demuxer already has it
+        if (tsBase === 0) flv!.write(flvTag(18, ts, scriptData(payload)));
       } else if (type === 20) {
         const head = commandHead(payload);
-        if (head && (head.name === "FCUnpublish" || head.name === "deleteStream" || head.name === "closeStream")) client.end();
+        if (head && (head.name === "FCUnpublish" || head.name === "deleteStream" || head.name === "closeStream")) { deliberate = true; client.end(); }
       } else if (type >= 1 && type <= 6) {
         // control messages: nothing to answer for a publisher
       } else throw new Drop(`message type ${type} while publishing`);
@@ -358,6 +432,7 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
               const c1 = hs.subarray(1, 1537);
               const s1 = Buffer.concat([Buffer.alloc(8), randomBytes(1528)]);
               send(Buffer.concat([Buffer.from([0x03]), s1, c1]));
+              admitProtected(client, ip);
               handshaken.add(client);
               clearTimeout(hsTimer);
               connTimer = setTimeout(() => { if (!published && !client.destroyed) { o.onReject?.("no connect before the timeout"); client.destroy(); } }, o.connectTimeoutMs ?? 5000);
@@ -389,6 +464,9 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
       resolve({
         server,
         close: () => new Promise<void>((r) => {
+          if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+          if (liveFlv && !liveFlv.writableEnded) liveFlv.end();
+          liveFlv = null;
           for (const s of sockets) s.destroy();
           server.close(() => r());
         }),

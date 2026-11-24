@@ -82,7 +82,7 @@ describe("chat client", () => {
     ws.push({ type: "hello", nonce: "ab".repeat(32), auth: "ONAIR/CHAT/AUTH/v1", maxLen: 280 });
     expect(ws.sent[0]).toEqual({ type: "join", room: "botball" });
     await chat.send("botball", "go red");
-    expect(signMessage).toHaveBeenCalledWith(new TextEncoder().encode(chatAuthMessage(wallet, "ab".repeat(32))));
+    expect(signMessage).toHaveBeenCalledWith(new TextEncoder().encode(chatAuthMessage(wallet, "ab".repeat(32), "ws://relay")));
     expect(ws.sent[1]).toMatchObject({ type: "auth", wallet });
     expect(ws.sent[2]).toMatchObject({ type: "msg", room: "botball", text: "go red" });
     ws.push({ type: "authed", wallet, nonce: "cd".repeat(32) });
@@ -90,10 +90,12 @@ describe("chat client", () => {
     expect(signMessage).toHaveBeenCalledTimes(1);
     ws.push({ type: "msg", room: "botball", id: "m1", wallet, who: "Wa11…1111", text: "go red", badges: { holder: true } });
     ws.push({ type: "msg", room: "botball", id: "m2", wallet: "Other", who: "Othe…ther", text: "hi", badges: null });
-    ws.push({ type: "call", room: "botball", id: "c1", wallet: "Other", who: "Othe…ther", side: "YES", amount: 2.5, mode: "real" });
+    ws.push({ type: "call", room: "botball", id: "c1", wallet: "Other", who: "Othe…ther", side: "YES", amount: 2.5, mode: "real", text: "YES 2.5 SOL" });
     ws.push({ type: "error", message: "slow down", code: "rate" });
-    expect(got.map((m) => [m.who, m.kind, m.holder])).toEqual([["you", "msg", true], ["Othe…ther", "msg", false], ["Othe…ther", "call", undefined], ["Onair", "system", undefined]]);
-    expect(got[2]).toMatchObject({ side: "YES", amount: 2.5, mode: "real" });
+    expect(got.map((m) => [m.who, m.kind, m.holder])).toEqual([["you", "msg", true], ["Othe…ther", "msg", false], ["Othe…ther", "msg", undefined], ["Onair", "system", undefined]]);
+    // RT-E-13: the relay's "call" line is chat text only: no side, no amount, no call activity
+    expect(got[2]).toMatchObject({ kind: "msg", text: "YES 2.5 SOL" });
+    expect(got[2]).not.toHaveProperty("side");
     off();
   });
 });
@@ -144,7 +146,7 @@ describe("solana house service", () => {
       prev = digest(msg); digests.push(prev);
     }
     const root = bytesToHex(merkleRoot(digests));
-    const bundle = { v: 1, channel: "engine-room", windowId: 5, feedKey: feedKeyHex, configRoot: "cc".repeat(32), open: { questionHash: "ab".repeat(32), lockAtMs: 1_800_000_012_000 }, drandChain: {}, drand: { round: 9, signature: "" }, checkpoints, verdict: { outcome: "YES", initialStateHash: "", finalStateHash: checkpoints[2]!.stateHash, checkpointRoot: root, sig: "" }, display: { pbp: [{ tick: 20, line: "e4" }] } };
+    const bundle = { v: 1, channel: "engine-room", windowId: 5, feedKey: feedKeyHex, configRoot: "cc".repeat(32), open: { questionHash: "ab".repeat(32), lockAtMs: 1_800_000_012_000 }, drandChain: {}, drand: { round: 9, signature: "" }, checkpoints, verdict: { outcome: "YES", initialStateHash: "", finalStateHash: checkpoints[2]!.stateHash, checkpointRoot: root, sig: "" }, display: { pbp: [{ tick: 20, line: "e4" }], trust: "operator-trusted" } };
     const fetchFn = vi.fn(async (u: string) => (u === "http://relay/house/bundle/CallEng" ? new Response(JSON.stringify(bundle)) : new Response("{}", { status: 404 })));
     const port = { call: async () => ({ stream: "SEng", questionHash: "ab".repeat(32), lockAt: 1_800_000_012, openedAt: 1_800_000_000 }), stream: async () => ({ creator: "HouseCreator", isHouse: true }), feedKey: async (c: string) => (c === "HouseCreator" ? feedKeyB58 : undefined), verdict: async () => ({ evidenceRoot: root, outcome: 1 }), configCommit: async () => ({ hash: "cc".repeat(32), committedAt: 1_700_000_000 }) } as unknown as ChainPort;
     const indexer = new Indexer("http://ix", async (u) => (u.endsWith("/v1/creators/HouseCreator") ? { ok: true, status: 200, json: async () => ({ id: "HouseCreator", authority: "A", feedKey: feedKeyB58 }) } : { ok: false, status: 404, json: async () => ({}) }));
@@ -154,6 +156,14 @@ describe("solana house service", () => {
     const r = await house.verify(b);
     expect(r.ok).toBe(true);
     expect(r.detail).toMatch(/Checked 3 signed checkpoints/);
+    // P6-04 / P6-10: no engine here, so the label says signature chain; the bundle's trust label is passed on
+    expect(r.method).toBe("signature chain");
+    expect(b.trust).toBe("operator-trusted");
+    // with a judge engine the window is re-played (here the fake bundle cannot pass the replay, but the method is the re-run)
+    const withEngine = solanaHouse({ base: baseHouse(), relayUrl: "http://relay", port, indexer, cluster: "localnet", resolve: (id) => (id === "#5·SEng" ? { address: "CallEng", streamId: "engine-room" } : undefined), fetch: fetchFn as unknown as typeof fetch, engine: async () => ({} as never) });
+    const b0 = (await withEngine.replay("#5·SEng"))!;
+    const rr = await withEngine.verify(b0).catch(() => ({ ok: false, method: "re-run" as const }));
+    expect(rr.ok).toBe(false);
     // a tampered checkpoint fails
     checkpoints[1]!.stateHash = "11".repeat(32);
     const b2 = (await house.replay("#5·SEng"))!;

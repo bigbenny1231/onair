@@ -38,6 +38,8 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   const [tech, setTech] = useState(false);
   const [t, setT] = useState(0.72);
   const [replay, setReplay] = useState<"idle" | "running" | "ok" | "bad">("idle");
+  const [trust, setTrust] = useState<string>();
+  useEffect(() => { if (!onChain || s.kind !== "house" || !p?.callId) return; let live = true; void api.house.replay(p.callId).then((b) => live && setTrust(b?.trust), () => undefined); return () => { live = false; }; }, [p?.callId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [clip, setClip] = useState<"idle" | "running">("idle");
   if (!p) return <div className="space-y-4"><div className="skeleton h-8 w-2/3" /><div className="skeleton h-24" /><div className="skeleton h-56" /></div>;
   const doneCount = p.steps.filter((x) => x.state === "done").length;
@@ -48,9 +50,10 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     setReplay("running");
     const b = await api.house.replay(p.callId);
     if (!b) { setReplay("idle"); toast({ title: "Replay posts when the window settles", tone: "neutral" }); return; }
+    setTrust(b.trust);
     const r = await api.house.verify(b);
     setReplay(r.ok ? "ok" : "bad");
-    toast({ title: r.ok ? "Replay matches" : "Replay does not match", body: r.detail ?? (r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute."), tone: r.ok ? "yes" : "no" });
+    toast({ title: r.ok ? (r.method === "signature chain" ? "Signatures match" : "Replay matches") : "Replay does not match", body: r.detail ?? (r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute."), tone: r.ok ? "yes" : "no" });
   };
   const verifyClip = async () => {
     setClip("running");
@@ -67,7 +70,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   };
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
+      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}{house && trust && <Chip tone="outline">{TRUST_LABEL[trust] ?? trust}</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
         <h2 className="max-w-[560px] text-[22px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[26px]">{p.question}</h2>
         <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.voided ? "bg-white/[.06] text-fg-1" : !p.outcome ? "bg-white/[.06] text-fg-2" : p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.voided ? "VOID" : p.outcome ?? "PENDING"}{p.voided && p.provisional && <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[.14em] text-fg-3">provisional</span>}</motion.div>
@@ -326,10 +329,13 @@ function VaultBody({ id }: { id: string }) {
   );
 }
 
+/** What the window's play depends on (bundle.display.trust): shown next to a house call once its replay bundle is fetched (P6-10). */
+export const TRUST_LABEL: Record<string, string> = { "operator-trusted": "Operator-trusted moves", "gateway-attested": "Gateway-attested moves" };
+
 /** Solana mode: the owner's shares and exit queue. A request moves shares into the vault's queue; Cancel takes them back until the epoch processes it. */
 function VaultExit({ id }: { id: string }) {
   const mode = useUI((s) => s.mode); const { toast } = useUI();
-  const [mine, setMine] = useState<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>();
+  const [mine, setMine] = useState<{ shares: number; value?: number; requests: { id: string; shares: number; value?: number; readyAt: number }[] }>();
   const [busy, setBusy] = useState(false);
   const load = () => api.vaults.mine?.(id, mode).then(setMine).catch(() => setMine({ shares: 0, requests: [] }));
   useEffect(() => { setMine(undefined); void load(); }, [id, mode]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -342,10 +348,10 @@ function VaultExit({ id }: { id: string }) {
     <div className="mt-5">
       <Micro>Your shares</Micro>
       <div className="num mt-2 space-y-2 rounded-[14px] bg-black/30 p-3 text-[12px]">
-        <div className="flex items-center justify-between"><span className="text-fg-2">{mine ? `${fmt(mine.shares, mine.shares < 10 ? 3 : 1)} shares held` : "Loading…"}</span>
+        <div className="flex items-center justify-between"><span className="text-fg-2">{mine ? `${fmt(mine.shares, mine.shares < 10 ? 3 : 1)} shares held${mine.value !== undefined ? ` · worth ${money(mine.value, mode)}` : ""}` : "Loading…"}</span>
           <Button variant="secondary" size="sm" disabled={busy || !mine || mine.shares <= 0} onClick={() => run(() => api.vaults.requestWithdraw!({ id, mode, fraction: 1 }), "Withdraw queued")}>Request withdraw</Button></div>
         {mine?.requests.map((r) => (
-          <div key={r.id} className="flex items-center justify-between border-t border-line-1 pt-2"><span className="text-fg-2">{fmt(r.shares, r.shares < 10 ? 3 : 1)} shares queued · ready {new Date(r.readyAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+          <div key={r.id} className="flex items-center justify-between border-t border-line-1 pt-2"><span className="text-fg-2">{fmt(r.shares, r.shares < 10 ? 3 : 1)} shares queued{r.value !== undefined ? ` (${money(r.value, mode)})` : ""} · ready {new Date(r.readyAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => api.vaults.cancelWithdraw!({ id, mode, request: r.id }), "Withdraw cancelled")}>Cancel</Button></div>
         ))}
       </div>

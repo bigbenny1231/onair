@@ -201,6 +201,13 @@ export class SolanaChainAdapter implements ChainAdapter {
     return acc ? Buffer.from(acc.root as Uint8Array).toString("hex") : null;
   }
 
+  async committedFrameCount(subject: string): Promise<number | null> {
+    const creator = await this.client.subjectCreator(subject);
+    const acc = await this.client.account<{ frame_count?: number | bigint; frameCount?: number | bigint }>("onair_proof", await this.client.pdas.proof.frames(creator, subject), "FrameRoot");
+    const n = acc ? (acc.frame_count ?? acc.frameCount) : undefined;
+    return n === undefined ? null : Number(n);
+  }
+
   /** Same mapping the proposal uses, without the chain: tells the agent a move can never execute before it is reviewed. */
   unsupportedMove(vault: VaultKind, move: VaultMoveWire): string | null {
     try {

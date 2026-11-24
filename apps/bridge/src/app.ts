@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { bytesToHex, randomBytes } from "./bytes.ts";
 import { Bridge } from "./bridge.ts";
 import { sdkCallChain, type ChainProgramIds } from "./chain.ts";
+import { ClockGuard, rpcChainTime, type ChainTime } from "./clockguard.ts";
+import { acquireBridgeLock } from "./lock.ts";
 import { FileLedger } from "./ledger.ts";
 import type { BridgeConfig } from "./config.ts";
 import type { FeedKey } from "./keystore.ts";
@@ -66,7 +68,18 @@ function earlierSessionFrame(key: FeedKey, programId: string): (sessionId: strin
   };
 }
 
-export async function startApp(o: { dir: string; config: BridgeConfig; secrets: AppSecrets; log: Log; source?: GameSource; uiPort?: number }): Promise<RunningApp> {
+export async function startApp(o: { dir: string; config: BridgeConfig; secrets: AppSecrets; log: Log; source?: GameSource; uiPort?: number; /** tests */ chainTime?: ChainTime }): Promise<RunningApp> {
+  // One Bridge per data folder: the ledger and the outbox are not shared safely (P6-18).
+  const lock = acquireBridgeLock(o.dir);
+  try {
+    return await startLocked(o, lock);
+  } catch (e) {
+    lock.release();
+    throw e;
+  }
+}
+
+async function startLocked(o: Parameters<typeof startApp>[0], lock: { release(): void }): Promise<RunningApp> {
   const c = o.config;
   const logs = new MemoryLog(500, o.log);
   const log = logs.log;
@@ -89,7 +102,10 @@ export async function startApp(o: { dir: string; config: BridgeConfig; secrets: 
   const source = o.source ?? createSource(c, o.secrets);
   const mapper = createMapper(c.game, mapperOptions(c));
   const recorder = new SessionRecorder(sessionFile);
-  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl, programIdsFromEnv()) : undefined, trustRelayCalls: c.trustRelayCalls });
+  // RT-C-7 (P6-07): with an RPC configured, this machine's clock is held against the chain's (refuse above 2 s, warn above 1 s).
+  const chainTime = o.chainTime ?? (c.rpcUrl ? rpcChainTime(c.rpcUrl) : undefined);
+  const clockGuard = chainTime ? new ClockGuard({ chainTime, log }) : undefined;
+  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl, programIdsFromEnv()) : undefined, trustRelayCalls: c.trustRelayCalls, clockGuard });
   let ui: LocalUi | null = null;
   if (c.ui) {
     ui = new LocalUi({ bridge, source, transport, feedKey: o.secrets.key.publicKeyBase58, keyBackend: o.secrets.backend, logs, sessionFile, saveLichessToken: o.secrets.saveLichessToken, allowTestCalls: !c.relayUrl });
@@ -112,6 +128,7 @@ export async function startApp(o: { dir: string; config: BridgeConfig; secrets: 
       }
       await transport.stop();
       await ui?.stop();
+      lock.release();
     },
   };
 }

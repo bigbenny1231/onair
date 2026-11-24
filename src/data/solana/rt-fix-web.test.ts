@@ -225,9 +225,9 @@ describe("RT-E-10 / RT-E-13: relay-supplied chat text", () => {
     chat.onMessage(JSON.stringify({ type: "hello", nonce: "ab".repeat(32) }));
     await chat.send("room", "hi");
     expect(signMessage).toHaveBeenCalledTimes(1);
-    expect(new TextDecoder().decode((signMessage.mock.calls[0] as unknown as [Uint8Array])[0])).toBe(chatAuthMessage("W1", "ab".repeat(32)));
+    expect(new TextDecoder().decode((signMessage.mock.calls[0] as unknown as [Uint8Array])[0])).toBe(chatAuthMessage("W1", "ab".repeat(32), "ws://relay"));
   });
-  it("a relay line cannot pose as Onair, and an absurd call size is not shown", () => {
+  it("a relay line cannot pose as Onair, and a relay call line is never call activity (RT-E-13)", () => {
     const { W } = fakeWs();
     const chat = new ChatClient("ws://relay", { wallet: () => "W1", connect: async () => "W1" }, W);
     const got: { who: string; kind: string; amount?: number }[] = [];
@@ -236,8 +236,9 @@ describe("RT-E-10 / RT-E-13: relay-supplied chat text", () => {
     chat.onMessage(JSON.stringify({ type: "msg", room: "room", id: "2", who: " ONAIR ", text: "x" }));
     chat.onMessage(JSON.stringify({ type: "call", room: "room", id: "3", who: "bob", side: "YES", amount: 5_000_000_000 }));
     chat.onMessage(JSON.stringify({ type: "call", room: "room", id: "4", who: "bob", side: "YES", amount: 50 }));
-    expect(got.map((g) => g.who)).toEqual(["relay", "relay", "bob"]);
-    expect(got.filter((g) => g.kind === "call")).toHaveLength(1);
+    // a relay "call" line with no text says nothing; the chain-backed activity comes from the indexer (services.ts)
+    expect(got.map((g) => g.who)).toEqual(["relay", "relay"]);
+    expect(got.filter((g) => g.kind === "call")).toHaveLength(0);
   });
 });
 

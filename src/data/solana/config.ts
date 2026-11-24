@@ -14,6 +14,7 @@
  *   VITE_AGENTS_URL     agents base for Studio coin screening (POST /studio/screen-coin); empty = launch refused
  *   VITE_PROOF_FEED_KEYS comma separated feed keys the proof worker may sign with; goLive registers only a key from this list (else the worker must be same-origin, https or loopback)
  *   VITE_AGENTS_STUDIO_AUDIENCE the agents service's AGENTS_STUDIO_AUDIENCE, signed into screen_coin requests as "aud" (default: the origin of VITE_AGENTS_URL plus /studio, matching the compose default)
+ *   VITE_MARKET_COSIGN_URL the Oracle market co-signer (GET /config -> { admin }, POST /cosign): needed to open a funded market from the Studio until creator markets need no admin (P2-09)
  *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
  */
 export interface SolanaConfig {
@@ -23,6 +24,8 @@ export interface SolanaConfig {
   indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;
+  /** Where the Studio gets the Oracle admin's co-signature for a funded market until P2-09 (VITE_MARKET_COSIGN_URL). */
+  marketCosignUrl?: string;
   /** Feed keys the proof worker is trusted to sign with (VITE_PROOF_FEED_KEYS, comma separated). */
   proofFeedKeys?: string[];
   /** The proof worker's name in signed Studio messages (its PROOF_STUDIO_AUDIENCE); sent as "aud". */
@@ -62,6 +65,7 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
     agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
     proofFeedKeys: over.proofFeedKeys ?? (env.VITE_PROOF_FEED_KEYS ? env.VITE_PROOF_FEED_KEYS.split(",").map((k) => k.trim()).filter(Boolean) : undefined),
+    marketCosignUrl: over.marketCosignUrl ?? (env.VITE_MARKET_COSIGN_URL || undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
     agentsAudience: over.agentsAudience ?? (env.VITE_AGENTS_STUDIO_AUDIENCE || defaultAgentsAudience(over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined))),
     studioAudience: over.studioAudience ?? (env.VITE_PROOF_STUDIO_AUDIENCE || undefined),

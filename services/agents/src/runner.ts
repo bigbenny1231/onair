@@ -96,6 +96,8 @@ export interface RunnerDeps {
   symbolSource?: () => Promise<{ symbol: string; mint: string }[]>;
   /** How long a pass reserves its symbol for its mint; the attestation lifetime (SCREENING_TTL_S). */
   symbolReservationS?: number;
+  /** Where screening results are kept between restarts (AGENTS_DATA_DIR/screenings.jsonl); default memory only. */
+  screeningFile?: string;
 }
 
 /**
@@ -127,7 +129,7 @@ export class Runner {
         (["sentinel", "oracle", "tempo", "herald"] as const).map((k) => [k, new VaultAgent(k, keys[k], gateway, chain, policies[m][k], this.logger)]),
       ) as Record<VaultKind, VaultAgent>;
     this.agents = { play: mk("play"), real: mk("real") };
-    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint), deps.extraTerms ?? [], this.logger, deps.metaFetcher);
+    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime() });
     this.verdict = new VerdictService(keys.verdict, gateway, chain, deps.verdict ?? DEFAULT_VERDICT_OPTIONS, this.logger);
     this.host = new HiloHost(gateway, { concurrency: deps.hostConcurrency ?? 1 }, this.logger);
   }

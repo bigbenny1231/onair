@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, VERDICT_STATUS, toBase, toHex } from "@onair/sdk";
 import { getAddressDecoder } from "@solana/kit";
 import { services as mock } from "../mock";
+import type { LaunchInput, LaunchTemplate } from "../services/contracts";
 import type { Mode } from "../types";
 import type { TxResult } from "./port";
 import { createSolanaStudio, packLeaf, packRoot, QUESTION_META_DOMAIN, STUDIO_DOMAIN } from "./studio";
@@ -79,9 +80,16 @@ function fakePort() {
     ruleDispute: vi.fn(async (v) => { const d = st.disputes.find((x) => x.verdict === v)!; d.status = DISPUTE_STATUS.UPHELD; d.panel!.tallied = true; return tx(); }),
     lapseDispute: vi.fn(async (v) => { st.disputes.find((x) => x.verdict === v)!.status = 3; return tx(); }),
     newMint: async () => ({ address: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq", signer: {} }),
+    signWithMint: vi.fn(async () => new Uint8Array(64).fill(9)),
     registerCoin: vi.fn(async (i) => { st.coins.push({ mint: i.mint.address, symbol: i.symbol }); return { ...tx(), coin: "Coin1", pool: "Pool1" }; }),
     coinOf: async () => st.coins[0],
     onAccount: () => () => {},
+    // Launch tab (P6-01): exercised in launch.test.ts
+    openCall: vi.fn(async () => { throw new Error("not used here"); }),
+    launchMarket: vi.fn(async () => { throw new Error("not used here"); }),
+    createFund: vi.fn(async () => { throw new Error("not used here"); }),
+    createVote: vi.fn(async () => { throw new Error("not used here"); }),
+    voteLimits: async () => undefined,
   };
   return port;
 }
@@ -136,7 +144,7 @@ describe("audience binding", () => {
     expect(aud("/studio/streams")).toEqual(["https://proof.example"]);
     expect(aud("/studio/calls")).toEqual(["https://proof.example"]);
     expect(aud("/studio/streams/stop")).toEqual(["https://proof.example"]);
-    expect(port.st.signed.every((m) => JSON.parse(m).domain !== STUDIO_DOMAIN || JSON.parse(m).aud === "https://proof.example")).toBe(true);
+    expect(port.st.signed.filter((m) => m.startsWith("{")).every((m) => JSON.parse(m).domain !== STUDIO_DOMAIN || JSON.parse(m).aud === "https://proof.example")).toBe(true);
   });
   it("omits aud when the worker has no audience configured", async () => {
     const { http, studio } = setup();
@@ -259,6 +267,15 @@ describe("Launch coin", () => {
     const busy = setup({ screen: () => ({ status: 503, body: { error: "The screening service is busy; try again in a minute" } }) });
     await busy.studio.goLive(); await busy.studio.postBond({ amount: 1000, mode: "play" });
     await expect((async () => { const g = busy.studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" }); for (;;) { const r = await g.next(); if (r.done) break; } })()).rejects.toThrow(/busy/);
+  });
+  it("the mint key signs the very same message and the signature rides along (P6-14)", async () => {
+    let body: any;
+    const { port, studio } = setup({ screen: (b) => { body = b; return passed(b); } });
+    await studio.goLive(); await studio.postBond({ amount: 1000, mode: "play" });
+    const it = studio.launchCoin({ sym: "KETTLE", name: "Kettle Club", pitch: "Vote.", mode: "play" });
+    for (;;) { const r = await it.next(); if (r.done) break; }
+    expect(body.mintSignature).toBe("09".repeat(64));
+    expect(port.signWithMint).toHaveBeenCalledWith(expect.objectContaining({ address: "FqUwnBMN1shpeqKVm7W5fN73tvrjVr19TQFFgkoFFzhq" }), new TextEncoder().encode(body.message));
   });
   it("screens with a signed request, then registers the coin with the screened uri", async () => {
     let seen: any;
@@ -388,5 +405,158 @@ describe("mock mode stays a labelled sample", () => {
     await mock.studio.connectGame({ game: "Lichess", key: BRIDGE_KEY });
     expect(mock.studio.state()).toMatchObject({ feedKey: BRIDGE_KEY, bridgeStatus: { via: "sample" } });
     await expect(mock.studio.withdrawBond!({ amount: 1, mode: "play" })).rejects.toThrow();
+  });
+});
+
+describe("P6-01 Launch a market: every template opens something real on chain", () => {
+  const input = (template: LaunchTemplate, extra: Partial<LaunchInput> = {}): LaunchInput => ({ template, question: "Does Nova finish the noodles?", dur: "5m", exposure: 1.5, mode: "play", ...extra });
+  it("30-second call: open_call alone, the question published to the indexer and the call registered with the worker", async () => {
+    const seen: any[] = [];
+    const { port, http, studio, shows } = setup({ indexer: (b) => { seen.push(b); return { body: { ok: true } }; } });
+    await studio.goLive();
+    const call = "CallAddr1111111111111111111111111111111111111";
+    port.openCall = vi.fn(async () => ({ ...tx(), call }));
+    port.call = async () => ({ address: call, index: 1, phase: CALL_PHASE.OPEN, outcome: 0, questionHash: "", openedAt: T0, lockAt: T0 + 12, watchEndsAt: T0 + 42, yesPool: 0n, noPool: 0n });
+    const r = await shows.launch!(input("call"));
+    expect(r).toMatchObject({ kind: "call", id: call });
+    expect(port.openCall).toHaveBeenCalledWith({ stream: STREAM_PLAY, questionHash: await actions.proof.questionHash("Does Nova finish the noodles?") });
+    await new Promise((res) => setTimeout(res, 20));
+    expect(seen).toHaveLength(1);
+    expect(http.calls.some((c) => c.url.endsWith("/studio/calls") && JSON.parse(c.body.message).payload.callId === call)).toBe(true);
+  });
+  it.each([["seg", 0], ["ou", 0], ["h2h", 0]] as const)("%s: a funded market sized by the max exposure (points in Play), 50%% seed, 10-minute duration at 30s", async (t, kind) => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => ({ ...tx(), market: "MarketLink111", marketId: "1" }));
+    const r = await shows.launch!(input(t, { dur: "30s" }));
+    expect(r).toMatchObject({ kind: "market", id: "MarketLink111", title: "Market is on air" });
+    const a = (port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(a).toMatchObject({ stream: STREAM_PLAY, mode: "play", kind, initialPriceBps: 5000, liquidity: toBase("play", 150), name: "Does Nova finish the noodles?".slice(0, 32) });
+    expect(a.endTs - Math.floor(port.nowSecs())).toBe(600);
+    expect(a.perp).toBeUndefined();
+  });
+  it("season perp: a SEASON-kind market and its perp, the perp's address is what is reported", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => ({ ...tx(), market: "ML", marketId: "9", perp: "PerpMkt1", perpTx: "perpsig" }));
+    const r = await shows.launch!(input("perp", { question: "Nova season wins" }));
+    expect(r).toMatchObject({ kind: "perp", id: "PerpMkt1", tx: "perpsig" });
+    expect((port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ kind: 2, perp: { sym: "NOVASEASON", borrowBpsHour: 2 } });
+  });
+  it("a refused market (bond short, no co-signer) is an error, never a success", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.launchMarket = vi.fn(async () => { throw new Error("Your bond covers 0 pts more market liquidity"); });
+    await expect(shows.launch!(input("seg"))).rejects.toThrow(/bond/);
+  });
+  it("game show: opens the next unopened question of the committed pack, and refuses without a pack", async () => {
+    const { studio, shows } = setup();
+    await studio.goLive();
+    await expect(shows.launch!(input("show"))).rejects.toThrow(/Commit a pack/);
+    await shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }, { q: "Does the cook win?", answer: "NO" }] });
+    const a = await shows.launch!(input("show"));
+    const b = await shows.launch!(input("show"));
+    expect(a.title).toBe("Game show is on air"); expect(a.body).toMatch(/Question 1 of 2/); expect(b.body).toMatch(/Question 2 of 2/);
+    await expect(shows.launch!(input("show"))).rejects.toThrow(/already open/);
+  });
+  it("viewer challenge: a one-milestone fund on the creator's coin, the goal from the exposure, 24 h to raise", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    await expect(shows.launch!(input("chal"))).rejects.toThrow(/Show Coin first/);
+    port.st.coins.push({ mint: "Mint1", symbol: "KETTLE" });
+    port.coinOf = async () => ({ mint: "Mint1", symbol: "KETTLE", mode: "play" as const });
+    port.createFund = vi.fn(async () => ({ ...tx(), fund: "Fund1" }));
+    const r = await shows.launch!(input("chal"));
+    expect(r).toMatchObject({ kind: "fund", id: "Fund1" });
+    const a = (port.createFund as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(a).toMatchObject({ mint: "Mint1", goal: toBase("play", 150) });
+    expect(a.deadline - Math.floor(port.nowSecs())).toBe(86_400);
+    expect(Buffer.from(a.titleHash).toString("hex")).toBe(toHex(await actions.proof.questionHash("Does Nova finish the noodles?")));
+    port.coinOf = async () => ({ mint: "Mint1", mode: "real" as const });
+    await expect(shows.launch!(input("chal"))).rejects.toThrow(/Real mode/);
+  });
+  it("holder vote: a SIGNAL vote on the coin, its length clamped to the program's limits", async () => {
+    const { port, studio, shows } = setup();
+    await studio.goLive();
+    port.coinOf = async () => ({ mint: "Mint1", mode: "play" as const });
+    port.voteLimits = async () => ({ min: 120, max: 3600 });
+    port.createVote = vi.fn(async () => ({ ...tx(), vote: "Vote1" }));
+    expect(await shows.launch!(input("vote", { dur: "30s" }))).toMatchObject({ kind: "vote", id: "Vote1" });
+    expect(await shows.launch!(input("vote", { dur: "Stream" }))).toMatchObject({ kind: "vote" });
+    const calls = (port.createVote as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]);
+    expect(calls.map((c) => c.durationSecs)).toEqual([120, 3600]);
+    expect(calls[0]).toMatchObject({ mint: "Mint1", action: 0 });
+  });
+  it("needs a registered creator, a stream and a written question", async () => {
+    const { studio, shows } = setup();
+    await expect(shows.launch!(input("call"))).rejects.toThrow(/register as a creator|registers you as a creator/);
+    await studio.goLive();
+    await expect(shows.launch!(input("call", { question: "x" }))).rejects.toThrow(/Write the question/);
+  });
+  it("mock mode has no launch (the tab keeps its sample toast)", () => {
+    expect((mock.shows as { launch?: unknown }).launch).toBeUndefined();
+  });
+});
+
+describe("pack secrets (P6-05)", () => {
+  const mk = (storage: ReturnType<typeof memStorage>, backups: Map<string, any>, port = fakePort()) => {
+    const http = fakeHttp({
+      "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
+      "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+      "/v1/pack-backups/": (b, url) => {
+        const hash = url.split("/").pop()!;
+        if (b) { backups.set(hash, b); return { body: { ok: true } }; }
+        return backups.has(hash) ? { body: { ciphertext: backups.get(hash).ciphertext } } : { status: 404, body: { error: "none" } };
+      },
+    });
+    const calls = http.calls;
+    const f = (async (url: string, init?: RequestInit) => (init?.method === "PUT" || init?.method === undefined) ? http.f(url, init) : http.f(url, init)) as typeof fetch;
+    const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], indexerUrl: "http://indexer.test", fetch: f, storage, now: () => port.nowSecs() * 1000, pollMs: 60_000 });
+    return { port, calls, ...s };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  it("keeps no answer or salt in plain storage, yet reopens after a reload", async () => {
+    const storage = memStorage(); const backups = new Map();
+    const a = mk(storage, backups);
+    await a.studio.goLive();
+    await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }, { q: "Second?", answer: "NO" }] });
+    await settle();
+    const raw = storage.getItem(`onair.studio.pack.${a.port.owner()}`)!;
+    const plain = JSON.parse(raw);
+    expect(plain.questions[0].answer).toBeUndefined();
+    expect(plain.questions[0].salt).toBeUndefined();
+    expect(plain.sealed).toBeTruthy();
+    expect(backups.size).toBe(1);
+    // a fresh page: only the stored copy remains
+    const b = mk(storage, backups, a.port);
+    expect(b.shows.pack()?.questions[0]?.salt).toBeUndefined();
+    await b.shows.open(0);
+    expect(b.port.openQuestion).toHaveBeenCalledOnce();
+  });
+  it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
+    const backups = new Map();
+    const a = mk(memStorage(), backups);
+    await a.studio.goLive();
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    await settle();
+    a.port.commitmentsOf = async () => [{ subject: "S", hash: p.root, committedAt: 1 }];
+    const fresh = mk(memStorage(), backups, a.port);
+    const r = await fresh.shows.recoverPack!();
+    expect(r?.root).toBe(p.root);
+    expect(r?.questions[0]?.answer).toBe("YES");
+    // the same blob under another root is not trusted
+    const other = new Map([["f".repeat(64), backups.get(p.root)]]);
+    a.port.commitmentsOf = async () => [{ subject: "S", hash: "f".repeat(64), committedAt: 1 }];
+    expect(await mk(memStorage(), other, a.port).shows.recoverPack!()).toBeUndefined();
+  });
+});
+
+describe("screen share opt-in (P6-21)", () => {
+  it("sends allowScreenShare only when the creator ticked it", async () => {
+    const a = setup(); await a.studio.goLive();
+    const b = setup(); await b.studio.goLive({ allowScreenShare: true });
+    const payload = (h: ReturnType<typeof setup>) => JSON.parse(h.http.calls.find((c) => c.url.endsWith("/studio/streams"))!.body.message).payload;
+    expect(payload(a).allowScreenShare).toBeUndefined();
+    expect(payload(b).allowScreenShare).toBe(true);
   });
 });

@@ -155,7 +155,7 @@ export interface IngestSession {
 }
 export interface StudioIngress {
   kind: "livekit" | "rtmp";
-  open(streamId: string): Promise<IngestSession>;
+  open(streamId: string, opts?: { allowScreenShare?: boolean }): Promise<IngestSession>;
 }
 
 /** The worker's own RTMP ingest (an authenticating gate, then ffmpeg on stdin): one per session, on a port from a small pool. */
@@ -189,7 +189,7 @@ export interface LiveKitIngressApi {
 export function livekitIngress(api: LiveKitIngressApi, input: "rtmp" | "whip" = "rtmp"): StudioIngress {
   return {
     kind: "livekit",
-    async open(streamId) {
+    async open(streamId, opts) {
       const room = `onair-${streamId}`;
       const identity = "encoder";
       const ing = await api.createIngress(input, { roomName: room, participantIdentity: identity, name: room });
@@ -197,7 +197,7 @@ export function livekitIngress(api: LiveKitIngressApi, input: "rtmp" | "whip" = 
         streamKey: ing.streamKey,
         ingestUrl: ing.url,
         whipUrl: input === "whip" ? ing.url : undefined,
-        source: { kind: "livekit", room, identity },
+        source: { kind: "livekit", room, identity, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) },
         close: async () => { await api.deleteIngress(ing.ingressId).catch(() => undefined); },
       };
     },
@@ -237,7 +237,11 @@ export interface StudioLimits {
 }
 export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
 
+import { BudgetError, type PayerBudget } from "./budget.js";
+
 export interface StudioOptions {
+  /** daily spend cap of the worker payer (P6-15); absent = unlimited */
+  budget?: PayerBudget;
   worker: StudioWorker;
   ingress: StudioIngress;
   feedKeys: string[];
@@ -289,7 +293,7 @@ export class StudioSessions {
 
   async start(body: unknown) {
     await this.sweep();
-    const r = this.verify<{ stream?: unknown; mode?: unknown }>(body, "start_stream");
+    const r = this.verify<{ stream?: unknown; mode?: unknown; allowScreenShare?: unknown }>(body, "start_stream");
     const stream = r.payload.stream;
     if (typeof stream !== "string" || !B58_RE.test(stream)) throw new InputError("payload.stream must be the onair_calls stream address");
     // per-wallet rate limit (a wallet is free to make, so this is what bounds the ingest ports it can hold)
@@ -311,7 +315,7 @@ export class StudioSessions {
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
     const streamId = `studio-${randomBytes(6).toString("hex")}`;
-    const ingest = await this.o.ingress.open(streamId);
+    const ingest = await this.o.ingress.open(streamId, { allowScreenShare: r.payload.allowScreenShare === true });
     try {
       this.o.worker.startStream({ streamId, creator, source: ingest.source });
     } catch (e) {
@@ -361,11 +365,16 @@ export class StudioSessions {
     const n = (v: unknown) => (v === undefined ? undefined : Number(v));
     const callId = String(p.callId ?? "");
     if (s.calls >= this.limits.maxCallsPerSession) throw new InputError("this session already registered the most calls it may");
-    if (!this.o.chain) {
-      s.calls++;
-      return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: n(p.openAt) ?? NaN, lockAt: n(p.lockAt), watchEndsAt: n(p.watchEndsAt) });
-    }
-    return this.openChecked(s, callId);
+    const budget = this.o.budget;
+    try { budget?.charge(r.authority); } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
+    try {
+      if (!this.o.chain) {
+        s.calls++;
+        return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: n(p.openAt) ?? NaN, lockAt: n(p.lockAt), watchEndsAt: n(p.watchEndsAt) });
+      }
+      const pending = this.openChecked(s, callId);
+      return pending.catch((e) => { budget?.refund(r.authority); throw e; });
+    } catch (e) { budget?.refund(r.authority); throw e; }
   }
 
   /** The call must be on chain, on this session's stream, unsettled; its window is the chain's. */

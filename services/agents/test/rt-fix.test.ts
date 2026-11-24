@@ -20,14 +20,19 @@ import { ReplayGuard, STUDIO_DOMAIN, verifyStudioRequest, type MintStatus } from
 import { FakeGateway } from "./helpers.js";
 
 const listen = (s: Server) => new Promise<string>((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
+/** Every wallet made here, by address: a mint in a request is a wallet address whose key signs the request too (RT-C-4 mintSignature). */
+const KEYS = new Map<string, KeyObject>();
 const wallet = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  return { addr: bs58.encode(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url")), key: privateKey as KeyObject };
+  const addr = bs58.encode(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url"));
+  KEYS.set(addr, privateKey as KeyObject);
+  return { addr, key: privateKey as KeyObject };
 };
 type W = ReturnType<typeof wallet>;
 const signedBody = (w: W, payload: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
   const message = JSON.stringify({ domain: STUDIO_DOMAIN, action: "screen_coin", ...extra, authority: w.addr, ts: Math.floor(Date.now() / 1000), payload });
-  return { message, signature: sign(null, Buffer.from(message), w.key).toString("hex") };
+  const mintKey = typeof payload.mint === "string" ? KEYS.get(payload.mint) : undefined;
+  return { message, signature: sign(null, Buffer.from(message), w.key).toString("hex"), ...(mintKey ? { mintSignature: sign(null, Buffer.from(message), mintKey).toString("hex") } : {}) };
 };
 const call = async (url: string, w: W, payload: Record<string, unknown>, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => {
   const r = await fetch(`${url}/studio/screen-coin`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(signedBody(w, payload, extra)) });
@@ -173,7 +178,7 @@ describe("RT-C-11 the screened bytes are bound and re-checkable", () => {
   it("exposes the digests, flags mutable hosts and detects a swap after the pass", async () => {
     let served = mkMeta("aa".repeat(32), "bb".repeat(32));
     const chain = new LoggingChainAdapter();
-    const swarm = new ScreeningSwarm(AgentKey.generate(), new FakeGateway(pass), chain, () => new Set(), [], undefined, async () => served);
+    const swarm = new ScreeningSwarm(AgentKey.generate(), new FakeGateway(pass), chain, () => new Set(), [], undefined, async () => served, { recheckTtlMs: 0 });
     const r = await swarm.screenCoin({ mint: wallet().addr, name: "Robo Rally", symbol: "RALLY", creator: wallet().addr, creatorBonded: true, creatorExcluded: false, uri: "https://h.example/m.json" });
     expect(r.status).toBe("passed");
     expect(r.bound).toMatchObject({ metadataSha256: "aa".repeat(32), imageSha256: "bb".repeat(32), uri: "https://h.example/m.json", contentAddressed: false });

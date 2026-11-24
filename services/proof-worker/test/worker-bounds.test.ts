@@ -45,4 +45,21 @@ describe("OFF-PROOF-BRIDGE-9/10 worker bounds", () => {
     expect(await store.hasFrame(kept!.hash)).toBe(true);
     expect(await store.hasFrame(dropped)).toBe(false);
   });
+  it("P6-21: a posted call's frames are deleted once its dispute window plus 24 h is past, and not before", async () => {
+    const { w, store, T, dir, advance } = mk({ frameRetentionMs: 1000, callFrameRetentionMs: 30 * 3_600_000 });
+    w.startStream({ streamId: "s", source: { kind: "url", url: "/dev/null" } } as never);
+    w.openCall({ callId: ID(0), streamId: "s", openAt: T, lockAt: T + 1, watchEndsAt: T + 5000 });
+    const f = await w.ingest("s", { ts: T + 10, jpeg: fakeJpeg("evidence") });
+    await w.closeCall(ID(0));
+    expect(w.call(ID(0))?.status).toBe("posted");
+    await w.stopStream("s");
+    const old = new Date(T - 3_600_000);
+    utimesSync(`${dir}/frames/${f!.hash.slice(0, 2)}/${f!.hash}.jpg`, old, old);
+    advance(29 * 3_600_000);
+    expect(await w.pruneFrames()).toBe(0);
+    expect(await store.hasFrame(f!.hash)).toBe(true);
+    advance(2 * 3_600_000);
+    expect(await w.pruneFrames()).toBe(1);
+    expect(await store.hasFrame(f!.hash)).toBe(false);
+  });
 });

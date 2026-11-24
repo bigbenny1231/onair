@@ -42,6 +42,20 @@ export interface ResolverView { wallet: string; stake: bigint; votesCorrect: num
 export interface WithdrawRequestView { address: string; vault: string; kind: number; mode: Mode; seq: number; shares: bigint; requestedAt: number; readyAt: number }
 export interface DisputeView { address: string; verdict: string; subject?: string; disputer: string; bond: bigint; mode: Mode; status: number; openedAt: number; marketSubject?: boolean }
 
+/** onair_coins Vote (a holder vote on a Show Coin), `lock` is the owner's own tokens locked on it. */
+export interface CoinVoteView {
+  address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
+  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean;
+  lock?: { option: number; amount: bigint; unlocksAt: number };
+}
+/** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
+export interface CoinFundView {
+  address: string; id: number; creator: string; titleHash: string; goal: bigint; raised: bigint; released: bigint; deadline: number;
+  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint;
+}
+/** The owner's resolver account: what a staked resolver sees of its exit. */
+export interface ResolverSelfView { stake: bigint; exitRequestedAt: number }
+
 export interface ChainPort {
   /** Connected owner (wallet or burner), undefined until connected. */
   owner(): string | undefined;
@@ -74,6 +88,8 @@ export interface ChainPort {
   callPosition(call: string, owner: string): Promise<CallPositionView | undefined>;
   rider(ride: string, owner: string): Promise<RiderView | undefined>;
   balances(owner: string): Promise<Record<Mode, bigint>>;
+  /** Wrapped SOL waiting in the owner's wSOL account (base units). Optional. */
+  wrappedSol?(owner: string): Promise<bigint>;
   /** Only what the internal onair_calls Wallet holds per mode (what Withdraw sends back). */
   appBalances(owner: string): Promise<Record<Mode, bigint>>;
   eligible(owner: string): Promise<boolean>;
@@ -82,7 +98,8 @@ export interface ChainPort {
   market(link: string): Promise<MarketView | undefined>;
   tokenBalance(owner: string, mint: string): Promise<bigint>;
   /** A Show Coin's DBC pool: the quote it holds (what the curve has raised), undefined when the coin or pool is not on chain. */
-  coinPool(mint: string): Promise<{ quoteReserve: bigint } | undefined>;
+  /** `dbc`: the pool's curve, fee and current price, present only when its fee is the flat base fee (the quote math is exact for that) */
+  coinPool(mint: string): Promise<{ quoteReserve: bigint; dbc?: import("@onair/sdk").dbcMath.DbcView } | undefined>;
   verdict(subject: string): Promise<VerdictView | undefined>;
   frameRoot(subject: string): Promise<FrameRootView | undefined>;
   creator(authority: string): Promise<CreatorView | undefined>;
@@ -130,4 +147,31 @@ export interface ChainPort {
   vaultRequests(owner: string): Promise<WithdrawRequestView[]>;
   vaultRequestWithdraw(i: { kind: number; mode: Mode; shares: bigint }): Promise<TxResult>;
   vaultCancelWithdraw(i: { kind: number; mode: Mode; request: string }): Promise<TxResult>;
+  /** The vault's NAV per share (quote base units per share base unit as a ratio of two bigints): total value held over shares outstanding. Absent without a reader. */
+  vaultNav?(i: { kind: number; mode: Mode }): Promise<{ assets: bigint; shares: bigint } | undefined>;
+
+  // ---- P6-02 / P6-03: instructions that had no path in the app
+  /** The disputer pulls a bond or reward the ruling parked in the escrow because their token account could not take it (claim_dispute_refund). */
+  claimDisputeRefund?(i: { verdict: string }): Promise<TxResult>;
+  /** Disputes (by the Dispute account's address) where a ruling parked money for `owner`, with the verdict to claim it on. */
+  refundsDue?(owner: string): Promise<{ dispute: string; verdict: string; amount: bigint; mode: Mode }[]>;
+  /** Resolver exit: request_unstake_resolver, then unstake_resolver once the delay is over. */
+  resolverSelf?(owner: string): Promise<ResolverSelfView | undefined>;
+  requestUnstakeResolver?(): Promise<TxResult>;
+  unstakeResolver?(): Promise<TxResult>;
+  /** Show Coin holder votes and creator funds (onair_coins), by the coin's base mint. */
+  coinVotes?(i: { mint: string; owner?: string }): Promise<CoinVoteView[]>;
+  coinFunds?(i: { mint: string; owner?: string }): Promise<CoinFundView[]>;
+  castCoinVote?(i: { mint: string; vote: string; option: 0 | 1; amount: bigint }): Promise<TxResult>;
+  executeCoinVote?(i: { vote: string }): Promise<TxResult>;
+  unlockCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
+  /** A holder opens a Signal or SpawnMarket vote on a coin they hold at the proposer level. */
+  proposeCoinVote?(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number }): Promise<TxResult & { vote: string }>;
+  contributeToFund?(i: { mint: string; fund: string; amount: bigint; mode: Mode }): Promise<TxResult>;
+  refundFund?(i: { mint: string; fund: string }): Promise<TxResult>;
+  releaseFundMilestone?(i: { mint: string; fund: string; vote: string }): Promise<TxResult>;
+  /** The DBC pool's partner surplus / migration fee into the coin's holder fund (permissionless). */
+  claimCoinPartner?(i: { mint: string; kind: "surplus" | "migration" }): Promise<TxResult>;
+  /** Pay an executed HOLDER_BASE_SPEND / HOLDER_FUND_SPEND vote to its target (permissionless). */
+  payCoinSpend?(i: { mint: string; vote: string; kind: "base" | "fund" }): Promise<TxResult>;
 }

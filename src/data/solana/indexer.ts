@@ -40,13 +40,15 @@ export type IxProof = Proof & { feedKey?: string; status: "pending" | "provision
 export type IxResolver = Resolver & { wallet: string };
 /** Dispute whose callId is the call address. */
 export type IxDispute = Dispute;
+/** `GET /v1/events` (the public raw feed): `data` is the decoded event, u64 as decimal strings. */
+export interface IxEvent { signature: string; seq: number; slot: number; block_time: number | null; program: string; name: string; data: Record<string, unknown> }
 export interface IxLeader { rank: number; wallet: string; name: string; pnl: number; wins: number; calls: number; staked: number; winRate: number }
 export interface IxBadges { wallet: string; holder: boolean; coins: { mint: string; sym: string }[]; resolver: boolean; creator: boolean }
 
-export type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+export type Fetch = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export class Indexer {
-  constructor(readonly base: string | undefined, private readonly f: Fetch = (u) => fetch(u)) {}
+  constructor(readonly base: string | undefined, private readonly f: Fetch = (u, i) => fetch(u, i)) {}
   get enabled() { return !!this.base; }
   /** R2 (RT-D-7): identical reads in flight share one request (a markets call per row is one call), and a read the indexer refuses with 429 keeps showing the last good answer instead of dropping the data. */
   private flights = new Map<string, Promise<unknown>>();
@@ -73,7 +75,19 @@ export class Indexer {
       return r.status === 429 && old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined;
     } catch { return undefined; }
   }
+  /** A signed write (follow / unfollow): the body is the exact signed message and its hex signature. Throws the indexer's own error text. */
+  async signed(method: "POST" | "DELETE" | "PUT", path: string, body: unknown): Promise<void> {
+    if (!this.base) throw new Error("Connect the indexer first");
+    const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `The indexer answered ${r.status}`);
+  }
+  /** The streams a wallet follows (public). */
+  follows = (wallet: string) => this.get<{ stream: string; since: number }[]>(`/v1/follows/${wallet}`);
+  /** The push socket: the same host, ws or wss. */
+  get wsUrl() { return this.base ? this.base.replace(/^http/, "ws").replace(/\/$/, "") : undefined; }
   catalog = () => this.get<Catalog>("/v1/catalog");
+  /** Newest first. */
+  events = (name: string, sinceSlot?: number, limit = 100) => this.get<IxEvent[]>(`/v1/events?name=${encodeURIComponent(name)}${sinceSlot !== undefined ? `&sinceSlot=${sinceSlot}` : ""}&limit=${limit}`);
   calls = (stream: string, limit = 12) => this.get<IxCall[]>(`/v1/streams/${stream}/calls?limit=${limit}`);
   currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/ride`);
   question = (hash: string) => this.get<{ text: string }>(`/v1/questions/${hash}`);

@@ -68,6 +68,7 @@ function Room({ s }: { s: Stream }) {
   const { open, toast, mode } = useUI();
   const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const [following, setFollowing] = useState(false);
+  useEffect(() => { let live = true; void api.streams.follows?.().then((f) => live && setFollowing(f.includes(s.id)), () => undefined); return () => { live = false; }; }, [s.id]);
   const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
   const ticker = perpL.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
@@ -103,7 +104,14 @@ function Room({ s }: { s: Stream }) {
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={async () => {
+                if (api.streams.follow && api.streams.unfollow) {
+                  try { await (following ? api.streams.unfollow(s.id) : api.streams.follow(s.id)); setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }
+                  catch (e) { toast({ title: "Couldn't update your follow", body: (e as Error).message, tone: "no" }); }
+                  return;
+                }
+                setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" });
+              }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
               <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
@@ -185,13 +193,25 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
   const [text, setText] = useState("");
   useEffect(() => { const el = ref.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length]);
   const v = useShowCoin(coin);
+  /** Demo: a toast. On chain: back the newest open challenge of this stream's coin (the creator opens them in Studio). */
+  const fundChallenge = async () => {
+    const md = useUI.getState().mode;
+    if (!onChain || !api.coins.funds || !api.coins.backFund || !coin) { toast({ title: "Challenges aren't open yet", body: onChain ? "Nothing was funded" : "Demo · nothing was funded", tone: "neutral" }); return; }
+    try {
+      const open = (await api.coins.funds(coin, md)).find((f) => f.chain.canBack);
+      if (!open) { toast({ title: "No open challenge to back", body: "The creator opens challenges in Studio", tone: "neutral" }); return; }
+      const amt = md === "play" ? 100 : 0.1;
+      await api.coins.backFund({ sym: coin, fundId: open.chain.id, amount: amt, mode: md });
+      toast({ title: `Backed "${open.title}"`, body: money(amt, md), tone: "yes" });
+    } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+  };
   /** On chain: the relay's holder badge (indexer). Mock: about a third of chatters are holders, with a level from their name. */
   const flairOf = (who: string, holder?: boolean) => { if (holder !== undefined) return who === "you" ? v?.lvl.idx ?? (holder ? 0 : -1) : holder ? 0 : -1; if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
       <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges" as const, l: "Challenges" }]} />
       {tab === "chat" && <>
-        {v && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
+        {v && v.c.votes[0] && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />{proofNote(streams.find((x) => x.id === streamId)!)}</div>
           <AnimatePresence initial={false}>
@@ -217,31 +237,46 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
       </>}
       {tab === "coin" && coin && <div className="thin-scroll flex-1 overflow-y-auto p-4"><CoinPanel sym={coin} streamId={streamId} /></div>}
       {tab === "challenges" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
-        {onChain ? <ChainChallenges streamId={streamId} /> : [["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
+        {onChain ? <ChainChallenges streamId={streamId} coin={coin} /> : [["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
           <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
-        <Button variant="secondary" className="w-full" onClick={() => toast({ title: "Challenges aren't open yet", body: onChain ? "Nothing was funded" : "Demo · nothing was funded", tone: "neutral" })}><Icon name="gift" size={15} />Fund a challenge</Button>
+        <Button variant="secondary" className="w-full" onClick={() => void fundChallenge()}><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
     </div>
   );
 }
 
 /**
- * Solana mode, Challenges tab: the real challenges to this stream's calls, which are the disputes on their verdicts (indexer, else the chain),
- * drawn in the same cards as the demo list. Viewer-funded challenges have no program yet, so with no dispute the tab shows its empty state.
+ * Solana mode, Challenges tab: the real challenges to this stream's calls (the disputes on their verdicts: indexer, else the chain) and the
+ * viewer challenges the creator opened on the stream's coin (creator funds with one milestone), drawn in the same cards as the demo list.
  */
-function ChainChallenges({ streamId }: { streamId: string }) {
+function ChainChallenges({ streamId, coin }: { streamId: string; coin?: string }) {
   const mode = useUI((s) => s.mode);
+  const toast = useUI((s) => s.toast);
   const [list, setList] = useState<Dispute[] | undefined>();
+  const [funds, setFunds] = useState<Awaited<ReturnType<NonNullable<typeof api.coins.funds>>> | undefined>();
+  const [busy, setBusy] = useState<string | null>(null);
+  const loadFunds = () => { if (coin && api.coins.funds) return api.coins.funds(coin, mode).then(setFunds, () => setFunds((x) => x ?? [])); setFunds([]); };
   useEffect(() => {
     let live = true;
     const load = () => api.resolvers.disputes().then((d) => live && setList(d), () => live && setList((x) => x ?? []));
-    load(); const t = setInterval(load, 15_000);
+    load(); void loadFunds(); const t = setInterval(() => { load(); void loadFunds(); }, 15_000);
     return () => { live = false; clearInterval(t); };
-  }, []);
+  }, [coin, mode]); // eslint-disable-line react-hooks/exhaustive-deps
   const mine = (list ?? []).filter((d) => d.streamId === streamId);
-  if (!mine.length) return <div className="p-8 text-center text-[14px] text-fg-3">{list ? "No challenges on this stream's calls yet." : "Loading challenges…"}</div>;
-  return <>{mine.map((d) => {
+  const act = async (id: string, f: () => Promise<unknown>, done: string) => { setBusy(id); try { await f(); toast({ title: done, tone: "neutral" }); await loadFunds(); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(null); };
+  if (!mine.length && !funds?.length) return <div className="p-8 text-center text-[14px] text-fg-3">{list && funds ? "No challenges on this stream yet." : "Loading challenges…"}</div>;
+  const amt = mode === "play" ? 100 : 0.1;
+  return <>{(funds ?? []).map((f) => (
+    <div key={f.chain.id} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{f.title}</div><Chip className="h-5 text-[10.5px]" tone={f.chain.status === "failed" ? "no" : f.chain.status === "raising" ? "tally" : "neutral"}>{f.chain.status === "raising" ? "Open" : f.chain.status === "funded" ? "Funded" : f.chain.status === "done" ? "Paid out" : "Failed"}</Chip></div>
+      <Bar value={f.goal ? Math.min(100, (f.raised / f.goal) * 100) : 0} color="#ff4f1a" className="mt-3" />
+      <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{money(mode === "play" ? f.raised * 100 : f.raised, mode)} pledged</span><span>goal {money(mode === "play" ? f.goal * 100 : f.goal, mode)}</span></div>
+      {(f.chain.canBack || f.chain.canRefund) && <div className="mt-2.5 flex flex-wrap gap-2">
+        {f.chain.canBack && coin && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(f.chain.id, () => api.coins.backFund!({ sym: coin, fundId: f.chain.id, amount: amt, mode }), `Backed with ${money(amt, mode)}`)}>Back it · {money(amt, mode)}</Button>}
+        {f.chain.canRefund && coin && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(f.chain.id, () => api.coins.refundFund!({ sym: coin, fundId: f.chain.id, mode }), "Refunded")}>Take my share back</Button>}
+      </div>}
+    </div>
+  ))}{mine.map((d) => {
     const total = d.votes.uphold + d.votes.reject;
     return (
       <div key={d.id} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{d.question || `Call ${d.callId}`}</div><Chip className="h-5 text-[10.5px]" tone={d.status === "open" ? "tally" : d.status === "upheld" ? "warn" : "neutral"}>{d.status === "open" ? "Open" : d.status === "upheld" ? "Overturned" : "Result kept"}</Chip></div><Bar value={total ? (d.votes.uphold / total) * 100 : 0} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{money(toUnit(d.bond, mode), mode)} bond</span><span>{d.votes.uphold} overturn · {d.votes.reject} keep</span></div></div>

@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import { api, coins, copy, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
 import type { Side } from "@/data/types";
+import type { LaunchTemplate } from "@/data/services/contracts";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -168,6 +169,7 @@ function GoLive() {
   const st = useStudio();
   const toast = useUI((s) => s.toast);
   const [busy, setBusy] = useState<"idle" | "pending" | "done">("idle");
+  const [screen, setScreen] = useState(false);
   const sample = st.source !== "chain";
   const ing = st.ingest;
   const hashing = sample || ing?.proof === "running";
@@ -186,7 +188,7 @@ function GoLive() {
         <div className="mt-6">
           {st.streamKey
             ? <HoldButton tone="no" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.endLive(); toast({ title: "You're off air", body: "Open calls finish, then markets pause", tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy("idle"); }}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
-            : <HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.goLive(); } catch (e) { setBusy("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton>}
+            : <>{st.source === "chain" && <label className="mb-3 flex items-start gap-2 text-[12.5px] leading-relaxed text-fg-3"><input type="checkbox" checked={screen} onChange={(e) => setScreen(e.target.checked)} className="mt-1" /><span>Allow screen share. Without this only your camera is used. The frames of your calls are public and are deleted about 30 hours after each call ends.</span></label>}<HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.goLive({ allowScreenShare: screen }); } catch (e) { setBusy("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton></>}
         </div>
       </div>
       <div>
@@ -356,6 +358,16 @@ function Launch() {
       setBusy(true);
       try { const r = await api.shows.openBridgeCall!({ template: tpl, params }); setLive(true); toast({ title: "Call is on air", body: `Your Bridge judges: ${r.question}`, tone: "tally" }); setTimeout(() => setLive(false), 3500); }
       catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+      setBusy(false);
+      return;
+    }
+    if (api.shows.launch) {
+      // On chain every template really opens something (a call, a funded market, a perp, a show question, a challenge fund or a holder vote); a failure is shown, never a success toast.
+      setBusy(true);
+      try {
+        const r = await api.shows.launch({ template: t as LaunchTemplate, question: q, dur, exposure: exp, mode: useUI.getState().mode });
+        setLive(true); toast({ title: r.title, body: r.body, tone: "tally" }); setTimeout(() => setLive(false), 3500);
+      } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
       setBusy(false);
       return;
     }
@@ -532,7 +544,10 @@ function ShowPackScreen() {
             <div className="num mt-2 space-y-1 text-[11.5px] text-fg-3">{pack.questions.map((q, i) => <div key={i} className="truncate">#{i + 1} {q.hash?.slice(0, 24)}…</div>)}</div>
             <Button variant="primary" className="mt-4 w-full" onClick={() => nav("/studio/host")}><Icon name="tv" size={15} />Open the host console</Button>
           </div>
-        ) : <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>}
+        ) : <>
+          <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>
+          {api.shows.recoverPack && <Button variant="secondary" className="mt-3 w-full" onClick={async () => { try { const r = await api.shows.recoverPack!(); toast({ title: r ? "Pack recovered" : "No backup found", body: r ? "Your answers are back" : "Nothing was committed from this wallet", tone: r ? "yes" : "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Recover pack</Button>}
+        </>}
       </div>
     </div>
   );

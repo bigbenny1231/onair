@@ -55,6 +55,14 @@ function DisputeRow({ d }: { d: Dispute }) {
   const ms = useRemaining(d.endsAt);
   const [voted, setVoted] = useState<boolean | null>(null);
   const total = d.votes.uphold + d.votes.reject;
+  const [claiming, setClaiming] = useState(false);
+  const claim = async () => {
+    if (!api.resolvers.claimRefund || claiming) return;
+    setClaiming(true);
+    try { await api.resolvers.claimRefund({ disputeId: d.id }); toast({ title: "Refund claimed", body: "It is in your wallet", tone: "yes" }); }
+    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setClaiming(false);
+  };
   const vote = async (uphold: boolean) => {
     try { await api.resolvers.vote({ disputeId: d.id, uphold }); setVoted(uphold); toast({ title: uphold ? "Voted to overturn" : "Voted to keep the result", body: "Your stake backs this vote", tone: "neutral" }); }
     catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
@@ -73,6 +81,11 @@ function DisputeRow({ d }: { d: Dispute }) {
             <Button size="md" variant={voted === false ? "primary" : "secondary"} disabled={voted !== null} onClick={() => vote(false)}>Keep</Button>
             <Button size="md" variant={voted === true ? "primary" : "secondary"} disabled={voted !== null} onClick={() => vote(true)}>Overturn</Button>
           </div>
+        </div>
+      ) : d.refundDue ? (
+        <div className="md:w-[240px]">
+          <div className="mb-2 text-right text-[12px] text-fg-3">{money(toUnit(d.refundDue, bmode), bmode)} is waiting in escrow for you</div>
+          <Button size="md" variant="primary" className="w-full" disabled={claiming} onClick={claim}>{claiming ? "Sending…" : "Claim your dispute refund"}</Button>
         </div>
       ) : <span className="text-[12.5px] text-fg-3">{d.status === "upheld" ? "Bond paid back plus the slashed stakes" : "Bond went to the panel"}</span>}
     </div>
@@ -117,6 +130,27 @@ function JoinCard({ joined }: { joined: boolean }) {
       <Micro className="mt-4">Panels</Micro>
       <p className="mt-1.5 text-[12.5px] text-fg-3">Eleven resolvers per dispute, drawn by stake and reputation. House resolvers never sit on a house stream's panel.</p>
       <div className="mt-4"><HoldButton tone="primary" state={joined ? "done" : st} disabled={joined || stakeBalance < req.stake} onConfirm={async () => { setSt("pending"); try { await api.resolvers.join({ stake: req.stake, mode }); setSt("done"); toast({ title: "You're in the registry", body: "You'll be drawn for panels from now on", tone: "yes" }); } catch (e) { setSt("idle"); toast({ title: (e as Error).message, tone: "no" }); } }}>{joined ? "You're a resolver" : `Hold to stake ${money(req.stake, mode)}`}</HoldButton></div>
+      {joined && <ExitControls />}
     </div>
+  );
+}
+
+/** A staked resolver's way out: announce the exit (the stake stays drawable for the delay), then take it back. Same card, same buttons. */
+function ExitControls() {
+  const toast = useUI((st) => st.toast);
+  const [me, setMe] = useState<Awaited<ReturnType<NonNullable<typeof api.resolvers.self>>>>();
+  const [busy, setBusy] = useState(false);
+  const left = useRemaining(me?.exitReadyAt ?? 0);
+  const load = () => { void api.resolvers.self?.().then(setMe, () => undefined); };
+  useEffect(() => { load(); return api.resolvers.subscribe(load); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!api.resolvers.self || !me) return null;
+  const run = async (f: () => Promise<unknown>, done: string) => { setBusy(true); try { await f(); toast({ title: done, tone: "neutral" }); load(); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(false); };
+  return me.exitRequestedAt ? (
+    <div className="mt-3">
+      <p className="text-[12.5px] text-fg-3">{left > 0 ? `Exit announced. You can take your stake back in ${Math.ceil(left / 3_600_000)} h; you can still be drawn until then.` : "Exit announced. Your stake is ready to take back."}</p>
+      <Button className="mt-2 w-full" variant="secondary" disabled={busy || left > 0} onClick={() => void run(() => api.resolvers.unstake!(), "Stake returned")}>Take my stake back</Button>
+    </div>
+  ) : (
+    <div className="mt-3"><Button className="w-full" variant="secondary" disabled={busy} onClick={() => void run(() => api.resolvers.requestExit!(), "Exit announced")}>Leave the registry</Button></div>
   );
 }

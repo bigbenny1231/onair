@@ -1,4 +1,5 @@
 import { InputError } from "./worker.js";
+import { parseCidrList, type Cidr } from "./sources/cidr.js";
 
 export interface Config {
   port: number;
@@ -8,6 +9,7 @@ export interface Config {
   publicBase: string;
   dataDir: string;
   ffmpegPath: string;
+  callFrameRetentionMs: number;
   intervalSec: number;
   width: number;
   jpegQuality: number;
@@ -25,7 +27,7 @@ export interface Config {
   proofProgramId: string | null;
   commitment: "confirmed" | "finalized";
   /** LiveKit: egress pushes RTMP to an ffmpeg listener here; {port}, {streamId} and {streamKey} (a per-stream secret the listener demands from the publisher) are filled per stream; the push URL must carry {streamKey}. */
-  livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number } | null;
+  livekit: { url: string; apiKey: string; apiSecret: string; listenUrl: string; pushUrl: string; portBase: number; ports: number; allowCidrs: Cidr[] } | null;
   /**
    * Studio ingest (PROOF_STUDIO=on). With LiveKit configured, each session gets a LiveKit Ingress
    * (PROOF_STUDIO_LIVEKIT_INPUT rtmp or whip). Otherwise the worker listens for RTMP itself:
@@ -35,6 +37,7 @@ export interface Config {
   /** Read X-Forwarded-For (last element) from private peers only; set when the port is reachable through the proxy alone. */
   trustProxy: boolean;
   studio: {
+    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; file: string };
     ipLimit: { burst: number; refillS: number };
     ingest: "livekit" | "rtmp";
     livekitInput: "rtmp" | "whip";
@@ -72,6 +75,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicBase: (env.PROOF_PUBLIC_BASE ?? "").replace(/\/+$/, ""),
     dataDir: env.PROOF_DATA_DIR ?? "/data",
     ffmpegPath: env.FFMPEG_PATH ?? "ffmpeg",
+    callFrameRetentionMs: num(env.PROOF_CALL_FRAME_RETENTION_MS, 30 * 3_600_000, "PROOF_CALL_FRAME_RETENTION_MS"),
     intervalSec: num(env.PROOF_FRAME_INTERVAL_SEC, 2, "PROOF_FRAME_INTERVAL_SEC", 0.5),
     width: num(env.PROOF_FRAME_WIDTH, 1280, "PROOF_FRAME_WIDTH", 16),
     jpegQuality: num(env.PROOF_JPEG_QUALITY, 4, "PROOF_JPEG_QUALITY", 2),
@@ -97,6 +101,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           pushUrl: s(env.PROOF_RTMP_PUSH_URL) ?? "",
           portBase: num(env.PROOF_RTMP_PORT_BASE, 1935, "PROOF_RTMP_PORT_BASE", 1),
           ports: num(env.PROOF_RTMP_PORTS, 16, "PROOF_RTMP_PORTS", 1),
+          // the LiveKit egress range that may push to the listeners (empty: any address)
+          allowCidrs: parseCidrList(env.PROOF_RTMP_ALLOW_CIDRS),
         }
       : null,
     trustProxy: env.PROOF_TRUST_PROXY === "true",
@@ -114,6 +120,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           coreProgramId: s(env.ONAIR_CORE_PROGRAM_ID) ?? "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
           callsProgramId: s(env.ONAIR_CALLS_PROGRAM_ID) ?? undefined,
           audience: s(env.PROOF_STUDIO_AUDIENCE) ?? undefined,
+          // the payer's daily spend cap (P6-15): 0 turns a limit off
+          budget: {
+            dailyLamports: num(env.PROOF_PAYER_DAILY_LAMPORTS, 500_000_000, "PROOF_PAYER_DAILY_LAMPORTS"),
+            perWalletCalls: num(env.PROOF_PAYER_WALLET_DAILY_CALLS, 100, "PROOF_PAYER_WALLET_DAILY_CALLS"),
+            lamportsPerCall: num(env.PROOF_PAYER_LAMPORTS_PER_CALL, 2_500_000, "PROOF_PAYER_LAMPORTS_PER_CALL", 1),
+            file: env.PROOF_PAYER_BUDGET_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/payer-budget.json`,
+          },
           replayFile: env.PROOF_STUDIO_REPLAY_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-replay.log`,
           limits: {
             minStartIntervalMs: num(env.PROOF_STUDIO_MIN_START_INTERVAL_MS, 10_000, "PROOF_STUDIO_MIN_START_INTERVAL_MS"),

@@ -42,6 +42,13 @@ export interface HouseDeps {
   /** call key (as the UI knows it) → call address and app stream id */
   resolve(callId: string): { address: string; streamId: string } | undefined;
   fetch?: typeof fetch;
+  /**
+   * The judge engine for Engine Room re-runs (stockfish-19-lite-single in a Web Worker). Absent or failing: Engine Room is checked by its signature chain and
+   * labelled so (P6-04). The default loads `engineUrl` lazily on first use.
+   */
+  engine?: () => Promise<import("../../../packages/house-sim/src/index.ts").UciClient | undefined>;
+  /** Where the stockfish worker script is served (default /stockfish/stockfish-19-lite-single.js). */
+  engineUrl?: string;
 }
 
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -51,6 +58,17 @@ export function solanaHouse(d: HouseDeps): HouseService {
   const { feed } = d;
   const f = d.fetch ?? ((u: string) => fetch(u));
   const raw = new Map<string, { bundle: SimBundle; address: string; streamId: string }>();
+  let engineP: Promise<import("../../../packages/house-sim/src/index.ts").UciClient | undefined> | undefined;
+  /** One engine for the page, started on the first Engine Room verify; undefined when the browser cannot run it. */
+  const getEngine = () => (engineP ??= (d.engine ? d.engine() : (async () => {
+    try {
+      if (typeof Worker === "undefined") return undefined;
+      const sim = await import("../../../packages/house-sim/src/index.ts");
+      const c = new sim.UciClient(sim.workerTransport(d.engineUrl ?? "/stockfish/stockfish-19-lite-single.js"));
+      await Promise.race([c.init(), new Promise((_, rej) => setTimeout(() => rej(new Error("engine start timed out")), 20_000))]);
+      return c;
+    } catch { return undefined; }
+  })()).catch(() => undefined));
 
   return {
     subscribeTicks(streamId, cb) {
@@ -79,7 +97,7 @@ export function solanaHouse(d: HouseDeps): HouseService {
       if (bundle?.v !== 1 || !Array.isArray(bundle.checkpoints)) return undefined;
       raw.set(callId, { bundle, address: r.address, streamId: r.streamId });
       const events = (bundle.display?.pbp ?? []).filter((p) => p.line).map((p) => ({ t: Number(p.tick ?? 0), what: String(p.line) }));
-      const out: ReplayBundle = { callId, streamId: r.streamId, seed: bundle.windowId, drandRound: bundle.drand.round, checkpoints: bundle.checkpoints.map((c) => c.stateHash), stateHash: bundle.verdict.finalStateHash, events };
+      const out: ReplayBundle = { callId, streamId: r.streamId, seed: bundle.windowId, drandRound: bundle.drand.round, checkpoints: bundle.checkpoints.map((c) => c.stateHash), stateHash: bundle.verdict.finalStateHash, events, ...(typeof (bundle.display as { trust?: unknown } | undefined)?.trust === "string" ? { trust: (bundle.display as { trust: string }).trust } : {}) };
       return out;
     },
 
@@ -110,9 +128,10 @@ export function solanaHouse(d: HouseDeps): HouseService {
       const posted = onChain.originalOutcome || onChain.outcome;
       const outcomeCode = (o: string | null | undefined) => (o === "YES" ? 1 : o === "NO" ? 2 : o === "VOID" ? 3 : 0);
 
-      if (bundle.channel !== "engine-room") {
+      const engine = bundle.channel === "engine-room" ? await getEngine() : undefined;
+      if (bundle.channel !== "engine-room" || engine) {
         const r = await sim.verify(bundle as unknown as Parameters<typeof sim.verify>[0], {
-          expectedFeedKey: expected, chains,
+          ...(engine ? { engine } : {}), expectedFeedKey: expected, chains,
           expectedLockAtMs: call.lockAt * 1000, expectedDrandRound: call.drandRound, expectedQuestionHash: call.questionHash,
           call: { pubkey: new Uint8Array(getAddressEncoder().encode(toAddress(address))), secretHash: call.secretHash ?? "" },
           expectedConfigRoot: cfg.hash, configCommittedAtMs: cfg.committedAt * 1000, callOpenedAtMs: call.openedAt * 1000,
@@ -125,7 +144,7 @@ export function solanaHouse(d: HouseDeps): HouseService {
           : r.ok && !r.pinned ? "The replay is not tied to this call's on-chain fields"
           : r.ok && !outcomeOk ? `The replay ends ${r.outcome}, but the verdict on chain is ${posted === 1 ? "YES" : posted === 2 ? "NO" : "VOID"}`
           : pins[0]!;
-        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail };
+        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const };
       }
 
       // Engine Room: signatures, hash chain and Merkle root of the signed checkpoints.
@@ -139,13 +158,13 @@ export function solanaHouse(d: HouseDeps): HouseService {
       let prev: Uint8Array = bundle.checkpoints[0] ? sim.hexToBytes(bundle.checkpoints[0].prevDigest) : sim.ZERO32;
       for (const c of bundle.checkpoints) {
         const msg = sim.encodeCheckpoint({ channel: bundle.channel, windowId: bundle.windowId, tick: c.tick, stateHash: sim.hexToBytes(c.stateHash), prevDigest: prev } as Parameters<typeof sim.encodeCheckpoint>[0]);
-        if (toHex(prev) !== c.prevDigest.toLowerCase() || !sim.verifySig(pk, msg, c.sig)) return { ok: false, hash: bundle.verdict.finalStateHash, detail: `Checkpoint at tick ${c.tick} does not check` };
+        if (toHex(prev) !== c.prevDigest.toLowerCase() || !sim.verifySig(pk, msg, c.sig)) return { ok: false, method: "signature chain" as const, hash: bundle.verdict.finalStateHash, detail: `Checkpoint at tick ${c.tick} does not check` };
         prev = sim.digest(msg);
         leaves.push(prev);
       }
       const root = toHex(sim.merkleRoot(leaves));
       const ok = root === bundle.verdict.checkpointRoot.toLowerCase() && rootOk;
-      return { ok, hash: bundle.verdict.finalStateHash, detail: ok ? `Checked ${leaves.length} signed checkpoints, their chain and root; ${pins[0]}. A full re-run needs the judge engine.` : "Checkpoint root does not match" };
+      return { ok, method: "signature chain" as const, hash: bundle.verdict.finalStateHash, detail: ok ? `Checked ${leaves.length} signed checkpoints, their chain and root; ${pins[0]}. The judge engine did not load here, so the moves were not re-played.` : "Checkpoint root does not match" };
     },
   };
 }

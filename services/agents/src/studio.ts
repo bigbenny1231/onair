@@ -1,5 +1,5 @@
-import { createPublicKey, verify } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import bs58 from "bs58";
 import { EventError } from "./runner.js";
@@ -206,3 +206,46 @@ export function resolveStudioAudience(env: Record<string, string | undefined>, c
   if (chainMode === "solana") return { error: "AGENTS_CHAIN=solana needs AGENTS_STUDIO_AUDIENCE (this service's public URL, e.g. https://<domain>/studio; the web build signs the same value as VITE_AGENTS_STUDIO_AUDIENCE)" };
   return { warn: "AGENTS_STUDIO_AUDIENCE is not set: a signed Studio message is accepted whatever audience it names (set it to this service's public URL)" };
 }
+
+/**
+ * RT-C-4 residual (P6-14): the screening attestation is keyed by the mint address, so whoever submits a mint first could claim an
+ * address they do not hold the key of. The Studio's second proof: the fresh mint keypair (which the web launch flow holds, it signs
+ * register_coin) signs the same exact request message with its own key (`mintSignature`, 128 hex). Throws unless it verifies for `mint`.
+ */
+export function verifyMintPossession(message: string, mintSignature: unknown, mint: string): void {
+  if (typeof mintSignature !== "string" || !/^[0-9a-f]{128}$/i.test(mintSignature)) throw new EventError("mintSignature is required: the mint key signs the request too");
+  let pub: Uint8Array;
+  try { pub = bs58.decode(mint); } catch { throw new EventError("mint must be a base58 public key"); }
+  if (pub.length !== 32) throw new EventError("mint must be a base58 public key");
+  const key = createPublicKey({ key: Buffer.concat([SPKI_ED25519, Buffer.from(pub)]), format: "der", type: "spki" });
+  if (!verify(null, Buffer.from(message, "utf8"), key, Buffer.from(mintSignature, "hex"))) throw new EventError("the mint key did not sign this request");
+}
+
+/**
+ * A small content-addressed text store for what the chain keeps only as a hash: a challenge's title (CreatorFund.title_hash) and a holder
+ * vote's question (Vote.question_hash). `put` accepts a text only under its own sha256, so it is the same whoever publishes it and
+ * nobody can put words in another's mouth; the file is append-only JSON lines, bounded in count and size.
+ */
+export class TextStore {
+  private readonly m = new Map<string, string>();
+  constructor(private readonly o: { file?: string; max?: number } = {}) {
+    if (o.file && existsSync(o.file)) {
+      for (const line of readFileSync(o.file, "utf8").split("\n")) {
+        if (!line) continue;
+        try { const r = JSON.parse(line) as { h?: string; t?: string }; if (typeof r.h === "string" && typeof r.t === "string" && sha256Hex(r.t) === r.h) this.m.set(r.h, r.t); } catch { /* torn line */ }
+      }
+    } else if (o.file) mkdirSync(dirname(o.file), { recursive: true });
+  }
+  get(hash: string): string | undefined { return this.m.get(hash); }
+  /** Stores a text under sha256(text); false when the store is full. */
+  put(text: string): { hash: string; stored: boolean } {
+    const hash = sha256Hex(text);
+    if (this.m.has(hash)) return { hash, stored: true };
+    if (this.m.size >= (this.o.max ?? 50_000)) return { hash, stored: false };
+    this.m.set(hash, text);
+    if (this.o.file) { try { appendFileSync(this.o.file, JSON.stringify({ h: hash, t: text }) + "\n", { mode: 0o600 }); } catch { /* memory still serves it */ } }
+    return { hash, stored: true };
+  }
+  get size() { return this.m.size; }
+}
+export const sha256Hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
