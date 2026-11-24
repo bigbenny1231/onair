@@ -103,9 +103,38 @@ pub mod params {
     /// drand quicknet (unchained, BLS on G1, 48-byte signatures, 3 s period).
     pub const DRAND_GENESIS: i64 = 1_692_803_367;
     pub const DRAND_PERIOD: i64 = 3;
+    /// A panel draw uses the hash of a slot committed this many slots ahead.
+    pub const PANEL_DELAY_SLOTS: u64 = 8;
 }
 
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
+pub const SLOT_HASHES_ID: Pubkey = pubkey!("SysvarS1otHashes111111111111111111111111111");
+
+/// Looks `slot` up in raw SlotHashes sysvar data (u64 count, then (slot u64, hash [32]) entries, newest first).
+pub fn slot_hash_at(data: &[u8], slot: u64) -> Option<[u8; 32]> {
+    const ENTRY: usize = 40;
+    let n = u64::from_le_bytes(data.get(0..8)?.try_into().ok()?) as usize;
+    let n = n.min(data.len().saturating_sub(8) / ENTRY);
+    let entry = |i: usize| -> (u64, usize) {
+        let o = 8 + i * ENTRY;
+        (u64::from_le_bytes(data[o..o + 8].try_into().unwrap()), o + 8)
+    };
+    // Entries are sorted by slot, descending.
+    let (mut lo, mut hi) = (0usize, n);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let (s, at) = entry(mid);
+        if s == slot {
+            return data[at..at + 32].try_into().ok();
+        }
+        if s > slot {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
+}
 
 /// Canonical byte strings. The TypeScript side must build identical bytes (see docs/build/SIGNED_MESSAGES.md).
 pub mod messages {
@@ -151,10 +180,18 @@ pub mod messages {
         solana_sha256_hasher::hashv(&[WINDOW_DOMAIN, subject.as_ref(), secret]).to_bytes()
     }
 
-    /// Panel draw seed: sha256(domain | subject | evidence_root | kind | draw_slot LE).
-    pub fn panel_seed(subject: &Pubkey, evidence_root: &[u8; 32], kind: u8, slot: u64) -> [u8; 32] {
-        solana_sha256_hasher::hashv(&[PANEL_DOMAIN, subject.as_ref(), evidence_root, &[kind], &slot.to_le_bytes()])
-            .to_bytes()
+    /// Panel draw seed: sha256(domain | subject | evidence_root | kind | draw_slot LE | slot_hash), where draw_slot is
+    /// the slot committed when the panel became necessary and slot_hash its SlotHashes entry.
+    pub fn panel_seed(subject: &Pubkey, evidence_root: &[u8; 32], kind: u8, slot: u64, slot_hash: &[u8; 32]) -> [u8; 32] {
+        solana_sha256_hasher::hashv(&[
+            PANEL_DOMAIN,
+            subject.as_ref(),
+            evidence_root,
+            &[kind],
+            &slot.to_le_bytes(),
+            slot_hash,
+        ])
+        .to_bytes()
     }
 
     /// Draw i's random u64: first 8 bytes (LE) of sha256(seed | i).
@@ -264,8 +301,10 @@ pub fn require_ed25519(instructions: &AccountInfo, signer: &Pubkey, msg: &[u8]) 
     err!(ProofError::MissingFeedSignature)
 }
 
-/// FROZEN INTERFACE (wave 0). One per settled subject (a call, a ride rung or a market).
-/// PDA seeds: [VERDICT, subject.as_ref()].
+/// FROZEN INTERFACE (wave 0; seeds changed in wave 1c). One per (creator, subject): a call, a ride rung or a
+/// market. PDA seeds: [VERDICT, creator.as_ref(), subject.as_ref()], where `creator` is the onair_core Creator PDA
+/// that owns the subject (the stream's creator for a call, the market creator for a market link). Readers derive
+/// the PDA from the subject's real owner, so a verdict written by any other creator lands at another address.
 #[account]
 #[derive(InitSpace)]
 pub struct Verdict {
@@ -294,6 +333,10 @@ pub struct Verdict {
     pub original_outcome: u8,
     /// Key whose signature (or post) settled this verdict.
     pub settled_by: Pubkey,
+    // ---- appended in wave 1c ----
+    /// Future slot committed for the next panel draw (set when a review panel is needed or a dispute opens).
+    /// `draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it.
+    pub panel_slot: u64,
 }
 
 #[account]
@@ -462,7 +505,13 @@ fn write_verdict(
     v.ai_outcome = outcome::NONE;
     v.original_outcome = outcome_;
     v.settled_by = settled_by;
+    v.panel_slot = 0;
     Ok(())
+}
+
+/// The slot a future panel draw will take its randomness from.
+fn commit_panel_slot() -> Result<u64> {
+    Clock::get()?.slot.checked_add(params::PANEL_DELAY_SLOTS).ok_or_else(|| error!(ProofError::MathOverflow))
 }
 
 fn emit_settled(v: &Verdict) {
@@ -734,6 +783,9 @@ pub mod onair_proof {
         v.models_agree = models_agree;
         v.confidence_bps = confidence_bps;
         v.ai_outcome = outcome_;
+        if !fast {
+            v.panel_slot = commit_panel_slot()?;
+        }
         emit!(AiVerdictPosted { subject, ai_outcome: outcome_, models_agree, confidence_bps, needs_panel: !fast });
         emit_settled(v);
         Ok(())
@@ -819,11 +871,20 @@ pub mod onair_proof {
     }
 
     /// Draw a panel by stake x rep from the registry, deterministically from
-    /// seed = messages::panel_seed(subject, evidence_root, kind, current slot). The stream's creator authority
-    /// and feed key, and the disputer, are never seated.
+    /// seed = messages::panel_seed(subject, evidence_root, kind, panel_slot, SlotHashes[panel_slot]). `panel_slot` was
+    /// committed in the future when the panel became necessary (post_ai_verdict PENDING, open_dispute), so nobody
+    /// can pick the slot that seats them. Refused before that slot; if its hash has aged out of SlotHashes,
+    /// `recommit_panel_slot` sets a new one. The stream's creator authority and feed key, and the disputer, are
+    /// never seated.
     pub fn draw_panel(ctx: Context<DrawPanel>, kind: u8) -> Result<()> {
         let cfg = &ctx.accounts.proof_config;
         let v = &ctx.accounts.verdict;
+        let clock = Clock::get()?;
+        require!(v.panel_slot != 0 && clock.slot > v.panel_slot, ProofError::DrawTooEarly);
+        let slot_hash = {
+            let data = ctx.accounts.slot_hashes.try_borrow_data()?;
+            slot_hash_at(&data, v.panel_slot).ok_or(ProofError::SlotHashUnavailable)?
+        };
         let size = match kind {
             panel_kind::REVIEW => {
                 require!(v.grade == grade::MOMENT && v.status == status::PENDING, ProofError::BadStatus);
@@ -847,8 +908,8 @@ pub mod onair_proof {
         let eligible = weights.iter().filter(|w| **w > 0).count();
         let n = size.min(eligible).min(params::MAX_PANEL);
         require!(n >= params::MIN_PANEL as usize, ProofError::NotEnoughResolvers);
-        let clock = Clock::get()?;
-        let seed = messages::panel_seed(&v.subject, &v.evidence_root, kind, clock.slot);
+        let draw_slot = v.panel_slot;
+        let seed = messages::panel_seed(&v.subject, &v.evidence_root, kind, draw_slot, &slot_hash);
         let picks = draw_weighted(&seed, &weights, n);
         let mut members = Vec::with_capacity(n);
         for j in picks {
@@ -861,7 +922,7 @@ pub mod onair_proof {
         p.votes = vec![0u8; members.len()];
         p.members = members.clone();
         p.seed = seed;
-        p.draw_slot = clock.slot;
+        p.draw_slot = draw_slot;
         p.opened_at = clock.unix_timestamp;
         p.closes_at = clock.unix_timestamp.checked_add(cfg.vote_window).ok_or(ProofError::MathOverflow)?;
         p.tallied = false;
@@ -869,7 +930,25 @@ pub mod onair_proof {
         p.result = outcome::NONE;
         p.settled_mask = 0;
         p.bump = ctx.bumps.panel;
-        emit!(PanelDrawn { panel: p.key(), verdict: p.verdict, kind, members, seed, draw_slot: clock.slot, closes_at: p.closes_at });
+        emit!(PanelDrawn { panel: p.key(), verdict: p.verdict, kind, members, seed, draw_slot, closes_at: p.closes_at });
+        Ok(())
+    }
+
+    /// Permissionless: when the committed panel slot's hash has aged out of SlotHashes before anyone drew the
+    /// panel, commit a new future slot. Only for a verdict still waiting on a panel (PENDING Grade M or DISPUTED).
+    pub fn recommit_panel_slot(ctx: Context<RecommitPanelSlot>) -> Result<()> {
+        let v = &mut ctx.accounts.verdict;
+        let waiting = (v.grade == grade::MOMENT && v.status == status::PENDING) || v.status == status::DISPUTED;
+        require!(waiting, ProofError::BadStatus);
+        let slot = Clock::get()?.slot;
+        require!(v.panel_slot != 0 && slot > v.panel_slot, ProofError::DrawTooEarly);
+        {
+            let data = ctx.accounts.slot_hashes.try_borrow_data()?;
+            require!(slot_hash_at(&data, v.panel_slot).is_none(), ProofError::SlotHashAvailable);
+        }
+        let old = v.panel_slot;
+        v.panel_slot = commit_panel_slot()?;
+        emit!(PanelSlotCommitted { verdict: v.key(), old_slot: old, panel_slot: v.panel_slot });
         Ok(())
     }
 
@@ -922,6 +1001,11 @@ pub mod onair_proof {
         require!(v.status == status::PROVISIONAL, ProofError::BadStatus);
         require!(t < v.dispute_ends_at, ProofError::DisputeWindowClosed);
         require!(claimed_outcome != v.outcome, ProofError::SameOutcome);
+        // A call's pot sizes the bond: record it first (onair_calls record_call_pot, permissionless), so a losing
+        // caller cannot hold a call up behind the minimum bond.
+        if v.pot == 0 && *ctx.accounts.subject.owner == ctx.accounts.core_config.calls_program {
+            return err!(ProofError::PotNotRecorded);
+        }
         let mode = v.mode;
         let unit = ctx.accounts.proof_config.dispute_unit[mode as usize];
         let bond = dispute_bond(v.pot, unit).ok_or(ProofError::MathOverflow)?;
@@ -960,7 +1044,9 @@ pub mod onair_proof {
         d.opened_at = t;
         d.status = dispute_status::OPEN;
         d.bump = ctx.bumps.dispute;
+        let panel_slot = commit_panel_slot()?;
         ctx.accounts.verdict.status = status::DISPUTED;
+        ctx.accounts.verdict.panel_slot = panel_slot;
         emit!(DisputeOpened { verdict: verdict_key, disputer: d.disputer, claimed_outcome, bond, mode });
         Ok(())
     }
@@ -1240,7 +1326,7 @@ pub struct CommitFrames<'info> {
     #[account(address = creator.feed_key @ ProofError::NotFeedKey)]
     pub feed: Signer<'info>,
     pub creator: Box<Account<'info, Creator>>,
-    #[account(init, payer = payer, space = 8 + FrameRoot::INIT_SPACE, seeds = [seeds::FRAMES, subject.as_ref()], bump)]
+    #[account(init, payer = payer, space = 8 + FrameRoot::INIT_SPACE, seeds = [seeds::FRAMES, creator.key().as_ref(), subject.as_ref()], bump)]
     pub frames: Account<'info, FrameRoot>,
     pub system_program: Program<'info, System>,
 }
@@ -1255,7 +1341,7 @@ pub struct CommitQuestions<'info> {
     pub creator: Box<Account<'info, Creator>>,
     #[account(
         init, payer = payer, space = 8 + Commitment::INIT_SPACE,
-        seeds = [seeds::COMMIT, subject.as_ref(), &[kind]], bump,
+        seeds = [seeds::COMMIT, creator.key().as_ref(), subject.as_ref(), &[kind]], bump,
     )]
     pub commitment: Box<Account<'info, Commitment>>,
     pub system_program: Program<'info, System>,
@@ -1272,11 +1358,11 @@ pub struct Reveal<'info> {
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
     #[account(
-        mut, seeds = [seeds::COMMIT, subject.as_ref(), &[commit_kind::QUESTION]], bump = commitment.bump,
+        mut, seeds = [seeds::COMMIT, creator.key().as_ref(), subject.as_ref(), &[commit_kind::QUESTION]], bump = commitment.bump,
         constraint = commitment.creator == creator.key() @ ProofError::WrongCreator,
     )]
     pub commitment: Box<Account<'info, Commitment>>,
-    #[account(init, payer = payer, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, subject.as_ref()], bump)]
+    #[account(init, payer = payer, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     pub system_program: Program<'info, System>,
 }
@@ -1289,7 +1375,7 @@ pub struct RevealWindow<'info> {
     #[account(constraint = creator.is_house @ ProofError::HouseOnly)]
     pub creator: Box<Account<'info, Creator>>,
     #[account(
-        mut, seeds = [seeds::COMMIT, subject.as_ref(), &[commit_kind::WINDOW]], bump = commitment.bump,
+        mut, seeds = [seeds::COMMIT, creator.key().as_ref(), subject.as_ref(), &[commit_kind::WINDOW]], bump = commitment.bump,
         constraint = commitment.creator == creator.key() @ ProofError::WrongCreator,
     )]
     pub commitment: Box<Account<'info, Commitment>>,
@@ -1303,10 +1389,10 @@ pub struct SettleFeed<'info> {
     #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
-    #[account(init, payer = payer, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, subject.as_ref()], bump)]
+    #[account(init, payer = payer, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     /// Grade R only: the revealed window commitment for this subject.
-    #[account(seeds = [seeds::COMMIT, subject.as_ref(), &[commit_kind::WINDOW]], bump = window.bump)]
+    #[account(seeds = [seeds::COMMIT, creator.key().as_ref(), subject.as_ref(), &[commit_kind::WINDOW]], bump = window.bump)]
     pub window: Option<Box<Account<'info, Commitment>>>,
     /// CHECK: the instructions sysvar (address checked).
     #[account(address = ix_sysvar::ID @ ProofError::BadInstructionsSysvar)]
@@ -1322,7 +1408,7 @@ pub struct PostAiVerdict<'info> {
     #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
-    #[account(init, payer = verdict_key, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, subject.as_ref()], bump)]
+    #[account(init, payer = verdict_key, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     pub system_program: Program<'info, System>,
 }
@@ -1333,7 +1419,7 @@ pub struct RecordPot<'info> {
     pub caller_auth: Signer<'info>,
     #[account(seeds = [onair_core::seeds::CONFIG], seeds::program = onair_core::ID, bump = core_config.bump)]
     pub core_config: Box<Account<'info, CoreConfig>>,
-    #[account(mut, seeds = [seeds::VERDICT, verdict.subject.as_ref()], bump = verdict.bump)]
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
     pub verdict: Box<Account<'info, Verdict>>,
 }
 
@@ -1393,7 +1479,7 @@ pub struct DrawPanel<'info> {
     pub payer: Signer<'info>,
     #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
-    #[account(seeds = [seeds::VERDICT, verdict.subject.as_ref()], bump = verdict.bump)]
+    #[account(seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     #[account(address = verdict.creator @ ProofError::WrongCreator)]
     pub creator: Box<Account<'info, Creator>>,
@@ -1407,6 +1493,18 @@ pub struct DrawPanel<'info> {
     )]
     pub panel: Box<Account<'info, Panel>>,
     pub system_program: Program<'info, System>,
+    /// CHECK: the SlotHashes sysvar (address checked; read raw, it is too large to deserialize).
+    #[account(address = SLOT_HASHES_ID @ ProofError::BadSlotHashes)]
+    pub slot_hashes: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct RecommitPanelSlot<'info> {
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
+    pub verdict: Box<Account<'info, Verdict>>,
+    /// CHECK: the SlotHashes sysvar (address checked).
+    #[account(address = SLOT_HASHES_ID @ ProofError::BadSlotHashes)]
+    pub slot_hashes: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1432,7 +1530,7 @@ pub struct OpenDispute<'info> {
     pub disputer: Signer<'info>,
     #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
-    #[account(mut, seeds = [seeds::VERDICT, verdict.subject.as_ref()], bump = verdict.bump)]
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     /// CHECK: the disputer's onair_core Excluded PDA; must be empty.
     #[account(seeds = [onair_core::seeds::EXCLUDED, disputer.key().as_ref()], seeds::program = onair_core::ID, bump)]
@@ -1456,13 +1554,16 @@ pub struct OpenDispute<'info> {
     pub core_program: Program<'info, OnairCore>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// CHECK: the verdict's subject account; only its owner is read (an onair_calls call needs its pot recorded).
+    #[account(address = verdict.subject @ ProofError::WrongSubject)]
+    pub subject: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
 pub struct RuleDispute<'info> {
     #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
-    #[account(mut, seeds = [seeds::VERDICT, verdict.subject.as_ref()], bump = verdict.bump)]
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
     pub verdict: Box<Account<'info, Verdict>>,
     #[account(mut, seeds = [seeds::DISPUTE, verdict.key().as_ref()], bump = dispute.bump)]
     pub dispute: Box<Account<'info, Dispute>>,
@@ -1518,7 +1619,7 @@ pub struct SettleSeat<'info> {
 
 #[derive(Accounts)]
 pub struct Finalize<'info> {
-    #[account(mut, seeds = [seeds::VERDICT, verdict.subject.as_ref()], bump = verdict.bump)]
+    #[account(mut, seeds = [seeds::VERDICT, verdict.creator.as_ref(), verdict.subject.as_ref()], bump = verdict.bump)]
     pub verdict: Box<Account<'info, Verdict>>,
 }
 
@@ -1623,6 +1724,12 @@ pub struct PanelDrawn {
     pub seed: [u8; 32],
     pub draw_slot: u64,
     pub closes_at: i64,
+}
+#[event]
+pub struct PanelSlotCommitted {
+    pub verdict: Pubkey,
+    pub old_slot: u64,
+    pub panel_slot: u64,
 }
 #[event]
 pub struct VoteCast {
@@ -1749,4 +1856,16 @@ pub enum ProofError {
     SameOutcome,
     #[msg("Math overflow")]
     MathOverflow,
+    #[msg("Panel draw slot not reached (or none committed)")]
+    DrawTooEarly,
+    #[msg("Committed panel slot hash is not in SlotHashes; recommit_panel_slot")]
+    SlotHashUnavailable,
+    #[msg("Committed panel slot hash is still available; draw the panel")]
+    SlotHashAvailable,
+    #[msg("Not the SlotHashes sysvar")]
+    BadSlotHashes,
+    #[msg("Record the call's pot before disputing (onair_calls record_call_pot)")]
+    PotNotRecorded,
+    #[msg("Subject account does not match the verdict")]
+    WrongSubject,
 }
