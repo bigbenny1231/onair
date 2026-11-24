@@ -6,7 +6,7 @@ import { UciClient } from "../src/chess/uci.ts";
 import { ENGINE_VERSION, PHYSICS_VERSION, SIM_VERSION } from "../src/config.ts";
 import { LocalTestBeacon } from "../src/drand-local.ts";
 import { lockRound, roundTimeMs } from "../src/drand.ts";
-import { signerFromSeed, windowEntropy } from "../src/feed.ts";
+import { bindSecret, signerFromSeed, windowEntropy } from "../src/feed.ts";
 import { hexToBytes } from "../src/bytes.ts";
 import { buildPack, packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
 import { SAMPLE_FACT_SETS } from "../src/hilo/facts.ts";
@@ -14,7 +14,7 @@ import { clockPartKey, clockPartValue, START_GRACE_MS, TICK_HZ, type ChannelName
 import { houseConfigRoot, type ConfigPart } from "../src/config.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS } from "../src/questions.ts";
 import { CheckpointChain, WindowRecorder } from "../src/recorder.ts";
-import { BotballWindow, EngineWindow, HiloWindow, type WindowInput, type WindowRun } from "../src/window.ts";
+import { BotballWindow, EngineWindow, HiloWindow, hiloStateHash, type WindowInput, type WindowRun } from "../src/window.ts";
 import { nodeStockfishTransport } from "../node/index.ts";
 
 export const seed = (s: string) => sha256(utf8ToBytes(s));
@@ -36,12 +36,20 @@ export function partsFor(channel: ChannelName, clock: HouseClock): ConfigPart[] 
 }
 export const rootFor = (channel: ChannelName, clock: HouseClock) => houseConfigRoot(partsFor(channel, clock));
 
-async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, clockOverride?: HouseClock): Promise<ReplayBundle> {
+/** RT-C-1: the window secret is derived from the live world at `tick` (before lock), as the runner does it. */
+export function makeBind(channel: ChannelName, windowId: number, clock: HouseClock, tick: number, state: BundleInitial, stateHash: Uint8Array, nonceSeed = "nonce"): { secret: Uint8Array; bind: NonNullable<ReplayBundle["bind"]> } {
+  const nonce = seed(`${nonceSeed} ${windowId}`);
+  const secret = bindSecret({ channel, windowId, configRoot: houseConfigRoot(partsFor(channel, clock)), bindTick: tick, bindStateHash: stateHash, nonce });
+  return { secret, bind: { nonce: bytesToHex(nonce), tick, state } };
+}
+
+async function record(run: WindowRun, initial: BundleInitial, question: BundleQuestion, windowId: number, secret: Uint8Array, inputs: WindowInput[], reveal?: { answer: string; salt: string }, clockOverride?: HouseClock, bind?: ReplayBundle["bind"]): Promise<ReplayBundle> {
   const clock = clockOverride ?? clockFor(run.channel, run.startTick);
   const parts = partsFor(run.channel, clock);
   const configRoot = houseConfigRoot(parts);
   const rec = new WindowRecorder({ channel: run.channel, windowId, signer, configRoot, configParts: parts, drandChain: beacon.chain, sim: { version: SIM_VERSION, physics: PHYSICS_VERSION, engine: ENGINE_VERSION } });
   rec.sealOpen({ openAtMs: LOCK_AT - 12_000, lockAtMs: LOCK_AT, openTick: 0, question, secret });
+  if (bind) rec.setBind(bind);
   const round = lockRound(beacon.chain, LOCK_AT);
   rec.setBeacon(round, beacon.sign(round));
   const chain = new CheckpointChain(run.channel, signer);
@@ -67,22 +75,27 @@ export const entropyFor = (secret: Uint8Array) => {
   return windowEntropy(hexToBytes(beacon.sign(round)), secret);
 };
 
-export async function botballBundle(opts: { windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; clock?: HouseClock } = {}): Promise<ReplayBundle> {
+export async function botballBundle(opts: { worldSeed?: string; windowId?: number; warmTicks?: number; cards?: [string, string]; questionIndex?: number; clock?: HouseClock } = {}): Promise<ReplayBundle> {
   await initPhysics();
   const windowId = opts.windowId ?? 7;
-  const sim = BotballSim.create(seed("botball warm"));
-  for (let t = 0; t < (opts.warmTicks ?? 600); t++) sim.step();
+  const sim = BotballSim.create(seed(opts.worldSeed ?? "botball warm"));
+  const warm = opts.warmTicks ?? 600;
+  const bindAt = Math.max(0, warm - 480); // before the lock tick (<= 120 for the default clock)
+  for (let t = 0; t < bindAt; t++) sim.step();
+  const bindSnap = sim.snapshot();
+  const bindHash = sim.stateHash();
+  for (let t = bindAt; t < warm; t++) sim.step();
   const snap = sim.snapshot();
   sim.free();
   const q = BOTBALL_QUESTIONS[opts.questionIndex ?? 0]!;
-  const secret = seed(`secret ${windowId}`);
+  const { secret, bind } = makeBind("botball", windowId, opts.clock ?? clockFor("botball", warm), bindAt, { channel: "botball", snapshot: bindSnap }, bindHash);
   const cards = opts.cards ?? ["press", "counter"];
   const inputs: WindowInput[] = [
     { offset: 0, actor: 0, payload: `card:${cards[0]}` },
     { offset: 0, actor: 1, payload: `card:${cards[1]}` },
   ];
   const run = new BotballWindow(snap, entropyFor(secret), inputs, q.pred);
-  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.clock);
+  return record(run, { channel: "botball", snapshot: snap }, { channel: "botball", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, opts.clock, bind);
 }
 
 let sharedEngine: UciClient | null = null;
@@ -102,12 +115,14 @@ export async function engineBundle(opts: { windowId?: number; warmTicks?: number
     ? ([{ kind: "input", name: "Claude Haiku 5.5" }, { kind: "input", name: "Gemini Flash-Lite" }] as const)
     : undefined;
   const sim = await ChessSim.create(e, { seed: seed("engine warm"), ...(players ? { players: [players[0], players[1]] } : {}) });
+  const bindState = sim.snapshot(); // tick 0, before any warm-up
+  const bindHash = sim.stateHash();
   // Warm up with engine moves for engine players; for input players, feed the engine's best move as the input.
   const warmProvider = async () => ({ uci: (await e.search({ moves: sim.state.moves, nodes: 1000 })).best, illegal: 0 });
   for (let t = 0; t < (opts.warmTicks ?? 8); t++) await sim.step(e, warmProvider);
   const state = sim.snapshot();
   const q = ENGINE_QUESTIONS[opts.questionIndex ?? 0]!;
-  const secret = seed(`secret e ${windowId}`);
+  const { secret, bind } = makeBind("engine-room", windowId, clockFor("engine-room", state.tick), 0, { channel: "engine-room", state: bindState }, bindHash);
   const inputs: WindowInput[] = [];
   let run: EngineWindow;
   if (opts.inputPlayers) {
@@ -120,7 +135,7 @@ export async function engineBundle(opts: { windowId?: number; warmTicks?: number
   } else {
     run = new EngineWindow(state, e, entropyFor(secret), inputs, q.pred);
   }
-  return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs);
+  return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, undefined, bind);
 }
 
 export function testPack(): { pack: Pack; secrets: PackSecrets } {
@@ -132,7 +147,8 @@ export async function hiloBundle(index = 3, windowId = 21): Promise<ReplayBundle
   const entry = pack.entries[index]!;
   const state = { v: 1 as const, tick: 500, packRoot: pack.root, cursor: index };
   const run = new HiloWindow(state, entry.question, null);
-  const secret = seed(`secret h ${windowId}`);
+  const bindState = { ...state, tick: 490 };
+  const { secret, bind } = makeBind("hilo", windowId, clockFor("hilo", state.tick), 490, { channel: "hilo", state: bindState }, hiloStateHash(bindState));
   return record(
     run,
     { channel: "hilo", state },
@@ -141,6 +157,8 @@ export async function hiloBundle(index = 3, windowId = 21): Promise<ReplayBundle
     secret,
     [],
     secrets.answers[index]!,
+    undefined,
+    bind,
   );
 }
 

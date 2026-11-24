@@ -20,6 +20,7 @@ import {
   lockRound,
   OPEN_MS,
   randomBytes,
+  bindSecret,
   roundTimeMs,
   secretHash as sealSecret,
   startTickFor,
@@ -111,6 +112,7 @@ interface Opening {
   secret: Uint8Array;
   openAtMs: number;
   operatorTrusted: boolean;
+  bind: NonNullable<ReplayBundle["bind"]>;
   res?: { ok: true; value: void | { lockAtMs: number } } | { ok: false; error: string };
 }
 
@@ -118,6 +120,30 @@ interface Inflight {
   windowId: number;
   openAtMs: number;
   lockAtMs: number;
+  /** RT-C-13: kept so a restart can still publish the void record (and so the secret) once the window is locked. */
+  bind?: NonNullable<ReplayBundle["bind"]>;
+}
+
+/**
+ * RT-C-13: a window that was voided AFTER lock is a public, logged fault. The operator knows secret and beacon at that moment,
+ * so it could compute the outcome and walk away when it is unfavourable. The record carries everything a third party needs to run
+ * the window it declined to play (secret, bind state, the public beacon signature) and see whether voids correlate with outcomes.
+ */
+export interface VoidRecord {
+  v: 1;
+  channel: ChannelName;
+  windowId: number;
+  at: number;
+  reason: string;
+  /** "post_lock" voids are faults; pre-lock voids refund at once and are not. */
+  kind: "post_lock" | "pre_lock";
+  open?: ReplayBundle["open"];
+  question?: { id: number; text: string };
+  drandRound?: number;
+  drandSignature?: string;
+  secret?: string;
+  bind?: ReplayBundle["bind"];
+  configRoot: string;
 }
 
 export abstract class HouseChannel<S> {
@@ -156,6 +182,8 @@ export abstract class HouseChannel<S> {
   /** One tick of the live sim outside a window. */
   protected abstract stepLive(): Promise<void>;
   protected abstract liveStateHash(): Uint8Array;
+  /** RT-C-1: a full copy of the live sim now (the window secret is derived from it before the beacon exists). */
+  protected abstract bindState(): BundleInitial;
   protected abstract drawQuestion(windowId: number): BundleQuestion;
   /** Called at open (after the seal): start coach picks and the like. */
   protected onOpen(_cur: CurrentWindow): void {}
@@ -171,6 +199,12 @@ export abstract class HouseChannel<S> {
   protected operatorTrusted(): boolean {
     return false;
   }
+  /** RT-C-5: a reason this window may not play on this stream (checked again when it starts), else null. */
+  protected windowForbidden(): string | null {
+    return null;
+  }
+  /** Hash of a bound state (resume path: the live sim is not the bound one). */
+  protected abstract bindHashOf(state: BundleInitial): Uint8Array;
   protected abstract makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial };
   /** After each in-window step (drain events, frames). */
   protected afterStep(_cur: CurrentWindow): void {}
@@ -360,13 +394,18 @@ export abstract class HouseChannel<S> {
     }
     const windowId = this.nextWindowId++;
     const question = this.drawQuestion(windowId);
-    const secret = randomBytes(32);
+    // RT-C-1: the secret is derived from the live world NOW (before open_call, so before the drand round exists); the
+    // on-chain window commitment therefore pins the world the window will start from. verify() re-derives both.
+    const nonce = randomBytes(32);
+    const bindTick = this.simTick();
+    const bind = { nonce: bytesToHex(nonce), tick: bindTick, state: this.bindState() };
+    const secret = bindSecret({ channel: this.name, windowId, configRoot: this.deps.configRoot, bindTick, bindStateHash: this.liveStateHash(), nonce });
     const openAtMs = Math.round(at);
     const lockGuess = openAtMs + OPEN_MS;
-    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs: lockGuess } satisfies Inflight);
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs: lockGuess, bind } satisfies Inflight);
     // The call opens on chain first: open_call fixes lock_at from the block time, and the drand round (and so the start
     // tick) come from that lock_at, never from this process's clock. Nothing is signed before the chain answers.
-    const o: Opening = { windowId, question, secret, openAtMs, operatorTrusted: this.operatorTrusted() };
+    const o: Opening = { windowId, question, secret, openAtMs, operatorTrusted: this.operatorTrusted(), bind };
     this.opening = o;
     this.phase = "opening";
     const secretHashHex = bytesToHex(sealSecret(secret));
@@ -410,12 +449,13 @@ export abstract class HouseChannel<S> {
     const recorder = new WindowRecorder({ channel: this.name, windowId, signer: this.deps.signer, configRoot: this.deps.configRoot, configParts: this.deps.configParts, drandChain: this.deps.beacon.chain, sim: this.simInfo() });
     const openTick = this.simTick();
     const { sig } = recorder.sealOpen({ openAtMs, lockAtMs, openTick, question, secret });
+    recorder.setBind(o.bind);
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
     const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
     this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, operatorTrusted: o.operatorTrusted, round, inputs: [], display: o.operatorTrusted ? { trust: "operator-trusted" } : {} };
     this.phase = "open";
     this.phaseEndsAt = lockAtMs;
-    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs } satisfies Inflight);
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs, bind: o.bind } satisfies Inflight);
     const open = recorder.open!;
     this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, openTick, startTick, sig: bytesToHex(sig), ...(o.operatorTrusted ? { trust: "operator-trusted" } : {}) });
     this.onOpen(this.cur);
@@ -435,9 +475,10 @@ export abstract class HouseChannel<S> {
     const chain = this.deps.chain;
     const done: Promise<void> = voidOnChain ? chain.voidCall({ channel: this.name, windowId: o.windowId, reason }) : chain.abandonOpen ? chain.abandonOpen({ channel: this.name, windowId: o.windowId, reason }) : Promise.resolve();
     this.afterVerdict(null);
+    this.writeVoid({ windowId: o.windowId, at, reason, kind: "pre_lock", question: { id: o.question.id, text: o.question.text } });
     this.commit();
     // commit() cleared the inflight marker; keep it until the reconcile/void has run, so a restart in between still voids the window.
-    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId: o.windowId, openAtMs: o.openAtMs, lockAtMs: o.openAtMs + OPEN_MS } satisfies Inflight);
+    this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId: o.windowId, openAtMs: o.openAtMs, lockAtMs: o.openAtMs + OPEN_MS, bind: o.bind } satisfies Inflight);
     const clear = () => {
       const cur = this.deps.store.readJson<Inflight | null>(`inflight/${this.name}.json`);
       if (cur && cur.windowId === o.windowId) this.deps.store.remove(`inflight/${this.name}.json`);
@@ -462,6 +503,8 @@ export abstract class HouseChannel<S> {
 
   private async startWindow(at: number): Promise<void> {
     const cur = this.cur!;
+    const forbidden = this.windowForbidden();
+    if (forbidden) return this.voidWindow(at, forbidden);
     // The anchor: a signed live checkpoint AT the start tick, taken before the window reseeds. Its state hash is the
     // initial snapshot's, so the snapshot hangs off the public checkpoint stream.
     const anchorHash = this.liveStateHash();
@@ -529,7 +572,13 @@ export abstract class HouseChannel<S> {
       ...(this.deps.chain.callFor?.(this.name, cur.windowId) ? { call: this.deps.chain.callFor!(this.name, cur.windowId) } : {}),
     });
     if (outcome === "VOID") throw new Error("a played window cannot be void");
-    await this.deps.chain.settle({ channel: this.name, windowId: cur.windowId, outcome, drandRound: cur.round!, verdictMsg, verdictSig, checkpointRoot: bundle.verdict.checkpointRoot, bundleUrl });
+    try {
+      await this.deps.chain.settle({ channel: this.name, windowId: cur.windowId, outcome, drandRound: cur.round!, verdictMsg, verdictSig, checkpointRoot: bundle.verdict.checkpointRoot, bundleUrl });
+    } catch (e) {
+      // RT-C-13: the bundle (with the secret) is already public; a settle that does not land is a logged fault, not a silent void.
+      this.fault("settle_failed", cur.windowId, at, e instanceof Error ? e.message : String(e));
+      throw e;
+    }
     this.cur = null;
     this.afterVerdict(cur);
     this.commit();
@@ -543,9 +592,34 @@ export abstract class HouseChannel<S> {
     this.cur = null;
     this.voidedWindows += 1;
     this.deps.emit({ type: "verdict", channel: this.name, windowId: cur.windowId, at: Math.round(at), outcome: "VOID", reason: `${reason}. Entries are refunded on chain: before lock at once, after lock when the reveal deadline passes.`, advisory: true, secret: bytesToHex(cur.secret), question: { id: cur.question.id, text: cur.question.text } });
+    this.writeVoid({
+      windowId: cur.windowId, at, reason, kind: "post_lock", question: { id: cur.question.id, text: cur.question.text },
+      ...(cur.recorder.open ? { open: cur.recorder.open } : {}),
+      ...(cur.round !== undefined ? { drandRound: cur.round } : {}),
+      ...(cur.beaconSig ? { drandSignature: cur.beaconSig } : {}),
+      secret: bytesToHex(cur.secret),
+      ...(cur.recorder.bind ? { bind: cur.recorder.bind } : {}),
+    });
     await this.deps.chain.voidCall({ channel: this.name, windowId: cur.windowId, reason });
     this.afterVerdict(null);
     this.commit();
+  }
+
+  /** Recent faults (post-lock voids, failed settles), newest last: shown on /status and /faults. */
+  faults: { kind: string; windowId: number; at: number; reason: string }[] = [];
+
+  private fault(kind: string, windowId: number, at: number, reason: string): void {
+    this.faults.push({ kind, windowId, at: Math.round(at), reason });
+    if (this.faults.length > 50) this.faults.shift();
+    this.deps.log(`[${this.name}] FAULT ${kind} #${windowId}: ${reason}`);
+    this.deps.emit({ type: "fault", channel: this.name, kind, windowId, at: Math.round(at), reason });
+  }
+
+  /** Persist and announce a void. Post-lock voids are public faults whose record lets anyone replay the window the operator declined to play. */
+  private writeVoid(p: Omit<VoidRecord, "v" | "channel" | "configRoot">): void {
+    const rec: VoidRecord = { v: 1, channel: this.name, configRoot: bytesToHex(this.deps.configRoot), ...p };
+    this.deps.store.writeJson(`voids/${this.name}/${p.windowId}.json`, rec);
+    if (p.kind === "post_lock") this.fault("post_lock_void", p.windowId, p.at, p.reason);
   }
 
   /* ---- persistence ---- */
@@ -582,6 +656,9 @@ export abstract class HouseChannel<S> {
       const reason = "house runner restarted during the window";
       this.deps.log(`[${this.name}] void #${inflight.windowId}: ${reason}`);
       this.deps.emit({ type: "verdict", channel: this.name, windowId: inflight.windowId, outcome: "VOID", reason });
+      const locked = this.deps.clock.now() >= inflight.lockAtMs;
+      const secret = inflight.bind && locked ? bindSecret({ channel: this.name, windowId: inflight.windowId, configRoot: this.deps.configRoot, bindTick: inflight.bind.tick, bindStateHash: this.bindHashOf(inflight.bind.state), nonce: hexToBytes(inflight.bind.nonce) }) : null;
+      this.writeVoid({ windowId: inflight.windowId, at: this.deps.clock.now(), reason, kind: locked ? "post_lock" : "pre_lock", ...(secret && inflight.bind ? { secret: bytesToHex(secret), bind: inflight.bind } : {}) });
       await this.deps.chain.voidCall({ channel: this.name, windowId: inflight.windowId, reason });
       this.deps.store.remove(`inflight/${this.name}.json`);
     }
@@ -604,6 +681,8 @@ export abstract class HouseChannel<S> {
       lastSettled: this.settled.at(-1) ?? null,
       voidedWindows: this.voidedWindows,
       playedWindows: this.playedWindows,
+      faults: this.faults.slice(-10),
+      postLockVoids: this.faults.filter((f) => f.kind === "post_lock_void").length,
       fatal: this.fatal?.message ?? null,
     };
   }

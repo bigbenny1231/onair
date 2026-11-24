@@ -12,6 +12,7 @@ export const TAG_INPUT = "ONAIR/HOUSE/INPUT/v1";
 export const TAG_CKPT = "ONAIR/HOUSE/CKPT/v1";
 export const TAG_VERDICT = "ONAIR/HOUSE/VERDICT/v1";
 export const TAG_SECRET = "ONAIR/HOUSE/SECRET/v1";
+export const TAG_BIND = "ONAIR/HOUSE/BIND/v1";
 export const TAG_CONFIG = "ONAIR/HOUSE/CONFIG/v1";
 
 export const OUTCOME = { YES: 1, NO: 2, VOID: 3 } as const;
@@ -118,6 +119,18 @@ export function encodeVerdict(m: VerdictMsg): Uint8Array {
 export function secretHash(secret: Uint8Array): Uint8Array {
   if (secret.length !== 32) throw new Error("window secret must be 32 bytes");
   return sha256(utf8ToBytes(TAG_SECRET), secret);
+}
+
+/**
+ * RT-C-1: the window secret is DERIVED, never drawn at random, so the on-chain commitment sha256("ONAIR_WINDOW_V1\0" || call || secret)
+ * already pins the live world the window grows out of. secret = sha256(TAG_BIND || channel || windowId || configRoot || bindTick ||
+ * bindStateHash || nonce), where bindStateHash is the hash of the live sim at bindTick (taken when the call is opened, before the
+ * drand round exists). The initial world at the start tick is then a deterministic function of that pre-beacon state, so an operator
+ * who learns the beacon cannot pick another world: a different world needs a different secret, hence a different on-chain commitment.
+ */
+export function bindSecret(p: { channel: ChannelName; windowId: number; configRoot: Uint8Array; bindTick: number; bindStateHash: Uint8Array; nonce: Uint8Array }): Uint8Array {
+  if (p.nonce.length !== 32) throw new Error("bind nonce must be 32 bytes");
+  return sha256(new ByteWriter().ascii(TAG_BIND).u8(CHANNEL_ID[p.channel]).u64(p.windowId).bytes(p.configRoot, 32).u64(p.bindTick).bytes(p.bindStateHash, 32).bytes(p.nonce, 32).finish());
 }
 
 /** Window entropy = sha256(drand round signature || window secret). */

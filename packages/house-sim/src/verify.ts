@@ -7,7 +7,8 @@
 import { bytesToHex, concatBytes, equalBytes, hexToBytes, sha256, utf8ToBytes } from "./bytes.ts";
 import { houseConfigRoot } from "./config.ts";
 import type { ReplayBundle } from "./bundle.ts";
-import { initPhysics } from "./botball/sim.ts";
+import { BotballSim, initPhysics } from "./botball/sim.ts";
+import { ChessSim } from "./chess/sim.ts";
 import type { UciClient } from "./chess/uci.ts";
 import { lockRound, QUICKNET, roundTimeMs, verifyBeacon, type DrandChain } from "./drand.ts";
 import {
@@ -16,6 +17,7 @@ import {
   encodeInput,
   encodeOpen,
   encodeVerdict,
+  bindSecret,
   merkleRoot,
   outcomeCode,
   questionHash,
@@ -27,7 +29,7 @@ import {
 import { verifyPackEntry, verifyReveal } from "./hilo/pack.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS, findQuestion } from "./questions.ts";
 import { checkpointOffsets, clockPartKey, parseClockPart, startTickFor, tickAtMs, type ChannelName } from "./timing.ts";
-import { BotballWindow, EngineWindow, HiloWindow, type WindowRun } from "./window.ts";
+import { BotballWindow, EngineWindow, HiloWindow, hiloStateHash, type WindowRun } from "./window.ts";
 
 export interface VerifyOptions {
   /** UCI judge engine (stockfish-19-lite-single), required for Engine Room bundles. */
@@ -81,6 +83,43 @@ export interface VerifyResult {
 
 class Fail extends Error {}
 
+/**
+ * RT-C-1: re-derive the live world from the bound pre-beacon state. Returns the live state hash at every tick in `wanted`
+ * (bind.tick <= tick <= target), or null when the live play had operator-chosen moves (LLM headline game) and cannot be replayed.
+ */
+async function evolveLive(bind: NonNullable<ReplayBundle["bind"]>, target: number, wanted: Set<number>, engine: UciClient | undefined): Promise<{ bindHash: Uint8Array; at: Map<number, string> } | null> {
+  const at = new Map<number, string>();
+  const note = (tick: number, h: Uint8Array) => { if (wanted.has(tick)) at.set(tick, bytesToHex(h)); };
+  const st = bind.state;
+  if (st.channel === "botball") {
+    await initPhysics();
+    const sim = BotballSim.restore(st.snapshot);
+    try {
+      if (sim.game.tick !== bind.tick) throw new Fail("bind tick matches the bound state");
+      const bindHash = sim.stateHash();
+      note(sim.game.tick, bindHash);
+      while (sim.game.tick < target) { sim.step(); note(sim.game.tick, sim.stateHash()); }
+      return { bindHash, at };
+    } finally { sim.free(); }
+  }
+  if (st.channel === "engine-room") {
+    const sim = ChessSim.restore(st.state);
+    if (sim.state.tick !== bind.tick) throw new Fail("bind tick matches the bound state");
+    const bindHash = sim.stateHash();
+    const inputs = (ps: { kind: string }[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
+    if (inputs(sim.state.players) || inputs(sim.state.next)) return { bindHash, at: new Map() };
+    if (!engine) throw new Fail("an engine was supplied for Engine Room");
+    note(sim.state.tick, bindHash);
+    while (sim.state.tick < target) { await sim.step(engine); note(sim.state.tick, sim.stateHash()); }
+    return { bindHash, at };
+  }
+  const h0 = structuredClone(st.state);
+  if (h0.tick !== bind.tick) throw new Fail("bind tick matches the bound state");
+  const bindHash = hiloStateHash(h0);
+  for (let t = h0.tick; t <= target; t++) note(t, hiloStateHash({ ...h0, tick: t }));
+  return { bindHash, at };
+}
+
 export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Promise<VerifyResult> {
   const checks: VerifyCheck[] = [];
   const check = (name: string, ok: boolean, detail?: string, fatal = true) => {
@@ -91,6 +130,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
   let finalStateHash: string | null = null;
   let checkpointRoot: string | null = null;
   let summary: Record<string, unknown> | undefined;
+  let pinnedBind = false;
 
   try {
     check("bundle version", bundle.v === 1);
@@ -159,6 +199,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     check("start tick is the one fixed by the committed clock and the drand round", bundle.startTick === wantStart, `${bundle.startTick} vs ${wantStart}`);
     const entropy = windowEntropy(hexToBytes(bundle.drand.signature), secret);
 
+
     // 3. Inputs.
     for (const inp of bundle.inputs) {
       const msg = encodeInput({ channel: ch, windowId: bundle.windowId, offset: inp.offset, actor: inp.actor, payload: inp.payload });
@@ -225,6 +266,28 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       check(`live checkpoint -${n} links to its successor`, next.prevDigest.toLowerCase() === bytesToHex(digest(m)));
     }
 
+    // RT-C-1: the secret (so the on-chain commitment) is derived from the live world at open time, before any beacon.
+    // The start-tick world is then re-derived from it, not taken from the operator's say-so.
+    let bound = false;
+    const bind = bundle.bind;
+    if (opts.call) check("window secret is bound to the pre-beacon live world (bind present)", !!bind, "a call-pinned replay needs bundle.bind");
+    if (bind) {
+      check("bind state is for this channel", bind.state.channel === ch);
+      check("bind nonce is 32 bytes", /^[0-9a-f]{64}$/i.test(bind.nonce));
+      check("bind was taken no later than the call's lock time", Number.isSafeInteger(bind.tick) && bind.tick <= tickAtMs(ch, clock!, bundle.open.lockAtMs) && bind.tick <= bundle.startTick, `${bind.tick}`);
+      const wanted = new Set<number>([bundle.startTick]);
+      const ev = await evolveLive(bind, bundle.startTick, wanted, opts.engine);
+      check("bound live state replays", !!ev);
+      const derived = bindSecret({ channel: ch, windowId: bundle.windowId, configRoot: hexToBytes(bundle.configRoot), bindTick: bind.tick, bindStateHash: ev!.bindHash, nonce: hexToBytes(bind.nonce) });
+      check("window secret is derived from the bound live world", equalBytes(derived, secret));
+      if (ev!.at.size > 0) {
+        const aTick = bundle.liveAnchor.tick;
+        check("start-tick world is the bound world run forward", ev!.at.get(aTick) === bundle.liveAnchor.stateHash.toLowerCase(), `${ev!.at.get(aTick)?.slice(0, 16)} vs ${bundle.liveAnchor.stateHash.slice(0, 16)}`);
+        bound = true;
+      }
+    }
+    pinnedBind = bound;
+
     let ci = 0;
     const c0 = await run.begin();
     verifyCkpt(ci++, c0.tick, c0.stateHash);
@@ -259,6 +322,6 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     if (!(e instanceof Fail)) checks.push({ name: "replay ran", ok: false, detail: e instanceof Error ? e.message : String(e) });
     return { ok: false, outcome, finalStateHash, checkpointRoot, checks, pinned: false, ...(summary ? { summary } : {}) };
   }
-  const pinned = opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
+  const pinned = pinnedBind && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
   return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned, ...(summary ? { summary } : {}) };
 }

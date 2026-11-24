@@ -2,16 +2,57 @@
  * HTTP + WebSocket feed. Viewers' browsers draw the house channels from this feed; nothing here is
  * trusted by them beyond the Ed25519 signatures (checkpoints, verdicts, bundles).
  *
- * HTTP:  GET /health  GET /status  GET /feed-key  GET /bundles/<channel>/<windowId>.json  GET /packs/<packId>.json
+ * HTTP:  GET /health  GET /status  GET /feed-key  GET /bundles/<channel>/<windowId>.json  GET /voids/<channel>/<windowId>.json
+ *        GET /packs/<packId>.json
  * WS:    server -> { type: "hello", ... } once, then { type: "batch", t, events: [...] } every 100 ms
  *        client -> { type: "sub", channels: ["botball", ...] } to filter (default: all)
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { isIPv6, type AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CHANNELS, type ChannelName } from "@onair/house-sim";
 import type { FeedEvent } from "./channel.ts";
 import type { DiskStore } from "./infra.ts";
+
+/** True for loopback, RFC 1918, link-local and unique-local peers (the proxy hop), including IPv4-mapped IPv6 forms. */
+export function isPrivatePeer(addr: string): boolean {
+  const a = addr.toLowerCase().replace(/^::ffff:/, "");
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) {
+    const [o1, o2] = a.split(".").map(Number) as [number, number];
+    return o1 === 10 || o1 === 127 || (o1 === 172 && o2 >= 16 && o2 <= 31) || (o1 === 192 && o2 === 168) || (o1 === 169 && o2 === 254);
+  }
+  return a === "::1" || a.startsWith("fc") || a.startsWith("fd") || a.startsWith("fe80:");
+}
+
+/** Rate-limit key: IPv4 as is, IPv6 collapsed to its /64 (one subscriber can mint 2^64 addresses). */
+export function limitKey(ip: string): string {
+  const a = ip.replace(/^::ffff:/i, "").replace(/%.*$/, "");
+  if (!isIPv6(a)) return a;
+  const [head, tail = ""] = a.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = a.includes("::") ? [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return `${groups.slice(0, 4).map((g) => (g || "0").replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/** Parses a request target without throwing: only origin-form targets ("/x", never "//x") are served. */
+export function parseTarget(raw: string | undefined): URL | null {
+  if (!raw || raw[0] !== "/" || raw[1] === "/") return null;
+  try {
+    return new URL(raw, "http://x");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * RT-D-1: a request-scoped error must never take the process (and the open window's in-memory secret) down. Log and keep serving.
+ * Real sim failures still stop the runner through HouseChannel.fatal and the runner's own exit path.
+ */
+export function installProcessGuards(log: (m: string) => void, proc: Pick<NodeJS.Process, "on"> = process): void {
+  proc.on("uncaughtException", (e: unknown) => log(`uncaughtException (kept serving): ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+  proc.on("unhandledRejection", (e: unknown) => log(`unhandledRejection (kept serving): ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+}
 
 export interface FeedServerDeps {
   store: DiskStore;
@@ -43,7 +84,16 @@ export class FeedServer {
     this.deps = deps;
     this.maxClients = limits.maxClients ?? 2000;
     this.maxPerIp = limits.maxPerIp ?? 20;
-    this.http = createServer((req, res) => this.route(req, res));
+    this.http = createServer((req, res) => {
+      try {
+        this.route(req, res);
+      } catch (e) {
+        this.deps.log(`request failed: ${e instanceof Error ? e.message : String(e)}`);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      }
+    });
+    this.http.on("clientError", (_e, sock) => sock.destroy());
     this.wss = new WebSocketServer({ server: this.http, path: "/feed", maxPayload: 4096 });
     this.wss.on("connection", (ws, req) => this.onConnection(ws, req));
   }
@@ -94,9 +144,12 @@ export class FeedServer {
   /** Caddy puts the viewer's address in X-Forwarded-For; this port is only reachable through it (internal network). */
   private ipOf(req: IncomingMessage): string {
     // The LAST entry is the one the proxy appended (the first can be client-supplied when a proxy appends rather than replaces).
+    // X-Forwarded-For is believed only when the TCP peer is itself private (the proxy); a direct client cannot pick its own key.
+    const peer = req.socket.remoteAddress ?? "?";
+    if (!isPrivatePeer(peer)) return limitKey(peer);
     const xff = req.headers["x-forwarded-for"];
     const parts = (Array.isArray(xff) ? xff.join(",") : xff)?.split(",").map((x) => x.trim()).filter(Boolean) ?? [];
-    return parts.at(-1) || req.socket.remoteAddress || "?";
+    return limitKey(parts.at(-1) || peer);
   }
 
   private onConnection(ws: WebSocket, req: IncomingMessage): void {
@@ -134,7 +187,12 @@ export class FeedServer {
   }
 
   private route(req: IncomingMessage, res: ServerResponse): void {
-    const url = new URL(req.url ?? "/", "http://x");
+    const url = parseTarget(req.url);
+    if (!url) {
+      res.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ error: "bad request target" }));
+      return;
+    }
     const send = (code: number, body: string, type = "application/json") => {
       res.writeHead(code, { "content-type": type, "access-control-allow-origin": "*", "cache-control": code === 200 && url.pathname.startsWith("/bundles/") ? "public, max-age=31536000, immutable" : "no-store" });
       res.end(body);
