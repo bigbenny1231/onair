@@ -55,7 +55,7 @@ fn a_house_call_seeded_by_sentinel_settles_grade_r() {
     assert!(meta.logs.iter().any(|l| l.contains(&format!("Program {} invoke", quorum_vaults::ID))), "real Sentinel draw");
     let c = env.call(&call);
     assert_eq!(c.secret_hash, ch::window_hash(&call), "sealed secret is the window commitment");
-    let w: onair_proof::Commitment = env.get(&ch::stack::h::p::commit(&call, onair_proof::commit_kind::WINDOW));
+    let w: onair_proof::Commitment = env.get(&env.wpda(&call));
     assert_eq!((w.hash, w.revealed), (c.secret_hash, false));
     let (v1, a1) = sentinel(&env);
     assert_eq!((a1.outstanding, v1.outstanding, v1.free), (2 * seed, 2 * seed, v0.free - 2 * seed));
@@ -73,16 +73,16 @@ fn a_house_call_seeded_by_sentinel_settles_grade_r() {
 
     env.set_time(c.watch_ends_at);
     env.set_verdict(&call, outcome::NO, status::PROVISIONAL, c.drand_round);
-    let v: onair_proof::Verdict = env.get(&ch::verdict_pda(&call));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.grade, v.outcome, v.drand_round), (grade::REPLAY, outcome::NO, c.drand_round));
-    let w: onair_proof::Commitment = env.get(&ch::stack::h::p::commit(&call, onair_proof::commit_kind::WINDOW));
+    let w: onair_proof::Commitment = env.get(&env.wpda(&call));
     assert!(w.revealed && w.secret == ch::window_secret(&call) && w.drand_round == c.drand_round);
 
     let meta = ok(env.settle(&call));
     let c = env.call(&call);
     assert_eq!(c.phase, phase::SETTLED);
     // settle recorded the pot on the verdict through onair_proof record_pot (calls CALLER_AUTH)
-    assert_eq!(env.get::<onair_proof::Verdict>(&ch::verdict_pda(&call)).pot, c.yes_pool + c.no_pool);
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).pot, c.yes_pool + c.no_pool);
     assert_eq!(ch::events::<cev::CallPotRecorded>(&meta.logs)[0].pot, c.yes_pool + c.no_pool);
     // vault repay rule: repay closes the 2-seed principal, the excess of the winning seed is booked as gain
     let (w_pool, l_pool) = (200 * UNIT + seed, 500 * UNIT + seed);
@@ -113,7 +113,7 @@ fn a_house_call_seeded_by_sentinel_settles_grade_r() {
 fn dispute_payout_ix(env: &CallsEnv, call: &Pubkey, owner: &Pubkey) -> Instruction {
     let c = env.call(call);
     let s = env.stream(&c.stream);
-    let verdict = ch::verdict_pda(call);
+    let verdict = env.vpda(call);
     ch::calls_ix(
         onair_calls::accounts::ClaimDisputePayout {
             stream: c.stream,
@@ -164,14 +164,14 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     env.warp(30);
     // Grade M: both models agree with high confidence -> PROVISIONAL at once
     ch::stack::h::ok(env.stack.ai_verdict(&mut env.svm, &auth, &call, 0, outcome::YES, true, 9_500));
-    let v: onair_proof::Verdict = env.get(&ch::verdict_pda(&call));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.grade, v.status, v.outcome), (grade::MOMENT, status::PROVISIONAL, outcome::YES));
     ok(env.settle(&call));
     let call_s = env.call(&call);
     assert_eq!((call_s.phase, call_s.outcome), (phase::SETTLED, YES));
     assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 0, "exposure released");
     let pot = call_s.yes_pool + call_s.no_pool;
-    assert_eq!(env.get::<onair_proof::Verdict>(&ch::verdict_pda(&call)).pot, pot);
+    assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).pot, pot);
     for u in [&a, &b, &c_, &d] {
         ok(env.claim(&call, &kp(u)));
     }
@@ -191,9 +191,9 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     let pool_key = ch::stack::h::p::dispute_pool(0);
     let pool0 = ch::stack::h::token_balance(&env.svm, &pool_key);
     ch::stack::h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
-    let v: onair_proof::Verdict = env.get(&ch::verdict_pda(&call));
+    let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.status, v.outcome, v.original_outcome), (status::OVERTURNED, outcome::NO, outcome::YES));
-    let disp: onair_proof::Dispute = env.get(&ch::stack::h::p::dispute(&ch::verdict_pda(&call)));
+    let disp: onair_proof::Dispute = env.get(&ch::stack::h::p::dispute(&env.vpda(&call)));
     let slash = pot.max(dbond).min(bond0);
     assert_eq!((disp.slashed, disp.reward), (slash, dbond.min(slash)));
     let cr: onair_core::Creator = env.get(&creator_pda);
@@ -265,7 +265,7 @@ fn c_ride_three_rungs_with_cash_out() {
         let c = env.call(&call);
         env.set_time(c.watch_ends_at);
         env.set_verdict(&call, outcome::NO, status::PROVISIONAL, c.drand_round);
-        assert_eq!(env.get::<onair_proof::Verdict>(&ch::verdict_pda(&call)).grade, grade::REPLAY);
+        assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).grade, grade::REPLAY);
         ok(env.settle(&call));
         let rd = env.ride(&ride);
         assert_eq!((rd.rungs, rd.status), (rung_n as u32, ride_status::ACTIVE));
@@ -365,7 +365,7 @@ fn d_perp_round_trip_on_real_tempo_and_pm_amm_mark() {
     env.check_vaults();
 }
 
-fn resolve_ix(k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
+fn resolve_ix(env: &PerpEnv, k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
     Instruction {
         program_id: onair_markets::ID,
         accounts: onair_markets::accounts::Resolve {
@@ -373,7 +373,7 @@ fn resolve_ix(k: &ph::MarketKeys, cranker: &Pubkey) -> Instruction {
             link: k.link,
             authority: k.authority,
             pm_market: k.pm_market,
-            verdict: ph::pda(&[onair_proof::seeds::VERDICT, k.link.as_ref()], &onair_proof::ID),
+            verdict: env.verdict_of(&k.link),
             pm_amm_program: ph::pm_amm_id(),
         }
         .to_account_metas(None),
@@ -429,12 +429,12 @@ fn e_market_resolved_from_real_review_panel_verdict() {
 
     let cr = env.keeper.insecure_clone();
     env.set_verdict(k.link, outcome::YES, status::PENDING);
-    env.fails(&[resolve_ix(&k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
+    env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "VerdictNotFinal");
     env.set_verdict(k.link, outcome::YES, status::FINAL); // review panel, then finalize after the window
-    let v: onair_proof::Verdict = env.get_anchor(&ph::pda(&[onair_proof::seeds::VERDICT, k.link.as_ref()], &onair_proof::ID));
+    let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
     assert_eq!((v.grade, v.outcome, v.status), (grade::MOMENT, outcome::YES, status::FINAL));
     let panel: onair_proof::Panel =
-        env.get_anchor(&ph::pda(&[onair_proof::seeds::PANEL, ph::pda(&[onair_proof::seeds::VERDICT, k.link.as_ref()], &onair_proof::ID).as_ref(), &[panel_kind::REVIEW]], &onair_proof::ID));
+        env.get_anchor(&ph::pda(&[onair_proof::seeds::PANEL, env.verdict_of(&k.link).as_ref(), &[panel_kind::REVIEW]], &onair_proof::ID));
     assert!(panel.tallied && panel.result == outcome::YES);
 
     let end = env.pm_market(&k).end_ts;
@@ -442,7 +442,7 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     if now <= end {
         env.warp(end - now + 1);
     }
-    env.ok(&[resolve_ix(&k, &cr.pubkey())], &cr, &[]);
+    env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let pm = env.pm_market(&k);
     assert!(pm.resolved && pm.winning_side == 1);
     let ot0 = env.balance(&env.oracle_treasury.clone());
