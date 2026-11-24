@@ -10,7 +10,9 @@ creates a server or an account; the steps below assume you already have the box 
 | ollama | no | 2 CPU, 5 GB (see below) | Qwen3Guard-Gen 0.6B (chat moderation), Gemma 4 E2B (host lines) |
 | ai-gateway | no | 0.5 CPU, 256 MB | holds the API keys and the $30 monthly cap ledger |
 | agents | no | 0.5 CPU, 256 MB | vault agents, Sentinel seeds, screening, verdicts, Higher or Lower host |
-| house-runner, indexer, postgres | no | profile `wave2` | placeholders until those services land |
+| indexer | no (Caddy `/api/*`) | 0.5 CPU, 512 MB, profile `wave2` | follows the seven programs into Postgres; REST + WS API (docs/build/INDEXER_API.md) |
+| keeper | no | 0.25 CPU, 256 MB, profile `wave2` | cranks lock, settle, pot, finalize, panel draws, perps exits (docs/build/KEEPERS.md); needs `deploy/keys/keeper.json` |
+| house-runner, postgres | no | profile `wave2` | house runner chain writes stay off until `CHAIN_ADAPTER=solana` |
 
 ## 1. Prepare the box
 

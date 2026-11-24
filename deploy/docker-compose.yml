@@ -1,6 +1,6 @@
 # Onair on one Hetzner CX33 (4 vCPU, 8 GB RAM, 80 GB disk), Ubuntu 24.04.
 #   docker compose --env-file .env up -d                    # gateway, agents, Ollama, Caddy
-#   docker compose --env-file .env --profile wave2 up -d    # adds house runner, indexer, proof worker, Postgres
+#   docker compose --env-file .env --profile wave2 up -d    # adds house runner, indexer, keeper, proof worker, Postgres
 # Only Caddy publishes ports. Everything else talks on the internal network.
 name: onair
 
@@ -98,7 +98,12 @@ services:
     environment:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      # "logging" (default) or "solana": verdicts, panels, screening and vault proposals on chain.
       AGENTS_CHAIN: ${AGENTS_CHAIN:-logging}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      SCREENING_TTL_S: ${SCREENING_TTL_S:-86400}
       AGENT_DEV_KEYS: ${AGENT_DEV_KEYS:-false}
       VERDICT_MIN_CONFIDENCE: ${VERDICT_MIN_CONFIDENCE:-0.7}
       VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-accept}
@@ -131,9 +136,21 @@ services:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
+      CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}
+      HOUSE_KEEPER_KEYPAIR: ${HOUSE_KEEPER_KEYPAIR:-}
+      HOUSE_FEED_KEY_FILE: ${HOUSE_FEED_KEY_FILE:-}
+      HOUSE_AUTHORITY: ${HOUSE_AUTHORITY:-}
+      HOUSE_STREAMS: ${HOUSE_STREAMS:-}
+      HOUSE_SEED_EACH: ${HOUSE_SEED_EACH:-0}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
       AGENTS_URL: http://agents:8788
       GATEWAY_URL: http://ai-gateway:8787
       PORT: "8090"
+    volumes:
+      # Keeper keypair and feed key files, readable by uid 1000 only, never committed.
+      - ./keys:/keys:ro
     networks: [internal, egress]
     cpus: 1.5
     mem_limit: 1g
@@ -145,16 +162,45 @@ services:
     image: onair/indexer:local
     restart: unless-stopped
     environment:
-      AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      # Empty: the RPC URL with the port + 1 (the validator / most providers' websocket port).
+      SOLANA_WS_URL: ${SOLANA_WS_URL:-}
       DATABASE_URL: postgres://onair:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/onair
-      AGENTS_URL: http://agents:8788
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      INDEXER_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-*}
+      INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
+      INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
+      HOST: 0.0.0.0
       PORT: "8080"
     networks: [internal, egress]
     depends_on:
       postgres: { condition: service_healthy }
     cpus: 0.5
     mem_limit: 512m
+    logging: *logging
+
+  # Cranks time-driven instructions (lock, settle, record pot, finalize, panel draws, perps exits).
+  # Idempotent: a second keeper (or a restart mid-pass) only gets refusals. Needs no database.
+  keeper:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    command: ["node", "src/keeper/main.ts"]
+    environment:
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      KEEPER_KEYPAIR: ${KEEPER_KEYPAIR:-/keys/keeper.json}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      KEEPER_INTERVAL_MS: ${KEEPER_INTERVAL_MS:-2000}
+    volumes:
+      # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only.
+      - ./keys:/keys:ro
+    healthcheck:
+      disable: true
+    networks: [internal, egress]
+    cpus: 0.25
+    mem_limit: 256m
     logging: *logging
 
   proof-worker:
