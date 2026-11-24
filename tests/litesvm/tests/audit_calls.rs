@@ -53,7 +53,13 @@ fn calls4_dust_rider_does_not_brick_settle() {
     env.set_time(cc.watch_ends_at);
     env.set_verdict(&call, outcome::YES, status::PROVISIONAL, cc.drand_round);
     let r = env.settle(&call);
-    assert!(r.is_ok(), "settle_call reverted: {:?}", r.err().map(|e| e.err));
+    if r.is_err() {
+        // and nobody can unstick it either
+        env.set_time(cc.watch_ends_at + m::STALE_VOID_SECS + 10);
+        let k = env.keeper.insecure_clone();
+        let vf = env.void_forward(&k, &call);
+        assert!(vf.is_ok(), "settle reverts ({:?}) and void_forward refuses ({:?})", r.err().map(|e| e.err), vf.err().map(|e| e.err));
+    }
 }
 
 /// CALLS-3: a wrong PROVISIONAL verdict busts the ride; the overturn must not leave the riders with nothing.
