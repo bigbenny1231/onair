@@ -8,6 +8,7 @@ import { digest, ed25519InstructionData, evidenceRoot, eventMessage, programIdBy
 import { BridgeHub } from "../src/bridge.ts";
 import { CallFeed } from "../src/calls.ts";
 import { authMessage, ChatHub } from "../src/chat.ts";
+const TEST_ORIGIN = "wss://relay.test";
 import { loadConfig } from "../src/config.ts";
 import { HouseHub } from "../src/house.ts";
 import type { IndexerClient } from "../src/indexer.ts";
@@ -104,7 +105,7 @@ describe("house feed fan-out", () => {
 /* ---------------- chat ---------------- */
 
 function chat(moderator: Moderator = new LoggingModerator(log), now = () => 1000) {
-  return new ChatHub({ moderator, indexer: fakeIndexer(), burst: 2, refillMs: 2000, maxLen: 20, log, now });
+  return new ChatHub({ origin: TEST_ORIGIN, moderator, indexer: fakeIndexer(), burst: 2, refillMs: 2000, maxLen: 20, log, now });
 }
 
 async function signIn(hub: ChatHub, label = "w") {
@@ -113,7 +114,7 @@ async function signIn(hub: ChatHub, label = "w") {
   const s = new Sock();
   const on = hub.open(s);
   const nonce = s.out[0]!.nonce as string;
-  await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce)))) }));
+  await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce, TEST_ORIGIN)))) }));
   return { s, on, wallet, k, nonce };
 }
 
@@ -123,12 +124,12 @@ describe("room chat", () => {
     const { s, on, wallet, k, nonce } = await signIn(hub);
     expect(s.last()).toMatchObject({ type: "authed", wallet });
     // the same signature does not sign in again: the nonce rotated
-    await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce)))) }));
+    await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, nonce, TEST_ORIGIN)))) }));
     expect(s.last()).toMatchObject({ type: "error" });
     // another wallet's signature is refused
     const other = new Sock();
     const on2 = hub.open(other);
-    await on2(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(key("x").sign(utf8ToBytes(authMessage(wallet, other.out[0]!.nonce as string)))) }));
+    await on2(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(key("x").sign(utf8ToBytes(authMessage(wallet, other.out[0]!.nonce as string, TEST_ORIGIN)))) }));
     expect(other.last()).toMatchObject({ type: "error" });
   });
 

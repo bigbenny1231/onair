@@ -10,6 +10,7 @@ import { keyFromSeed } from "@onair/bridge/src/keystore.ts";
 import { digest, ed25519InstructionData, evidenceRoot, eventMessage, programIdBytes, sessionMessage, settleMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
 import { BridgeHub } from "../src/bridge.ts";
 import { authMessage, ChatHub } from "../src/chat.ts";
+const TEST_ORIGIN = "wss://relay.test";
 import { HouseHub } from "../src/house.ts";
 import { LoggingModerator } from "../src/moderation.ts";
 import { originAllowed, createRelayServer } from "../src/server.ts";
@@ -190,10 +191,10 @@ describe("Bridge session table (OFF-PROOF-BRIDGE-12, OFF-INDEX-RELAY-8)", () => 
 
 describe("chat limits (OFF-INDEX-RELAY-2)", () => {
   it("lets a socket re-auth as the same wallet but not another, and shares a bucket per IP", async () => {
-    const hub = new ChatHub({ moderator: new LoggingModerator(log), burst: 2, refillMs: 60_000, maxLen: 50, log, now: () => 1000 });
+    const hub = new ChatHub({ origin: TEST_ORIGIN, moderator: new LoggingModerator(log), burst: 2, refillMs: 60_000, maxLen: 50, log, now: () => 1000 });
     const auth = async (on: any, s: Sock, k: any) => {
       const w = toBase58(k.publicKey);
-      await on(JSON.stringify({ type: "auth", wallet: w, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(w, [...s.out].reverse().find((m) => m.nonce)!.nonce as string)))) }));
+      await on(JSON.stringify({ type: "auth", wallet: w, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(w, [...s.out].reverse().find((m) => m.nonce)!.nonce as string, TEST_ORIGIN)))) }));
     };
     const s = new Sock();
     const on = hub.open(s);
@@ -228,7 +229,7 @@ describe("origins and the settlers socket", () => {
 
   it("takes the settler token from the Authorization header, and a settler's report acks the Bridge; serves leaves publicly", async () => {
     const { hub, feedKey } = mkHub();
-    const server = createRelayServer({ house: new HouseHub({ feedUrl: "", httpUrl: "", log }), chat: new ChatHub({ moderator: new LoggingModerator(log), burst: 5, refillMs: 1000, maxLen: 100, log }), bridge: hub, settleToken: "secret-token", corsOrigin: "", maxSocketsPerIp: 8, log });
+    const server = createRelayServer({ house: new HouseHub({ feedUrl: "", httpUrl: "", log }), chat: new ChatHub({ origin: TEST_ORIGIN, moderator: new LoggingModerator(log), burst: 5, refillMs: 1000, maxLen: 100, log }), bridge: hub, settleToken: "secret-token", corsOrigin: "", maxSocketsPerIp: 8, log });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const port = (server.address() as AddressInfo).port;
     try {

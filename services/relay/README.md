@@ -20,17 +20,23 @@ HOUSE_FEED_URL=ws://127.0.0.1:8090/feed INDEXER_URL=http://127.0.0.1:8080 node s
 | `GET /settles/<subject>/leaves` | the evidence-leaf event messages of a Bridge settle, for disputers |
 | `GET /house/verdicts` | recent settled house windows with their call accounts |
 | `GET /house/bundle/<call>` | the replay bundle of a settled house call, from the house runner |
+| `GET /house/archive/<channel>/<windowId>.json` | the signed phase / checkpoint / input / hilo / verdict events of one house window, plus the live checkpoints before its open (P5-08), so a disputer who did not record the feed can show the operator's own signatures. Bounded (`RELAY_ARCHIVE_MAX_WINDOWS`, `RELAY_ARCHIVE_MAX_BYTES`) and dropped `RELAY_ARCHIVE_RETENTION_MS` (default 2 h) after the verdict |
 
 ## Chat
 
-No accounts. On connect the relay sends `{"type":"hello","nonce":<64 hex>,"auth":"ONAIR/CHAT/AUTH/v1","maxLen":280}`.
+No accounts. On connect the relay sends `{"type":"hello","nonce":<64 hex>,"auth":"ONAIR/CHAT/AUTH/v1","origin":"wss://<relay host>","maxLen":280}`.
 To post, the browser signs in once per socket by signing, with its wallet's `signMessage`, the UTF-8 text
 
 ```
 ONAIR/CHAT/AUTH/v1
 wallet: <base58 address>
 nonce: <nonce from hello>
+relay: <origin from hello>
 ```
+
+The `relay:` line is the relay's public WebSocket origin (`RELAY_PUBLIC_ORIGIN`, e.g. `wss://onair.example.com`; http(s) is
+accepted and mapped to ws(s)). The browser signs the origin of the URL it dialled (`new URL(VITE_RELAY_URL).origin`) and
+refuses a hello that names another, so a sign-in captured by a look-alike relay is useless on this one.
 
 and sending `{"type":"auth","wallet","sig":<128 hex>}` (docs/build/SIGNED_MESSAGES.md section 8). The nonce
 is new per socket and rotates after a sign-in, so a captured signature signs in nowhere else. Anyone may

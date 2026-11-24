@@ -10,6 +10,7 @@ import { keyFromSeed } from "@onair/bridge/src/keystore.ts";
 import { eventMessage, programIdBytes, sessionMessage, ZERO32 } from "@onair/bridge/src/protocol.ts";
 import { BridgeHub } from "../src/bridge.ts";
 import { authMessage, ChatHub } from "../src/chat.ts";
+const TEST_ORIGIN = "wss://relay.test";
 import { clientIp, ipKey, parseTarget } from "../src/net.ts";
 import { LoggingModerator } from "../src/moderation.ts";
 import { createRelayServer } from "../src/server.ts";
@@ -206,12 +207,12 @@ describe("RT-D-5 chat flood", () => {
       streamFor: async () => undefined,
       badges: async () => { badgeCalls++; return { wallet: "w", holder: false, coins: [], resolver: false, creator: false }; },
     };
-    const hub = new ChatHub({ moderator: new LoggingModerator(() => {}), indexer, burst: 5, refillMs: 2000, maxLen: 280, log: () => {} });
+    const hub = new ChatHub({ origin: TEST_ORIGIN, moderator: new LoggingModerator(() => {}), indexer, burst: 5, refillMs: 2000, maxLen: 280, log: () => {} });
     const out: any[] = [];
     const on = hub.open({ ip: "9.9.9.9", send: (m) => void out.push(JSON.parse(m)) });
     const k = key("chat");
     const wallet = toBase58(k.publicKey);
-    await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, out[0].nonce)))) }));
+    await on(JSON.stringify({ type: "auth", wallet, sig: bytesToHex(k.sign(utf8ToBytes(authMessage(wallet, out[0].nonce, TEST_ORIGIN)))) }));
     for (let i = 0; i < 2000; i++) {
       const room = toBase58(sha256(utf8ToBytes(`room${i}`)));
       await on(JSON.stringify({ type: "join", room }));
