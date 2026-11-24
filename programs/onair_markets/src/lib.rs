@@ -378,16 +378,26 @@ pub mod onair_markets {
         Ok(())
     }
 
-    /// Resolve from a final onair_proof Verdict whose subject is this link. Yes/No resolves
-    /// pm-AMM (it requires end time reached); Void leaves pm-AMM unresolved and marks the link.
+    /// Resolve from a final (or overturned, which carries the panel's outcome) onair_proof Verdict whose
+    /// subject is this link. Yes/No resolves pm-AMM (it requires end time reached); Void leaves pm-AMM
+    /// unresolved and marks the link. A verdict the creator wrote under the wrong mode can never resolve the
+    /// market and occupies its only verdict PDA, so it voids the market at once (everyone is refunded).
     pub fn resolve(ctx: Context<Resolve>) -> Result<()> {
         let link = &mut ctx.accounts.link;
         require!(link.status == status::OPEN, MarketsError::NotOpen);
         let v = &ctx.accounts.verdict;
         require_keys_eq!(v.creator, creator_pda(&link.creator), MarketsError::WrongVerdict);
-        require!(v.mode == link.mode, MarketsError::WrongVerdict);
-        require!(v.status == onair_proof::status::FINAL, MarketsError::VerdictNotFinal);
-        let side = match v.outcome {
+        let bad_mode = v.mode != link.mode;
+        let outcome = if bad_mode {
+            onair_proof::outcome::VOID
+        } else {
+            require!(
+                v.status == onair_proof::status::FINAL || v.status == onair_proof::status::OVERTURNED,
+                MarketsError::VerdictNotFinal
+            );
+            v.outcome
+        };
+        let side = match outcome {
             onair_proof::outcome::YES => Some(pm_amm::types::Side::Yes),
             onair_proof::outcome::NO => Some(pm_amm::types::Side::No),
             onair_proof::outcome::VOID => None,
@@ -413,8 +423,8 @@ pub mod onair_markets {
         } else {
             link.status = status::VOID;
         }
-        link.outcome = v.outcome;
-        emit!(MarketResolved { link: link.key(), pm_market: link.pm_market, outcome: v.outcome, verdict: v.key() });
+        link.outcome = outcome;
+        emit!(MarketResolved { link: link.key(), pm_market: link.pm_market, outcome, verdict: v.key() });
         Ok(())
     }
 

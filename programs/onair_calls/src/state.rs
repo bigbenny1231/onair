@@ -52,6 +52,8 @@ pub mod void_reason {
     pub const NO_WINNERS: u8 = 3;
     pub const OPERATOR: u8 = 4;
     pub const STALE: u8 = 5;
+    /// The creator's verdict can never settle this call (written under the wrong mode).
+    pub const BAD_VERDICT: u8 = 6;
 }
 
 /// Native mint (wrapped SOL), the Real-mode mint.
