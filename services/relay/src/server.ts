@@ -6,7 +6,7 @@
  *   /chat                  room chat (hello with nonce, auth, join, msg; server msg / call / bridge / system lines)
  *   /bridge?feedKey&sessionId   Onair Bridge feeds (BRIDGE_FEED.md relay protocol)
  *   /settlers?token        accepted Bridge settles for whoever settles them on chain
- * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>
+ * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /bridges/<feedKey>
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -53,6 +53,8 @@ export function createRelayServer(d: ServerDeps): Server {
     if (url.pathname === "/status") return send(200, { house: d.house.status(), chat: { sockets: d.chat.socketCount, rooms: d.chat.presence() }, bridge: d.bridge.status(), calls: d.calls ? { posted: d.calls.posted } : null });
     if (url.pathname === "/presence") return send(200, d.chat.presence());
     if (url.pathname === "/house/verdicts") return send(200, d.house.recentVerdicts());
+    const b = /^\/bridges\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
+    if (b) return send(200, d.bridge.live(b[1]!));
     const m = /^\/house\/bundle\/([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(url.pathname);
     if (m) {
       const r = await d.house.bundle(m[1]!);
@@ -114,7 +116,10 @@ export function createRelayServer(d: ServerDeps): Server {
         let handler: ((raw: string) => void) | undefined;
         let refused = false;
         ws.on("message", (raw) => (handler ? handler(String(raw)) : refused ? undefined : pending.push(String(raw))));
-        handler = await d.bridge.open({ send: (m) => ws.readyState === ws.OPEN && ws.send(m), close: (code, reason) => ws.close(code, reason) }, url.searchParams);
+        const sock = { send: (m: string) => ws.readyState === ws.OPEN && ws.send(m), close: (code: number, reason: string) => ws.close(code, reason) };
+        ws.on("close", () => d.bridge.closed(sock));
+        handler = await d.bridge.open(sock, url.searchParams);
+        if (ws.readyState !== ws.OPEN) d.bridge.closed(sock);
         if (!handler) refused = true;
         else for (const p of pending.splice(0)) handler(p);
         return;

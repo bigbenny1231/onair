@@ -246,6 +246,8 @@ describe("Bridge feeds", () => {
     expect(s.out.filter((m) => m.type === "ack").map((m) => m.seq)).toEqual([1, 2]);
     expect(lines.filter((l) => l.room === "botball").map((l) => (l.payload as { san: string }).san)).toEqual(["e4", "e5"]);
     expect(lines[0]).toMatchObject({ type: "bridge", kind: "move", seq: 1 });
+    expect(hub.live(probe.feedKey)).toEqual({ connected: true, game: "lichess", lastEventAt: 2000 });
+    expect(hub.live(toBase58(key("stranger").publicKey))).toEqual({ connected: false });
 
     // no settler yet: queued, then delivered when one subscribes
     const { decision, frame } = f.settle(3, [1, 2]);
@@ -259,6 +261,8 @@ describe("Bridge feeds", () => {
     hub.addSettler({ send: (m) => void got.push(JSON.parse(m)) });
     expect(got).toHaveLength(1);
     expect(got[0]).toMatchObject({ type: "settle", frame: { subject: frame.subject, outcome: 1 } });
+    hub.closed(s);
+    expect(hub.live(probe.feedKey)).toMatchObject({ connected: false, game: "lichess" });
   });
 
   it("closes on a replayed or out-of-order event and on a forged settle", async () => {

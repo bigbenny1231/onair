@@ -20,7 +20,10 @@ export interface BridgeSocket { send(msg: string): void; close(code?: number, re
 export interface SettlerSocket { send(msg: string): void }
 export interface RoomSink { publish(line: { type: "bridge" | "system" | "call"; room: string; [k: string]: unknown }): void }
 
-interface Session { checker: FeedChecker; creator: CreatorRow; rooms: string[]; roomsAt: number; settled: Set<string> }
+interface Session { checker: FeedChecker; creator: CreatorRow; rooms: string[]; roomsAt: number; settled: Set<string>; sock?: BridgeSocket; game?: string; lastEventAt?: number }
+
+/** What Studio shows for a feed key: GET /bridges/:feedKey. */
+export interface BridgeLive { connected: boolean; game?: string; lastEventAt?: number }
 
 export interface SettleDelivery { creator: string; feedKey: string; sessionId: string; frame: SettleFrame; at: number }
 
@@ -79,7 +82,7 @@ export class BridgeHub {
       for (const [k, v] of prev.checker.messages) checker.messages.set(k, v);
       checker.lastAtMs = prev.checker.lastAtMs;
     } else checker = new FeedChecker({ feedKey: keyBytes, relayNonce: nonce, programId: this.programId });
-    const session: Session = { checker, creator, rooms: prev?.rooms ?? [], roomsAt: prev?.roomsAt ?? 0, settled: prev?.settled ?? new Set() };
+    const session: Session = { checker, creator, rooms: prev?.rooms ?? [], roomsAt: prev?.roomsAt ?? 0, settled: prev?.settled ?? new Set(), sock, game: prev?.game, lastEventAt: prev?.lastEventAt };
     this.sessions.set(key, session);
     if (this.sessions.size > 500) this.sessions.delete(this.sessions.keys().next().value!);
     const resume = prev?.checker.sessionId ? { sessionId, nextSeq: Number(prev.checker.nextSeq) } : undefined;
@@ -127,7 +130,9 @@ export class BridgeHub {
       return this.refuse(sock, (e as Error).message);
     }
     this.accepted++;
+    if (frame.type === "session" && typeof (frame as { game?: unknown }).game === "string") s.game = (frame as { game: string }).game;
     if (frame.type === "event") {
+      s.lastEventAt = this.now();
       sock.send(JSON.stringify({ type: "ack", seq: frame.seq }));
       const e = decodeEventMessage(hexToBytes(frame.msg));
       let payload: unknown = null;
@@ -183,6 +188,23 @@ export class BridgeHub {
     this.settlers.add(s);
     for (const d of this.queue.splice(0)) s.send(JSON.stringify({ type: "settle", ...d }));
     return () => this.settlers.delete(s);
+  }
+
+  /** A Bridge socket closed. */
+  closed(sock: BridgeSocket): void {
+    for (const s of this.sessions.values()) if (s.sock === sock) s.sock = undefined;
+  }
+
+  /** Live state of every session of one feed key (connected while any of its sockets is open). */
+  live(feedKey: string): BridgeLive {
+    const out: BridgeLive = { connected: false };
+    for (const [k, s] of this.sessions) {
+      if (!k.startsWith(`${feedKey}:`)) continue;
+      if (s.sock) out.connected = true;
+      if (s.lastEventAt != null && s.lastEventAt >= (out.lastEventAt ?? -1)) { out.lastEventAt = s.lastEventAt; if (s.game) out.game = s.game; }
+      else if (s.game && !out.game) out.game = s.game;
+    }
+    return out;
   }
 
   status(): Record<string, unknown> {
