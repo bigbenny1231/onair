@@ -116,7 +116,9 @@ export interface Position {
 export type ProofGrade = "F" | "C" | "R" | "M";
 export interface ProofStep { key: string; label: string; detail: string; state: "done" | "active" | "todo" }
 export interface Proof {
-  callId: string; question: string; outcome: Side; confidence: number;
+  callId: string; question: string;
+  /** Unset until a verdict is posted (the sheet shows "Pending"); never defaulted to YES. */
+  outcome?: Side; confidence: number;
   grade: ProofGrade;
   steps: ProofStep[]; frames: string[]; resolvers: { name: string; vote: Side; stake: number }[];
   /** Grade F and R: the signature from the bonded feed key (Bridge or house runner). */
@@ -129,10 +131,12 @@ export interface Proof {
   disputeEndsAt: number; slot: number; sig: string;
   /** The verdict is VOID (refunds); with `provisional` it can still be disputed (a review panel with no seat majority). */
   voided?: boolean; provisional?: boolean;
+  /** A verdict is posted on chain (provisional or final). False while the call is still being decided. */
+  verdictIn?: boolean;
 }
 
 /** Result of Verify clip: frames re-hashed in the browser and checked against the on-chain root. */
-export interface ClipCheck { ok: boolean; checked: number; total: number; detail: string }
+export interface ClipCheck { ok: boolean; checked: number; total: number; detail: string; /** What the check proved, for the toast title. */ title?: string }
 
 export interface Receipt { ok: true; tx: string; at: number; position: Position }
 
@@ -151,7 +155,7 @@ export interface Ride {
 }
 
 /* ---------------- Studio / shows / resolvers / house ---------------- */
-export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string }
+export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string; /** Bridge-judged calls: the game template and its params, published with the question text so the relay can hand the call to the creator's Bridge. */ template?: string; params?: Record<string, unknown> }
 export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }

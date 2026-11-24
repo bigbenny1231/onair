@@ -20,6 +20,10 @@ export interface StudioDeps {
   mode: { get(): Mode; subscribe(cb: () => void): Unsub };
   /** Proof worker base (its /studio routes). */
   proofUrl: string;
+  /** The proof worker's PROOF_STUDIO_AUDIENCE: signed into every request to it as "aud" so a captured request cannot be replayed at another worker. */
+  audience?: string;
+  /** Indexer base: where the host console publishes a call's question text (signed, POST /v1/questions). */
+  indexerUrl?: string;
   /** Agents base (its /studio/screen-coin route); unset = coin launch is refused with a clear message. */
   agentsUrl?: string;
   /** Bridge relay HTTP base; unset = Bridge status comes from the chain only. */
@@ -33,6 +37,8 @@ export interface StudioDeps {
 }
 
 export const STUDIO_DOMAIN = "onair-studio-v1";
+/** Domain of the signed question metadata the indexer accepts (services/indexer/src/api.ts). */
+export const QUESTION_META_DOMAIN = "onair-question-meta-v1";
 const enc = new TextEncoder();
 const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
@@ -52,10 +58,10 @@ const LAPSE_SECS = 6 * 3600;
 const DISPUTE_LAPSED = 3;
 
 /** A Studio request body: the exact signed message and its Ed25519 signature (hex). */
-export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now()) {
+export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now(), aud?: string) {
   const authority = port.owner();
   if (!authority) throw new Error("Connect a wallet first");
-  const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, authority, ts: Math.floor(nowMs / 1000), payload });
+  const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, ...(aud !== undefined ? { aud } : {}), authority, ts: Math.floor(nowMs / 1000), payload });
   const signature = hex(await port.signMessage(enc.encode(message)));
   return { message, signature };
 }
@@ -92,6 +98,24 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const post = <T>(url: string, body: unknown) => json<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
+
+  /**
+   * Publish a call's question text (and a Bridge template and params when the question has them) to the indexer, signed by the
+   * creator's wallet. The relay hands a creator's call to their Bridge only once the indexer has it. The indexer answers 409
+   * until it has indexed the call, so this retries a few times; failures are not shown (the call itself is already on chain).
+   */
+  async function publishQuestion(stream: string, q: { q: string; template?: string; params?: Record<string, unknown> }) {
+    if (!d.indexerUrl) return false;
+    const authority = port.owner(); if (!authority) return false;
+    const message = JSON.stringify({ domain: QUESTION_META_DOMAIN, authority, stream, questionHash: hex(await actions.proof.questionHash(q.q)), text: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}), ts: Math.floor(now() / 1000) });
+    const body = JSON.stringify({ message, signature: hex(await port.signMessage(enc.encode(message))) });
+    for (let i = 0; i < 6; i++) {
+      const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/questions`, { method: "POST", headers: { "content-type": "application/json" }, body });
+      if (r.status !== 409) return r.ok;
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+    return false;
+  }
   async function workerConfig() {
     if (!workerKeys) {
       const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/config`);
@@ -160,14 +184,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       }
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
-      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md }, now()));
+      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md }, now(), d.audience));
       streamKey = r.streamKey;
       set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes((await port.creator(owner))?.feedKey ?? "") } });
       await refresh().catch(() => undefined);
       return { ingestUrl: r.ingestUrl, streamKey: r.streamKey };
     },
     async endLive() {
-      if (streamKey) await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now()));
+      if (streamKey) await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now(), d.audience));
       streamKey = undefined;
       set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off" } : undefined });
     },
@@ -299,7 +323,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const qs = await Promise.all(questions.map(async (q) => {
         const salt = rand(32);
         const leaf = await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(q.answer), salt);
-        return { q: q.q, answer: q.answer, salt: hex(salt), hash: hex(leaf) };
+        return { q: q.q, answer: q.answer, salt: hex(salt), hash: hex(leaf), ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) };
       }));
       const root = await packRoot(qs.map((q) => unhex(q.hash)));
       const subject = await actions.proof.packSubject(owner as Address, id);
@@ -322,9 +346,10 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(q.q), answer: outcomeOf(q.answer), salt: unhex(q.salt) });
       pack.calls[i] = { callId: r.call, tx: r.signature };
       savePack();
+      void publishQuestion(stream, q).catch(() => undefined);
       if (streamKey) {
         const c = await port.call(r.call);
-        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now())).catch(() => undefined);
+        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
       }
       watchCall(i, r.call);
       await refreshCall(i); showEmit();

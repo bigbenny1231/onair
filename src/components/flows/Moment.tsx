@@ -100,7 +100,7 @@ function MomentCard({ m }: { m: Moment }) {
             {won ? (card ? <a href={card} download={`onair-${p.callId?.replace("#", "")}.png`} className="col-span-2"><Button variant="yes" size="lg" className="w-full"><Icon name="download" size={17} />Save share card</Button></a>
               : <Button variant="yes" size="lg" className="col-span-2" onClick={share} disabled={sharing}><Icon name="share" size={17} />{sharing ? "Rendering card…" : "Share the moment"}</Button>) : null}
             {won && <Button variant="primary" size="lg" className="col-span-2" onClick={rideIt}><Icon name="trendUp" size={17} />Ride it · {money(p.payout ?? 0, p.mode)}</Button>}
-            {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(`https://onair.example/m/${p.callId?.replace("#", "")}`).catch(() => {}); toast({ title: "Link copied", body: "Demo link — nothing was posted", tone: "neutral" }); }}><Icon name="link" size={16} />Copy link</Button>}
+            {card && <Button variant="secondary" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "This page's link. Moments don't have their own pages yet", tone: "neutral" }); }}><Icon name="link" size={16} />Copy link</Button>}
             <Button variant="secondary" disabled={!p.callId} onClick={() => { setMoment(null); open({ k: "proof", callId: p.callId!, streamId: m.streamId }); }}><Icon name="proof" size={16} />See the proof</Button>
             <Button variant={won ? "secondary" : "primary"} className={cn(!card && !won && "", card && "col-span-2")} onClick={() => setMoment(null)}><Icon name="replay" size={16} />Next call</Button>
           </div>

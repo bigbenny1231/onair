@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, fmt, money, streams, useResource, useVaultLog, useWallet, vaults } from "@/data";
+import { api, coins, copy, fmt, money, onChain, realFunds, realModeLine, streams, toUnit, useVaultLog, useWallet, vaults } from "@/data";
 import type { Proof } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -22,8 +22,17 @@ export function ProofSheet() {
   return <Sheet open={open} onClose={close} title="Proof of Moment" wide>{open && <ProofBody callId={sheet.callId} streamId={sheet.streamId} />}</Sheet>;
 }
 function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
-  const [bucket] = useState(() => Math.floor(Date.now() / 4000));
-  const { data: p } = useResource<Proof | undefined>(`proof-${callId}-${bucket}`, () => api.proof.get(callId));
+  // Re-read every few seconds until the call is paid out: a verdict, its dispute window and the payout all land after the sheet opens.
+  const [p, setP] = useState<Proof | undefined>();
+  useEffect(() => {
+    let live = true; let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try { const x = await api.proof.get(callId); if (!live) return; setP(x); if (onChain && !(x && x.steps.every((st) => st.state === "done"))) timer = setTimeout(load, 4000); }
+      catch { if (live && onChain) timer = setTimeout(load, 8000); }
+    };
+    void load();
+    return () => { live = false; if (timer) clearTimeout(timer); };
+  }, [callId]);
   const s = streams.find((x) => x.id === streamId)!;
   const { toast, mode } = useUI();
   const [tech, setTech] = useState(false);
@@ -48,20 +57,20 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     try {
       const r = await api.proof.verifyClip(p.callId);
       if (!r) toast({ title: "Sample proof", body: "Demo data: these frames are samples, so no clip check runs", tone: "neutral" });
-      else toast({ title: r.ok ? "Verified locally" : "Clip does not match", body: r.detail, tone: r.ok ? "yes" : "no" });
+      else toast({ title: r.ok ? (r.title ?? "Check passed") : "Check failed", body: r.detail, tone: r.ok ? "yes" : "no" });
     } catch (e) { toast({ title: "Could not check the clip", body: (e as Error).message, tone: "no" }); }
     finally { setClip("idle"); }
   };
   const dispute = async () => {
-    try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${fmt(d.bond, 1)} SOL · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
+    try { const d = await api.resolvers.openDispute({ callId: p.callId, mode }); toast({ title: "Dispute opened", body: `Bond ${money(toUnit(d.bond, mode), mode)} · an 11-resolver panel votes within 10 min`, tone: "neutral" }); }
     catch (e) { toast({ title: "Couldn't open the dispute", body: (e as Error).message, tone: "no" }); }
   };
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />Proof of Moment</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
+      <div className="flex flex-wrap items-center gap-2 pr-10"><Chip tone="yes"><Icon name="proof" size={13} />{onChain ? "Proof of Moment" : "Proof of Moment (demo)"}</Chip><Chip tone="outline">Grade {p.grade} · {grade.name}</Chip>{house && <Chip tone="real"><Icon name="tv" size={12} />House stream, run by Onair</Chip>}<span className="num text-xs text-fg-3">{p.callId} · slot {fmt(p.slot)}</span></div>
       <div className="mt-3 flex flex-wrap items-end justify-between gap-4">
         <h2 className="max-w-[560px] text-[22px] font-semibold leading-[1.1] tracking-[-0.03em] md:text-[26px]">{p.question}</h2>
-        <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.voided ? "bg-white/[.06] text-fg-1" : p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.voided ? "VOID" : p.outcome}{p.voided && p.provisional && <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[.14em] text-fg-3">provisional</span>}</motion.div>
+        <motion.div initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("rounded-[14px] px-4 py-2 text-[22px] font-extrabold tracking-tight", p.voided ? "bg-white/[.06] text-fg-1" : !p.outcome ? "bg-white/[.06] text-fg-2" : p.outcome === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{p.voided ? "VOID" : p.outcome ?? "PENDING"}{p.voided && p.provisional && <span className="ml-2 align-middle text-[11px] font-semibold uppercase tracking-[.14em] text-fg-3">provisional</span>}</motion.div>
       </div>
       {/* stepper */}
       <div className="relative mt-7">
@@ -84,7 +93,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
       <div className="mt-7 grid gap-4 md:grid-cols-[1.35fr_1fr]">
         <div className="overflow-hidden rounded-[18px] border border-line-1 bg-black">
           <div className="vid-shade relative aspect-video"><StreamVideo src={s.video} poster={s.poster} />
-            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />Replay · 30 s window</div>
+            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/60 px-2.5 py-1 text-[12px] font-semibold backdrop-blur-md"><Icon name="play" size={12} />{onChain ? "Stream (looping sample)" : "Sample clip (demo)"}</div>
             <div className="num absolute right-3 top-3 rounded-[8px] bg-black/60 px-2 py-1 text-[11px] text-white/70 backdrop-blur-md">{house ? "checkpoint" : "frame"} {p.frames[Math.min(p.frames.length - 1, Math.floor(t * p.frames.length))]?.slice(0, 10)}</div>
           </div>
           <div className="px-4 py-3">
@@ -101,17 +110,17 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
         <div className="space-y-3">
           <div className="rounded-[18px] border border-line-1 bg-white/[.02] p-4">
             <div className="flex items-center gap-2 text-[13px] font-semibold"><Icon name={grade.icon} size={16} className="text-play" />{grade.verdict}</div>
-            <div className="mt-2 flex items-baseline gap-2"><span className={cn("text-[20px] font-bold", p.outcome === "YES" ? "text-yes" : "text-no")}>{p.outcome}</span><span className="num text-[13px] text-fg-2">{p.grade === "M" ? `${p.confidence}% confidence` : grade.measure}</span></div>
-            <Bar value={p.confidence} color={p.outcome === "YES" ? "#23e5a1" : "#ff3f6b"} className="mt-2" />
+            <div className="mt-2 flex items-baseline gap-2"><span className={cn("text-[20px] font-bold", !p.outcome ? "text-fg-2" : p.outcome === "YES" ? "text-yes" : "text-no")}>{p.voided ? "VOID" : p.outcome ?? "Pending"}</span><span className="num text-[13px] text-fg-2">{!p.outcome && !p.voided ? "waiting for a verdict" : p.grade === "M" ? `${p.confidence}% confidence` : grade.measure}</span></div>
+            <Bar value={p.confidence} color={!p.outcome ? "#a6a6b2" : p.outcome === "YES" ? "#23e5a1" : "#ff3f6b"} className="mt-2" />
             <p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">{grade.how}</p>
           </div>
           <div className="rounded-[18px] border border-line-1 bg-white/[.02] p-4">
-            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="users" size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">{p.resolvers.length} on call · {fmt(p.resolvers.reduce((a, r) => a + r.stake, 0))} SOL staked</span></div>
+            <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="users" size={16} className="text-real" />Resolver panel</span><span className="num text-[12px] text-fg-3">{p.resolvers.length} on call · {money(toUnit(p.resolvers.reduce((a, r) => a + r.stake, 0), mode), mode)} staked</span></div>
             <div className="mt-3 flex -space-x-2">{p.resolvers.map((r, i) => <motion.span key={r.name} initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ delay: 0.5 + i * 0.08, ...spring.bouncy }}><Identicon seed={r.name} kind="resolver" size={30} className="rounded-[10px] ring-2 ring-ink-1" /></motion.span>)}</div>
             <p className="mt-2 text-[12px] text-fg-3">Drawn only when a check disagrees or someone disputes.</p>
           </div>
           <div className="flex gap-2">
-            <Button variant="secondary" className="flex-1" onClick={dispute}><Icon name="resolver" size={15} />Dispute · {fmt(bond, 1)} SOL</Button>
+            <Button variant="secondary" className="flex-1" disabled={!p.outcome && !p.voided} onClick={dispute}><Icon name="resolver" size={15} />Dispute · {money(toUnit(bond, mode), mode)}</Button>
             {house
               ? <Button variant="secondary" className="flex-1" disabled={replay === "running"} onClick={verifyReplay}><Icon name={replay === "ok" ? "check" : "replay"} size={15} />{replay === "running" ? "Re-running…" : replay === "ok" ? "Replay matches" : replay === "bad" ? "Mismatch" : "Verify replay"}</Button>
               : <Button variant="secondary" className="flex-1" disabled={clip === "running"} onClick={verifyClip}><Icon name="fingerprint" size={15} />{clip === "running" ? "Checking…" : "Verify clip"}</Button>}
@@ -157,9 +166,9 @@ function EligBody() {
   }, []);
   return (
     <div className="pt-1">
-      <Chip tone="real"><Icon name="wallet" size={13} />Real mode · devnet test SOL, no value</Chip>
+      <Chip tone="real"><Icon name="wallet" size={13} />{realModeLine}</Chip>
       <h2 className="mt-3 text-[26px] font-semibold leading-tight tracking-[-0.03em]">Quick eligibility check</h2>
-      <p className="mt-2 text-[14px] leading-relaxed text-fg-2">Real mode runs on Solana devnet with test SOL that has no value, and is only open in eligible regions. Play mode stays open to everyone, everywhere.</p>
+      <p className="mt-2 text-[14px] leading-relaxed text-fg-2">Real mode runs with {realFunds}, and is only open in eligible regions. Play mode stays open to everyone, everywhere.</p>
       <div className="mt-6 space-y-2">
         {["Region: outside restricted jurisdictions", "Age 18+ confirmed", "Wallet screening passed", "Eligibility pass issued (non-transferable)"].map((l, i) => {
           const ok = steps.length > i; const active = steps.length === i && !done;
@@ -173,7 +182,7 @@ function EligBody() {
           );
         })}
       </div>
-      <div className="mt-6"><HoldButton tone="primary" disabled={!done} onConfirm={() => { setMode("real"); close(); toast({ title: "Real mode on", body: "Balances in devnet test SOL, no value", tone: "tally" }); }}>{done ? "Hold to switch to Real mode" : "Checking…"}</HoldButton></div>
+      <div className="mt-6"><HoldButton tone="primary" disabled={!done} onConfirm={() => { setMode("real"); close(); toast({ title: "Real mode on", body: `Balances in ${realFunds}`, tone: "tally" }); }}>{done ? "Hold to switch to Real mode" : "Checking…"}</HoldButton></div>
       <p className="mt-3 text-center text-[12px] text-fg-3">Pass renews every 90 days. Restricted regions stay in Play mode.</p>
     </div>
   );
@@ -186,7 +195,7 @@ const SLIDES: Slide[] = [
   { icon: "call", k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "kitchen-grill" },
   { icon: "trophy", k: "Get paid", t: "Paid the second it's proven", b: "Every call carries a proof on Solana: frames or game state hashed, then checked before winners are paid.", v: "ranked-hands" },
   { icon: "showcoin", k: "Show Coins", t: "Back creators. Unlock perks.", b: "Each creator can have a Show Coin. Hold it to unlock perks in their streams, like voting on what happens next. Buy in one tap, sell anytime.", v: "night-market", visual: "coin" },
-  { icon: "wallet", k: "Play or Real", t: "Start free. Go Real when ready.", b: "Play uses free points with no cash value. Real uses devnet test SOL with no value, only in eligible regions, after a quick check. Switch anytime up top.", v: "ranked-hands", visual: "mode" },
+  { icon: "wallet", k: "Play or Real", t: "Start free. Go Real when ready.", b: `Play uses free points with no cash value. Real uses ${realFunds}, only in eligible regions, after a quick check. Switch anytime up top.`, v: "ranked-hands", visual: "mode" },
 ];
 export function OnboardingSheet() {
   const sheet = useUI((s) => s.sheet); const { close, setOnboarded } = useUI();
@@ -310,8 +319,36 @@ function VaultBody({ id }: { id: string }) {
       <div className="num mt-2 space-y-1.5 rounded-[14px] bg-black/30 p-3 text-[12px]">{log.map((e) => <div key={e.id} className="flex items-center gap-2.5"><Identicon seed={`${v.id}-${e.agent}`} kind="agent" size={20} /><span className="shrink-0 text-play">{e.agent}</span><span className="min-w-0 flex-1 text-fg-2">{e.text}</span><span className="shrink-0 text-fg-3">{e.signed[0]}/{e.signed[1]} signed</span></div>)}</div>
       <div className="mt-5 flex items-center justify-between text-[12px] text-fg-3"><span>TVL <span className="num text-fg-2">{money(tvl, mode)}</span></span><span>Balance <span className="num text-fg-2">{money(w.balance[mode], mode)}</span></span></div>
       <div className="mt-2 grid grid-cols-4 gap-2">{(mode === "play" ? [500, 1000, 2500, 5000] : [0.5, 1, 2, 5]).map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2")}>{p}</button>)}</div>
-      <div className="mt-4"><HoldButton tone="primary" state={st} onConfirm={async () => { setSt("pending"); await api.vaults.deposit({ id, amount: amt, mode }); setSt("done"); toast({ title: `Deposited ${money(amt, mode)}`, body: `${v.name} · withdraw any epoch`, tone: "yes" }); setTimeout(close, 500); }}>Hold to deposit {money(amt, mode)}</HoldButton></div>
-      <p className="mt-3 text-center text-[11.5px] text-fg-3">Sample numbers. Past results aren't a promise. Withdraw any epoch.</p>
+      <div className="mt-4"><HoldButton tone="primary" state={st} onConfirm={async () => { setSt("pending"); await api.vaults.deposit({ id, amount: amt, mode }); setSt("done"); toast({ title: `Deposited ${money(amt, mode)}`, body: onChain ? `${v.name} · withdrawals queue until the next epoch` : `${v.name} · withdraw any epoch`, tone: "yes" }); setTimeout(close, 500); }}>Hold to deposit {money(amt, mode)}</HoldButton></div>
+      {onChain && <VaultExit id={id} />}
+      <p className="mt-3 text-center text-[11.5px] text-fg-3">{onChain ? "Past results aren't a promise. Withdrawals queue until the vault's next epoch, then pay out at NAV." : "Sample numbers. Past results aren't a promise. Withdraw any epoch."}</p>
+    </div>
+  );
+}
+
+/** Solana mode: the owner's shares and exit queue. A request moves shares into the vault's queue; Cancel takes them back until the epoch processes it. */
+function VaultExit({ id }: { id: string }) {
+  const mode = useUI((s) => s.mode); const { toast } = useUI();
+  const [mine, setMine] = useState<{ shares: number; requests: { id: string; shares: number; readyAt: number }[] }>();
+  const [busy, setBusy] = useState(false);
+  const load = () => api.vaults.mine?.(id, mode).then(setMine).catch(() => setMine({ shares: 0, requests: [] }));
+  useEffect(() => { setMine(undefined); void load(); }, [id, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const run = async (f: () => Promise<{ tx: string }>, ok: string) => {
+    setBusy(true);
+    try { await f(); toast({ title: ok, tone: "yes" }); await load(); } catch (e) { toast({ title: "Couldn't update the queue", body: (e as Error).message, tone: "no" }); } finally { setBusy(false); }
+  };
+  if (!api.vaults.mine) return null;
+  return (
+    <div className="mt-5">
+      <Micro>Your shares</Micro>
+      <div className="num mt-2 space-y-2 rounded-[14px] bg-black/30 p-3 text-[12px]">
+        <div className="flex items-center justify-between"><span className="text-fg-2">{mine ? `${fmt(mine.shares, mine.shares < 10 ? 3 : 1)} shares held` : "Loading…"}</span>
+          <Button variant="secondary" size="sm" disabled={busy || !mine || mine.shares <= 0} onClick={() => run(() => api.vaults.requestWithdraw!({ id, mode, fraction: 1 }), "Withdraw queued")}>Request withdraw</Button></div>
+        {mine?.requests.map((r) => (
+          <div key={r.id} className="flex items-center justify-between border-t border-line-1 pt-2"><span className="text-fg-2">{fmt(r.shares, r.shares < 10 ? 3 : 1)} shares queued · ready {new Date(r.readyAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => run(() => api.vaults.cancelWithdraw!({ id, mode, request: r.id }), "Withdraw cancelled")}>Cancel</Button></div>
+        ))}
+      </div>
     </div>
   );
 }

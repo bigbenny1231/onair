@@ -1,6 +1,6 @@
 /**
- * HouseService on Solana: the live feed comes from the relay (HouseFeed) and falls back to the in-browser
- * sim (`base`) while the relay is not configured or not sending. Verify replay fetches the real replay bundle
+ * HouseService on Solana: the live feed comes from the relay (HouseFeed). With no relay configured or none sending,
+ * the channels are offline: nothing is shown and no simulated feed stands in for the one that decides the call. Verify replay fetches the real replay bundle
  * of the settled window (relay `/house/bundle/<call>`, from the house runner) and checks it in the browser:
  *  - Botball and Higher or Lower: @onair/house-sim `verify()` re-runs the window from its revealed secret and
  *    drand round and checks every signature, the beacon, each checkpoint and the outcome;
@@ -26,7 +26,8 @@ type SimBundle = {
 
 export interface HouseDeps {
   feed?: HouseFeed;
-  base: HouseService;
+  /** Kept for callers that still pass the in-browser sim; it is never used on chain. */
+  base?: HouseService;
   relayUrl?: string;
   port: ChainPort;
   indexer: Indexer;
@@ -40,29 +41,26 @@ const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2,
 const keyHex = (k: string) => (/^[0-9a-f]{64}$/i.test(k) ? k.toLowerCase() : toHex(new Uint8Array(getAddressEncoder().encode(toAddress(k)))));
 
 export function solanaHouse(d: HouseDeps): HouseService {
-  const { feed, base } = d;
+  const { feed } = d;
   const f = d.fetch ?? ((u: string) => fetch(u));
   const raw = new Map<string, { bundle: SimBundle; address: string; streamId: string }>();
 
   return {
     subscribeTicks(streamId, cb) {
       const ch = CHANNEL_OF[streamId];
-      if (!feed || !ch) return base.subscribeTicks(streamId, cb);
-      const a = feed.subscribeTicks(ch, cb);
-      const b = base.subscribeTicks(streamId, (t) => { if (!feed.live()) cb(t); });
-      return () => { a(); b(); };
+      if (!feed || !ch) return () => undefined;
+      return feed.subscribeTicks(ch, cb);
     },
     coaches(streamId) {
       const ch = CHANNEL_OF[streamId];
-      return feed && ch && feed.live() ? feed.coaches(ch) : base.coaches(streamId);
+      return feed && ch && feed.live() ? feed.coaches(ch) : [];
     },
     subscribeCoaches(streamId, cb) {
       const ch = CHANNEL_OF[streamId];
-      if (!feed || !ch) return base.subscribeCoaches(streamId, cb);
-      const a = feed.subscribeCoaches(ch, cb);
-      const b = base.subscribeCoaches(streamId, (c) => { if (!feed.live()) cb(c); });
-      return () => { a(); b(); };
+      if (!feed || !ch) return () => undefined;
+      return feed.subscribeCoaches(ch, cb);
     },
+    online(streamId) { const ch = CHANNEL_OF[streamId]; return !!feed && !!ch && feed.live(); },
 
     async replay(callId) {
       const r = d.resolve(callId);
@@ -86,8 +84,9 @@ export function solanaHouse(d: HouseDeps): HouseService {
       // Pin the feed key to the house creator on chain, and the root to the on-chain verdict.
       const call = await d.port.call(address).catch(() => undefined);
       const stream = call ? await d.port.stream(call.stream).catch(() => undefined) : undefined;
-      const creator = stream ? await d.indexer.creator(stream.creator) : undefined;
-      const expected = creator?.feedKey ? keyHex(creator.feedKey) : undefined;
+      // The pinned feed key comes from the Creator account over RPC (the indexer only serves it for display).
+      const feedKey = stream ? await d.port.feedKey(stream.creator).catch(() => undefined) : undefined;
+      const expected = feedKey ? keyHex(feedKey) : undefined;
       const onChain = await d.port.verdict(address);
       const chains = [sim.QUICKNET, ...(d.cluster === "localnet" && feed?.hello?.drandChain ? [feed.hello.drandChain as unknown as typeof sim.QUICKNET] : [])];
       const pins: string[] = [];

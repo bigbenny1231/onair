@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coins, compact, copy, creators, fmt, perps, segmentMarkets, streams, useLiveCall, useMark, yesShare } from "@/data";
-import type { Category, Stream } from "@/data/types";
+import { api, coins, compact, copy, creators, fmt, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
+import type { Category, Perp, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { CallCard } from "@/components/stream/CallCard";
@@ -164,15 +164,20 @@ function ClosingSoon() {
 
 /* ================= 02 TRENDING ================= */
 function Trending() {
-  const lead = perps[0];
-  const rows = [...segmentMarkets].sort((a, b) => b.volume - a.volume).slice(0, 5);
+  // Demo: the fixtures. On chain: what the indexer catalogs, with live marks and volume (an empty state when there is none).
+  const mode = useUI((s) => s.mode);
+  const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
+  const marketL = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets).items;
+  const lead = perpL[0];
+  const rows = [...marketL].sort((a, b) => b.volume - a.volume).slice(0, 5);
   return (
     <section>
       <SectionHead n="02" kicker="Trending" title="Where the money's moving." sub="Segment, stream and season markets. Odds Perps trade the swing." to="/markets" cta="All markets" />
       <div className="mt-8 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <LeadMarket sym={lead.sym} />
+        {lead ? <LeadMarket p={lead} /> : <div className="surface grid min-h-[340px] place-items-center rounded-[24px] px-6 text-center text-[13.5px] text-fg-3">No odds perps on chain in this mode yet.</div>}
         <div className="surface overflow-hidden rounded-[24px]">
           <div className="flex items-center justify-between border-b border-line-1 px-5 py-3.5 text-micro uppercase text-fg-3"><span>Market</span><span className="hidden sm:block">Chance · 24h volume</span></div>
+          {!rows.length && <div className="px-5 py-10 text-center text-[13.5px] text-fg-3">No markets on chain in this mode yet.</div>}
           <ol>{rows.map((m, i) => { const s = streams.find((x) => x.id === m.streamId); return (
             <li key={m.id}>
               <Link to={s ? `/live/${s.id}` : "/markets"} className="group grid grid-cols-[22px_44px_minmax(0,1fr)_auto] items-center gap-3 border-b border-line-1 px-5 py-3.5 transition-colors last:border-0 hover:bg-white/[.03] focus-visible:bg-white/[.04] focus-visible:outline-none">
@@ -184,12 +189,11 @@ function Trending() {
             </li>); })}</ol>
         </div>
       </div>
-      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">{perps.slice(1, 5).map((p) => <PerpCard key={p.sym} p={p} />)}</div>
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">{perpL.slice(1, 5).map((p) => <PerpCard key={p.sym} p={p} />)}</div>
     </section>
   );
 }
-function LeadMarket({ sym }: { sym: string }) {
-  const p = perps.find((x) => x.sym === sym)!;
+function LeadMarket({ p }: { p: Perp }) {
   const s = streams.find((x) => x.id === p.streamId)!;
   const mark = useMark(p.sym, p.mark);
   const up = p.change24h >= 0;
@@ -250,7 +254,9 @@ function LiveGrid() {
 /* ================= 04 SHOW COINS ================= */
 function CoinsSection() {
   const [by, setBy] = useState<"rising" | "held">("rising");
-  const ranked = [...coins].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
+  const coinMode = useUI((s) => s.mode);
+  const coinL = useApiList(`coins:${coinMode}`, () => api.coins.list(), coins).items;
+  const ranked = [...coinL].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <section>
       <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges." to="/coins" cta="All Show Coins" />
@@ -295,13 +301,17 @@ function CreatorsSection() {
 }
 
 /* ================= 06 PROOF BAND ================= */
-const FEED = [["#48211", "Does the chain break on the next card?", "NO", "4.0s"], ["#48209", "Blue concedes in the next 30 s?", "YES", "4.6s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "4.2s"], ["#48202", "Judge tastes before the buzzer?", "NO", "4.4s"], ["#48199", "PixelMarrow flags in the next 30 s?", "YES", "3.9s"]] as const;
+const SAMPLE_FEED = [["#48211", "Does the chain break on the next card?", "NO", "4.0s"], ["#48209", "Blue concedes in the next 30 s?", "YES", "4.6s"], ["#48206", "Crowd chant overtakes the bass line?", "YES", "4.2s"], ["#48202", "Judge tastes before the buzzer?", "NO", "4.4s"], ["#48199", "PixelMarrow flags in the next 30 s?", "YES", "3.9s"]] as const;
 function ProofBand() {
+  // Demo: the sample rows below. On chain: the latest calls the indexer has settled, or an empty state.
+  const [recent, setRecent] = useState<{ id: string; question: string; outcome?: "YES" | "NO"; voided?: boolean }[] | undefined>();
+  useEffect(() => { if (onChain) void api.proof.recent?.(5).then(setRecent).catch(() => setRecent([])); }, []);
+  const feed: readonly (readonly [string, string, string, string])[] = onChain ? (recent ?? []).map((c) => [c.id, c.question, c.voided ? "VOID" : c.outcome ?? "", ""] as const) : SAMPLE_FEED;
   return (
     <section className="relative overflow-hidden rounded-[32px] border border-line-1 bg-[radial-gradient(120%_120%_at_0%_0%,rgba(35,229,161,.09),transparent_45%),radial-gradient(90%_90%_at_100%_100%,rgba(255,79,26,.10),transparent_50%),#09090c] p-6 md:p-12">
       <div className="pointer-events-none absolute inset-0 opacity-[.35] [background-image:linear-gradient(rgba(255,255,255,.04)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,.04)_1px,transparent_1px)] [background-size:48px_48px] [mask-image:radial-gradient(70%_70%_at_50%_40%,#000,transparent)]" />
       <div className="relative">
-        <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
+        <SectionHead n="06" kicker="Proof of Moment" title={onChain ? <>Every call, proven <span className="text-yes">on chain.</span></> : <>Every call, proven <span className="text-yes">(demo).</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
             { l: "Call window", v: "30s", s: "open 12 s, then lock" },
@@ -312,12 +322,13 @@ function ProofBand() {
         </div>
         <div className="mt-10 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
           <div className="overflow-hidden rounded-[20px] border border-line-1 bg-black/30">
-            <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />Settling now</span><span>outcome · time to proof</span></div>
-            {FEED.map(([id, q, o, t], i) => (
+            <div className="flex items-center justify-between border-b border-line-1 px-4 py-3 text-micro uppercase text-fg-3"><span className="flex items-center gap-2"><span className="live-dot h-1.5 w-1.5 rounded-full bg-yes" />{onChain ? "Recently settled" : "Settling now (sample feed)"}</span><span>{onChain ? "outcome" : "outcome · time to proof"}</span></div>
+            {!feed.length && <div className="px-4 py-6 text-center text-[13px] text-fg-3">{recent ? "Settled calls show up here as streams resolve them." : "Loading…"}</div>}
+            {feed.map(([id, q, o, t], i) => (
               <motion.div key={id} initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0">
                 <Icon name="proof" size={16} className="text-yes" />
                 <span className="min-w-0 truncate"><span className="num mr-2 text-fg-4">{id}</span>{q}</span>
-                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{o}</span>
+                <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2")}>{o}</span>
                 <span className="num w-10 text-right text-fg-3">{t}</span>
               </motion.div>
             ))}

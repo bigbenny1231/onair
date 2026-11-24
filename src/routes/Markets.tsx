@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, fmt, markOf, maxLeverage, money, perps, segmentMarkets, streams, useApiList, useMark, useWallet } from "@/data";
+import { api, compact, fmt, markOf, maxLeverage, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useMark, useWallet } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -10,6 +10,8 @@ import { Ticker } from "@/components/ui/Ticker";
 import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { Page, PageHead } from "@/components/layout/Shell";
+import { NotFound } from "@/components/layout/NotFound";
+import type { Perp } from "@/data/types";
 import { PerpCard } from "@/components/markets/PerpCard";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
 import { useUI } from "@/state/ui";
@@ -46,13 +48,24 @@ export default function Markets() {
 }
 
 export function PerpDetail() {
-  const { sym = perps[0].sym } = useParams();
-  const p = perps.find((x) => x.sym === sym) ?? perps[0];
+  const { sym } = useParams();
+  const mode = useUI((s) => s.mode);
+  // Demo: the fixtures. On chain: the indexer's perp (live mark, open interest, borrow, mark history); an unknown symbol is not found.
+  const live = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
+  const p = live.items.find((x) => x.sym === sym);
+  if (!p) return live.loading ? <Page className="pt-10"><div className="skeleton h-[420px] rounded-[24px]" /></Page> : <NotFound what="market" back="/markets" label="Markets" />;
+  return <PerpView p={p} />;
+}
+
+function PerpView({ p }: { p: Perp }) {
+  const mode = useUI((s) => s.mode);
   const s = streams.find((x) => x.id === p.streamId)!;
   const mark = useMark(p.sym, p.mark);
   const [tf, setTf] = useState<"1H" | "4H" | "10H">("4H");
-  const data = useMemo(() => p.series.slice(-({ "1H": 60, "4H": 240, "10H": 600 }[tf])), [p, tf]);
-  const up = mark >= data[0].value;
+  const history = p.series;
+  const data = useMemo(() => history.slice(-({ "1H": 60, "4H": 240, "10H": 600 }[tf])), [history, tf]);
+  const first = data[0]?.value ?? mark;
+  const up = mark >= first;
   const color = up ? tokens.color.yes.DEFAULT : tokens.color.no.DEFAULT;
   return (
     <Page className="pt-6 md:pt-8">
@@ -67,16 +80,16 @@ export function PerpDetail() {
               </div>
               <div className="text-right">
                 <motion.div layoutId={`perp-mark-${p.sym}`} className="text-[40px] font-semibold leading-none tracking-[-0.045em]"><Ticker value={mark} format={(v) => `${v.toFixed(2)}¢`} flash /></motion.div>
-                <div className={cn("num mt-1 text-[13px] font-semibold", up ? "text-yes" : "text-no")}>{up ? "+" : ""}{(mark - data[0].value).toFixed(2)} · {tf}</div>
+                <div className={cn("num mt-1 text-[13px] font-semibold", up ? "text-yes" : "text-no")}>{up ? "+" : ""}{(mark - first).toFixed(2)} · {tf}</div>
               </div>
             </div>
             <div className="mt-4 flex items-center justify-between">
               <Segmented size="sm" value={tf} onChange={setTf} options={[{ v: "1H", l: "1H" }, { v: "4H", l: "4H" }, { v: "10H", l: "10H" }]} />
               <span className="flex items-center gap-1.5 text-[12px] text-fg-3"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live · 1s marks</span>
             </div>
-            <div className="mt-3"><LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /></div>
+            <div className="mt-3">{data.length > 1 || !onChain ? <LiveChart key={`${p.sym}-${tf}-${up}`} data={data} color={color} height={340} mobileHeight={240} decimals={2} subscribe={(cb) => api.perps.subscribeMark(p.sym, cb)} /> : <div className="grid h-[240px] place-items-center rounded-[16px] border border-dashed border-line-2 text-center text-[13px] text-fg-3 md:h-[340px]">The chart builds as marks arrive.</div>}</div>
             <div className="mt-4 grid grid-cols-2 gap-5 border-t border-line-1 pt-5 md:grid-cols-4">
-              <Stat label="Open interest" value={compact(p.oi * 100)} sub="pts" />
+              <Stat label="Open interest" value={compact(toUnit(p.oi, mode))} sub={mode === "play" ? "pts" : "SOL"} />
               <Stat label="Borrow / 1h" value={`${(p.borrowPerHour * 100).toFixed(3)}%`} sub="on notional" />
               <Stat label="Mark" value="15s avg" sub="pm-AMM price" />
               <Stat label="Settles" value="0 or 100¢" sub="when the show ends" />
@@ -89,13 +102,14 @@ export function PerpDetail() {
           </Link>
           <PerpPositions sym={p.sym} />
         </div>
-        <OrderPanel sym={p.sym} mark={mark} />
+        <OrderPanel perp={p} mark={mark} />
       </div>
     </Page>
   );
 }
 
-function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
+function OrderPanel({ perp, mark }: { perp: Perp; mark: number }) {
+  const sym = perp.sym;
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const w = useWallet();
   const [side, setSide] = useState<"LONG" | "SHORT">("LONG");
@@ -103,8 +117,6 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
   const [levIn, setLev] = useState(5);
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   useEffect(() => setCol(mode === "play" ? 250 : 0.5), [mode]);
-  const live = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
-  const perp = live.items.find((x) => x.sym === sym) ?? perps.find((x) => x.sym === sym)!;
   // Wave 1h: each side's open notional is capped on chain (a share of the pool's depth); room is what is left at the mark.
   const room = perp.room ? (side === "LONG" ? perp.room.long : perp.room.short) : undefined;
   const maxLev = maxLeverage(side === "LONG" ? mark : 100 - mark, perp.moment);
@@ -128,7 +140,7 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
         <span className="text-[13px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span>
       </div>
       <div className="mt-2 grid grid-cols-4 gap-1.5">{presets.map((x) => <button key={x} onClick={() => setCol(x)} className={cn("press num h-9 rounded-[10px] text-[12.5px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally", col === x ? "bg-fg-1 text-ink-0" : "bg-white/[.05] text-fg-2 hover:bg-white/[.09] hover:text-fg-1")}>{x}</button>)}</div>
-      <div className="mt-5 flex items-center justify-between text-[12.5px]"><span className="text-fg-3">Leverage</span><span className="num text-[15px] font-semibold">{lev}×</span></div>
+      <div className="mt-5 flex items-center justify-between text-[12.5px]"><span className="text-fg-3">Leverage</span><span className="num text-[15px] font-semibold">{lev > 0 ? `${lev}×` : "No leverage here"}</span></div>
       <input aria-label="Leverage" type="range" min={1} max={Math.max(2, maxLev)} value={lev} disabled={maxLev <= 1} onChange={(e) => setLev(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${maxLev > 1 ? ((lev - 1) / (maxLev - 1)) * 100 : 0}%`, ["--fill" as string]: side === "LONG" ? "#23e5a1" : "#ff3f6b" }} />
       <div className="num flex justify-between text-[11px] text-fg-3"><span>1×</span><span>{perp.moment ? "moment market" : maxLev < 20 ? "max shrinks near the edges" : ""}</span><span>{maxLev}×</span></div>
       <div className="mt-5 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
@@ -141,7 +153,8 @@ function OrderPanel({ sym, mark }: { sym: string; mark: number }) {
         {room !== undefined && <div data-oi-room className="flex justify-between"><span className="text-fg-3">Room on this side</span><span className={cn("num font-semibold", col * lev > room && "text-no")}>{money(room, mode)} <span className="text-fg-3">of {money(side === "LONG" ? (perp.oiCap ?? 0) * 2 * (mark / 100) : (perp.oiCap ?? 0) * 2 * (1 - mark / 100), mode)}</span></span></div>}
       </div>
       {room !== undefined && col * lev > room && <p className="mt-2 text-[12px] text-no">{room > 0 ? `This side has room for ${money(room, mode)} more. Use a smaller size or less leverage.` : "This side is full for now: open positions are capped at a share of the pool's depth."}</p>}
-      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
+      {lev < 1 && <p className="mt-2 text-[12px] text-no">Too close to 0 or 100¢ to open a position: the program needs the side price at least 2¢ from the edge.</p>}
+      <div className="mt-5"><HoldButton tone={side === "LONG" ? "yes" : "no"} state={st} disabled={lev < 1 || col <= 0 || col + q.openFee > w.balance[mode] || (room !== undefined && col * lev > room)} onConfirm={submit}>Hold to {side === "LONG" ? "long" : "short"} · {lev}×</HoldButton></div>
       <p className="mt-3 text-[11.5px] leading-relaxed text-fg-3">If the mark reaches the knock-out, the position closes and the collateral is gone, never more. Gains stop at the max gain. {side === "SHORT" ? "A short tracks the NO price." : ""}</p>
     </aside>
   );

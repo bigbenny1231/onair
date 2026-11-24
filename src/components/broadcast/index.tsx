@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Ride } from "@/data/types";
-import { compact, fmt, phaseClock, yesShare } from "@/data";
+import { compact, DATA_SOURCE, fmt, money, phaseClock, toUnit, yesShare } from "@/data";
+import { useUI } from "@/state/ui";
 import { useRemaining, useTween } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
@@ -13,7 +14,9 @@ import { CALL_MS } from "@/data";
 /* ---------------- ON AIR bug ---------------- */
 export function OnAirBug({ viewers, segment, className }: { viewers: number; segment?: string; className?: string }) {
   const [v, setV] = useState(viewers);
-  useEffect(() => { const i = setInterval(() => setV((x) => Math.max(100, x + Math.round((Math.random() - 0.45) * x * 0.004))), 2200); return () => clearInterval(i); }, []);
+  // Mock mode drifts the sample count so the demo feels alive; on chain the number is exactly what the relay reports.
+  useEffect(() => { setV(viewers); }, [viewers]);
+  useEffect(() => { if (DATA_SOURCE !== "mock") return; const i = setInterval(() => setV((x) => Math.max(100, Math.round(x + (Math.random() - 0.45) * x * 0.004))), 2200); return () => clearInterval(i); }, []);
   return (
     <motion.div initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.15 }} className={cn("flex items-center gap-1.5", className)}>
       <span className="flex h-7 items-center gap-2 rounded-[8px] bg-black/55 pl-2 pr-2.5 backdrop-blur-md ring-1 ring-white/10">
@@ -73,8 +76,10 @@ export function SplitBar({ yes, className, thick, showLabels = true, outcome }: 
 /* ---------------- Live call graphic (TV-style, animates in/out per call) ---------------- */
 export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; compactMode?: boolean; ride?: Ride }) {
   const reduce = useReducedMotion();
+  const mode = useUI((s) => s.mode);
   if (!call) return null;
   const yes = yesShare(call);
+  const pool = money(toUnit(call.yesPool + call.noPool, mode), mode);
   return (
     <AnimatePresence mode="wait">
       <motion.div key={call.id} className="pointer-events-none flex items-stretch overflow-hidden rounded-[12px] shadow-float"
@@ -86,7 +91,7 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
         </div>
         <div className="relative min-w-0 flex-1 bg-black/70 px-3.5 py-2.5 backdrop-blur-xl">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45, ...spring.smooth }} className={cn("font-semibold leading-snug text-white", compactMode ? "text-[13px]" : "text-[15px]")}>{call.question}</motion.div>
-          {!compactMode && <div className="mt-1.5 flex items-center gap-3 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {compact((call.yesPool + call.noPool) * 100)} pts</span></div>}
+          {!compactMode && <div className="mt-1.5 flex items-center gap-3 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {pool}</span></div>}
           {call.status === "resolving" && <motion.div className="absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-transparent" animate={{ x: ["-30%", "520%"] }} transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }} />}
           {(call.status === "open" || call.status === "watch") && <TimeRail call={call} />}
         </div>

@@ -4,20 +4,21 @@
  * (same contracts, on @onair/sdk), loaded with a dynamic import so the mock build carries no chain code.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { services } from "./mock";
 import { DATA_SOURCE } from "./source";
 import type { Services } from "./services/contracts";
 import { chatLines, chatNames } from "./fixtures";
 import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
-export { toUnit, fromUnit, maxLeverage, payoutMultiplier, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
+export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
 export * from "./timing";
 export * from "./fixtures";
-export { DATA_SOURCE, onChain, copy } from "./source";
+export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
+export { DATA_SOURCE, onChain, copy, realFunds, realModeLine } from "./source";
 export type * from "./types";
 
-export const api: Services = DATA_SOURCE === "solana" ? (await import("./solana")).createSolanaApi(services) : services;
+// Only the layer that runs is loaded: the mock (and its engine timers) never ships in or runs from a chain build.
+export const api: Services = DATA_SOURCE === "solana" ? (await import("./solana")).createSolanaApi() : (await import("./mock")).services;
 /** Live perp mark (YES scale, 0 to 100). */
 export const markOf = (sym: string) => api.perps.mark(sym);
 /** The coin curve: SOL per token at s million sold. */
@@ -102,6 +103,14 @@ export function useHouseTicks(streamId: string | undefined) {
   return t;
 }
 
+/** Whether a house channel's live feed is flowing (always true in the mock layer, which simulates it). Calls on an offline channel are closed. */
+export function useHouseOnline(streamId: string | undefined) {
+  const read = () => !streamId || !api.house.online || api.house.online(streamId);
+  const [on, set] = useState(read);
+  useEffect(() => { set(read()); if (!streamId || !api.house.online) return; const i = setInterval(() => set(read()), 1000); return () => clearInterval(i); }, [streamId]); // eslint-disable-line react-hooks/exhaustive-deps
+  return on;
+}
+
 export function useCoaches(streamId: string | undefined) {
   const [c, set] = useState<CoachCard[]>(() => (streamId ? api.house.coaches(streamId) : []));
   useEffect(() => { if (!streamId) return; set(api.house.coaches(streamId)); return api.house.subscribeCoaches(streamId, set); }, [streamId]);
@@ -136,16 +145,16 @@ export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
   }
 }
 /** Show Coin price per 1K tokens in the active mode's unit (1K tokens = the first holder level, so it's the price people actually think in). */
-export const coinPx = (sym: string, mode: Mode) => services.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
+export const coinPx = (sym: string, mode: Mode) => api.coins.price(sym) * 1e3 * (mode === "play" ? 100 : 1);
 /** Format a per-token SOL price as a per-1K label in the active mode. */
 export const pxPer1K = (solPerToken: number, mode: Mode) => { const v = solPerToken * 1e3 * (mode === "play" ? 100 : 1); return mode === "play" ? `${fmt(v, v < 100 ? 1 : 0)} pts` : `${v.toFixed(3)} SOL`; };
-export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(services.coins.price(sym), mode);
+export const coinPxLabel = (sym: string, mode: Mode) => pxPer1K(api.coins.price(sym), mode);
 export const coinPxFmt = (mode: Mode) => (v: number) => (mode === "play" ? fmt(v, v < 100 ? 1 : 0) : v.toFixed(3));
 /** SOL needed (from the current curve) to end up holding `tokens` more. Binary search on the quote. */
 export const costForTokens = (sym: string, tokens: number) => {
   if (tokens <= 0) return 0;
   let lo = 0, hi = 1;
-  while (services.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
-  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (services.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
+  while (api.coins.quote(sym, hi).tokens < tokens && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 40; i++) { const mid = (lo + hi) / 2; if (api.coins.quote(sym, mid).tokens < tokens) lo = mid; else hi = mid; }
   return hi;
 };

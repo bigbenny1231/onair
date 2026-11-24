@@ -4,6 +4,8 @@
  */
 import { useUI } from "@/state/ui";
 import type { Services } from "../services/contracts";
+import { staticBase } from "./staticBase";
+import type { BaseServices } from "./services";
 import { solanaConfig } from "./config";
 import { Indexer, loadCatalog } from "./indexer";
 import { sdkPort } from "./sdkPort";
@@ -14,7 +16,7 @@ import { sdkStudioPort } from "./studioPort";
 import { WalletManager } from "./wallet";
 import { streams } from "../fixtures";
 
-export function createSolanaApi(base: Services): Services {
+export function createSolanaApi(base: BaseServices = staticBase): Services {
   const cfg = solanaConfig();
   const wallet = new WalletManager(cfg);
   const port = sdkPort(cfg, wallet);
@@ -23,7 +25,7 @@ export function createSolanaApi(base: Services): Services {
   const chat = cfg.relayUrl ? new ChatClient(cfg.relayUrl, { wallet: () => port.owner(), connect: () => port.connect(), signMessage: port.signMessage }) : undefined;
   watchViewers(cfg.relayUrl);
   const mode = { get: () => useUI.getState().mode, subscribe: (cb: () => void) => useUI.subscribe((s, p) => { if (s.mode !== p.mode) cb(); }) };
-  const studio = createSolanaStudio({ port: sdkStudioPort(cfg, wallet, port), mode, proofUrl: cfg.proofUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase });
+  const studio = createSolanaStudio({ port: sdkStudioPort(cfg, wallet, port), mode, proofUrl: cfg.proofUrl, audience: cfg.studioAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase });
   return createSolanaServices({
     studio,
     port, indexer, base, proofUrl: cfg.proofUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster,

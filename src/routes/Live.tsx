@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, money, multiplier, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, compact, money, multiplier, realModeLine, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -83,7 +83,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
         <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
         {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
-        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" })} />
+        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", tone: "neutral" }); }} />
       </div>
       {/* bottom: title + call */}
       <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(96px+var(--safe-b))]">
@@ -106,7 +106,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
                 <motion.button whileTap={{ scale: 0.96 }} onClick={() => open({ k: "call", streamId: s.id, callId: call.id, side: "NO" })} className="num h-12 rounded-[14px] bg-no text-[15px] font-semibold text-white">No {(100 - yes).toFixed(0)}¢</motion.button>
               </div>
             ) : <div className="mt-3 flex h-12 items-center justify-center rounded-[14px] bg-white/[.06] text-[14px] font-semibold text-white/70">{phaseLine(call)}</div>}
-            <div className="mt-2 text-center text-[11px] text-white/45">{mode === "play" ? "Play mode · free points" : "Real mode · devnet test SOL, no value"}</div>
+            <div className="mt-2 text-center text-[11px] text-white/45">{mode === "play" ? "Play mode · free points" : realModeLine}</div>
           </motion.div>
         )}
       </div>

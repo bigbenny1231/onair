@@ -111,7 +111,7 @@ export const services: Services = {
     sendChat: (sid, text) => engine.pushChat(sid, { id: uid(), who: "you", text, kind: "msg" }),
   },
   calls: {
-    multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side),
+    multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side, 0),
     async place({ callId, streamId, side, amount, mode }) {
       const c = engine.current(streamId);
       if (!c || c.id !== callId || c.status !== "open" || Date.now() >= c.lockAt) throw new Error("This call is locked");
@@ -274,7 +274,8 @@ export const services: Services = {
       await sleep(200);
       const c = engine.byId(callId) ?? engine.all()[0];
       const s = streamOf(c.streamId);
-      const outcome: Side = c.outcome ?? "YES";
+      // Demo data too: until the sample call resolves there is no outcome, so the sheet says Pending and no sample votes show.
+      const outcome: Side | undefined = c.outcome;
       const done = c.status === "resolved", watching = c.status === "watch", verdict = c.status === "resolving";
       const past = (k: string) => ({ open: 0, closed: 1, watch: 2, resolving: 3, resolved: 4 }[c.status] > ({ open: 0, lock: 1, watch: 2, verdict: 3 } as Record<string, number>)[k]);
       const st = (k: string, active: boolean): ProofStep["state"] => (past(k) ? "done" : active ? "active" : "todo");
@@ -303,9 +304,9 @@ export const services: Services = {
         { key: "paid", label: "Paid out", detail: "Instant to winners", state: done ? "done" : "todo" },
       ];
       const proof: Proof = {
-        callId: c.id, question: c.question, outcome, confidence: grade === "M" ? 97.4 : 100, grade,
+        callId: c.id, question: c.question, outcome, confidence: outcome ? (grade === "M" ? 97.4 : 100) : 0, grade, verdictIn: !!outcome,
         steps, frames: bundle?.checkpoints.slice(0, 6) ?? Array.from({ length: 6 }, () => sig(10)),
-        resolvers: resolverList.slice(0, 5).map((r) => ({ name: r.name, vote: outcome, stake: r.stake })),
+        resolvers: outcome ? resolverList.slice(0, 5).map((r) => ({ name: r.name, vote: outcome, stake: r.stake })) : [],
         feedSig: grade === "F" || grade === "R" ? sig() : undefined,
         root: { kind: s.kind === "house" ? "checkpoint" : "frame", hash: bundle?.stateHash ?? sig(64) },
         drandRound: c.drandRound, replayUrl: s.kind === "house" && done ? `replay/${c.id.replace("#", "")}.json` : undefined,

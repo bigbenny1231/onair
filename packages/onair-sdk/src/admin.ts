@@ -76,6 +76,17 @@ export async function cancelWithdrawIx(i: { owner: TransactionSigner; kind: numb
   return vaultsIx.getCancelWithdrawInstruction({ vault, owner: i.owner, shareMint, shareAccount: await pda.ata(i.owner.address, shareMint), escrow: await pda.vaults.escrow(vault), request: i.request }, { programAddress: ids().vaults });
 }
 
+/** Queue `shares` of the owner's vault shares for withdrawal (priced at NAV once the epoch's delay is over and a keeper processes the queue). */
+export async function requestWithdrawIx(read: Reader, i: { owner: TransactionSigner; kind: number; mode: ModeCode; shares: bigint }): Promise<Instruction> {
+  const vault = await pda.vaults.vault(i.kind, i.mode);
+  const v = await read.vault(vault);
+  if (!v) throw new Error("vault not found");
+  const shareMint = await pda.vaults.shares(vault);
+  return vaultsIx.getRequestWithdrawInstruction({
+    vault, owner: i.owner, shareMint, shareAccount: await pda.ata(i.owner.address, shareMint), escrow: await pda.vaults.escrow(vault), request: await pda.vaults.withdraw(vault, v.queueTail), shares: i.shares,
+  }, { programAddress: ids().vaults });
+}
+
 export const VAULT_QUORUM: Record<number, [number, number]> = { [VAULT_KIND.SENTINEL]: [3, 5], [VAULT_KIND.ORACLE]: [4, 7], [VAULT_KIND.TEMPO]: [3, 4], [VAULT_KIND.HERALD]: [2, 3] };
 
 export async function initializeVaultIx(i: { admin: TransactionSigner; kind: number; mode: ModeCode; signers: Address[]; policy?: { withdrawDelay: bigint; depositCap: bigint; maxMarkStepBps: number; proposalTtl: bigint } }): Promise<Instruction> {
