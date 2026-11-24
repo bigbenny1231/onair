@@ -20,6 +20,8 @@ export interface RunnerConfig {
   /** Base URL that bundles are served from (written into settle calls). */
   publicBaseUrl: string;
   heartbeatFile: string;
+  /** "logging" (default, JSON lines in DATA_DIR) or "solana" (onair_calls + onair_proof over SOLANA_RPC_URL). */
+  chainAdapter: "logging" | "solana";
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -44,5 +46,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     channels: channels as RunnerConfig["channels"],
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,
     heartbeatFile: env.HEARTBEAT_FILE ?? `${dataDir}/heartbeat`,
+    chainAdapter: env.CHAIN_ADAPTER === "solana" ? "solana" : "logging",
   };
 }

@@ -276,7 +276,7 @@ export abstract class HouseChannel<S> {
     const open = recorder.open!;
     this.deps.emit({ type: "phase", channel: this.name, phase: "open", windowId, question: { id: question.id, text: question.text }, secretHash: open.secretHash, openAtMs, lockAtMs, sig: open.sig });
     this.onOpen(this.cur);
-    await this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: open.secretHash, openAtMs, lockAtMs, openMsg: msg, openSig: sig });
+    await this.deps.chain.openCall({ channel: this.name, windowId, questionId: question.id, question: question.text, secretHash: open.secretHash, openAtMs, lockAtMs, openMsg: msg, openSig: sig, secret });
   }
 
   private async lock(at: number): Promise<void> {

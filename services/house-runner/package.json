@@ -5,16 +5,20 @@
   "type": "module",
   "private": true,
   "license": "UNLICENSED",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node src/main.ts",
     "watchdog": "node src/watchdog.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json"
+    "typecheck": "tsc -p tsconfig.json",
+    "test:e2e": "HOUSE_CHAIN_E2E=1 vitest run test/solana-chain.e2e.test.ts"
   },
   "dependencies": {
     "@onair/house-sim": "file:../../packages/house-sim",
-    "ws": "8.23.0"
+    "ws": "8.23.0",
+    "@solana/kit": "8.6.0"
   },
   "devDependencies": {
     "@types/node": "22.19.1",

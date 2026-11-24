@@ -32,6 +32,7 @@ import type { FeedEvent, HouseChannel } from "./channel.ts";
 import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
 import type { RunnerConfig } from "./config.ts";
 import { FeedServer } from "./feed-server.ts";
+import { SolanaHouseChain, solanaHouseOptionsFromEnv } from "./solana-chain.ts";
 import { DiskStore, HttpBeaconSource, LocalBeaconSource, LoggingChainAdapter, loadFeedSigner, systemClock, type BeaconSource, type ChainAdapter, type Clock } from "./infra.ts";
 
 export interface RunnerOverrides {
@@ -114,7 +115,11 @@ export class HouseRunner {
       this.log("BEACON_MODE=local: using the LOCAL TEST BEACON (not drand). Bundles from this run only verify against that test chain.");
       this.beacon = new LocalBeaconSource(new LocalTestBeacon("house-runner-local"), this.clock);
     } else this.beacon = new HttpBeaconSource({ urls: cfg.drandUrls });
-    this.chain = o.chain ?? new LoggingChainAdapter({ file: `${cfg.dataDir}/chain-calls.jsonl`, log: this.log });
+    this.chain =
+      o.chain ??
+      (cfg.chainAdapter === "solana"
+        ? new SolanaHouseChain(solanaHouseOptionsFromEnv(process.env, this.signer, cfg.dataDir, this.log))
+        : new LoggingChainAdapter({ file: `${cfg.dataDir}/chain-calls.jsonl`, log: this.log }));
     this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs }) : null;
     this.parts = configParts(cfg, this.beacon.chain, !!this.gateway);
     this.configRoot = houseConfigRoot(this.parts);
@@ -217,6 +222,7 @@ export class HouseRunner {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     await this.server?.close();
+    if (this.chain instanceof SolanaHouseChain) await this.chain.drain();
     if (this.ownsEngine) this.engine?.terminate();
   }
 }
