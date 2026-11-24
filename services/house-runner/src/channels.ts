@@ -245,7 +245,11 @@ export class EngineChannel extends HouseChannel<EngineSave> {
 
   /** The headline schedule on the channel's committed house clock (read lazily: the clock is fixed after resume, when start() runs). */
   private pairingFn() {
-    return (p: Parameters<ReturnType<typeof makePairing>>[0]) => makePairing(this.schedule, this.clock())(p);
+    // Rounded the way the committed clock part is (clockPartValue), so the runner and verify() decide a boundary identically.
+    return (p: Parameters<ReturnType<typeof makePairing>>[0]) => {
+      const c = this.clock();
+      return makePairing(this.schedule, { epochMs: Math.round(c.epochMs), baseTick: Math.round(c.baseTick) })(p);
+    };
   }
 
   simTick(): number {

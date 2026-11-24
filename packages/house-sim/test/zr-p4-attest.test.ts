@@ -162,6 +162,10 @@ describe("P4-03 Higher or Lower pack derived from the committed dataset and a dr
     const noSeed = clone(b);
     delete (noSeed.question as { seed?: unknown }).seed;
     expect(failed(await verify(noSeed, o(b)))[0]).toBe("pack seed (drand round and signature) present");
+    // a seed that makes every verifier build a huge pack is refused before any derivation
+    const huge = clone(b);
+    (huge.question as Extract<ReplayBundle["question"], { channel: "hilo" }>).seed!.count = 1_000_000;
+    expect(failed(await verify(huge, o(b)))[0]).toBe("pack seed describes a pack of a sane size");
     // a seed round that only exists after lock cannot seed the pack
     const late = clone(b);
     const lq = late.question as Extract<ReplayBundle["question"], { channel: "hilo" }>;

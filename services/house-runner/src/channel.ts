@@ -617,7 +617,7 @@ export abstract class HouseChannel<S> {
     // A live checkpoint signed now is before the drand round (>= BEACON_MIN_DELAY_MS after lock): the window's pre-beacon anchor.
     this.signLive();
     this.sinceCkpt = 0;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at) });
+    this.deps.emit({ type: "phase", channel: this.name, phase: "lock", windowId: cur.windowId, lockAtMs: cur.lockAtMs, drandRound: cur.round, roundAtMs: roundTimeMs(this.deps.beacon.chain, cur.round!), at: Math.round(at), ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}) });
     await this.deps.chain.lockCall({ channel: this.name, windowId: cur.windowId, drandRound: cur.round!, lockAtMs: cur.lockAtMs });
   }
 

@@ -77,6 +77,10 @@ export interface VerifyOptions {
   callOpenedAtMs?: number;
 }
 
+/** A derived pack is rebuilt by every verifier: bound its size (the runner's packs hold 60 questions). */
+const MAX_PACK_COUNT = 1000;
+/** One attestation per LLM ply of a window: a headline window has well under 2000 plies from the bind to the end. */
+const MAX_ATTESTATIONS = 2000;
 const WINDOW_DOMAIN = utf8ToBytes("ONAIR_WINDOW_V1\0");
 /** Largest number of live checkpoints between the pre-beacon one and the anchor (START_GRACE_MS spans at most 3 cadences). */
 const MAX_LIVE_PREFIX = 4;
@@ -263,6 +267,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       check("pack seed round was published before this call locked", roundTimeMs(chain!, sd!.round) <= bundle.open.lockAtMs, `${roundTimeMs(chain!, sd!.round)} vs ${bundle.open.lockAtMs}`);
       if (opts.expectedPackSeedRound !== undefined) check("pack seed round is the one fixed on chain", sd!.round === opts.expectedPackSeedRound, `${sd!.round} vs ${opts.expectedPackSeedRound}`);
       packSeedRound = sd!.round;
+      check("pack seed describes a pack of a sane size", Number.isInteger(sd!.count) && sd!.count >= 1 && sd!.count <= MAX_PACK_COUNT && q.id >= 0 && q.id < sd!.count, `${sd!.count}`);
       let derived;
       try { derived = derivePack(SAMPLE_FACT_SETS, sd!); } catch (e) { throw new Fail(`pack seed derives a pack (${e instanceof Error ? e.message : String(e)})`); }
       check("pack root is the one derived from the dataset and the beacon", derived.pack.root === q.packRoot.toLowerCase(), `${derived.pack.root.slice(0, 16)} vs ${q.packRoot.slice(0, 16)}`);
@@ -288,6 +293,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     const configRootBytes = hexToBytes(bundle.configRoot);
     const hasLlm = (st: ChessState | undefined | null) => !!st && [...st.players, ...(st.next ?? [])].some((p) => p.kind === "input");
     if (bundle.attestations) {
+      check("attestation list is bounded", bundle.attestations.length <= MAX_ATTESTATIONS, `${bundle.attestations.length}`);
       try { attestMap = indexAttestations(bundle.attestations); } catch (e) { check("one attestation per ply", false, e instanceof Error ? e.message : String(e)); }
       check("attestations only come with a pinned gateway key in the config", ch === "engine-room" && !!attestKey);
       for (const a of bundle.attestations) check(`attestation @${a.ply} signed by the pinned gateway key`, verifyAttestationSig(attestKey!, configRootBytes, a));
