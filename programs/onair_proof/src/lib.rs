@@ -35,6 +35,8 @@ pub mod seeds {
     pub const ESCROW: &[u8] = b"escrow";
     /// DrawSnapshot: [b"snapshot", verdict], the registry weights frozen when a panel slot is committed.
     pub const SNAPSHOT: &[u8] = b"snapshot";
+    /// DisputerLock: [b"disputer", wallet], one open dispute per wallet.
+    pub const DISPUTER_LOCK: &[u8] = b"disputer";
 }
 
 pub mod outcome {
@@ -138,13 +140,12 @@ pub mod params {
 }
 
 /// onair_markets program (Anchor.toml). Its MarketLink subjects never delegate, so the owner identifies them.
-pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+pub use onair_core::{CALLS_PROGRAM_ID, MARKETS_PROGRAM_ID};
 /// sha256("account:MarketLink")[..8].
 pub fn market_link_discriminator() -> [u8; 8] {
     account_discriminator(b"MarketLink")
 }
-/// onair_calls program (Anchor.toml): owner of Call and Stream subjects.
-pub const CALLS_PROGRAM_ID: Pubkey = pubkey!("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo");
+// (onair_calls, the owner of Call and Stream subjects: CALLS_PROGRAM_ID, re-exported above; the ids live in onair_core.)
 /// MagicBlock delegation program: owner of a Call or Stream while it is delegated to the ER (data kept).
 pub const DELEGATION_PROGRAM_ID: Pubkey = pubkey!("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
 /// Anchor account discriminator: sha256("account:" | name)[..8].
@@ -161,6 +162,12 @@ pub fn account_discriminator(name: &[u8]) -> [u8; 8] {
 /// before `watch_ends_at` on a creator stream or `lock_at` on a house stream) is checked; a subject owned by any
 /// other program has neither.
 pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8, i64)>> {
+    Ok(subject_gate_full(subject, rem)?.map(|(m, nb, _)| (m, nb)))
+}
+
+/// `subject_gate` plus the time a Grade C answer must have been committed before: a Call's `lock_at`, a
+/// MarketLink's `end_ts` (a commitment made at or after it is not "sealed before air").
+pub fn subject_gate_full(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8, i64, i64)>> {
     let s = rem.first().ok_or_else(|| error!(ProofError::WrongSubject))?;
     require_keys_eq!(*s.key, *subject, ProofError::WrongSubject);
     require!(*s.owner != anchor_lang::system_program::ID && !s.data_is_empty(), ProofError::WrongSubject);
@@ -171,7 +178,8 @@ pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8,
     };
     let calls_owned = |o: &Pubkey| *o == CALLS_PROGRAM_ID || *o == DELEGATION_PROGRAM_ID;
     if *s.owner == MARKETS_PROGRAM_ID && data.len() > params::MARKET_LINK_MODE_OFFSET && data[..8] == market_link_discriminator() {
-        return Ok(Some((data[params::MARKET_LINK_MODE_OFFSET], i64_at(&data, params::MARKET_LINK_END_TS_OFFSET)?)));
+        let end_ts = i64_at(&data, params::MARKET_LINK_END_TS_OFFSET)?;
+        return Ok(Some((data[params::MARKET_LINK_MODE_OFFSET], end_ts, end_ts)));
     }
     let so = params::CALL_STREAM_OFFSET;
     if calls_owned(s.owner) && data.len() >= so + 32 && data[..8] == account_discriminator(b"Call") {
@@ -184,12 +192,9 @@ pub fn subject_gate(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<(u8,
         require!(sd.len() > ho && sd[..8] == account_discriminator(b"Stream"), ProofError::WrongSubject);
         // Wave 1g: a creator call is decided by what happens in its watch window, so no verdict before it ends;
         // a house call keeps lock_at (its verdict must match the drand round sealed for the window anyway).
-        let not_before = if sd[ho] != 0 {
-            i64_at(&data, params::CALL_LOCK_AT_OFFSET)?
-        } else {
-            i64_at(&data, params::CALL_WATCH_ENDS_AT_OFFSET)?
-        };
-        return Ok(Some((sd[mo], not_before)));
+        let lock_at = i64_at(&data, params::CALL_LOCK_AT_OFFSET)?;
+        let not_before = if sd[ho] != 0 { lock_at } else { i64_at(&data, params::CALL_WATCH_ENDS_AT_OFFSET)? };
+        return Ok(Some((sd[mo], not_before, lock_at)));
     }
     Ok(None)
 }
@@ -199,12 +204,21 @@ pub fn subject_mode(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<u8>>
     Ok(subject_gate(subject, rem)?.map(|(m, _)| m))
 }
 
-fn check_subject_mode(subject: &Pubkey, mode: u8, rem: &[AccountInfo]) -> Result<()> {
-    if let Some((m, not_before)) = subject_gate(subject, rem)? {
+/// Checks mode and readiness; gives the subject's commit deadline (see `subject_gate_full`) when it has one.
+fn check_subject_mode(subject: &Pubkey, mode: u8, rem: &[AccountInfo]) -> Result<Option<i64>> {
+    if let Some((m, not_before, commit_by)) = subject_gate_full(subject, rem)? {
         require!(m == mode, ProofError::BadMode);
         require!(now()? >= not_before, ProofError::SubjectNotReady);
+        return Ok(Some(commit_by));
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Keeps `disputable_until` at the latest end of any PROVISIONAL verdict's dispute window.
+fn note_window(cfg: &mut ProofConfig, v: &Verdict) {
+    if v.status == status::PROVISIONAL && v.dispute_ends_at > cfg.disputable_until {
+        cfg.disputable_until = v.dispute_ends_at;
+    }
 }
 
 /// Resolvers in the registry with weight > 0, for the Real-mode open gate. `info` counts only if it is the
@@ -470,6 +484,21 @@ pub struct ProofConfig {
     pub bump: u8,
     pub auth_bump: u8,
     pub caller_bump: u8,
+    // ---- appended in the audit fixes ----
+    /// Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not
+    /// unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after
+    /// the creator authority, feed key and disputer are barred).
+    pub disputable_until: i64,
+}
+
+/// One open dispute per wallet: a free-to-spam wallet cannot lock many calls at once. Created by the wallet's
+/// first open_dispute, cleared by rule_dispute / lapse_dispute.
+#[account]
+#[derive(InitSpace)]
+pub struct DisputerLock {
+    pub wallet: Pubkey,
+    pub open: bool,
+    pub bump: u8,
 }
 
 /// Merkle root of a call's frame hashes (video streams, one frame every 2 s).
@@ -725,6 +754,7 @@ pub mod onair_proof {
     pub fn initialize(ctx: Context<Initialize>, verdict_key: Pubkey) -> Result<()> {
         let core = &ctx.accounts.core_config;
         require_keys_eq!(core.proof_program, crate::ID, ProofError::CoreNotLinked);
+        require!(core.bond_cooldown >= params::DISPUTE_WINDOW, ProofError::CooldownBelowDisputeWindow);
         let c = &mut ctx.accounts.proof_config;
         c.admin = ctx.accounts.admin.key();
         c.verdict_key = verdict_key;
@@ -737,6 +767,7 @@ pub mod onair_proof {
         c.dispute_window = params::DISPUTE_WINDOW;
         c.min_confidence_bps = params::MIN_CONFIDENCE_BPS;
         c.penalty_pool = 0;
+        c.disputable_until = 0;
         c.bump = ctx.bumps.proof_config;
         c.auth_bump = ctx.bumps.proof_auth;
         c.caller_bump = Pubkey::find_program_address(&[seeds::CALLER_AUTH], &crate::ID).1;
@@ -763,6 +794,8 @@ pub mod onair_proof {
         require!(vote_window > 0 && dispute_window > 0, ProofError::BadParams);
         require!(dispute_unit[0] > 0 && dispute_unit[1] > 0, ProofError::BadParams);
         require!(min_confidence_bps <= 10_000, ProofError::BadParams);
+        // The creator's bond must stay locked at least as long as a verdict is disputable (onair_core bond_cooldown).
+        require!(ctx.accounts.core_config.bond_cooldown >= dispute_window, ProofError::CooldownBelowDisputeWindow);
         let c = &mut ctx.accounts.proof_config;
         c.verdict_key = verdict_key;
         c.dispute_unit = dispute_unit;
@@ -770,6 +803,30 @@ pub mod onair_proof {
         c.dispute_window = dispute_window;
         c.min_confidence_bps = min_confidence_bps;
         emit!(ParamsUpdated { verdict_key, dispute_unit, vote_window, dispute_window, min_confidence_bps });
+        Ok(())
+    }
+
+    /// Admin: move resolver penalties (`penalty_pool`, held in the stake vault and owed to nobody) to `to`. Bounded by
+    /// the counter, which only grows by penalties taken off a resolver's stake, so staked funds are never touched.
+    pub fn sweep_penalty_pool(ctx: Context<SweepPenaltyPool>, amount: u64) -> Result<()> {
+        require!(amount > 0 && amount <= ctx.accounts.proof_config.penalty_pool, ProofError::BadParams);
+        let bump = [ctx.accounts.proof_config.auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::PROOF_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.stake_vault.to_account_info(),
+                    to: ctx.accounts.to.to_account_info(),
+                    authority: ctx.accounts.proof_auth.to_account_info(),
+                },
+                signer,
+            ),
+            amount,
+        )?;
+        let cfg = &mut ctx.accounts.proof_config;
+        cfg.penalty_pool -= amount;
+        emit!(PenaltyPoolSwept { to: ctx.accounts.to.key(), amount, penalty_pool: cfg.penalty_pool });
         Ok(())
     }
 
@@ -827,9 +884,14 @@ pub mod onair_proof {
     ) -> Result<()> {
         require!(mode <= 1, ProofError::BadMode);
         require!(valid_outcome(answer), ProofError::BadOutcome);
-        check_subject_mode(&subject, mode, ctx.remaining_accounts)?;
+        let commit_by = check_subject_mode(&subject, mode, ctx.remaining_accounts)?;
         let c = &mut ctx.accounts.commitment;
         require!(!c.revealed, ProofError::AlreadyRevealed);
+        // Grade C means the answer was sealed before air: a commitment posted at or after the subject's lock (a
+        // call) or end (a market) can only be a guess made with the outcome in view.
+        if let Some(by) = commit_by {
+            require!(c.committed_at < by, ProofError::CommitTooLate);
+        }
         let expect = messages::question_commitment(&subject, &question_hash, answer, &salt);
         require!(expect == c.hash, ProofError::CommitmentMismatch);
         let t = now()?;
@@ -855,6 +917,7 @@ pub mod onair_proof {
             ctx.accounts.signer.key(),
             ctx.bumps.verdict,
         )?;
+        note_window(&mut ctx.accounts.proof_config, v);
         emit_settled(v);
         Ok(())
     }
@@ -933,6 +996,7 @@ pub mod onair_proof {
             creator.feed_key,
             ctx.bumps.verdict,
         )?;
+        note_window(&mut ctx.accounts.proof_config, v);
         emit_settled(v);
         Ok(())
     }
@@ -993,6 +1057,7 @@ pub mod onair_proof {
             fill_snapshot(snap, &mut ctx.accounts.registry, panel_slot)?;
         }
         let v = &ctx.accounts.verdict;
+        note_window(&mut ctx.accounts.proof_config, v);
         emit!(AiVerdictPosted { subject, ai_outcome: outcome_, models_agree, confidence_bps, needs_panel: !fast });
         emit_settled(v);
         Ok(())
@@ -1057,6 +1122,13 @@ pub mod onair_proof {
         let reg = &mut ctx.accounts.registry;
         let idx = reg.entries.iter().position(|e| e.wallet == wallet).ok_or(ProofError::NotResolver)?;
         require!(reg.entries[idx].open_seats == 0, ProofError::SeatOpen);
+        // A verdict must stay disputable for its whole window: while one is, the registry keeps enough drawable
+        // resolvers for a dispute panel (MIN_PANEL left after the creator authority, feed key and disputer are barred).
+        let others = reg.entries.iter().enumerate().filter(|(i, e)| *i != idx && e.weight > 0).count();
+        require!(
+            others >= params::REAL_MIN_RESOLVERS || now()? >= ctx.accounts.proof_config.disputable_until,
+            ProofError::ResolversNeeded
+        );
         reg.entries.swap_remove(idx);
         let amount = ctx.accounts.resolver.stake;
         if amount > 0 {
@@ -1232,6 +1304,7 @@ pub mod onair_proof {
             false,
         )?;
         ctx.accounts.dispute.status = dispute_status::LAPSED;
+        ctx.accounts.disputer_lock.open = false;
         release_snapshot(&ctx.accounts.snapshot, &mut ctx.accounts.registry);
         let v = &mut ctx.accounts.verdict;
         v.original_outcome = v.outcome;
@@ -1279,6 +1352,7 @@ pub mod onair_proof {
         v.status = status::PROVISIONAL;
         v.settled_at = t;
         v.dispute_ends_at = t.checked_add(window).ok_or(ProofError::MathOverflow)?;
+        note_window(&mut ctx.accounts.proof_config, v);
         emit!(PanelTallied { panel: p.key(), verdict: v.key(), result: p.result, has_majority: p.has_majority });
         emit_settled(v);
         Ok(())
@@ -1290,6 +1364,11 @@ pub mod onair_proof {
         require!(valid_outcome(claimed_outcome), ProofError::BadOutcome);
         require!(onair_core::is_not_excluded(&ctx.accounts.excluded), ProofError::WalletExcluded);
         let t = now()?;
+        let lock = &mut ctx.accounts.disputer_lock;
+        require!(!lock.open, ProofError::DisputerBusy);
+        lock.wallet = ctx.accounts.disputer.key();
+        lock.open = true;
+        lock.bump = ctx.bumps.disputer_lock;
         let v = &ctx.accounts.verdict;
         require!(v.status == status::PROVISIONAL, ProofError::BadStatus);
         require!(t < v.dispute_ends_at, ProofError::DisputeWindowClosed);
@@ -1469,7 +1548,7 @@ pub mod onair_proof {
             }
             (slash, reward)
         } else {
-            // Upheld: the bond funds the dispute pool.
+            // Upheld: the bond funds the dispute pool, where core counts it as forfeited (sweepable by the admin).
             token::transfer(
                 CpiContext::new_with_signer(
                     tp,
@@ -1480,6 +1559,18 @@ pub mod onair_proof {
                     },
                     auth_signer,
                 ),
+                bond,
+            )?;
+            onair_core::cpi::record_forfeit(
+                CpiContext::new_with_signer(
+                    onair_core::ID,
+                    onair_core::cpi::accounts::RecordForfeit {
+                        config: ctx.accounts.core_config.to_account_info(),
+                        caller_auth: ctx.accounts.proof_caller.to_account_info(),
+                    },
+                    caller_signer,
+                ),
+                mode,
                 bond,
             )?;
             (0, 0)
@@ -1498,6 +1589,7 @@ pub mod onair_proof {
             false,
         )?;
 
+        ctx.accounts.disputer_lock.open = false;
         let d = &mut ctx.accounts.dispute;
         d.status = if overturn { dispute_status::OVERTURNED } else { dispute_status::UPHELD };
         d.slashed = slashed;
@@ -1651,6 +1743,25 @@ pub struct UpdateParams<'info> {
     pub admin: Signer<'info>,
     #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Account<'info, ProofConfig>,
+    #[account(seeds = [onair_core::seeds::CONFIG], seeds::program = onair_core::ID, bump = core_config.bump)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+}
+
+#[derive(Accounts)]
+pub struct SweepPenaltyPool<'info> {
+    #[account(address = proof_config.admin @ ProofError::Unauthorized)]
+    pub admin: Signer<'info>,
+    #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    pub proof_config: Box<Account<'info, ProofConfig>>,
+    #[account(mut, seeds = [seeds::STAKE_VAULT], bump)]
+    pub stake_vault: Box<Account<'info, TokenAccount>>,
+    /// CHECK: PDA owner of the stake vault.
+    #[account(seeds = [seeds::PROOF_AUTH], bump = proof_config.auth_bump)]
+    pub proof_auth: UncheckedAccount<'info>,
+    /// The treasury token account that receives the swept penalties (PTS).
+    #[account(mut, token::mint = proof_config.pts_mint)]
+    pub to: Box<Account<'info, TokenAccount>>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
@@ -1689,7 +1800,7 @@ pub struct Reveal<'info> {
     pub payer: Signer<'info>,
     #[account(constraint = signer.key() == creator.feed_key || signer.key() == creator.authority @ ProofError::NotFeedKey)]
     pub signer: Signer<'info>,
-    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
     #[account(
@@ -1721,7 +1832,7 @@ pub struct RevealWindow<'info> {
 pub struct SettleFeed<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
     #[account(init, payer = payer, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
@@ -1740,7 +1851,7 @@ pub struct SettleFeed<'info> {
 pub struct PostAiVerdict<'info> {
     #[account(mut, address = proof_config.verdict_key @ ProofError::NotVerdictKey)]
     pub verdict_key: Signer<'info>,
-    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     pub creator: Box<Account<'info, Creator>>,
     #[account(init, payer = verdict_key, space = 8 + Verdict::INIT_SPACE, seeds = [seeds::VERDICT, creator.key().as_ref(), subject.as_ref()], bump)]
@@ -1896,6 +2007,8 @@ pub struct LapseDispute<'info> {
     /// Releases the snapshot's pending-draw locks.
     #[account(mut, seeds = [seeds::REGISTRY], bump = registry.bump)]
     pub registry: Box<Account<'info, ResolverRegistry>>,
+    #[account(mut, seeds = [seeds::DISPUTER_LOCK, dispute.disputer.as_ref()], bump = disputer_lock.bump)]
+    pub disputer_lock: Box<Account<'info, DisputerLock>>,
 }
 
 #[derive(Accounts)]
@@ -1920,7 +2033,7 @@ pub struct Vote<'info> {
 
 #[derive(Accounts)]
 pub struct TallyPanel<'info> {
-    #[account(seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
+    #[account(mut, seeds = [seeds::PROOF_CONFIG], bump = proof_config.bump)]
     pub proof_config: Box<Account<'info, ProofConfig>>,
     #[account(mut, seeds = [seeds::PANEL, panel.verdict.as_ref(), &[panel.kind]], bump = panel.bump)]
     pub panel: Box<Account<'info, Panel>>,
@@ -1965,6 +2078,11 @@ pub struct OpenDispute<'info> {
     pub registry: Box<Account<'info, ResolverRegistry>>,
     #[account(init, payer = disputer, space = 8 + DrawSnapshot::INIT_SPACE, seeds = [seeds::SNAPSHOT, verdict.key().as_ref()], bump)]
     pub snapshot: Box<Account<'info, DrawSnapshot>>,
+    #[account(
+        init_if_needed, payer = disputer, space = 8 + DisputerLock::INIT_SPACE,
+        seeds = [seeds::DISPUTER_LOCK, disputer.key().as_ref()], bump,
+    )]
+    pub disputer_lock: Box<Account<'info, DisputerLock>>,
 }
 
 #[derive(Accounts)]
@@ -1977,7 +2095,7 @@ pub struct RuleDispute<'info> {
     pub dispute: Box<Account<'info, Dispute>>,
     #[account(mut, seeds = [seeds::PANEL, verdict.key().as_ref(), &[panel_kind::DISPUTE]], bump = panel.bump)]
     pub panel: Box<Account<'info, Panel>>,
-    #[account(seeds = [onair_core::seeds::CONFIG], seeds::program = onair_core::ID, bump = core_config.bump)]
+    #[account(mut, seeds = [onair_core::seeds::CONFIG], seeds::program = onair_core::ID, bump = core_config.bump)]
     pub core_config: Box<Account<'info, CoreConfig>>,
     #[account(mut, address = verdict.creator @ ProofError::WrongCreator)]
     pub creator: Box<Account<'info, Creator>>,
@@ -2000,6 +2118,8 @@ pub struct RuleDispute<'info> {
     pub disputer_token: Box<Account<'info, TokenAccount>>,
     pub core_program: Program<'info, OnairCore>,
     pub token_program: Program<'info, Token>,
+    #[account(mut, seeds = [seeds::DISPUTER_LOCK, dispute.disputer.as_ref()], bump = disputer_lock.bump)]
+    pub disputer_lock: Box<Account<'info, DisputerLock>>,
 }
 
 #[derive(Accounts)]
@@ -2052,6 +2172,12 @@ pub struct ParamsUpdated {
     pub vote_window: i64,
     pub dispute_window: i64,
     pub min_confidence_bps: u16,
+}
+#[event]
+pub struct PenaltyPoolSwept {
+    pub to: Pubkey,
+    pub amount: u64,
+    pub penalty_pool: u64,
 }
 #[event]
 pub struct FramesCommitted {
@@ -2291,4 +2417,12 @@ pub enum ProofError {
     PanelDrawn,
     #[msg("Subject not ready for a verdict (a call before it locks, a market before it ends)")]
     SubjectNotReady,
+    #[msg("Grade C answers must be committed before the call locks (or the market ends)")]
+    CommitTooLate,
+    #[msg("Too few drawable resolvers would remain while a verdict is still disputable")]
+    ResolversNeeded,
+    #[msg("This wallet already has a dispute open")]
+    DisputerBusy,
+    #[msg("onair_core bond_cooldown must be at least the dispute window")]
+    CooldownBelowDisputeWindow,
 }

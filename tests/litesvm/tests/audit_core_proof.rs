@@ -153,15 +153,51 @@ fn proofcore3_verdict_stays_disputable_after_resolvers_unstake() {
 
 // ---------------------------------------------------------------- PROOFCORE-1
 
-/// A fresh wallet with no eligibility pass can open a dispute. Fix: require a pass (or similar cost).
+/// One wallet cannot hold two disputes open at once (a free-to-spam wallet used to lock many calls). The lock is
+/// released when the dispute is ruled or lapses, after which the wallet can dispute again. (The docs never make a
+/// pass a condition of disputing, so none is required: see the fix notes.)
 #[test]
-fn proofcore1_dispute_requires_an_eligibility_pass() {
+fn proofcore1_one_open_dispute_per_wallet() {
     let mut env = CallsEnv::new();
-    let _rs: Vec<Keypair> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let _rs: Vec<Keypair> = (0..6).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let (creator, call) = call_with_f_verdict(&mut env, YES);
+    let (_c2, call2) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
-    let (_d, _tok, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, NO, 100 * UNIT);
-    assert!(r.is_err(), "PROOFCORE-1: a wallet with no pass opened a dispute for the minimum bond");
+    let (d, dtok, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, NO, 100 * UNIT);
+    h::ok(r);
+    // Same wallet, second call: refused.
+    let v2 = p::verdict_of(&kp(&_c2), &call2);
+    let second = ix(
+        PROOF_ID,
+        pa::OpenDispute {
+            disputer: d.pubkey(),
+            proof_config: p::proof_config(),
+            verdict: v2,
+            excluded: p::excluded(&d.pubkey()),
+            dispute: p::dispute(&v2),
+            core_config: p::config(),
+            creator: p::creator(&kp(&_c2)),
+            proof_caller: p::proof_caller(),
+            from: dtok,
+            escrow: p::escrow(0),
+            core_program: CORE_ID,
+            token_program: TOKEN_ID,
+            system_program: SYSTEM_ID,
+            subject: call2,
+            registry: p::registry(),
+            snapshot: p::snapshot(&v2),
+            disputer_lock: p::disputer_lock(&d.pubkey()),
+        },
+        pi::OpenDispute { claimed_outcome: NO },
+    );
+    let busy = send(&mut env.svm, &[second.clone()], &d, &[]);
+    h::expect_code(busy, onair_proof::ProofError::DisputerBusy.into());
+    // Once the first dispute is ruled the lock is free again.
+    h::ok(env.stack.draw_panel(&mut env.svm, &call, &auth, panel_kind::DISPUTE));
+    warp(&mut env.svm, 61);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
+    assert!(!fetch::<onair_proof::DisputerLock>(&env.svm, &p::disputer_lock(&d.pubkey())).open);
+    h::ok(send(&mut env.svm, &[second], &d, &[]));
 }
 
 /// Observed harm: one 5-PTS spam dispute on a correct verdict locks the call, and unvoted seats cost every
@@ -235,6 +271,7 @@ fn proofcore8_open_dispute_and_draw_panel_cu_at_full_registry() {
                 subject: call,
                 registry: p::registry(),
                 snapshot: p::snapshot(&v),
+                disputer_lock: p::disputer_lock(&d.pubkey()),
             },
             pi::OpenDispute { claimed_outcome: NO },
         )
@@ -293,11 +330,11 @@ fn proofcore7_bond_cannot_leave_while_verdict_is_still_disputable() {
     let cfg: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
     let upd = ix(
         PROOF_ID,
-        pa::UpdateParams { admin: admin.pubkey(), proof_config: p::proof_config() },
+        pa::UpdateParams { admin: admin.pubkey(), proof_config: p::proof_config(), core_config: p::config() },
         pi::UpdateParams { verdict_key: cfg.verdict_key, dispute_unit: cfg.dispute_unit, vote_window: cfg.vote_window, dispute_window: 3600, min_confidence_bps: cfg.min_confidence_bps },
     );
     let param_update_ok = send(&mut env.svm, &[upd], &admin, &[]).is_ok();
-    eprintln!("PROOFCORE-7: dispute_window=3600 accepted with cooldown 900: {param_update_ok}");
+    assert!(!param_update_ok, "PROOFCORE-7: a 3600 s dispute window was accepted with a 900 s bond cooldown");
     let _rs: Vec<Keypair> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let (creator, call) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
@@ -305,7 +342,8 @@ fn proofcore7_bond_cannot_leave_while_verdict_is_still_disputable() {
     let v: onair_proof::Verdict = fetch(&env.svm, &p::verdict_of(&auth, &call));
     warp(&mut env.svm, 905); // cooldown (900) elapsed, dispute window (3600) still open
     let v_now = now(&env.svm);
-    assert!(v_now < v.dispute_ends_at && v.status == onair_proof::status::PROVISIONAL, "verdict still disputable");
+    // The only configurations reachable now have cooldown >= dispute window, so the window is over by then.
+    assert!(v_now >= v.dispute_ends_at, "the bond cooldown outlasts the dispute window");
     let cr: onair_core::Creator = fetch(&env.svm, &p::creator(&auth));
     let to = token_account(&mut env.svm, &mode_mint(0), &auth, 0);
     let w = ix(
@@ -321,6 +359,313 @@ fn proofcore7_bond_cannot_leave_while_verdict_is_still_disputable() {
         },
         onair_core::instruction::WithdrawBond { mode: 0, amount: cr.bond[0] },
     );
-    let r = send(&mut env.svm, &[w], &creator, &[]);
-    assert!(r.is_err() || !param_update_ok, "PROOFCORE-7: creator withdrew the entire bond with a disputable verdict outstanding");
+    h::ok(send(&mut env.svm, &[w], &creator, &[]));
+}
+
+// ---------------------------------------------------------------- fix tests (fix-core-proof)
+
+fn commit_ix(payer: &Pubkey, feed: &Pubkey, creator_pda: &Pubkey, call: &Pubkey, hash: [u8; 32]) -> Instruction {
+    ix(
+        PROOF_ID,
+        pa::CommitQuestions {
+            payer: *payer,
+            signer: *feed,
+            creator: *creator_pda,
+            commitment: p::commit(creator_pda, call, commit_kind::QUESTION),
+            system_program: SYSTEM_ID,
+        },
+        pi::CommitQuestions { subject: call.clone(), kind: commit_kind::QUESTION, hash },
+    )
+}
+
+fn reveal_ix(svm: &litesvm::LiteSVM, payer: &Pubkey, feed: &Pubkey, creator_pda: &Pubkey, call: &Pubkey, q: [u8; 32], salt: [u8; 32]) -> Instruction {
+    let mut r = ix(
+        PROOF_ID,
+        pa::Reveal {
+            payer: *payer,
+            signer: *feed,
+            proof_config: p::proof_config(),
+            creator: *creator_pda,
+            commitment: p::commit(creator_pda, call, commit_kind::QUESTION),
+            verdict: p::verdict(creator_pda, call),
+            system_program: SYSTEM_ID,
+        },
+        pi::Reveal { subject: *call, mode: 0, question_hash: q, answer: outcome::YES, salt },
+    );
+    r.accounts.extend(subject_metas(svm, call));
+    r
+}
+
+/// PROOFCORE-2 control: an answer committed BEFORE the call locked still becomes a Grade C verdict, and the
+/// Commitment keeps its committed_at (readable by panels and the UI).
+#[test]
+fn proofcore2_commit_before_lock_still_reveals() {
+    let mut env = CallsEnv::new();
+    let (creator, _stream, call) = new_call(&mut env);
+    let auth = kp(&creator);
+    let feed = env.stack.feed(&auth);
+    let creator_pda = p::creator(&auth);
+    let payer = funded(&mut env.svm);
+    let (q, salt) = ([7u8; 32], [9u8; 32]);
+    let hash = messages::question_commitment(&call, &q, outcome::YES, &salt);
+    let t_commit = h::now(&env.svm);
+    h::ok(send(&mut env.svm, &[commit_ix(&payer.pubkey(), &feed.pubkey(), &creator_pda, &call, hash)], &payer, &[&feed]));
+    let (a, b) = (env.user(1_000), env.user(1_000));
+    ok(env.place(&a, &call, YES, 100 * UNIT));
+    ok(env.place(&b, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    env.set_time(c.watch_ends_at.max(c.lock_at) + 30);
+    let rv = reveal_ix(&env.svm, &payer.pubkey(), &feed.pubkey(), &creator_pda, &call, q, salt);
+    h::ok(send(&mut env.svm, &[rv], &payer, &[&feed]));
+    let v: onair_proof::Verdict = fetch(&env.svm, &p::verdict(&creator_pda, &call));
+    assert_eq!(v.grade, grade::COMMIT);
+    let cm: onair_proof::Commitment = fetch(&env.svm, &p::commit(&creator_pda, &call, commit_kind::QUESTION));
+    assert_eq!(cm.committed_at, t_commit);
+    assert!(cm.committed_at < c.lock_at);
+}
+
+/// PROOFCORE-2: committing at exactly lock_at is too late (strict), with the dedicated error.
+#[test]
+fn proofcore2_commit_at_lock_time_is_refused_with_commit_too_late() {
+    let mut env = CallsEnv::new();
+    let (creator, _stream, call) = new_call(&mut env);
+    let (a, b) = (env.user(1_000), env.user(1_000));
+    ok(env.place(&a, &call, YES, 100 * UNIT));
+    ok(env.place(&b, &call, NO, 100 * UNIT));
+    env.warp(12);
+    ok(env.lock(&call));
+    let c = env.call(&call);
+    let auth = kp(&creator);
+    let feed = env.stack.feed(&auth);
+    let creator_pda = p::creator(&auth);
+    let payer = funded(&mut env.svm);
+    env.set_time(c.lock_at); // commit exactly at the lock instant
+    let (q, salt) = ([1u8; 32], [2u8; 32]);
+    let hash = messages::question_commitment(&call, &q, outcome::YES, &salt);
+    h::ok(send(&mut env.svm, &[commit_ix(&payer.pubkey(), &feed.pubkey(), &creator_pda, &call, hash)], &payer, &[&feed]));
+    env.set_time(c.watch_ends_at.max(c.lock_at) + 30);
+    let rv = reveal_ix(&env.svm, &payer.pubkey(), &feed.pubkey(), &creator_pda, &call, q, salt);
+    h::expect_code(send(&mut env.svm, &[rv], &payer, &[&feed]), onair_proof::ProofError::CommitTooLate.into());
+}
+
+/// PROOFCORE-3: with fewer than REAL_MIN_RESOLVERS other drawable resolvers nobody unstakes while a verdict is
+/// disputable; once its window has passed (and nothing else is) they can, and extra resolvers beyond the
+/// floor can always leave.
+#[test]
+fn proofcore3_unstake_floor_holds_only_while_a_verdict_is_disputable() {
+    let mut env = CallsEnv::new();
+    let resolvers: Vec<Keypair> = (0..7).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let (creator, call) = call_with_f_verdict(&mut env, YES);
+    let auth = kp(&creator);
+    // 7 staked: one may leave (6 others remain), the next may not (5 would remain).
+    let to0 = token_account(&mut env.svm, &p::pts_mint(), &resolvers[0].pubkey(), 0);
+    h::ok(send(&mut env.svm, &[unstake_ix(&resolvers[0].pubkey(), &to0)], &resolvers[0], &[]));
+    let to1 = token_account(&mut env.svm, &p::pts_mint(), &resolvers[1].pubkey(), 0);
+    h::expect_code(
+        send(&mut env.svm, &[unstake_ix(&resolvers[1].pubkey(), &to1)], &resolvers[1], &[]),
+        onair_proof::ProofError::ResolversNeeded.into(),
+    );
+    // The verdict is still disputable by the six that remain.
+    let (_d, _tok, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, NO, 100 * UNIT);
+    assert!(r.is_ok(), "dispute refused: {:?}", r.err().map(|e| e.err));
+    // Later: window over (the dispute is open, so wait for the seats instead of the window) -> free exit once
+    // nothing is disputable and no seat is open. Use a fresh env for the idle case.
+    let mut env2 = CallsEnv::new();
+    let rs2: Vec<Keypair> = (0..6).map(|_| env2.stack.resolver(&mut env2.svm)).collect();
+    let (_c2, _call2) = call_with_f_verdict(&mut env2, YES);
+    warp(&mut env2.svm, 601);
+    for r in &rs2 {
+        let to = token_account(&mut env2.svm, &p::pts_mint(), &r.pubkey(), 0);
+        h::ok(send(&mut env2.svm, &[unstake_ix(&r.pubkey(), &to)], r, &[]));
+    }
+}
+
+/// PROOFCORE-7: both setters refuse a bond cooldown shorter than the dispute window.
+#[test]
+fn proofcore7_cooldown_must_cover_the_dispute_window_on_both_setters() {
+    let mut env = CallsEnv::new();
+    let admin = env.admin.insecure_clone();
+    let cfg: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
+    let raw = env.svm.get_account(&p::proof_config()).unwrap();
+    assert_eq!(
+        i64::from_le_bytes(raw.data[onair_core::PROOF_CONFIG_DISPUTE_WINDOW_OFFSET..][..8].try_into().unwrap()),
+        cfg.dispute_window,
+        "core's raw offset of ProofConfig.dispute_window"
+    );
+    let set_window = |w: i64| {
+        ix(
+            PROOF_ID,
+            pa::UpdateParams { admin: admin.pubkey(), proof_config: p::proof_config(), core_config: p::config() },
+            pi::UpdateParams { verdict_key: cfg.verdict_key, dispute_unit: cfg.dispute_unit, vote_window: cfg.vote_window, dispute_window: w, min_confidence_bps: cfg.min_confidence_bps },
+        )
+    };
+    let set_cooldown = |c: i64| {
+        ix(
+            CORE_ID,
+            onair_core::accounts::AdminConfig { admin: admin.pubkey(), config: p::config(), proof_config: p::proof_config() },
+            onair_core::instruction::UpdateConfig { exposure_cap_bps: 8000, bond_cooldown: c, paused: false },
+        )
+    };
+    let cd: u32 = onair_proof::ProofError::CooldownBelowDisputeWindow.into();
+    let cc: u32 = onair_core::CoreError::CooldownBelowDisputeWindow.into();
+    h::expect_code(send(&mut env.svm, &[set_window(901)], &admin, &[]), cd); // cooldown is 900
+    h::expect_code(send(&mut env.svm, &[set_cooldown(599)], &admin, &[]), cc); // window is 600
+    h::ok(send(&mut env.svm, &[set_cooldown(7200)], &admin, &[]));
+    h::ok(send(&mut env.svm, &[set_window(3600)], &admin, &[]));
+    h::expect_code(send(&mut env.svm, &[set_cooldown(3599)], &admin, &[]), cc);
+    h::ok(send(&mut env.svm, &[set_cooldown(3600)], &admin, &[]));
+}
+
+fn sweep_core_ix(admin: &Pubkey, mode: u8, to: &Pubkey, amount: u64) -> Instruction {
+    ix(
+        CORE_ID,
+        onair_core::accounts::SweepDisputePool {
+            admin: *admin,
+            config: p::config(),
+            vault_auth: p::vault_auth(),
+            dispute_pool: p::dispute_pool(mode),
+            to: *to,
+            token_program: TOKEN_ID,
+        },
+        onair_core::instruction::SweepDisputePool { mode, amount },
+    )
+}
+
+/// PROOFCORE-5 / CROSS-7 (core): the slash an overturned dispute still owes (the wronged side's budget) sits in the
+/// pool and cannot be swept; a later upheld dispute's forfeited bond is the only thing the admin may sweep.
+#[test]
+fn proofcore5_dispute_pool_sweep_never_takes_what_a_dispute_owes() {
+    let mut env = CallsEnv::new();
+    let admin = env.admin.insecure_clone();
+    let rs: Vec<Keypair> = (0..6).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let treasury = token_account(&mut env.svm, &p::pts_mint(), &Pubkey::new_unique(), 0);
+    // 1) overturned: slash lands in the pool; the reward leaves; the rest stays reserved.
+    let (c1, call1) = call_with_f_verdict(&mut env, YES);
+    let a1 = kp(&c1);
+    let (_d1, t1, r) = env.stack.open_dispute(&mut env.svm, &call1, &a1, 0, NO, 100 * UNIT);
+    h::ok(r);
+    h::ok(env.stack.draw_panel(&mut env.svm, &call1, &a1, panel_kind::DISPUTE));
+    env.stack.vote_all(&mut env.svm, &call1, panel_kind::DISPUTE, &rs, |_| NO);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call1, &a1, 0, &t1));
+    let d: onair_proof::Dispute = fetch(&env.svm, &p::dispute(&p::verdict_of(&a1, &call1)));
+    assert_eq!(d.status, onair_proof::dispute_status::OVERTURNED);
+    assert!(d.slashed > d.reward, "something is left for the wronged side");
+    let cfg: onair_core::Config = fetch(&env.svm, &p::config());
+    assert_eq!(cfg.dispute_forfeited[0], 0, "an overturn forfeits no bond; the slash remainder stays owed");
+    assert_eq!(token_balance(&env.svm, &p::dispute_pool(0)), d.slashed - d.reward);
+    h::expect_code(send(&mut env.svm, &[sweep_core_ix(&admin.pubkey(), 0, &treasury, 1)], &admin, &[]), onair_core::CoreError::SweepExceedsFree.into());
+    // 2) upheld: the forfeited bond is free to sweep, only it.
+    for r in &rs {
+        let _ = r;
+    }
+    let (c2, call2) = call_with_f_verdict(&mut env, YES);
+    let a2 = kp(&c2);
+    let (_d2, t2, r) = env.stack.open_dispute(&mut env.svm, &call2, &a2, 0, NO, 100 * UNIT);
+    h::ok(r);
+    h::ok(env.stack.draw_panel(&mut env.svm, &call2, &a2, panel_kind::DISPUTE));
+    env.stack.vote_all(&mut env.svm, &call2, panel_kind::DISPUTE, &rs, |_| YES);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call2, &a2, 0, &t2));
+    let d2: onair_proof::Dispute = fetch(&env.svm, &p::dispute(&p::verdict_of(&a2, &call2)));
+    assert_eq!(d2.status, onair_proof::dispute_status::UPHELD);
+    let free = fetch::<onair_core::Config>(&env.svm, &p::config()).dispute_forfeited[0];
+    assert_eq!(free, d2.bond);
+    h::expect_code(send(&mut env.svm, &[sweep_core_ix(&admin.pubkey(), 0, &treasury, free + 1)], &admin, &[]), onair_core::CoreError::SweepExceedsFree.into());
+    let intruder = funded(&mut env.svm);
+    h::expect_code(send(&mut env.svm, &[sweep_core_ix(&intruder.pubkey(), 0, &treasury, 1)], &intruder, &[]), onair_core::CoreError::Unauthorized.into());
+    h::ok(send(&mut env.svm, &[sweep_core_ix(&admin.pubkey(), 0, &treasury, free)], &admin, &[]));
+    assert_eq!(token_balance(&env.svm, &treasury), free);
+    assert_eq!(token_balance(&env.svm, &p::dispute_pool(0)), d.slashed - d.reward, "the reserved remainder is untouched");
+}
+
+/// PROOFCORE-5 (proof): the penalty pool can be swept by the admin up to its counter, never into staked funds.
+#[test]
+fn proofcore5_penalty_pool_sweep_is_bounded_by_the_counter() {
+    let mut env = CallsEnv::new();
+    let admin = env.admin.insecure_clone();
+    let _rs: Vec<Keypair> = (0..6).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let (creator, call) = call_with_f_verdict(&mut env, YES);
+    let auth = kp(&creator);
+    let (_d, dtok, r) = env.stack.open_dispute(&mut env.svm, &call, &auth, 0, NO, 100 * UNIT);
+    h::ok(r);
+    h::ok(env.stack.draw_panel(&mut env.svm, &call, &auth, panel_kind::DISPUTE));
+    warp(&mut env.svm, 61);
+    h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtok));
+    let v = env.stack.verdict_on(&env.svm, &call);
+    let panel_key = p::panel(&v, panel_kind::DISPUTE);
+    let panel: onair_proof::Panel = fetch(&env.svm, &panel_key);
+    let payer = funded(&mut env.svm);
+    for w in &panel.members {
+        h::ok(send(&mut env.svm, &[settle_seat_ix(&panel_key, w)], &payer, &[]));
+    }
+    let cfg: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
+    assert!(cfg.penalty_pool > 0);
+    let treasury = token_account(&mut env.svm, &p::pts_mint(), &Pubkey::new_unique(), 0);
+    let sweep = |who: &Pubkey, amount: u64| {
+        ix(
+            PROOF_ID,
+            pa::SweepPenaltyPool { admin: *who, proof_config: p::proof_config(), stake_vault: p::stake_vault(), proof_auth: p::proof_auth(), to: treasury, token_program: TOKEN_ID },
+            pi::SweepPenaltyPool { amount },
+        )
+    };
+    let vault_before = token_balance(&env.svm, &p::stake_vault());
+    h::expect_code(send(&mut env.svm, &[sweep(&admin.pubkey(), cfg.penalty_pool + 1)], &admin, &[]), onair_proof::ProofError::BadParams.into());
+    let intruder = funded(&mut env.svm);
+    h::expect_code(send(&mut env.svm, &[sweep(&intruder.pubkey(), 1)], &intruder, &[]), onair_proof::ProofError::Unauthorized.into());
+    h::ok(send(&mut env.svm, &[sweep(&admin.pubkey(), cfg.penalty_pool)], &admin, &[]));
+    assert_eq!(token_balance(&env.svm, &treasury), cfg.penalty_pool);
+    assert_eq!(token_balance(&env.svm, &p::stake_vault()), vault_before - cfg.penalty_pool);
+    let after: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
+    assert_eq!(after.penalty_pool, 0);
+    // What is left in the vault is exactly the resolvers' remaining stakes.
+    let staked: u64 = _rs.iter().map(|r| fetch::<onair_proof::Resolver>(&env.svm, &p::resolver(&r.pubkey())).stake).sum();
+    assert_eq!(token_balance(&env.svm, &p::stake_vault()), staked);
+}
+
+// ---------------------------------------------------------------- PROGRAMS-CROSS-1 / -3 (core initialize)
+
+fn init_ix(admin: &Pubkey, calls: Pubkey, proof: Pubkey) -> Instruction {
+    ix(CORE_ID, h::core_init_accounts(*admin), onair_core::instruction::Initialize { calls_program: calls, proof_program: proof, exposure_cap_bps: 8000 })
+}
+
+#[test]
+fn core_initialize_rejects_non_upgrade_authority() {
+    let mut svm = h::new_svm();
+    let upgrade_auth = funded(&mut svm);
+    h::make_core_admin(&mut svm, &upgrade_auth.pubkey());
+    let attacker = funded(&mut svm);
+    h::expect_code(send(&mut svm, &[init_ix(&attacker.pubkey(), CALLS_ID, PROOF_ID)], &attacker, &[]), onair_core::CoreError::Unauthorized.into());
+    assert!(!exists(&svm, &p::config()), "the attacker did not get to create the Config");
+    // An upgrade-authority-less (frozen) deployment cannot be initialized by anyone.
+    let mut frozen = h::new_svm();
+    let w = funded(&mut frozen);
+    h::expect_code(send(&mut frozen, &[init_ix(&w.pubkey(), CALLS_ID, PROOF_ID)], &w, &[]), onair_core::CoreError::Unauthorized.into());
+    // The real upgrade authority can.
+    h::ok(send(&mut svm, &[init_ix(&upgrade_auth.pubkey(), CALLS_ID, PROOF_ID)], &upgrade_auth, &[]));
+    let cfg: onair_core::Config = fetch(&svm, &p::config());
+    assert_eq!(cfg.admin, upgrade_auth.pubkey());
+}
+
+#[test]
+fn core_initialize_rejects_wrong_caller_programs() {
+    let mut svm = h::new_svm();
+    let admin = funded(&mut svm);
+    h::make_core_admin(&mut svm, &admin.pubkey());
+    let wrong: u32 = onair_core::CoreError::WrongProgramId.into();
+    h::expect_code(send(&mut svm, &[init_ix(&admin.pubkey(), Pubkey::new_unique(), PROOF_ID)], &admin, &[]), wrong);
+    h::expect_code(send(&mut svm, &[init_ix(&admin.pubkey(), CALLS_ID, Pubkey::new_unique())], &admin, &[]), wrong);
+    // swapped ids are wrong too
+    h::expect_code(send(&mut svm, &[init_ix(&admin.pubkey(), PROOF_ID, CALLS_ID)], &admin, &[]), wrong);
+    assert!(!exists(&svm, &p::config()));
+}
+
+/// The program ids core pins (and onair_proof re-exports) are the real ones in Anchor.toml / declare_id!.
+#[test]
+fn core_pins_the_real_caller_program_ids() {
+    assert_eq!(onair_core::CALLS_PROGRAM_ID, onair_calls::ID);
+    assert_eq!(onair_core::PROOF_PROGRAM_ID, onair_proof::ID);
+    assert_eq!(onair_proof::CALLS_PROGRAM_ID, onair_calls::ID);
+    assert_eq!(onair_proof::MARKETS_PROGRAM_ID, onair_markets::ID);
+    assert_eq!(onair_core::MARKETS_PROGRAM_ID, onair_markets::ID);
 }

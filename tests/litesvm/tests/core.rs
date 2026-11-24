@@ -54,14 +54,7 @@ fn initialize_sets_config_mint_and_pass_mint() {
         &mut svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: core.admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(core.admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 8000 },
         )],
         &core.admin,
@@ -74,18 +67,12 @@ fn initialize_sets_config_mint_and_pass_mint() {
 fn initialize_rejects_cap_above_100_percent() {
     let mut svm = new_svm();
     let admin = funded(&mut svm);
+    make_core_admin(&mut svm, &admin.pubkey());
     let r = send(
         &mut svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 10_001 },
         )],
         &admin,
@@ -387,7 +374,7 @@ fn exposure_cap_is_80_percent_of_bond_per_mode() {
         &mut svm,
         &[ix(
             CORE_ID,
-            a::AdminConfig { admin, config: p::config() },
+            a::AdminConfig { admin, config: p::config(), proof_config: p::proof_config() },
             i::UpdateConfig { exposure_cap_bps: 5000, bond_cooldown: 900, paused: false },
         )],
         &core.admin,
@@ -634,7 +621,7 @@ fn pause_and_admin_config() {
     let admin = core.admin.pubkey();
     let user = funded(&mut svm);
     let upd = |who: solana_pubkey::Pubkey, cap: u16, cd: i64, paused: bool| {
-        ix(CORE_ID, a::AdminConfig { admin: who, config: p::config() }, i::UpdateConfig {
+        ix(CORE_ID, a::AdminConfig { admin: who, config: p::config(), proof_config: p::proof_config() }, i::UpdateConfig {
             exposure_cap_bps: cap,
             bond_cooldown: cd,
             paused,

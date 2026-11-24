@@ -228,6 +228,13 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
     let core = ONAIR_CORE_ID;
     let config = pda(&[b"config"], &core);
     let pts = pda(&[b"pts_mint"], &core);
+    // initialize is gated on the program's upgrade authority: make `admin` it (the ProgramData litesvm wrote).
+    let loader = solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+    let pd = pda(&[core.as_ref()], &loader);
+    let mut pda_acc = env.svm.get_account(&pd).expect("core programdata");
+    pda_acc.data[12] = 1;
+    pda_acc.data[13..45].copy_from_slice(admin.pubkey().as_ref());
+    env.svm.set_account(pd, pda_acc).unwrap();
     env.ok(
         &[ix(
             core,
@@ -238,6 +245,8 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
                 pts_mint: pts,
                 token_program: TOKEN,
                 system_program: SYS,
+                program: core,
+                program_data: pda(&[core.as_ref()], &solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111")),
             },
             oi::Initialize { calls_program: onair_calls::ID, proof_program: onair_proof::ID, exposure_cap_bps: 8000 },
         )],

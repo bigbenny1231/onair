@@ -69,6 +69,7 @@ pub mod p {
     pub fn resolver(w: &Pubkey) -> Pubkey { pda(&[b"resolver", w.as_ref()], &PROOF_ID) }
     pub fn panel(verdict: &Pubkey, kind: u8) -> Pubkey { pda(&[b"panel", verdict.as_ref(), &[kind]], &PROOF_ID) }
     pub fn dispute(verdict: &Pubkey) -> Pubkey { pda(&[b"dispute", verdict.as_ref()], &PROOF_ID) }
+    pub fn disputer_lock(w: &Pubkey) -> Pubkey { pda(&[b"disputer", w.as_ref()], &PROOF_ID) }
     pub fn snapshot(verdict: &Pubkey) -> Pubkey { pda(&[b"snapshot", verdict.as_ref()], &PROOF_ID) }
 }
 
@@ -79,6 +80,44 @@ pub fn ix<A: ToAccountMetas, D: InstructionData>(program: Pubkey, accounts: A, d
 /// Same, with extra metas appended (remaining accounts) or an account re-flagged.
 pub fn ix_with(program: Pubkey, metas: Vec<AccountMeta>, data: Vec<u8>) -> Instruction {
     Instruction { program_id: program, accounts: metas, data }
+}
+
+pub const LOADER_V3_ID: Pubkey = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// Deploys `so_path` as an upgradeable program (as on a real cluster) whose upgrade authority is `authority`
+/// (litesvm's own loader already writes the ProgramData; this sets its authority). Programs whose `initialize`
+/// is gated on the upgrade authority need this before the first call.
+pub fn deploy_upgradeable(svm: &mut LiteSVM, program_id: Pubkey, so_path: &str, authority: &Pubkey) {
+    svm.add_program_from_file(program_id, so_path).unwrap();
+    let pd = pda(&[program_id.as_ref()], &LOADER_V3_ID);
+    let mut acc = svm.get_account(&pd).expect("programdata");
+    acc.data[12] = 1; // Option::Some (tag 3 | slot u64 | option | key)
+    acc.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, acc).unwrap();
+}
+
+/// onair_core ProgramData PDA.
+pub fn core_program_data() -> Pubkey {
+    pda(&[CORE_ID.as_ref()], &LOADER_V3_ID)
+}
+
+/// Re-deploys onair_core so `admin` is its upgrade authority (what `initialize` demands).
+pub fn make_core_admin(svm: &mut LiteSVM, admin: &Pubkey) {
+    deploy_upgradeable(svm, CORE_ID, &format!("{}/../../target/deploy/onair_core.so", env!("CARGO_MANIFEST_DIR")), admin);
+}
+
+/// The accounts of onair_core `initialize` for `admin`.
+pub fn core_init_accounts(admin: Pubkey) -> onair_core::accounts::Initialize {
+    onair_core::accounts::Initialize {
+        admin,
+        config: p::config(),
+        mint_auth: p::mint_auth(),
+        pts_mint: p::pts_mint(),
+        token_program: TOKEN_ID,
+        system_program: SYSTEM_ID,
+        program: CORE_ID,
+        program_data: core_program_data(),
+    }
 }
 
 pub fn new_svm() -> LiteSVM {
@@ -266,18 +305,12 @@ pub struct Core {
 pub fn core_initialize(svm: &mut LiteSVM) -> Core {
     use onair_core::{accounts as a, instruction as i};
     let admin = funded(svm);
+    make_core_admin(svm, &admin.pubkey());
     ok(send(
         svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 8000 },
         )],
         &admin,
