@@ -72,7 +72,7 @@ export class WalletManager {
     } else {
       if (this.cfg.cluster === "mainnet") throw new Error("No Solana wallet found. Install Phantom, Solflare or Backpack.");
       this.signer = await generateKeyPairSigner();
-      this.kind = "burner"; this.name = "Play burner";
+      this.kind = "burner"; this.name = "Play burner"; this.std = undefined;
     }
     this.session = undefined;
     this.emit();

@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { compact, copy, money, multiplier, useWallet } from "@/data";
+import { compact, copy, money, multiplier, useWallet, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -19,7 +19,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const pick = (side: Side) => { if (call && call.status === "open" && !mine) open({ k: "call", streamId, callId: call.id, side }); };
   useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys]);
   if (!call) return <div className="skeleton h-[260px] rounded-xl" />;
-  const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
+  const yes = yesShare(call);
   const isOpen = call.status === "open";
   return (
     <div className={cn("surface relative overflow-hidden rounded-xl", dense ? "p-4" : "p-5 md:p-6")}>

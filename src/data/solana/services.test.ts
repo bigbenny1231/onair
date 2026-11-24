@@ -81,12 +81,12 @@ const catalog: Catalog = {
   vaults: [{ id: "tempo", kind: 2 }],
 };
 
-function setup(over: { now?: number; fetch?: Parameters<typeof createSolanaServices>[0]["fetch"] } = {}) {
+function setup(over: { now?: number; fetch?: Parameters<typeof createSolanaServices>[0]["fetch"]; indexer?: Indexer } = {}) {
   const port = fakePort();
   let clock = (over.now ?? T0 + 2) * 1000;
   const mode = { m: "play" as Mode, subs: new Set<() => void>() };
   const api = createSolanaServices({
-    port, indexer: new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch, now: () => clock, pollMs: 60_000,
+    port, indexer: over.indexer ?? new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch, now: () => clock, pollMs: 60_000,
     mode: { get: () => mode.m, subscribe: (cb) => { mode.subs.add(cb); return () => mode.subs.delete(cb); } },
   });
   return { port, api, setClock: (s: number) => { clock = s * 1000; } };
@@ -281,5 +281,79 @@ describe("solana services: wallet", () => {
     const r = await run();
     expect(r.ok).toBe(true);
     expect(r.steps).toHaveLength(4);
+  });
+});
+
+/** An indexer that answers from a table of path → JSON (the served shapes of docs/build/INDEXER_API.md). */
+const served = (routes: Record<string, unknown>) => new Indexer("http://ix", async (u) => {
+  const path = u.replace("http://ix", "").split("?")[0]!;
+  return path in routes ? { ok: true, status: 200, json: async () => routes[path] } : { ok: false, status: 404, json: async () => ({}) };
+});
+
+describe("solana services: indexer shapes", () => {
+  it("takes the indexed wallet record (SOL-equivalent) in UI units, replaces the local call position and reads the rank", async () => {
+    const owner = "Owner1111111111111111111111111111111111111";
+    const indexer = served({
+      [`/v1/wallets/${owner}`]: { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 2.5, real: 0.1 }, positions: [
+        { id: "PosPda", kind: "call", label: "Call #0", side: "NO", size: 1, entry: 1, callId: "SBot:call:0", streamId: "SBot", status: "won", payout: 1.25, mode: "play", at: T0 * 1000 },
+      ] },
+      "/v1/leaderboard": [{ rank: 7, wallet: owner, name: "Owne…1111", pnl: 2.5, wins: 1, calls: 1, staked: 1, winRate: 1 }],
+    });
+    const { port, api } = setup({ indexer });
+    await openCall(port);
+    let last: import("../types").LiveCall | undefined;
+    const off = api.streams.subscribeCall("botball", (x) => { last = x; });
+    await flush();
+    await api.calls.place({ callId: last!.id, streamId: "botball", side: "NO", amount: 100, mode: "play" });
+    await flush(); await flush();
+    off();
+    const w = api.wallet.get();
+    const calls = w.positions.filter((p) => p.kind === "call");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ id: "PosPda", status: "won", size: 100, payout: 125, callId: last!.id, streamId: "botball", label: questions.botball![0] });
+    expect(w.pnl30).toEqual({ play: 250, real: 0.1 });
+    expect(w.rank).toBe(7);
+  });
+
+  it("shows an indexed call that has locked as open, and claims it once the indexer has it settled", async () => {
+    const owner = "Owner1111111111111111111111111111111111111";
+    const row = { id: "PosPda", kind: "call", label: "Call #0", side: "YES", size: 0.5, entry: 1, callId: "SBot:call:0", streamId: "SBot", status: "pending", mode: "play", at: T0 * 1000 };
+    const routes: Record<string, unknown> = { [`/v1/wallets/${owner}`]: { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [row] } };
+    const { port, api } = setup({ indexer: served(routes) });
+    await openCall(port);
+    let last: import("../types").LiveCall | undefined;
+    const off = api.streams.subscribeCall("botball", (x) => { last = x; });
+    await flush();
+    await api.calls.place({ callId: last!.id, streamId: "botball", side: "YES", amount: 50, mode: "play" });
+    off(); // the viewer leaves the room before the result
+    await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.kind === "call")!.status).toBe("open");
+    expect(port.claim).not.toHaveBeenCalled();
+    routes[`/v1/wallets/${owner}`] = { address: owner, balance: { play: 0, real: 0 }, pnl30: { play: 0, real: 0 }, positions: [{ ...row, status: "won", payout: 2 }] };
+    await port.connect(); // any wallet refresh
+    await flush(); await flush(); await flush();
+    expect(api.wallet.get().positions.find((p) => p.kind === "call")).toMatchObject({ status: "won", payout: 200 });
+    expect(port.claim).toHaveBeenCalledTimes(1);
+    expect(port.claim).toHaveBeenCalledWith({ call: "SBot:call:0", owner });
+  });
+
+  it("maps resolvers, disputes, vaults and the vault log from served shapes", async () => {
+    const indexer = served({
+      "/v1/resolvers": [{ name: "Res1…1111", wallet: "Res1111111111111111111111111111111111111111", tier: "Silver", stake: 100, accuracy: 0.9, votes: 20, status: "active" }],
+      "/v1/disputes": [{ id: "D1", callId: "CallX", question: "Q?", bond: 5, opener: "Abcd…wxyz", status: "open", endsAt: 1, votes: { uphold: 1, reject: 0 }, panel: 11 }],
+      "/v1/vaults": [{ id: "VaultTempo", name: "Tempo (Play)", tagline: "", navChange30d: 0.05, tvl: 120, agents: 5, quorum: [3, 5], risk: "High", drawdown: 0.01, alloc: [["Free", 120]], series: [100, 120], log: [], mode: "play", paused: false, kind: 2 }],
+      "/v1/vaults/log": [{ id: "s:0", vault: "VaultTempo", agent: "Ag…nt", text: "executed #1", signed: [3, 5], tx: "s", at: 1 }],
+    });
+    const { api } = setup({ indexer });
+    const r = (await api.resolvers.list())[0]!;
+    expect(r).toMatchObject({ accuracy: 90, tier: "Silver", stake: 100 });
+    expect((await api.resolvers.disputes())[0]).toMatchObject({ id: "D1", callId: "CallX", status: "open" });
+    const v = (await api.vaults.list()).find((x) => x.id === "tempo")!;
+    expect(v).toMatchObject({ tvl: 120, navChange30d: 5, drawdown: 1, quorum: [3, 5] });
+    const got: string[] = [];
+    const off = api.vaults.subscribeLog((e) => got.push(e.vault));
+    await flush();
+    off();
+    expect(got).toEqual(["tempo"]);
   });
 });

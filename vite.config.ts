@@ -2,8 +2,10 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "./",
+  // @onair/sdk's generated clients read process.env.NODE_ENV; the browser has no `process`.
+  define: { "process.env.NODE_ENV": JSON.stringify(mode === "production" ? "production" : "development") },
   plugins: [react()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   build: {
@@ -20,4 +22,4 @@ export default defineConfig({
     },
   },
   server: { host: true, port: 5173 },
-});
+}));

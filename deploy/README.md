@@ -12,6 +12,7 @@ creates a server or an account; the steps below assume you already have the box 
 | agents | no | 0.5 CPU, 256 MB | vault agents, Sentinel seeds, screening, verdicts, Higher or Lower host |
 | indexer | no (Caddy `/api/*`) | 0.5 CPU, 512 MB, profile `wave2` | follows the seven programs into Postgres; REST + WS API (docs/build/INDEXER_API.md) |
 | keeper | no | 0.25 CPU, 256 MB, profile `wave2` | cranks lock, settle, pot, finalize, panel draws, perps exits (docs/build/KEEPERS.md); needs `deploy/keys/keeper.json` |
+| relay | no (Caddy `/relay/*`) | 0.5 CPU, 384 MB, profile `wave2` | house feed fan-out, Onair Bridge feeds (checked with the Bridge's own FeedChecker), room chat with wallet sign-in and moderation (services/relay/README.md) |
 | house-runner, postgres | no | profile `wave2` | house runner chain writes stay off until `CHAIN_ADAPTER=solana` |
 
 ## 1. Prepare the box
@@ -123,3 +124,18 @@ cd ~/onair && git pull && cd deploy && docker compose up -d --build
 Volumes keep the models (`ollama_models`), the usage ledger (`gateway_data`), Caddy's certificates
 and the indexer database across updates. Back up `gateway_data`, `postgres_data` and `deploy/keys`
 (the keys offline only).
+
+## Local full stack (no box needed)
+
+`scripts/dev/fullstack.sh` runs the whole viewer path on one machine: solana-test-validator in Docker with
+every program from `target/deploy` (plus pm-AMM, the Metaplex stand-in and Meteora DBC at their real
+addresses), the local bootstrap (config, mints, vaults, the house creator and its three streams), Postgres,
+indexer, keeper, the AI gateway in dry run, house runner (`CHAIN_ADAPTER=solana`, local test beacon), agents,
+proof worker, relay and the app built with `VITE_DATA=solana`. Keys are generated per run under
+`target/fullstack/chain`; logs land in `target/fullstack/logs`. `scripts/dev/fullstack.sh smoke` also runs
+`scripts/dev/fullstack-smoke.mjs` in the Playwright image: Home, a live Botball call, a Play call with the
+burner wallet, settlement on chain, and the claimed payout in the wallet view. A loaded test validator's
+clock lags wall time by a second or two, which would make the runner and `lock_call` fix different drand
+rounds and void the window (everyone refunded), so the script runs the house runner with `HOUSE_CLOCK=chain`
+(dev only: it follows the validator's clock and opens windows mid beacon period). If a window still voids or
+the call loses, the smoke test calls again on a later window.

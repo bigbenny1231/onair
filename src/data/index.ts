@@ -40,13 +40,15 @@ const cache = new Map<string, unknown>();
 
 export function useLiveCall(streamId: string) {
   const [c, set] = useState<LiveCall>();
-  useEffect(() => api.streams.subscribeCall(streamId, set), [streamId]);
+  // Drop the previous stream's call: a stream with no call on chain must not show the last one.
+  useEffect(() => { set(undefined); return api.streams.subscribeCall(streamId, set); }, [streamId]);
   return c;
 }
 
 export function useChat(streamId: string, max = 60) {
   const [msgs, set] = useState<ChatMsg[]>([]);
-  useEffect(() => { set(seedChat()); return api.streams.subscribeChat(streamId, (m) => set((xs) => [...xs.slice(-max + 1), m])); }, [streamId, max]);
+  // Mock mode opens on sample lines; on chain the room starts empty and fills with real messages.
+  useEffect(() => { set(DATA_SOURCE === "mock" ? seedChat() : []); return api.streams.subscribeChat(streamId, (m) => set((xs) => [...xs.slice(-max + 1), m])); }, [streamId, max]);
   return msgs;
 }
 
@@ -100,6 +102,8 @@ export const money = (v: number, mode: Mode, d?: number) => (mode === "play" ? `
 export const pct = (v: number, d = 0) => `${v.toFixed(d)}%`;
 /** Parimutuel multiplier for a side at today's pools. The 2% fee comes from the losing pool, so it never drops below 1. */
 export const multiplier = (c: LiveCall, side: "YES" | "NO") => api.calls.multiplier(c, side);
+/** YES share of the pool in percent; an empty pool (a call nobody has made yet) reads as an even split. */
+export const yesShare = (c: Pick<LiveCall, "yesPool" | "noPool">) => (c.yesPool + c.noPool > 0 ? (c.yesPool / (c.yesPool + c.noPool)) * 100 : 50);
 /** When the call's current phase ends, and how long the phase runs, for rings and bars. */
 export function phaseClock(c: LiveCall): { endsAt: number; total: number } {
   switch (c.status) {

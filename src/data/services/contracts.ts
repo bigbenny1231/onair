@@ -30,7 +30,13 @@ export interface StreamService {
   sendChat(streamId: string, text: string): void;
 }
 
-export interface ChatMsg { id: string; who: string; text: string; kind?: "msg" | "call" | "system"; side?: Side; amount?: number }
+export interface ChatMsg {
+  id: string; who: string; text: string; kind?: "msg" | "call" | "system"; side?: Side; amount?: number;
+  /** Solana mode: the sender holds the stream's Show Coin (indexer badge); unset in mock mode. */
+  holder?: boolean;
+  /** Unit of a call line's amount (Play points or SOL); Play when unset. */
+  mode?: Mode;
+}
 
 export interface CallService {
   place(input: { callId: string; streamId: string; side: Side; amount: number; mode: Mode }): Promise<Receipt>;
@@ -204,10 +210,14 @@ export interface HouseService {
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */
-  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string }>;
+  verify(bundle: ReplayBundle): Promise<{ ok: boolean; hash: string; detail?: string }>;
 }
 
-export interface WalletState { balance: Record<Mode, number>; positions: Position[]; address: string; eligible: boolean; pnl30: Record<Mode, number> }
+export interface WalletState {
+  balance: Record<Mode, number>; positions: Position[]; address: string; eligible: boolean; pnl30: Record<Mode, number>;
+  /** Solana mode: 30-day leaderboard rank in the active mode (indexer), when ranked. */
+  rank?: number;
+}
 export interface WalletService {
   get(): WalletState;
   subscribe(cb: () => void): Unsub;

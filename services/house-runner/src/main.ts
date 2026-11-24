@@ -1,9 +1,26 @@
 /** House runner entry: `node src/main.ts` (Node 22.18+ runs the TypeScript directly). */
 import { loadConfig } from "./config.ts";
+import { ChainClock } from "./infra.ts";
 import { HouseRunner } from "./runner.ts";
 
 const cfg = loadConfig();
-const runner = new HouseRunner(cfg);
+let clock: ChainClock | undefined;
+if (cfg.clock === "chain") {
+  // Clock sysvar: slot u64, epoch_start_timestamp i64, epoch u64, leader_schedule_epoch u64, unix_timestamp i64
+  const rpc = process.env.SOLANA_RPC_URL!;
+  const readUnixSecs = async () => {
+    const r = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: ["SysvarC1ock11111111111111111111111111111111", { encoding: "base64", commitment: "processed" }] }) });
+    const j = (await r.json()) as { result?: { value?: { data: [string, string] } } };
+    const data = Buffer.from(j.result?.value?.data[0] ?? "", "base64");
+    if (data.length < 40) throw new Error("no Clock sysvar");
+    return Number(data.readBigInt64LE(32));
+  };
+  clock = new ChainClock(readUnixSecs);
+  await clock.calibrate();
+  setInterval(() => void clock!.sample().catch(() => undefined), 500).unref();
+  console.log(`${new Date().toISOString()} HOUSE_CLOCK=chain: following the local validator's clock (offset ${Math.round(clock.offsetMs)} ms)`);
+}
+const runner = new HouseRunner(cfg, clock ? { clock } : {});
 await runner.init();
 
 const shutdown = async (code: number) => {

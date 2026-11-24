@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import type { Stream } from "@/data/types";
-import { api, compact, useLiveCall } from "@/data";
+import { api, compact, useLiveCall, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { CountdownRing } from "../broadcast";
 import { Glow, LiveBadge } from "../ui";
@@ -16,7 +16,7 @@ export function CallCard({ s }: { s: Stream }) {
   const open = useUI((x) => x.open);
   const c = api.streams.creator(s.creatorId)!;
   if (!call) return <div className="skeleton h-[296px] w-[300px] shrink-0 rounded-[22px] md:w-[320px]" />;
-  const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
+  const yes = yesShare(call);
   const isOpen = call.status === "open";
   return (
     <Glow className="flex h-[296px] w-[300px] shrink-0 flex-col overflow-hidden rounded-[22px] md:w-[320px]">

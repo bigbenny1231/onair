@@ -1,8 +1,10 @@
 /**
  * Services on Solana: the same contracts as mock/, backed by a ChainPort (sdkPort.ts on @onair/sdk), the
  * indexer REST API (indexer.ts) and RPC websocket subscriptions. Money paths (calls, rides, markets, perps,
- * coins, vaults, bonds, resolvers, disputes, wallet, proof) read and write the chain. What has no chain side
- * yet (chat, house tick feed and coach cards, LiveKit go-live, Bridge keys, show packs) comes from `base`.
+ * coins, vaults, bonds, resolvers, disputes, wallet, proof) read and write the chain. The house feed, coach
+ * cards, replay bundles and room chat come from services/relay (relay.ts, house.ts); the house feed falls back
+ * to the in-browser sim while the relay is unreachable. What has no chain or relay side here (LiveKit go-live,
+ * Bridge keys and show packs, all Studio's) still comes from `base`.
  *
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
@@ -13,7 +15,9 @@ import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, wi
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
 import type { CallStatus, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry } from "../types";
-import type { Catalog, Indexer, IxCall } from "./indexer";
+import type { Catalog, Indexer, IxPosition } from "./indexer";
+import { solanaHouse } from "./house";
+import type { ChatClient, HouseFeed } from "./relay";
 import type { CallView, ChainPort, RideView, TxResult } from "./port";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
 
@@ -21,6 +25,8 @@ export interface ModeSource { get(): Mode; subscribe(cb: () => void): Unsub }
 export interface SolanaDeps {
   port: ChainPort; indexer: Indexer; catalog: Promise<Catalog>; base: Services; mode: ModeSource;
   proofUrl: string; fetch?: ProofFetch; now?: () => number;
+  /** services/relay: live house feed and room chat (absent: local sim, no chat). */
+  feed?: HouseFeed; chat?: ChatClient; relayUrl?: string; cluster?: "devnet" | "localnet" | "mainnet";
   /** Poll interval for things with no account to subscribe to (ms). */
   pollMs?: number;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
@@ -35,6 +41,8 @@ const sideCode = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
 const round = (v: number, mode: Mode) => +v.toFixed(mode === "play" ? 0 : 4);
 const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
 const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
+/** Placeholder texts the indexer serves when nobody published a question's text. */
+const defaultQuestion = (q?: string | null) => !q || /^Call #\d+$/.test(q) || q === "Survives the next rung?";
 
 /** Background reads must never surface as unhandled rejections (RPC down, account missing). */
 const quiet = (p: Promise<unknown>) => p.catch(() => undefined);
@@ -72,16 +80,45 @@ export function createSolanaServices(d: SolanaDeps): Services {
   async function refreshWallet() {
     const owner = port.owner();
     if (!owner) return;
-    const [bal, eligible, ix] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner)]);
+    const md = mode.get();
+    const [bal, eligible, ix, board] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500)]);
     const patch: Partial<WalletState> = { address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) } };
-    if (ix) patch.pnl30 = { play: ui("play", BigInt(ix.pnl30.play)), real: ui("real", BigInt(ix.pnl30.real)) };
-    const ixPositions = await indexer.positions(owner);
-    if (ixPositions) {
-      const mine = new Map(wallet.positions.map((p) => [p.id, p]));
-      for (const x of ixPositions) mine.set(x.id, { ...fromIndexerPosition(x), ...(mine.get(x.id) ?? {}) });
-      patch.positions = [...mine.values()].sort((a, b) => b.at - a.at);
+    if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
+    if (ix) {
+      patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };
+      // Indexed positions are the record once a transaction lands; keep local ones the indexer has not seen yet.
+      const served = ix.positions.map(fromIndexerPosition);
+      const ids = new Set(served.map((p) => p.id));
+      const addrOfKey = (k?: string) => calls.get(k ?? "")?.address ?? k;
+      const callsSeen = new Set(served.filter((p) => p.kind === "call").map((p) => addrOfKey(p.callId)));
+      const ridesSeen = new Set(served.filter((p) => p.kind === "ride").map((p) => p.rideId));
+      const keep = wallet.positions.filter((p) => !ids.has(p.id) && !(p.kind === "call" && callsSeen.has(addrOfKey(p.callId))) && !(p.kind === "ride" && ridesSeen.has(p.rideId)));
+      const merged = served.map((p) => {
+        const mine = wallet.positions.find((x) => x.id === p.id) ?? wallet.positions.find((x) => x.kind === p.kind && ((p.kind === "call" && addrOfKey(x.callId) === addrOfKey(p.callId)) || (p.kind === "ride" && x.rideId === p.rideId)));
+        if (!mine) return p;
+        const closedPerp = p.kind === "perp" && p.status === "closed" ? { sym: mine.sym, side: mine.side, size: mine.size, lev: mine.lev, entry: mine.entry } : {};
+        return { ...p, label: mine.label, tx: p.tx ?? mine.tx, ...closedPerp };
+      });
+      patch.positions = [...merged, ...keep].sort((a, b) => b.at - a.at);
+      // Settled calls pay out on claim (anyone may send it; the payout goes to the owner's wallet account).
+      for (const p of served) if (p.kind === "call" && (p.status === "won" || p.status === "closed") && p.callId) void quiet(claimDue(addrOfKey(p.callId) ?? p.callId, owner));
     }
     setWallet(patch);
+  }
+  const claimTries = new Map<string, number>(); // call → attempts (at most 3)
+  const claiming = new Set<string>();
+  async function claimDue(call: string, owner: string) {
+    const n = claimTries.get(call) ?? 0;
+    if (n >= 3 || claiming.has(call)) return;
+    claiming.add(call);
+    try {
+      const pos = await port.callPosition(call, owner);
+      if (!pos || pos.claimed) { claimTries.set(call, 3); return; }
+      claimTries.set(call, n + 1);
+      await port.claim({ call, owner });
+      claimTries.set(call, 3);
+      afterTx();
+    } catch { /* tried again on a later refresh */ } finally { claiming.delete(call); }
   }
   port.onOwner(() => { void quiet(refreshWallet()); });
   const walletPoll = setInterval(() => { if (port.owner()) void quiet(refreshWallet()); }, pollMs * 2);
@@ -94,15 +131,24 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---------------------------------------------------------------- calls: registry, questions, live state
   const calls = new Map<string, { address: string; stream: string; streamId: string; mode: Mode; view?: CallView; live?: LiveCall }>();
   const callKey = (v: { index: number; stream: string }) => `#${v.index}·${v.stream.slice(0, 4)}`;
+  /** The UI key for a call address: the one the live view registered, else the address itself. */
+  function keyFor(address: string, stream: string, streamId: string | undefined, m: Mode): string {
+    for (const [k, c] of calls) if (c.address === address) return k;
+    calls.set(address, { address, stream, streamId: streamId ?? "", mode: m });
+    return address;
+  }
   const qCache = new Map<string, string>();
   async function questionFor(streamId: string, hash: string, fromIx?: string | null): Promise<string> {
-    if (fromIx) { qCache.set(hash, fromIx); return fromIx; }
+    if (fromIx && !defaultQuestion(fromIx)) { qCache.set(hash, fromIx); return fromIx; }
     if (qCache.has(hash)) return qCache.get(hash)!;
+    const live = d.feed?.questions.get(hash);
+    if (live) { qCache.set(hash, live); return live; }
     for (const q of [...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : [])]) {
       if ((await sha256HexBytes(q)) === hash) { qCache.set(hash, q); return q; }
     }
     const t = (await indexer.question(hash))?.text;
     if (t) { qCache.set(hash, t); return t; }
+    // not cached: the house feed may publish it a moment later
     return "What happens next?";
   }
 
@@ -126,12 +172,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
   /** Settle local call positions once a call's verdict lands on chain; claims go to the internal wallet. */
   const settled = new Set<string>();
   async function onResolved(key: string, v: CallView) {
-    if (settled.has(key)) return;
-    settled.add(key);
     const owner = port.owner();
+    if (settled.has(key) || !owner) return;
+    settled.add(key);
     const mine = wallet.positions.filter((p) => p.kind === "call" && p.callId === key && p.status === "open");
-    if (!owner || !mine.length) return;
     const pos = await port.callPosition(v.address, owner);
+    if (!mine.length && !pos) return;
     const voided = v.phase === CALL_PHASE.VOIDED || v.outcome === OUTCOME.VOID;
     const out = sideOf(v.outcome);
     for (const p of mine) {
@@ -140,20 +186,19 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const payout = won ? round(winPayout(p.size, sol(v.mode, v.yesPool), sol(v.mode, v.noPool), p.side as Side), p.mode) : 0;
       updatePosition(p.id, { status: won ? "won" : "lost", payout });
     }
-    if (pos && !pos.claimed) { try { await port.claim({ call: v.address, owner }); } catch { /* claimable later; balance refresh shows it */ } }
+    if (pos && !pos.claimed) await claimDue(v.address, owner);
     afterTx();
   }
 
-  async function historyFor(streamAddress: string, streamId: string, index: number, m: Mode): Promise<Side[]> {
+  async function historyFor(streamAddress: string, current: string, index: number): Promise<Side[]> {
     const ix = await indexer.calls(streamAddress, 12);
-    if (ix) return ix.filter((c) => c.index < index).map((c) => sideOf(c.outcome)).filter((s): s is Side => !!s).slice(0, 10).reverse();
+    if (ix) return ix.filter((c) => c.id !== current && c.status === "resolved" && !c.voided && c.outcome).map((c) => c.outcome as Side).slice(0, 10).reverse();
     const out: Side[] = [];
     for (let i = index - 1; i >= Math.max(0, index - 10); i--) {
       const { view } = await port.callAt(streamAddress, i);
       const s = view && sideOf(view.outcome);
       if (s) out.unshift(s);
     }
-    void streamId; void m;
     return out;
   }
 
@@ -177,10 +222,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const { address, view } = await port.callAt(sAddr, s.nextCall - 1);
       if (!view || !alive) return;
       const key = callKey(view);
-      if (cur?.key === key) { cur.view = view; emit(); return; }
-      const ixCall: IxCall | undefined = (await indexer.calls(sAddr, 1))?.find((c) => c.address === address);
+      if (cur?.key === key) {
+        cur.view = view;
+        if (cur.question === "What happens next?") { const q = d.feed?.questions.get(view.questionHash); if (q) { cur.question = q; qCache.set(view.questionHash, q); } }
+        emit(); return;
+      }
+      const ixCall = (await indexer.calls(sAddr, 1))?.find((c) => c.id === address);
       const question = await questionFor(streamId, view.questionHash, ixCall?.question);
-      const history = await historyFor(sAddr, streamId, view.index, m);
+      const history = await historyFor(sAddr, address, view.index);
       calls.set(key, { address, stream: sAddr, streamId, mode: m, view });
       drop();
       cur = { key, view, question, history };
@@ -223,7 +272,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       if (rung) calls.set(callKey(rung), { address: rung.address, stream: sAddr, streamId, mode: m, view: rung });
       const ix = await indexer.currentRide(sAddr);
       const question = await questionFor(streamId, rv.questionHash, ix?.question);
-      const history = (ix?.history ?? []).map((h) => ({ rung: h.rung, step: Number(h.step), survived: h.survived, callId: h.call }));
+      const history = (ix?.history ?? []).map((h) => ({ rung: h.rung, step: Number(h.step), survived: h.survived, callId: keyFor(h.callId, sAddr, streamId, m) }));
       const r = toRide(rv, rung, streamId, question, history);
       rides.set(streamId, r); rideAddr.set(r.id, { address: rv.address, mode: m });
       if (rv.status === RIDE_STATUS.BUSTED) for (const p of wallet.positions) if (p.kind === "ride" && p.rideId === rv.address && p.status === "open") updatePosition(p.id, { status: "lost", payout: 0, rungs: rv.rungs - (p.rung ?? 1) + 1 });
@@ -242,13 +291,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
   async function marketRow(m: SegmentMarket, md: Mode): Promise<SegmentMarket | undefined> {
     const link = addrOf(catalog.markets, "id", m.id, md);
     if (!link) return undefined;
-    const ix = (await indexer.markets())?.find((x) => x.link === link);
+    const ix = (await indexer.markets())?.find((x) => x.id === link);
     const mv = await port.market(link);
     const yesR = mv ? sol(md, mv.reserveYes) : 1, noR = mv ? sol(md, mv.reserveNo) : 1;
-    // Exact price from the indexer (pm-AMM curve); else the reserve ratio as an estimate.
-    const yes = ix ? ix.yesPriceBps / 100 : (noR / (yesR + noR)) * 100;
+    // Settled: the outcome. Open: the pool's reserve ratio (the program's curve sets each fill).
+    const yes = mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : (noR / (yesR + noR)) * 100;
     marketState.set(m.id, { link, mode: md, yesR, noR, yes });
-    return { ...m, yes: Math.round(yes), volume: ix ? sol(md, BigInt(ix.volume)) : 0 };
+    return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0 };
   }
 
   // ---------------------------------------------------------------- perps
@@ -285,8 +334,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---------------------------------------------------------------- vault log + resolvers
   let vlog: VaultLogEntry[] = [];
   const vlogHub = new Hub<VaultLogEntry>();
+  /** vault account address → app vault id (sentinel, oracle, ...) */
+  const vaultIds = new Map<string, string>();
   async function pollVaultLog() {
-    const xs = await indexer.vaultLog();
+    if (!vaultIds.size) {
+      await ready;
+      for (const r of (await indexer.vaults()) ?? []) { const id = catalog.vaults.find((c) => c.kind === r.kind)?.id; if (id) vaultIds.set(r.id, id); }
+    }
+    const xs = (await indexer.vaultLog())?.map((e) => ({ ...e, vault: vaultIds.get(e.vault) ?? e.vault }));
     if (!xs) return;
     const seen = new Set(vlog.map((e) => e.id));
     const fresh = xs.filter((e) => !seen.has(e.id));
@@ -315,8 +370,13 @@ export function createSolanaServices(d: SolanaDeps): Services {
       creator: base.streams.creator,
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       subscribeCall,
-      subscribeChat: (sid: string, cb: (m: ChatMsg) => void) => base.streams.subscribeChat(sid, cb),
-      sendChat: (sid, text) => base.streams.sendChat(sid, text),
+      subscribeChat(sid: string, cb: (m: ChatMsg) => void) {
+        if (d.chat) return d.chat.subscribe(sid, cb);
+        // No relay configured: there is no chat to show, and no sample chat either.
+        const t = setTimeout(() => cb({ id: "no-relay", who: "Onair", text: "Chat is off: this deployment has no relay (VITE_RELAY_URL)", kind: "system" }), 0);
+        return () => clearTimeout(t);
+      },
+      sendChat: (sid, text) => { void d.chat?.send(sid, text); },
     },
 
     calls: {
@@ -408,10 +468,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ready; const md = mode.get();
         const ix = await indexer.perps();
         const rows = await Promise.all(fxPerps.filter((p) => perpAddr(p.sym, md)).map(async (p): Promise<Perp> => {
-          const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.address === a);
+          const a = perpAddr(p.sym, md)!; const row = ix?.find((x) => x.id === a);
           const mark = (await readMark(p.sym)) ?? p.mark;
-          const series = (await indexer.marks(a, Math.floor(now() / 1000) - 86_400))?.map((s) => ({ time: s.time, value: Number(s.value) / 10_000 })) ?? [{ time: Math.floor(now() / 1000), value: mark }];
-          return { ...p, mark, change24h: row?.change24h ?? 0, oi: row ? sol(md, BigInt(row.oiLong) + BigInt(row.oiShort)) : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series };
+          const series = row?.series.length ? row.series : [{ time: Math.floor(now() / 1000), value: mark }];
+          return { ...p, mark, change24h: row ? +(row.change24h * 100).toFixed(1) : 0, oi: row ? row.oi : 0, borrowPerHour: borrow.get(p.sym) ?? p.borrowPerHour, series };
         }));
         return rows;
       },
@@ -458,10 +518,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ready; const md = mode.get();
         const ix = await indexer.coins();
         return fxCoins.filter((c) => coinMint(c.sym, md)).map((c): Coin => {
-          const row = ix?.find((x) => x.sym === c.sym && x.mode === md);
-          if (row) supply.set(c.sym, Number(BigInt(row.supply)) / 10 ** COIN_DECIMALS / 1e6);
+          const row = ix?.find((x) => x.mint === coinMint(c.sym, md));
+          // Supply, holders and top holders live in the DBC pool, which the indexer does not follow: it serves
+          // them only where meta was published; otherwise the coin shows no holder numbers rather than samples.
+          if (row?.supply) supply.set(c.sym, row.supply);
           void quiet(refreshHeld(c.sym, md));
-          return row ? { ...c, supply: supply.get(c.sym)!, holders: row.holders, change24h: row.change24h, topHolders: row.topHolders.map((h) => ({ name: shortAddr(h.owner), amount: Number(BigInt(h.amount)) / 10 ** COIN_DECIMALS })) } : { ...c, supply: supply.get(c.sym)! };
+          return { ...c, supply: supply.get(c.sym)!, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
         });
       },
       price: (sym) => base.coins.curvePrice(supply.get(sym) ?? 1),
@@ -507,7 +569,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return fxVaults.map((v): Vault => {
           const kind = catalog.vaults.find((c) => c.id === v.id)?.kind;
           const row = ix?.find((x) => x.kind === kind && x.mode === md);
-          return row ? { ...v, tvl: sol(md, BigInt(row.tvl)), navChange30d: row.navChange30d, drawdown: row.drawdown, agents: row.agents, quorum: row.quorum, series: row.series.length ? row.series : v.series } : v;
+          if (row) vaultIds.set(row.id, v.id);
+          return row
+            ? { ...v, tvl: row.tvl, navChange30d: +(row.navChange30d * 100).toFixed(2), drawdown: +(row.drawdown * 100).toFixed(2), agents: row.agents, quorum: row.quorum, alloc: row.alloc, series: row.series.length > 1 ? row.series : [row.tvl, row.tvl], log: row.log }
+            : { ...v, tvl: 0, navChange30d: 0, drawdown: 0, series: [0, 0], log: [] };
         });
       },
       async deposit({ id, amount, mode: md }) {
@@ -548,10 +613,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         ];
         const out: Proof = {
           callId, question: live?.question ?? "", outcome: sideOf(v?.outcome ?? 0) ?? live?.outcome ?? "YES", confidence: v ? v.confidenceBps / 100 || 100 : 0, grade,
-          steps, frames: [], resolvers: (ix?.panel ?? []).map((r) => ({ name: shortAddr(r.wallet), vote: sideOf(r.vote) ?? "YES", stake: sol(reg.mode, BigInt(r.stake)) })),
+          steps, frames: [], resolvers: ix?.resolvers ?? [],
           feedSig: ix?.feedSig ?? undefined,
           root: { kind: s?.kind === "house" ? "checkpoint" : "frame", hash: fr?.root ?? v?.evidenceRoot ?? "" },
-          drandRound: v?.drandRound || live?.drandRound, disputeEndsAt: (v?.disputeEndsAt ?? 0) * 1000, slot: ix?.slot ?? 0, sig: ix?.tx ?? "",
+          drandRound: v?.drandRound || live?.drandRound, disputeEndsAt: (v?.disputeEndsAt ?? 0) * 1000, slot: ix?.slot ?? 0, sig: ix?.sig ?? "",
         };
         return out;
       },
@@ -567,7 +632,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async list() {
         const owner = port.owner();
         const ix = await indexer.resolvers();
-        const rows = ix ? ix.map((r) => ({ wallet: r.wallet, stake: BigInt(r.stake), votesCorrect: r.votesCorrect, votesWrong: r.votesWrong, votesMissed: r.votesMissed, onPanel: r.onPanel })) : (await port.resolvers()).map((r) => ({ ...r, onPanel: false }));
+        if (ix) return ix.map(({ wallet: w, ...r }): Resolver => ({ ...r, name: w === owner ? "you" : r.name, accuracy: +(r.accuracy * 100).toFixed(1), you: w === owner }));
+        const rows = (await port.resolvers()).map((r) => ({ ...r, onPanel: false }));
         return rows.map((r): Resolver => {
           const votes = r.votesCorrect + r.votesWrong;
           return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol("play", r.stake), accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: r.onPanel ? "panel" : "active" };
@@ -576,7 +642,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async disputes() {
         const ix = await indexer.disputes();
         const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
-        if (ix) return ix.map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.call)?.[0] ?? shortAddr(x.call), question: x.question ?? "", bond: sol(x.mode, BigInt(x.bond)), opener: shortAddr(x.disputer), status: stat(x.status), endsAt: x.endsAt * 1000, votes: x.votes, panel: x.panel }));
+        if (ix) return ix.map((x) => ({ ...x, callId: [...calls.entries()].find(([, c]) => c.address === x.callId)?.[0] ?? shortAddr(x.callId) }));
         return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11 }));
       },
       subscribe: (cb) => resHub.on(cb),
@@ -622,7 +688,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
 
     shows: d.studio?.shows ?? base.shows,
-    house: base.house,
+    house: solanaHouse({
+      feed: d.feed, base: base.house, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "localnet", fetch: d.fetch as typeof fetch | undefined,
+      resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
+    }),
 
     wallet: {
       get: () => wallet,
@@ -640,17 +709,22 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
   };
 
-  function fromIndexerPosition(x: { id: string; kind: Position["kind"]; mode: Mode; status: Position["status"]; at: number; tx: string; [k: string]: unknown }): Position {
-    const md = x.mode; const big = (k: string) => (x[k] != null ? BigInt(String(x[k])) : 0n);
-    const p: Position = { id: x.id, kind: x.kind, label: String(x.label ?? x.sym ?? x.kind), size: 0, entry: 0, status: x.status, mode: md, at: x.at * 1000, tx: x.tx };
-    switch (x.kind) {
-      case "call": { const key = [...calls.entries()].find(([, c]) => c.address === x.call)?.[0]; return { ...p, side: big("yes") > 0n || x.side === 1 ? "YES" : "NO", size: ui(md, big("amount")), payout: ui(md, big("payout")), callId: key, streamId: streamIdOf(String(x.stream)) }; }
-      case "ride": return { ...p, side: "NO", size: ui(md, big("stake")), entry: Number(big("entryIndex")) / 1e9, rideId: String(x.ride), payout: ui(md, big("payout")), rungs: Number(x.rungs ?? 0), streamId: streamIdOf(String(x.stream)) };
-      case "perp": return { ...p, sym: String(x.sym), label: String(x.sym), side: x.side === 1 ? "SHORT" : "LONG", size: ui(md, big("collateral")), lev: Number(x.leverage), entry: Number(big("entry")) / 10_000, knockOut: Number(big("koYes")) / 10_000, maxGain: ui(md, big("maxGain")) };
-      case "market": return { ...p, side: x.side === 2 ? "NO" : "YES", size: ui(md, big("cost")), shares: sol(md, big("shares")), marketId: catalog.markets.find((m) => m.play === x.link || m.real === x.link)?.id };
-      case "coin": return { ...p, sym: String(x.sym), label: `$${String(x.sym)}`, size: Number(big("amount")) / 10 ** COIN_DECIMALS, entry: 0 };
-      case "vault": return { ...p, size: ui(md, big("deposited")), entry: 1 };
+  /** An indexed position (SOL-equivalent amounts, addresses for ids) in the UI's units and keys. */
+  function fromIndexerPosition(x: IxPosition): Position {
+    const md = x.mode; const u = (v?: number) => (v == null ? undefined : round(toUnit(v, md), md));
+    const { pnl: _pnl, ...rest } = x;
+    const streamId = x.streamId ? streamIdOf(x.streamId) : undefined;
+    // The indexer only has positions that landed; its "pending" is a call that has locked and awaits its result, which
+    // the app shows as open ("pending" here means a transaction still confirming).
+    const status = x.kind === "call" && x.status === "pending" ? "open" : x.status;
+    const p: Position = { ...rest, status, size: u(x.size) ?? 0, payout: u(x.payout), maxGain: u(x.maxGain), streamId };
+    if (x.kind === "call" && x.callId) {
+      p.callId = keyFor(x.callId, x.streamId ?? "", streamId, md);
+      const q = calls.get(p.callId)?.live?.question;
+      if (q && defaultQuestion(p.label)) p.label = q;
     }
+    if (x.kind === "ride") p.label = (streamId && rides.get(streamId)?.question) || p.label;
+    return p;
   }
 }
 

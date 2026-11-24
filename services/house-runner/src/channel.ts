@@ -51,6 +51,8 @@ export interface ChannelDeps {
   emit: (e: FeedEvent) => void;
   log: (m: string) => void;
   publicBaseUrl: string;
+  /** HOUSE_CLOCK=chain only: delay a window's open to this time (see alignOpenToRound). */
+  alignOpen?: (at: number) => number;
 }
 
 export interface CurrentWindow {
@@ -192,7 +194,11 @@ export abstract class HouseChannel<S> {
   }
 
   private async handleEvent(at: number): Promise<void> {
-    if (this.phase === "verdict") return this.open(at);
+    if (this.phase === "verdict") {
+      const t = this.deps.alignOpen?.(at) ?? at;
+      if (t > at) { this.phaseEndsAt = t; return; }
+      return this.open(at);
+    }
     if (this.phase === "open") return this.lock(at);
     if (this.phase === "beacon") {
       const cur = this.cur!;
@@ -301,7 +307,8 @@ export abstract class HouseChannel<S> {
     cur.recorder.start(run, initial);
     this.phase = "watch";
     this.prevEntropy = entropy;
-    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at) });
+    const call = this.deps.chain.callFor?.(this.name, cur.windowId);
+    this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}) });
     const c0 = await run.begin();
     this.signCheckpoint(cur.windowId, c0, cur);
     this.sinceCkpt = 0;
@@ -340,6 +347,7 @@ export abstract class HouseChannel<S> {
       bundleUrl,
       ...(reveal ? { reveal } : {}),
       summary: display.summary,
+      ...(this.deps.chain.callFor?.(this.name, cur.windowId) ? { call: this.deps.chain.callFor!(this.name, cur.windowId) } : {}),
     });
     if (outcome === "VOID") throw new Error("a played window cannot be void");
     await this.deps.chain.settle({ channel: this.name, windowId: cur.windowId, outcome, drandRound: cur.round!, verdictMsg, verdictSig, checkpointRoot: bundle.verdict.checkpointRoot, bundleUrl });

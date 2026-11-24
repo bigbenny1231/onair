@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Ride } from "@/data/types";
-import { compact, fmt, phaseClock } from "@/data";
+import { compact, fmt, phaseClock, yesShare } from "@/data";
 import { useRemaining, useTween } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
@@ -74,7 +74,7 @@ export function SplitBar({ yes, className, thick, showLabels = true, outcome }: 
 export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; compactMode?: boolean; ride?: Ride }) {
   const reduce = useReducedMotion();
   if (!call) return null;
-  const yes = (call.yesPool / (call.yesPool + call.noPool)) * 100;
+  const yes = yesShare(call);
   return (
     <AnimatePresence mode="wait">
       <motion.div key={call.id} className="pointer-events-none flex items-stretch overflow-hidden rounded-[12px] shadow-float"

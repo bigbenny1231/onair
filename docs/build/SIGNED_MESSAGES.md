@@ -178,3 +178,19 @@ change it with `update_params`). Window: `DISPUTE_WINDOW = 600 s` from `settled_
 sized on. Overturn slashes `min(bond_now, max(pot, dispute_bond))` from the creator's bond into the core dispute pool, refunds the
 disputer's bond, and pays the disputer a reward of `min(dispute_bond, slash)`. Payouts already made under
 the original outcome are never clawed back.
+
+## 8. Chat sign-in (services/relay, off chain)
+
+Room chat has no accounts. The relay sends each chat socket a fresh 32-byte nonce (64 lowercase hex) in its
+`hello`. To post, the wallet signs, with the standard Solana `signMessage` (Ed25519 over the raw bytes, no
+prefix), the UTF-8 text
+
+```
+ONAIR/CHAT/AUTH/v1
+wallet: <base58 address>
+nonce: <nonce hex>
+```
+
+with `\n` line ends and no trailing newline. The relay checks the signature against the address, then rotates
+the nonce, so one signature signs in one socket once. It carries no amount, no instruction and nothing a
+program accepts; it only names the wallet that speaks in chat.

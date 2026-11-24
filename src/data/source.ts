@@ -7,14 +7,17 @@
 export type DataSource = "mock" | "solana";
 export const DATA_SOURCE: DataSource = import.meta.env.VITE_DATA === "solana" ? "solana" : "mock";
 export const onChain = DATA_SOURCE === "solana";
+/** Where solana mode runs (VITE_CLUSTER, default localnet), as copy says it. */
+const CLUSTER = (import.meta.env.VITE_CLUSTER as string | undefined) ?? "localnet";
+export const chainName = CLUSTER === "mainnet" ? "Solana" : CLUSTER === "devnet" ? "Solana devnet" : "a local Solana validator";
 
 export const copy = onChain
   ? {
-      settledBy: "Settled on Solana devnet by Proof of Moment",
-      resultLine: "Proof on Solana devnet · next call in a moment",
+      settledBy: `Settled on ${chainName} by Proof of Moment`,
+      resultLine: `Proof on ${chainName} · next call in a moment`,
       settles: "At close · verified on Solana",
       confirming: "Confirming on Solana…",
-      programLine: "onair_calls · Solana devnet",
+      programLine: `onair_calls · ${chainName}`,
       frameTicks: "Green ticks = frame hashes on Solana",
       launchSteps: ["Creator bond checked", "Name and ticker screened", "Screening attested on chain", "Coin registered with onair_coins", "DBC pool opened"],
     }

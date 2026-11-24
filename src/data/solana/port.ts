@@ -34,6 +34,8 @@ export interface ChainPort {
   owner(): string | undefined;
   onOwner(cb: () => void): Unsub;
   connect(): Promise<string>;
+  /** Signs raw bytes with the connected wallet (chat sign-in); absent when the wallet cannot. */
+  signMessage?(message: Uint8Array): Promise<Uint8Array>;
   /** Seconds since epoch from the cluster clock (falls back to the local clock). */
   nowSecs(): number;
 

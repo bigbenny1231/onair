@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, money, multiplier, streams, useLiveCall, useWallet } from "@/data";
+import { api, compact, money, multiplier, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -67,7 +67,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
   const { open, mode, toast } = useUI();
   const w = useWallet();
   const mine = call ? w.positions.find((p) => p.callId === call.id) : undefined;
-  const yes = call ? (call.yesPool / (call.yesPool + call.noPool)) * 100 : 50;
+  const yes = call ? yesShare(call) : 50;
   return (
     <section className="relative h-[100svh] w-full snap-start snap-always overflow-hidden">
       {near && <StreamVideo src={s.video} poster={s.poster} play={active} priority={active} />}

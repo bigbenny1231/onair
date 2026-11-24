@@ -203,6 +203,40 @@ services:
     mem_limit: 256m
     logging: *logging
 
+  # One WebSocket relay for browsers: house feed fan-out, Onair Bridge feeds (checked frame by frame),
+  # room chat (wallet-signed sign-in, rate limits, moderation through the AI gateway). Public at /relay/*.
+  relay:
+    profiles: [wave2]
+    build:
+      context: ..
+      dockerfile: services/relay/Dockerfile
+    image: onair/relay:local
+    restart: unless-stopped
+    environment:
+      HOUSE_FEED_URL: ws://house-runner:8090/feed
+      HOUSE_HTTP_URL: http://house-runner:8090
+      INDEXER_URL: http://indexer:8080
+      INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      # "logging" (show every line, log it) or "gateway" (chat_moderation job on the local guard model).
+      RELAY_MODERATION: ${RELAY_MODERATION:-logging}
+      RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
+      GATEWAY_URL: http://ai-gateway:8787
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
+      RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
+      RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}
+      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:-}
+      RELAY_SETTLE_URL: ${RELAY_SETTLE_URL:-}
+      RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-*}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      HOST: 0.0.0.0
+      PORT: "8795"
+    networks: [internal]
+    depends_on: [house-runner, indexer]
+    cpus: 0.5
+    mem_limit: 384m
+    logging: *logging
+
   proof-worker:
     profiles: [wave2]
     build: ../services/proof-worker

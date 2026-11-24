@@ -5,18 +5,19 @@
  *   VITE_CLUSTER        devnet | localnet | mainnet (burner Play keys and airdrops only off mainnet)
  *   VITE_INDEXER_URL    indexer REST base (docs/build/INDEXER_API.md); empty = getProgramAccounts fallback
  *   VITE_CATALOG_URL    catalog JSON when there is no indexer (default ./catalog.json)
+ *   VITE_RELAY_URL      services/relay base (http or ws): live house feed, room chat, replay bundles, Studio's Bridge
+ *                       status (GET /bridges/:feedKey); empty = local sim, no chat, Bridge status from chain only
  *   VITE_PROOF_URL      proof worker HTTP base for Verify clip (docs/build/PROOF_WORKER.md; default /proof)
  *   VITE_SESSION_KEYS   on | off: one approval, then calls and rides are signed by an in-memory session key
  *   VITE_SESSION_CAP    session spend cap in base units (default 10000000000 = 10,000 pts or 10 SOL)
  *   VITE_AGENTS_URL     agents base for Studio coin screening (POST /studio/screen-coin); empty = launch refused
- *   VITE_RELAY_URL      Bridge relay HTTP base for Studio's Bridge status (GET /bridges/:feedKey); empty = chain only
  *   VITE_COIN_URI_BASE  prefix for Show Coin metadata uris (screened and bound on chain); default empty
  */
 export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
-  indexerUrl?: string; catalogUrl: string; proofUrl: string;
+  indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
-  agentsUrl?: string; relayUrl?: string; coinUriBase?: string;
+  agentsUrl?: string; coinUriBase?: string;
 }
 
 const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
@@ -32,13 +33,13 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     rpcUrl, cluster,
     wsUrl: over.wsUrl ?? env.VITE_RPC_WS ?? wsFor(rpcUrl),
     indexerUrl: over.indexerUrl ?? (env.VITE_INDEXER_URL || undefined),
+    relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),
     catalogUrl: over.catalogUrl ?? env.VITE_CATALOG_URL ?? "./catalog.json",
     proofUrl: over.proofUrl ?? env.VITE_PROOF_URL ?? "/proof",
     sessionKeys: over.sessionKeys ?? env.VITE_SESSION_KEYS !== "off",
     sessionCap: over.sessionCap ?? BigInt(env.VITE_SESSION_CAP ?? "10000000000"),
     sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
     agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
-    relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
   };
 }
