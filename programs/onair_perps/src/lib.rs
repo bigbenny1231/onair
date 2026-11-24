@@ -76,9 +76,13 @@ pub const CUT_GAP_DIVISOR: i64 = 4;
 /// Wave 1h: the settlement mark averages this long before the cut (eight 15 s windows), from samples clamped to
 /// within `MAX_SPOT_STEP_PPM` of the mark one window earlier, so moving it means holding a pushed pool for minutes.
 pub const CUT_TWAP_SECS: u32 = 120;
-/// Wave 1h: after this long past the cut, settle_cut takes a partial-weight average (any weight) so one missed
-/// poke never strands a perp.
-pub const CUT_GRACE_SECS: i64 = 3_600;
+/// Wave 1h / P2-07: after this long past the cut, settle_cut takes a partial-weight average (at least
+/// `CUT_MIN_PARTIAL_SECS` of the TWAP window) so one missed poke never strands a perp or delays it by more than 5 minutes.
+pub const CUT_GRACE_SECS: i64 = 300;
+/// P2-07: the least TWAP weight a post-grace settle_cut accepts (seconds of the `CUT_TWAP_SECS` window).
+pub const CUT_MIN_PARTIAL_SECS: u64 = 60;
+/// P2-05: one perp market may hold at most this share (bps) of the Tempo allowance's `max_outstanding` as reserve.
+pub const PER_MARKET_DRAW_BPS: u64 = 2_500;
 /// Wave 1h: open notional per side is capped at this share (bps) of the pm-AMM pool's depth at the cut
 /// (L0 x sqrt(end - cut), in collateral units), scaled by the side's entry price (`oi_fits`). Measured on the real
 /// pm-AMM (pool fees about 2% each way): holding a push that moves the cut mark costs more than it gains on any
@@ -606,6 +610,8 @@ pub enum PerpsError {
     MarkLagging,
     #[msg("open interest on this side is at its cap for the pool's depth")]
     OpenInterestCap,
+    #[msg("this market already holds its share of the Tempo allowance; try a smaller position or wait for exits")]
+    MarketDrawCap,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -736,6 +742,25 @@ fn settle_latched(x: &ExitAccounts, m: &mut PerpMarket, p: &PerpPosition) -> Res
     finish_exit(x, m, p, s, reason, mark)
 }
 
+fn close_inner(ctx: Context<Exit>, min_payout: u64) -> Result<()> {
+        require_keys_eq!(ctx.accounts.signer.key(), ctx.accounts.position.owner, PerpsError::NotOwner);
+        let now = Clock::get()?.unix_timestamp;
+        let p: PerpPosition = (**ctx.accounts.position).clone();
+        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        require!(now < m.cut_ts, PerpsError::PastCut);
+        let mark = m.trade_mark(now)?;
+        // Wave 1h: no close at a mark that is still catching up with the pool (either way).
+        require!(!m.lagging(), PerpsError::MarkLagging);
+        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
+        let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
+        let reason = if s.knocked { exit::KNOCKOUT } else { exit::CLOSE };
+        require!(s.payout >= min_payout, PerpsError::Slippage);
+        finish_exit(&x, &mut m, &p, s, reason, mark)
+}
+
 #[program]
 pub mod onair_perps {
     use super::*;
@@ -863,6 +888,12 @@ pub mod onair_perps {
             }
             let q = pm::quote_open(side_e, entry, collateral, leverage, m.gain_cap_k, m.open_fee_bps, m.max_leverage)
                 .map_err(map_quote_err)?;
+            // P2-05: one market cannot reserve more than its share of the allowance and starve the other perps
+            let cap = (ctx.accounts.allowance.max_outstanding as u128) * (PER_MARKET_DRAW_BPS as u128) / 10_000;
+            require!(
+                (m.total_reserved as u128).checked_add(q.reserve as u128).ok_or(PerpsError::Overflow)? <= cap,
+                PerpsError::MarketDrawCap
+            );
             (q, entry, m.next_position_id, m.borrow_bps_hour, m.mode)
         };
 
@@ -973,21 +1004,14 @@ pub mod onair_perps {
 
     /// Owner closes at the current mark (allowed while frozen; not after the cut).
     pub fn close(ctx: Context<Exit>) -> Result<()> {
-        require_keys_eq!(ctx.accounts.signer.key(), ctx.accounts.position.owner, PerpsError::NotOwner);
-        let now = Clock::get()?.unix_timestamp;
-        let p: PerpPosition = (**ctx.accounts.position).clone();
-        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
-        let mut m = ctx.accounts.perp_market.load_mut()?;
-        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
-        require!(now < m.cut_ts, PerpsError::PastCut);
-        let mark = m.trade_mark(now)?;
-        // Wave 1h: no close at a mark that is still catching up with the pool (either way).
-        require!(!m.lagging(), PerpsError::MarkLagging);
-        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
-        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
-        let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
-        let reason = if s.knocked { exit::KNOCKOUT } else { exit::CLOSE };
-        finish_exit(&x, &mut m, &p, s, reason, mark)
+        close_inner(ctx, 0)
+    }
+
+    /// P2-03: `close` with an on-chain floor: reverts with `Slippage` when the payout (after borrow, knock-out and
+    /// the mark at send time) is below `min_payout`, so a price move between the client's dry run and the send cannot
+    /// cost the trader more than they accepted.
+    pub fn close_with_limit(ctx: Context<Exit>, min_payout: u64) -> Result<()> {
+        close_inner(ctx, min_payout)
     }
 
     /// Keeper knocks out a position whose mark history reached its trigger, or whose equity
@@ -1047,7 +1071,7 @@ pub mod onair_perps {
             let (mark, weight) = m.twap_over(cut, CUT_TWAP_SECS as i64).ok_or(PerpsError::StaleMark)?;
             let grace_over = now >= cut.checked_add(CUT_GRACE_SECS).ok_or(PerpsError::Overflow)?;
             if grace_over {
-                require!(weight > 0, PerpsError::StaleMark);
+                require!(weight >= CUT_MIN_PARTIAL_SECS, PerpsError::StaleMark);
             } else {
                 require!(
                     m.last_mark_ts > 0 && m.last_mark_ts >= cut - m.max_staleness_secs as i64,
