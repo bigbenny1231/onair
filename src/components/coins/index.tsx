@@ -83,7 +83,9 @@ export const ShowCoinTip = ({ align }: { align?: "left" | "right" }) => (
 /** Small flair next to a chat name: the coin + level. */
 export function HolderFlair({ sym, idx }: { sym: string; idx: number }) {
   const c = coins.find((x) => x.sym === sym); if (!c || idx < 0) return null;
-  return <span className="mr-1 inline-flex translate-y-[2px] items-center gap-1 rounded-full py-px pl-px pr-1.5 align-baseline text-[10px] font-bold uppercase tracking-[.06em]" style={{ color: c.hue, background: tint(c.hue, 14) }} title={`$${sym} ${c.perks[idx].tier}`}><Coin sym={sym} size={13} />{c.perks[idx].tier}</span>;
+  // A new Show Coin has 3 levels, but chat flair can ask for a higher one: clamp instead of reading undefined.
+  const perk = c.perks[Math.min(idx, c.perks.length - 1)]; if (!perk) return null;
+  return <span className="mr-1 inline-flex translate-y-[2px] items-center gap-1 rounded-full py-px pl-px pr-1.5 align-baseline text-[10px] font-bold uppercase tracking-[.06em]" style={{ color: c.hue, background: tint(c.hue, 14) }} title={`$${sym} ${perk.tier}`}><Coin sym={sym} size={13} />{perk.tier}</span>;
 }
 
 /** "Unlock with $NOVA" — the single call to action for every locked perk. */
