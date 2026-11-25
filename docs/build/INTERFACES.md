@@ -438,3 +438,16 @@ Layouts only grew at the end (re-initialise devnet accounts of the three program
   (build first). Warp the clock for windows. Run: `cargo test -p onair-litesvm-tests --test <program>`.
 - Invariants (plan "Devnet testing strategy"): payouts never exceed the pool; ride cash-outs never exceed the
   index; vault free + reserved + collateral covers every position; no call after lock; excluded wallets rejected.
+
+
+### Final integration pass 2 (fin-r3 merged, wiring, last items)
+
+- onair_coins `bind_damm_vault`: SDK `actions.coins.bindDammVaultIx(read, {signer, coin, dammVault})` reads the coin's `dbcConfig`; the keeper (`services/indexer/src/keeper/damm.ts`)
+  derives with the same table (`DAMM_V2_MIGRATION_CONFIGS[migration_fee_option]`) and passes `dbc_config`; `DAMM_V2_CONFIGS` no longer exists.
+- Keeper: OPEN dispute panels are drawn first in every pass; `lapse_dispute` only on the program's `NotEnoughResolvers`.
+- House bundle: `bind.attestHead {seq, h}` (the AI gateway's decision-log head at the bind tick) is part of the open anchor's preimage (`openAnchorCommitment(openMsg, bindDigest, call, attestHead)`),
+  attestations carry `log {seq, prev, h}`; `verify()` checks both (HOUSE_FEED.md). `scripts/verify-window.mjs` verifies a window offline.
+- Studio perp template: the creator lists the perp itself (`admin.createCreatorPerpMarketIx`); `launchMarket({perp: {sym}})` refuses before any transaction when it cannot be listed.
+- Pack key message v2 (SIGNED_MESSAGES.md); `GET /v1/pack-backups/:commitment` needs the owner's indexer session.
+- `scripts/chain/devnet-preflight.mjs` (step of devnet-bootstrap): the DAMM v2 migration config accounts exist on the cluster with the content DBC checks.
+- devnet-bootstrap sets `set_market_verdict_secs(3 h)`; the web shows a veto on an open spend vote (counts double) and sizes the stake by phase.
