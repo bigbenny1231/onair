@@ -11,9 +11,11 @@ on:
     paths: [devnet/request-deploy]
 permissions:
   contents: write
-# One group for deploy, bootstrap and authority: only one of them touches the programs at a time.
+  actions: read
+# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
+# waits for the other two (scripts/ci/wait-devnet-chain.sh).
 concurrency:
-  group: devnet-chain
+  group: devnet-deploy
   cancel-in-progress: false
 env:
   RPC: https://api.devnet.solana.com
@@ -33,6 +35,10 @@ jobs:
     environment: devnet
     steps:
       - uses: actions/checkout@v4
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/wait-devnet-chain.sh devnet-deploy.yml
       - name: Check program IDs match devnet/pubkeys.json
         # declare_id!, Anchor.toml [programs.devnet] and every hard-coded cross-program id.
         run: scripts/chain/check-ids.sh devnet/pubkeys.json

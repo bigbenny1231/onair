@@ -52,6 +52,14 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
 export const DEFAULT_ALLOWANCE_PTS = { oracle: 2_000n, tempo: 1_500n };
 
+/**
+ * What --real-pool costs the deployer in SOL: each resolver wallet gets its stake plus 0.1 SOL for rent and fees, the house's Real bond is posted in wSOL, and 0.1 SOL is
+ * left for the deployer's own fees. 10 resolvers x (0.5 + 0.1) + 2 + 0.1 = 8.1 SOL with the defaults. An underfunded run stops at the first step it cannot fund; the next run resumes.
+ */
+export function realPoolCostSol(o: { resolvers?: number; stakeSol?: number; houseBondSol?: number } = {}): number {
+  return Math.round(((o.resolvers ?? 10) * ((o.stakeSol ?? 0.5) + 0.1) + (o.houseBondSol ?? 2) + 0.1) * 1e6) / 1e6;
+}
+
 export interface DevnetBootstrapOptions {
   admin: KeyPairSigner;
   keysDir: string;
@@ -66,7 +74,7 @@ export interface DevnetBootstrapOptions {
    * OFF by default (it spends real devnet SOL): stakes the Real resolver pool with `realPool.resolvers` (10) generated resolver keys at
    * `stakeSol` (0.5) each and posts the house's Real bond (`houseBondSol`, 2) in wSOL, so Real mode can be exercised without manual steps.
    * The resolver keys are written to the same ops key directory as every other key (mode 600, reused on a re-run, never printed).
-   * Needs about resolvers x (stakeSol + 0.1) + houseBondSol + 0.1 SOL on the deployer on top of the usual funding (about 7.2 SOL by default).
+   * Needs realPoolCostSol() on the deployer on top of the usual funding: resolvers x (stakeSol + 0.1) + houseBondSol + 0.1 = 10 x 0.6 + 2 + 0.1 = 8.1 SOL by default.
    * CLI: --real-pool. Each step is skipped once done, so a re-run only tops up what is missing.
    */
   realPool?: { resolvers?: number; stakeSol?: number; houseBondSol?: number };
@@ -285,6 +293,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   // ---- optional (--real-pool): the Real resolver pool and the house's Real bond (N10). Spends devnet SOL: off unless asked for.
   const realPoolKeys: Record<string, string> = {};
   if (o.realPool) {
+    log(`--real-pool: needs about ${realPoolCostSol(o.realPool)} SOL on the deployer on top of the usual funding`);
     const n = o.realPool.resolvers ?? 10;
     const stake = BigInt(Math.round((o.realPool.stakeSol ?? 0.5) * LAMPORTS));
     const bondLamports = BigInt(Math.round((o.realPool.houseBondSol ?? 2) * LAMPORTS));
@@ -299,7 +308,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       const have = BigInt((await client.rpc.getBalance(address(who)).send()).value);
       if (have >= want) return;
       const adminLeft = BigInt((await client.rpc.getBalance(admin.address).send()).value);
-      if (adminLeft < want - have + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(adminLeft) / LAMPORTS} SOL, cannot fund ${label} (--real-pool needs about ${n} x ${Number(stake) / LAMPORTS + 0.1} + ${Number(bondLamports) / LAMPORTS} SOL)`);
+      if (adminLeft < want - have + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(adminLeft) / LAMPORTS} SOL, cannot fund ${label} (--real-pool needs about ${realPoolCostSol(o.realPool)} SOL in all: ${n} x ${Number(stake) / LAMPORTS + 0.1} + ${Number(bondLamports) / LAMPORTS} + 0.1)`);
       const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(want - have), 4);
       await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(who), role: AccountRole.WRITABLE }], data } as Instruction]);
       log(`funded ${label} ${who} with ${Number(want - have) / LAMPORTS} SOL`);

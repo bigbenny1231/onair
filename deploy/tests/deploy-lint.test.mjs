@@ -76,7 +76,7 @@ test("P5-03 the indexer image creates and chowns /data (the settler's volume) be
   assert.match(compose, /settler_data:\/data/);
 });
 
-test("P5-11 devnet-authority runs only on build/onair-v1, validates the input before it is written, and shares one concurrency group", () => {
+test("P5-11 devnet-authority runs only on build/onair-v1, validates the input before it is written, and the three chain workflows exclude each other without dropping a queued run", () => {
   const wf = read(".github/workflows/devnet-authority.yml");
   assert.match(wf, /if: github\.ref == 'refs\/heads\/build\/onair-v1'/);
   assert.ok(!wf.includes('echo "NEW=$NEW"'), "the raw input is never echoed into GITHUB_ENV");
@@ -84,9 +84,19 @@ test("P5-11 devnet-authority runs only on build/onair-v1, validates the input be
   const check = wf.indexOf("=~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$");
   const write = wf.indexOf('>> "$GITHUB_ENV"');
   assert.ok(check > 0 && check < write, "the base58 check precedes the GITHUB_ENV write");
+  // One shared group keeps ONE pending run: a newer queued request of another kind cancelled an older one. Own groups plus a wait step instead.
+  const groups = new Set();
   for (const f of ["devnet-authority", "devnet-deploy", "devnet-bootstrap"]) {
-    assert.match(read(`.github/workflows/${f}.yml`), /group: devnet-chain/, `${f} shares the chain concurrency group`);
+    const w = read(`.github/workflows/${f}.yml`);
+    const g = /concurrency:\n  group: (\S+)\n  cancel-in-progress: false/.exec(w);
+    assert.ok(g, `${f} has a concurrency group that never cancels a running job`);
+    groups.add(g[1]);
+    assert.match(w, new RegExp(`scripts/ci/wait-devnet-chain\\.sh ${f}\\.yml`), `${f} waits for the other chain workflows`);
+    assert.match(w, /actions: read/);
   }
+  assert.equal(groups.size, 3, "each chain workflow has its own group, so a queued request of one kind is never replaced by another kind's");
+  const wait = read("scripts/ci/wait-devnet-chain.sh");
+  for (const w of ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"]) assert.ok(wait.includes(w));
 });
 
 test("P5-11 the input check rejects a newline-injected value and accepts a real address (the snippet itself is run)", () => {

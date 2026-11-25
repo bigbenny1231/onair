@@ -20,9 +20,11 @@ on:
     paths: [devnet/request-bootstrap]
 permissions:
   contents: write
-# One group for deploy, bootstrap and authority: only one of them touches the programs at a time.
+  actions: read
+# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
+# waits for the other two (scripts/ci/wait-devnet-chain.sh).
 concurrency:
-  group: devnet-chain
+  group: devnet-bootstrap
   cancel-in-progress: false
 env:
   RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
@@ -40,6 +42,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/wait-devnet-chain.sh devnet-bootstrap.yml
       - name: Check preconditions
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
