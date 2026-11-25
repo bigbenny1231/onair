@@ -195,6 +195,19 @@ export class Db {
     );
   }
 
+  /* ---------------- replay guard for signed requests ---------------- */
+
+  /** Signatures seen in the last `windowS` seconds (the replay window plus slack). */
+  async recentSignedSeen(windowS = 400): Promise<string[]> {
+    return (await this.q<{ sig: string }>("SELECT sig FROM signed_seen WHERE seen_at > now() - ($1 || ' seconds')::interval", [String(windowS)])).map((r) => r.sig);
+  }
+
+  /** Remembers a signature; rows past the window are dropped. */
+  async recordSignedSeen(sig: string): Promise<void> {
+    await this.pool.query("INSERT INTO signed_seen (sig) VALUES ($1) ON CONFLICT DO NOTHING", [sig]);
+    await this.pool.query("DELETE FROM signed_seen WHERE seen_at < now() - interval '1 hour'");
+  }
+
   /* ---------------- follows (P5-15) ---------------- */
 
   /** Adds a follow unless the wallet already follows `max` streams; true when it follows afterwards (a repeat is fine). */

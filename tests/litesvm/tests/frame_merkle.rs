@@ -164,10 +164,10 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     )
     .unwrap();
 
-    let mut metas: Vec<AccountMeta> = c["accounts"].as_array().unwrap().iter().map(role).collect();
-    // P1-12: commit_frames now takes the subject's verdict PDA (frozen once a verdict exists) before the system program.
-    // The worker's hand codec follows in the P6 sync; until then the test adds it.
-    metas.insert(4, AccountMeta::new_readonly(p::verdict(&creator_key, &subject), false));
+    // P1-12: commit_frames takes the subject's verdict PDA (frozen once a verdict exists) before the system program; the worker's
+    // hand codec lists it, and this test checks the vector names the very PDA the program derives.
+    let metas: Vec<AccountMeta> = c["accounts"].as_array().unwrap().iter().map(role).collect();
+    assert_eq!(metas[4].pubkey, p::verdict(&creator_key, &subject), "the TS codec's verdict account is the program's PDA");
     let ix = Instruction { program_id: PROOF_ID, accounts: metas.clone(), data: hex(c["data"].as_str().unwrap()) };
     let m = ok(send(&mut svm, &[ix], &payer, &[&feed]));
     println!("commit_frames (TS-encoded) CU: {}", m.compute_units_consumed);

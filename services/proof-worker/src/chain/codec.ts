@@ -17,6 +17,8 @@ export interface CommitFramesAccounts {
   feed: Address;
   creator: Address;
   frames: Address;
+  /** The subject's Verdict PDA [verdict, creator, subject] (P1-12): read to freeze the root once a verdict exists; may not exist yet. */
+  verdict: Address;
   systemProgram?: Address;
 }
 
@@ -35,6 +37,8 @@ export interface FrameRootAccount {
   lastTs: bigint;
   committedAt: bigint;
   bump: number;
+  /** P1-12: how many times the root was replaced (0 after the first commit). */
+  revision: number;
 }
 
 /**
@@ -52,8 +56,8 @@ export interface CommitFramesCodec {
 export const COMMIT_FRAMES_DISCRIMINATOR = ixDiscriminator("commit_frames");
 export const FRAME_ROOT_DISCRIMINATOR = accountDiscriminator("FrameRoot");
 export const CREATOR_DISCRIMINATOR = accountDiscriminator("Creator");
-/** 8 discriminator + subject 32 + creator 32 + root 32 + frame_count 4 + first_ts 8 + last_ts 8 + committed_at 8 + bump 1. */
-export const FRAME_ROOT_SIZE = 8 + 32 + 32 + 32 + 4 + 8 + 8 + 8 + 1;
+/** 8 discriminator + subject 32 + creator 32 + root 32 + frame_count 4 + first_ts 8 + last_ts 8 + committed_at 8 + bump 1 + revision 2. */
+export const FRAME_ROOT_SIZE = 8 + 32 + 32 + 32 + 4 + 8 + 8 + 8 + 1 + 2;
 
 const addrEnc = getAddressEncoder();
 const addrDec = getAddressDecoder();
@@ -83,13 +87,14 @@ export const HandCodec: CommitFramesCodec = {
     return new Uint8Array(out);
   },
 
-  /** CommitFrames accounts, in order: payer (mut signer), feed (signer), creator, frames (mut, init), system_program. */
+  /** CommitFrames accounts, in order: payer (mut signer), feed (signer), creator, frames (mut, init), verdict, system_program. */
   accountMetas(a) {
     return [
       { address: a.payer, role: AccountRole.WRITABLE_SIGNER },
       { address: a.feed, role: AccountRole.READONLY_SIGNER },
       { address: a.creator, role: AccountRole.READONLY },
       { address: a.frames, role: AccountRole.WRITABLE },
+      { address: a.verdict, role: AccountRole.READONLY },
       { address: a.systemProgram ?? SYSTEM_PROGRAM_ID, role: AccountRole.READONLY },
     ];
   },
@@ -113,7 +118,7 @@ export const HandCodec: CommitFramesCodec = {
     o += 8;
     const committedAt = b.readBigInt64LE(o);
     o += 8;
-    return { subject, creator, root, frameCount, firstTs, lastTs, committedAt, bump: b[o]! };
+    return { subject, creator, root, frameCount, firstTs, lastTs, committedAt, bump: b[o]!, revision: b.readUInt16LE(o + 1) };
   },
 };
 
@@ -122,6 +127,15 @@ export async function framesPda(creator: string, subject: string, programId: Add
   const [pda] = await getProgramDerivedAddress({
     programAddress: programId,
     seeds: [Buffer.from("frames"), addrEnc.encode(address(creator)), addrEnc.encode(address(subject))],
+  });
+  return pda;
+}
+
+/** Verdict PDA: [b"verdict", creator, subject] under onair_proof. */
+export async function verdictPda(creator: string, subject: string, programId: Address = ONAIR_PROOF_PROGRAM_ID): Promise<Address> {
+  const [pda] = await getProgramDerivedAddress({
+    programAddress: programId,
+    seeds: [Buffer.from("verdict"), addrEnc.encode(address(creator)), addrEnc.encode(address(subject))],
   });
   return pda;
 }

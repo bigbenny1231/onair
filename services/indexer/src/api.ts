@@ -435,7 +435,14 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   const seenSigs = new Map<string, number>();
   // The replay guard is memory only, so a message signed before this process started is refused: whatever was captured
   // before a restart can no longer be replayed after it (RT-D-15). The creator's client just signs a fresh one.
+  // P5 judge: with the replay set persisted (Db.recordSignedSeen) a restart no longer invalidates messages signed before it; only a db
+  // without persistence (tests, fakes) keeps the "signed before this process started" refusal.
   const startedAtS = o.startedAtS ?? Math.floor(Date.now() / 1000);
+  const persisted = typeof o.db.recordSignedSeen === "function";
+  const refuseBeforeStart = (ts: number) => { if (!persisted && ts < startedAtS) throw new HttpError(400, "message was signed before this service started; sign it again"); };
+  const signedSeen = new Map<string, number>();
+  const signedReady = persisted ? o.db.recentSignedSeen().then((xs) => { for (const x of xs) signedSeen.set(x, Date.now()); }).catch((e) => o.log?.("could not load the signed-message replay set", { error: String(e) })) : Promise.resolve();
+  const rememberSigned = (sig: string) => { if (persisted) void o.db.recordSignedSeen(sig).catch((e) => o.log?.("could not persist a signed-message signature", { error: String(e) })); };
   route("POST", "/v1/questions", async (_p, _q, req) => {
     if (!metaByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
     const b = (await body(req, 8 * 1024)) as { message?: unknown; signature?: unknown } | null;
@@ -447,7 +454,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const authority = addr(typeof m.authority === "string" ? m.authority : undefined, "authority");
     const stream = addr(typeof m.stream === "string" ? m.stream : undefined, "stream");
     if (typeof m.ts !== "number" || Math.abs(Date.now() / 1000 - m.ts) > 300) throw new HttpError(400, "message is too old or from the future");
-    if (m.ts < startedAtS) throw new HttpError(400, "message was signed before this service started; sign it again");
+    refuseBeforeStart(m.ts);
     if (typeof m.text !== "string" || !m.text.trim() || m.text.length > 280) throw new HttpError(400, "text must be 1 to 280 characters");
     if (typeof m.questionHash !== "string" || !/^[0-9a-f]{64}$/.test(m.questionHash)) throw new HttpError(400, "questionHash must be 64 lowercase hex characters");
     if (createHash("sha256").update(m.text, "utf8").digest("hex") !== m.questionHash) throw new HttpError(400, "questionHash is not the sha256 of text");
@@ -464,7 +471,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     // A captured signed message cannot be replayed inside its 300 s window (it could revert newer params).
     const nowS = Date.now();
     for (const [k, t] of seenSigs) if (nowS - t > 330_000) seenSigs.delete(k); else break;
-    if (seenSigs.has(b.signature.toLowerCase())) throw new HttpError(409, "this signed message was already received");
+    if (seenSigs.has(b.signature.toLowerCase()) || signedSeen.has(b.signature.toLowerCase())) throw new HttpError(409, "this signed message was already received");
     // The chain decides who may speak for a stream: its authority or its operator, on a creator stream (never a house channel).
     const st = await o.db.account(stream);
     if (!st || st.name !== "Stream") throw new HttpError(404, "stream not found");
@@ -479,6 +486,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     // the same question hash on THEIR stream cannot overwrite them. Replaced as a whole, so a field can be unset.
     await o.db.replaceMeta("qmeta", `${stream}:${m.questionHash}`, { ...(m.template !== undefined ? { template: m.template } : {}), ...(m.params !== undefined ? { params: m.params } : {}) });
     seenSigs.set(b.signature.toLowerCase(), nowS);
+    rememberSigned(b.signature.toLowerCase());
     if (seenSigs.size > 5000) seenSigs.delete(seenSigs.keys().next().value!);
     return { ok: true };
   });
@@ -495,7 +503,6 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       return false;
     }
   };
-  const signedSeen = new Map<string, number>();
   /** `check` runs on the verified message BEFORE the signature is marked as used, so a message refused for what it says can still be used where it fits. */
   const readSigned = (b: { message?: unknown; signature?: unknown } | null, domain: string, check?: (m: Record<string, unknown>) => void): { m: Record<string, unknown>; wallet: string; sig: string } => {
     if (!b || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "message and signature are required");
@@ -506,7 +513,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     if (!m || typeof m !== "object" || m.domain !== domain) throw new HttpError(400, "wrong domain");
     const wallet = addr(typeof m.wallet === "string" ? m.wallet : undefined, "wallet");
     if (typeof m.ts !== "number" || Math.abs(Date.now() / 1000 - m.ts) > 300) throw new HttpError(400, "message is too old or from the future");
-    if (m.ts < startedAtS) throw new HttpError(400, "message was signed before this service started; sign it again");
+    refuseBeforeStart(m.ts);
     if (!edOk(wallet, b.message, b.signature)) throw new HttpError(401, "bad signature");
     check?.(m);
     const sig = b.signature.toLowerCase();
@@ -514,6 +521,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     for (const [k, t] of signedSeen) if (nowMs - t > 330_000) signedSeen.delete(k); else break;
     if (signedSeen.has(sig)) throw new HttpError(409, "this signed message was already received");
     signedSeen.set(sig, nowMs);
+    rememberSigned(sig);
     if (signedSeen.size > 10_000) signedSeen.delete(signedSeen.keys().next().value!);
     return { m, wallet, sig };
   };
@@ -592,6 +600,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     // Nothing in here may reject: an escaped error would be an unhandled rejection (RT-D-1).
     try {
+      await signedReady; // the persisted replay set is loaded before the first request is served
       await handle(req, res);
     } catch (e) {
       o.log?.("request crashed", { error: String(e) });

@@ -48,10 +48,11 @@ describe("commit_frames hand codec", () => {
   });
 
   it("lists the CommitFrames accounts in Rust order with the right roles", async () => {
-    const [payer, feed, creator, frames] = await Promise.all(["p", "f", "c", "x"].map(subject));
-    const metas = HandCodec.accountMetas({ payer: address(payer!), feed: address(feed!), creator: address(creator!), frames: address(frames!) });
-    expect(metas.map((m) => m.role)).toEqual([AccountRole.WRITABLE_SIGNER, AccountRole.READONLY_SIGNER, AccountRole.READONLY, AccountRole.WRITABLE, AccountRole.READONLY]);
-    expect(metas[4]!.address).toBe(SYSTEM_PROGRAM_ID);
+    const [payer, feed, creator, frames, verdict] = await Promise.all(["p", "f", "c", "x", "v"].map(subject));
+    const metas = HandCodec.accountMetas({ payer: address(payer!), feed: address(feed!), creator: address(creator!), frames: address(frames!), verdict: address(verdict!) });
+    expect(metas.map((m) => m.role)).toEqual([AccountRole.WRITABLE_SIGNER, AccountRole.READONLY_SIGNER, AccountRole.READONLY, AccountRole.WRITABLE, AccountRole.READONLY, AccountRole.READONLY]);
+    expect(metas[4]!.address).toBe(address(verdict!));
+    expect(metas[5]!.address).toBe(SYSTEM_PROGRAM_ID);
   });
 
   it("decodes a FrameRoot and a Creator's feed key", async () => {
@@ -67,7 +68,8 @@ describe("commit_frames hand codec", () => {
     buf.writeBigInt64LE(140n, 116);
     buf.writeBigInt64LE(141n, 124);
     buf[132] = 254;
-    expect(HandCodec.decodeFrameRoot(buf)).toEqual({ subject: s, creator: c, root, frameCount: 21, firstTs: 100n, lastTs: 140n, committedAt: 141n, bump: 254 });
+    buf.writeUInt16LE(3, 133);
+    expect(HandCodec.decodeFrameRoot(buf)).toEqual({ subject: s, creator: c, root, frameCount: 21, firstTs: 100n, lastTs: 140n, committedAt: 141n, bump: 254, revision: 3 });
     expect(() => HandCodec.decodeFrameRoot(new Uint8Array(FRAME_ROOT_SIZE))).toThrow(/not a FrameRoot/);
     const cr = Buffer.alloc(8 + 64 + 60);
     cr.set(CREATOR_DISCRIMINATOR, 0);
@@ -141,6 +143,7 @@ describe("hand codec vs the Anchor IDL (idls/onair_proof.json, once it lands on 
       ["feed", false, true],
       ["creator", false, false],
       ["frames", true, false],
+      ["verdict", false, false],
       ["system_program", false, false],
     ]);
     expect(ix.args).toEqual([
