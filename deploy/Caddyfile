@@ -1,12 +1,13 @@
 # Public entry point. Caddy gets and renews TLS certificates for ONAIR_DOMAIN by itself
 # (ports 80 and 443 must reach the box and the DNS A record must point at it).
-# The AI gateway is internal only and never proxied here. The agents expose only /studio/screen-coin.
+# The AI gateway is internal only and never proxied here. The agents expose only /studio/screen-coin, /studio/text, /text/:hash and /studio/screening/:mint.
 #
 # Rate limits (P5-05): per client address, per route family, from the caddy-ratelimit module (this file needs the image built by
 # deploy/caddy/Dockerfile; stock Caddy has no rate_limit directive). Events per minute, defaults (override in .env):
 #   RL_API_EVENTS 3000 (/api: the indexer's own read gate is 3000/min per address), RL_LIVE_EVENTS 1200 (/live), RL_RELAY_EVENTS 600
 #   (/relay: one page opens about 3 sockets, reconnect storms add more), RL_PROOF_EVENTS 3000 (/proof reads: frame lists and JPEGs),
-#   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs, wallet-signed), RL_STUDIO_EVENTS 20 (/studio/screen-coin, wallet-signed).
+#   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs, wallet-signed), RL_STUDIO_EVENTS 20 (/studio/screen-coin, wallet-signed), RL_STUDIO_TEXT_EVENTS 30 (/studio/text, wallet-signed),
+#   RL_TEXT_EVENTS 600 (GET /text/:hash, the wording of a challenge or vote), RL_STUDIO_SCREEN_EVENTS 120 (GET /studio/screening/:mint).
 # Sizing: these numbers are per client address, and a venue or campus Wi-Fi is ONE address (a NAT). With about 20 events a page and a
 # reconnect or two, 600 relay events a minute carry roughly 150 people opening the app in the same minute behind one address; 3000 API
 # events carry about the same for reads. Raise the RL_* values for bigger rooms; they must stay at or above the services' own caps
@@ -27,6 +28,9 @@
 	# The rate-limit key: the client address, with an IPv6 address reduced to its /64 (see the sizing note at the top). The captured prefix
 	# is written back with $1 (Go regexp expansion, not a Caddy placeholder).
 	map {client_ip} {rl_key} {
+		# An IPv4-mapped IPv6 address (::ffff:a.b.c.d, or its hex form) is the IPv4 client, keyed like any IPv4 address, never in a shared v6c/ bucket.
+		~^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$ "$1"
+		~^::ffff:([0-9a-f]{1,4}:[0-9a-f]{1,4})$ "v4m/$1"
 		~^((?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}): "v6/$1"
 		~^((?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{0,4}):: "v6c/$1"
 		default {client_ip}
@@ -172,6 +176,56 @@
 		}
 		request_body {
 			max_size 16KB
+		}
+		reverse_proxy agents:8788
+	}
+
+	# The wording of challenges and holder votes (agents). The app publishes it with a wallet-signed POST before any transaction and every
+	# viewer reads it back by its sha256. These three routes, nothing else of the agents, are public; the client address is overwritten.
+	@studiotext {
+		path /studio/text
+		method POST OPTIONS
+	}
+	handle @studiotext {
+		rate_limit {
+			zone studiotext {
+				key {rl_key}
+				events {$RL_STUDIO_TEXT_EVENTS:30}
+				window 1m
+			}
+		}
+		request_body {
+			max_size 8KB
+		}
+		reverse_proxy agents:8788
+	}
+	# Content-addressed (the name is the sha256 of the text), so a read can be cached for good by browsers and any CDN in front.
+	@textread {
+		path_regexp textread ^/text/[0-9a-f]{64}$
+		method GET HEAD OPTIONS
+	}
+	handle @textread {
+		rate_limit {
+			zone textread {
+				key {rl_key}
+				events {$RL_TEXT_EVENTS:600}
+				window 1m
+			}
+		}
+		header Cache-Control "public, max-age=31536000, immutable"
+		reverse_proxy agents:8788
+	}
+	@screeningread {
+		path_regexp screeningread ^/studio/screening/[1-9A-HJ-NP-Za-km-z]{32,44}$
+		method GET HEAD OPTIONS
+	}
+	handle @screeningread {
+		rate_limit {
+			zone screeningread {
+				key {rl_key}
+				events {$RL_STUDIO_SCREEN_EVENTS:120}
+				window 1m
+			}
 		}
 		reverse_proxy agents:8788
 	}

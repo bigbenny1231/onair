@@ -34,13 +34,18 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 6);
+  assert.equal(keys.length, 9);
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });
 
 // The map's regexes, read from the Caddyfile so this test cannot drift from it. Same semantics as Go's regexp expansion ($1 = group 1).
 function rlKey(addr) {
+  // IPv4-mapped IPv6 clients are the IPv4 client (never the shared v6c/ bucket)
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(addr);
+  if (dotted && caddy.includes('~^::ffff:(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})$ "$1"')) return dotted[1];
+  const hexm = /^::ffff:([0-9a-f]{1,4}:[0-9a-f]{1,4})$/.exec(addr);
+  if (hexm && caddy.includes('"v4m/$1"')) return `v4m/${hexm[1]}`;
   const lines = [...caddy.matchAll(/^\t\t~(\S+) "(v6c?\/)\$1"$/gm)];
   assert.equal(lines.length, 2, "two IPv6 map lines");
   for (const m of lines) {
@@ -132,4 +137,109 @@ test("P5-17 Ollama: restarts are bounded until pinned, and the manifest pins are
   assert.match(compose, /restart: \$\{OLLAMA_RESTART:-on-failure:3\}/);
   for (const v of ["OLLAMA_GUARD_MANIFEST", "OLLAMA_HOST_MANIFEST", "OLLAMA_HEADLINE_MANIFEST"]) assert.ok(compose.includes(`${v}: \${${v}:-}`), `${v} in compose`);
   assert.match(read("deploy/ollama/pins.env"), /OLLAMA_HOST_MANIFEST=/);
+});
+
+test("IPv4-mapped IPv6 clients are keyed as IPv4, not pooled in the v6c/ bucket (every IPv4 client would share one budget)", () => {
+  assert.equal(rlKey("::ffff:203.0.113.7"), "203.0.113.7");
+  assert.notEqual(rlKey("::ffff:203.0.113.7"), rlKey("::ffff:203.0.113.8"));
+  assert.equal(rlKey("::ffff:cb00:7107"), "v4m/cb00:7107");
+  assert.notEqual(rlKey("::ffff:cb00:7107"), rlKey("::ffff:cb00:7108"));
+  assert.ok(!rlKey("::ffff:203.0.113.7").startsWith("v6c/"));
+});
+
+// ---- routing: every route the web app calls on a service must be answered by a Caddy handle, and the internal ones must not be ----
+// A small evaluator of the Caddyfile's named matchers (path, path_regexp, method, query) and its top-level handle blocks, in order (Caddy
+// tries `handle` blocks in the order written and runs the first match).
+function parseCaddy(text) {
+  const site = text.slice(text.indexOf("{$ONAIR_DOMAIN} {"));
+  const matchers = new Map();
+  for (const m of site.matchAll(/^\t@(\w+)(?: (path .+))?(?: \{\n([\s\S]*?)\n\t\})?$/gm)) {
+    const body = (m[2] ? m[2] + "\n" : "") + (m[3] ?? "");
+    const spec = { paths: [], re: [], methods: [], query: [] };
+    for (const line of body.split("\n").map((l) => l.trim())) {
+      const [k, ...rest] = line.split(/\s+/);
+      if (k === "path") spec.paths.push(...rest);
+      else if (k === "path_regexp") spec.re.push(new RegExp(rest.slice(1).join(" ")));
+      else if (k === "method") spec.methods.push(...rest);
+      else if (k === "query") spec.query.push(...rest);
+    }
+    matchers.set(m[1], spec);
+  }
+  const handles = [];
+  for (const m of site.matchAll(/^\t(handle|handle_path) (@\w+|\/\S+) \{\n([\s\S]*?)\n\t\}$/gm)) {
+    const proxy = /reverse_proxy (\S+)/.exec(m[3]);
+    const respond = /respond "([^"]*)" (\d+)/.exec(m[3]);
+    handles.push({ kind: m[1], on: m[2], upstream: proxy ? proxy[1] : null, status: respond ? Number(respond[2]) : null });
+  }
+  handles.push({ kind: "handle", on: "*", upstream: null, status: 404 });
+  return { matchers, handles };
+}
+const globMatch = (pattern, path) => (pattern.endsWith("*") ? path.startsWith(pattern.slice(0, -1)) : pattern === path);
+function route(method, fullPath) {
+  const { matchers, handles } = parseCaddy(caddy);
+  const [path, qs = ""] = fullPath.split("?");
+  const query = new URLSearchParams(qs);
+  for (const h of handles) {
+    let hit;
+    if (h.on === "*") hit = true;
+    else if (h.on.startsWith("@")) {
+      const m = matchers.get(h.on.slice(1));
+      assert.ok(m, `matcher ${h.on} is defined`);
+      hit = (m.paths.length === 0 && m.re.length === 0 ? true : m.paths.some((p) => globMatch(p, path)) || m.re.some((r) => r.test(path)))
+        && (m.methods.length === 0 || m.methods.includes(method))
+        && m.query.every((q) => { const [k, v] = q.split("="); return v === "*" ? query.has(k) : query.get(k) === v; });
+    } else hit = h.kind === "handle_path" ? globMatch(h.on, path) : h.on === path;
+    if (hit) return { upstream: h.upstream, status: h.status };
+  }
+  throw new Error("unreachable");
+}
+const HASH = "ab".repeat(32);
+const MINT = "7F6dnUcRuyM2TwR8myT1dYypFXpPSxqwKNSFNkxyNESd";
+
+// Every service route the web app calls, by upstream. (method, path) -> the compose service that must answer it.
+const WEB_ROUTES = [
+  ["POST", "/studio/screen-coin", "agents:8788"],
+  ["POST", "/studio/text", "agents:8788"],
+  ["OPTIONS", "/studio/text", "agents:8788"],
+  ["GET", `/text/${HASH}`, "agents:8788"],
+  ["GET", `/studio/screening/${MINT}?recheck=1`, "agents:8788"],
+  ["GET", "/api/v1/streams", "indexer:8080"],
+  ["POST", "/api/v1/follows", "indexer:8080"],
+  ["DELETE", "/api/v1/follows", "indexer:8080"],
+  ["GET", "/api/v1/follows/" + MINT, "indexer:8080"],
+  ["POST", "/api/v1/questions", "indexer:8080"],
+  ["GET", "/api/v1/events?name=VerdictSettled", "indexer:8080"],
+  ["GET", "/relay/house/bundle/" + MINT, "relay:8795"],
+  ["GET", "/live/status", "house-runner:8090"],
+  ["GET", `/proof/calls/${MINT}/frames`, "proof-worker:8791"],
+  ["GET", `/proof/frames/${HASH}`, "proof-worker:8791"],
+  ["POST", "/proof/studio/streams", "proof-worker:8791"],
+  ["POST", "/proof/studio/calls", "proof-worker:8791"],
+  ["POST", "/proof/studio/streams/stop", "proof-worker:8791"],
+];
+test("routing: every route the web app calls is proxied to the service that serves it", () => {
+  for (const [method, path, upstream] of WEB_ROUTES) {
+    const r = route(method, path);
+    assert.equal(r.upstream, upstream, `${method} ${path} -> ${r.upstream ?? r.status}`);
+  }
+});
+test("routing: internal routes and the agents' other routes are never reachable from outside", () => {
+  for (const [method, path] of [
+    ["POST", "/api/v1/admin/meta"], ["POST", "/api/v1/feed-values"], ["GET", "/api/v1/vault-state"], ["GET", "/api/v1/events?kind=feed_checks"], ["GET", "/relay/settlers"],
+    ["POST", "/events"], ["GET", "/log"], ["GET", "/signers"], ["GET", "/studio/text"], ["POST", `/text/${HASH}`], ["GET", "/text/short"], ["POST", `/studio/screening/${MINT}`],
+    ["POST", "/proof/streams"], ["POST", "/proof/calls"],
+  ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
+});
+test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {
+  const files = ["src/data/solana/studio.ts", "src/data/solana/services.ts", "src/data/solana/studioPort.ts"];
+  const seen = new Set();
+  for (const f of files) {
+    for (const m of read(f).matchAll(/\$\{[^}]*(?:agentsUrl|textUrl)[^}]*\}(\/[A-Za-z0-9_\-/]*)/g)) seen.add(m[1]);
+  }
+  assert.ok(seen.size >= 3, `found the agents paths (${[...seen].join(", ")})`);
+  for (const p of seen) {
+    const probe = p.endsWith("/") ? p + (p.startsWith("/text") ? HASH : MINT) : p;
+    const r = route(probe.startsWith("/studio/screening") || probe.startsWith("/text") ? "GET" : "POST", probe);
+    assert.equal(r.upstream, "agents:8788", `web calls ${p} on the agents but Caddy does not proxy it (${r.status})`);
+  }
 });

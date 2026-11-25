@@ -28,6 +28,9 @@ services:
       RL_PROOF_STUDIO_EVENTS: ${RL_PROOF_STUDIO_EVENTS:-30}
       RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-3000}
       RL_STUDIO_EVENTS: ${RL_STUDIO_EVENTS:-20}
+      RL_STUDIO_TEXT_EVENTS: ${RL_STUDIO_TEXT_EVENTS:-30}
+      RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
+      RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

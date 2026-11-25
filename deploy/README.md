@@ -134,7 +134,7 @@ admin use inside the gateway container only and is given to no other service.
 
 **Events for the agents.** The agents poll for what they need and need nothing posted to them: vault state from the
 chain (`AGENTS_CHAIN=solana`), grade M verdict requests from the indexer and proof worker, host packs from the house
-runner, coin symbols from the indexer. `/studio/screen-coin` (wallet-signed) is public through Caddy; set
+runner, coin symbols from the indexer. `/studio/screen-coin` and `/studio/text` (wallet-signed), `GET /text/:hash` and `GET /studio/screening/:mint` are public through Caddy (nothing else of the agents is); set
 `AGENTS_STUDIO_ORIGINS` to the web app's origin.
 
 ## Ollama memory: why 5 GB and not the planned 3 GB
@@ -257,7 +257,7 @@ connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the tran
 
 - **Rate limits at the edge (P5-05).** Stock Caddy has no `rate_limit`; `deploy/caddy/Dockerfile` builds Caddy 2.11.9 with
   `caddy-ratelimit` v0.1.0 (`docker compose build caddy`, pinned by digest). Per address and minute: `/api` 600, `/live` 600,
-  `/relay` 120, `/proof` reads 600, `/proof/studio` POSTs 30, `/studio/screen-coin` 20 (`RL_*_EVENTS` in `.env`). Over the limit: 429.
+  `/relay` 120, `/proof` reads 600, `/proof/studio` POSTs 30, `/studio/screen-coin` 20, `/studio/text` 30, `/text/:hash` reads 600, `/studio/screening/:mint` 120 (`RL_*_EVENTS` in `.env`). Over the limit: 429.
   The services keep their own caps. `scripts/ci/caddy-smoke.sh` runs the real Caddyfile and shows the 429s.
 - **Internal indexer routes (P5-10).** Admin meta and the agents' compact views (`/v1/vault-state`, `?compact=1`, `?open=1`, `?kind=`) need
   `INDEXER_INTERNAL_TOKEN` (24+ characters) and are 404 at Caddy. The relay and the agents send it. They share the private `internal`

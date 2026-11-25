@@ -47,11 +47,21 @@ for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/healthz" &
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
 # 1. internal routes are not proxied; public siblings are
-for p in /api/v1/admin/meta /api/v1/vault-state "/api/v1/perps?compact=1" "/api/v1/markets?open=1" "/api/v1/events?kind=milestones" /api/v1/internal/x; do
+for p in /api/v1/admin/meta /api/v1/vault-state /api/v1/feed-values "/api/v1/perps?compact=1" "/api/v1/markets?open=1" "/api/v1/events?kind=milestones" /api/v1/internal/x; do
   [ "$(code -H 'X-Forwarded-For: 10.0.0.9' "http://127.0.0.1:$PORT$p")" = 404 ] || fail "$p should be 404 at the edge"
 done
 for p in /api/v1/perps /api/v1/markets "/api/v1/markets?stream=abc" "/api/v1/events?name=X"; do
   [ "$(code -H 'X-Forwarded-For: 10.0.0.8' "http://127.0.0.1:$PORT$p")" = 200 ] || fail "$p should be proxied"
+done
+# 1b. the agents' three public read/write routes are routed (the agents are not running in this test, so a routed request is a 502, not Caddy's 404); the rest of the agents are not
+H64=$(printf 'ab%.0s' $(seq 1 32))
+for spec in "POST /studio/text" "GET /text/$H64" "GET /studio/screening/7F6dnUcRuyM2TwR8myT1dYypFXpPSxqwKNSFNkxyNESd"; do
+  set -- $spec
+  [ "$(code -X "$1" -H 'X-Forwarded-For: 10.0.0.7' "http://127.0.0.1:$PORT$2")" != 404 ] || fail "$1 $2 must be proxied to the agents"
+done
+for spec in "GET /studio/text" "POST /events" "GET /log" "GET /signers"; do
+  set -- $spec
+  [ "$(code -X "$1" -H 'X-Forwarded-For: 10.0.0.7' "http://127.0.0.1:$PORT$2")" = 404 ] || fail "$1 $2 must stay internal"
 done
 # 2. X-Forwarded-For comes from the real peer, not the client
 xff=$(curl -s -H 'X-Forwarded-For: 6.6.6.6' "http://127.0.0.1:$PORT/api/v1/perps" | python3 -c 'import sys,json; print(json.load(sys.stdin)["xff"])')
