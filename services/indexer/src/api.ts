@@ -682,8 +682,14 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("GET", "/v1/pack-backups/:commitment", async (p, _q, req) => {
     if (!packGetByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
     const commitment = commitmentParam(p.commitment);
+    // Final integration (P6-05): the ciphertext is only for the wallet that stored it. Before, anyone could read it, and a page that got the owner to sign
+    // the pack key message could decrypt it; now it needs the owner's session token (POST /v1/follows/session) as well. Asked before the lookup, so
+    // an unauthenticated caller cannot tell which commitments have a backup.
+    const me = sessionWallet(bearer(req));
+    if (!me) throw new HttpError(401, "sign in to read your pack backup (POST /v1/follows/session)");
     const d = (await o.db.meta("pack_backup", [commitment])).get(commitment);
     if (!d) throw new HttpError(404, "no backup for this commitment");
+    if (d.wallet !== me) throw new HttpError(403, "this backup belongs to another wallet");
     return { commitment, ciphertext: d.ciphertext, wallet: d.wallet, ts: d.ts };
   });
 

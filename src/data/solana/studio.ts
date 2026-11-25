@@ -13,7 +13,7 @@ import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, to
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Mode, ShowPack, Side } from "../types";
-import { deriveSalt, fromBase64, masterKey, PACK_BACKUP_DOMAIN, packKeyMessage, seal, sha256Hex, unseal } from "./packVault";
+import { deriveSalt, fromBase64, legacyPackKeyMessage, masterKey, PACK_BACKUP_DOMAIN, packKeyMessage, seal, sha256Hex, unseal } from "./packVault";
 import type { StudioPort } from "./studioPort";
 
 export interface StudioDeps {
@@ -313,11 +313,30 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       unlocked = { seed: "", answers: legacy.questions.map((q) => q.answer), salts: legacy.questions.map((q) => q.salt!) };
     }
   };
-  /** The wallet signs "Onair pack key v1:<root>" once per session; the same signature on any device gives the same key. */
-  async function packMaster(root: string) {
-    const hit = masterKeys.get(root); if (hit) return hit;
-    const k = await masterKey(await port.signMessage(packKeyMessage(root)));
+  /**
+   * The wallet signs the pack key message once per session; the same signature on any device gives the same key. `verify` (the first save of a
+   * pack) signs a second time and refuses a wallet whose two signatures differ: such a wallet (multi-party, some smart-contract wallets) could never
+   * derive the same key again, so a pack sealed with it could not be opened later.
+   */
+  async function packMaster(root: string, verify = false) {
+    const hit = masterKeys.get(root); if (hit && !verify) return hit;
+    const message = packKeyMessage(root);
+    const sig = await port.signMessage(message);
+    if (verify) {
+      const again = await port.signMessage(message);
+      if (again.length !== sig.length || again.some((b, i) => b !== sig[i])) throw new Error("Your wallet signs the same message differently every time, so a key derived from it could not open this pack later. Use a wallet with ordinary (deterministic) Ed25519 signatures");
+    }
+    const k = await masterKey(sig);
     masterKeys.set(root, k); return k;
+  }
+  /** A pack sealed before the v2 message: its key comes from the v1 signature (one extra prompt, only for such packs). */
+  async function legacyMaster(root: string) { return masterKey(await port.signMessage(legacyPackKeyMessage(root))); }
+  /** Opens a sealed pack: the v2 key first, the v1 key for a pack sealed before it. */
+  async function unsealPack(root: string, sealed: string): Promise<PackBlob> {
+    try { return await unseal<PackBlob>(await packMaster(root), sealed); }
+    catch (e) {
+      try { return await unseal<PackBlob>(await legacyMaster(root), sealed); } catch { throw e; }
+    }
   }
   const saltsOf = (seed: string, n: number) => Promise.all(Array.from({ length: n }, (_, i) => deriveSalt(unhex(seed), i).then(hex)));
   /** Put the answers and salts back in memory (one wallet signature when this page does not hold them yet). */
@@ -325,15 +344,15 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!pack || unlocked) return;
     const sealed = (pack as StoredPack & { sealed?: string }).sealed;
     if (!sealed) throw new Error("This pack's answers are not on this device. Use \"Recover pack\" to bring them back from your backup");
-    const blob = await unseal<PackBlob>(await packMaster(pack.root), sealed);
+    const blob = await unsealPack(pack.root, sealed);
     unlocked = { seed: blob.seed, answers: blob.answers, ...(blob.salts ? { salts: blob.salts } : {}) };
     const salts = blob.salts ?? (await saltsOf(blob.seed, pack.questions.length));
     pack.questions.forEach((q, i) => { q.answer = blob.answers[i]!; q.salt = salts[i]!; });
   }
-  async function blobOf(): Promise<string | undefined> {
+  async function blobOf(verify = false): Promise<string | undefined> {
     if (!pack || !unlocked) return undefined;
     const b: PackBlob = { ...unlocked, id: pack.id, title: pack.title, committedAt: pack.committedAt, questions: pack.questions.map((q) => ({ q: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) })), calls: pack.calls };
-    return seal(await packMaster(pack.root), b);
+    return seal(await packMaster(pack.root, verify), b);
   }
   /**
    * Seals the pack under the wallet-derived key and writes it to storage (plain copy without answers or salts + the sealed blob), then backs the
@@ -345,7 +364,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!pack) return;
     const cur = pack as StoredPack & { sealed?: string };
     let sealed = cur.sealed;
-    try { sealed = (await blobOf()) ?? sealed; } catch (e) { if (o.strict) throw new Error(`The pack could not be sealed with your wallet (${errText(e)}). Nothing was committed.`); /* keep the older sealed copy */ }
+    try { sealed = (await blobOf(!!o.strict)) ?? sealed; } catch (e) { if (o.strict) throw new Error(`The pack could not be sealed with your wallet (${errText(e)}). Nothing was committed.`); /* keep the older sealed copy */ }
     if (o.strict && !sealed) throw new Error("The pack could not be sealed. Nothing was committed.");
     cur.sealed = sealed;
     if (storage) {
@@ -360,6 +379,19 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!pack) return;
     (pack as StoredPack & { backup?: unknown }).backup = { state, ...(reason ? { reason } : {}), at: now() };
     showEmit();
+  }
+  /** A short-lived indexer session (one wallet signature, POST /v1/follows/session): the stored ciphertext is read only with the owner's session. */
+  let session: { owner: string; token: string; exp: number } | undefined;
+  async function indexerSession(owner: string): Promise<string> {
+    if (session && session.owner === owner && session.exp > now() + 30_000) return session.token;
+    if (!d.indexerUrl) throw new Error("no indexer is configured, so there is no backup to recover from");
+    const message = JSON.stringify({ domain: "onair-follows-session-v1", wallet: owner, ts: Math.floor(now() / 1000), nonce: hex(rand(16)) });
+    const signature = hex(await port.signMessage(enc.encode(message)));
+    const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/follows/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature }) });
+    const j = (await r.json().catch(() => ({}))) as { token?: string; expiresAt?: number; error?: string };
+    if (!r.ok || !j.token) throw new Error(j.error ?? `the indexer answered ${r.status}`);
+    session = { owner, token: j.token, exp: (j.expiresAt ?? 0) * 1000 };
+    return j.token;
   }
   /** The indexer keeps only ciphertext (PUT /v1/pack-backups/:commitment, signed by the creator's wallet). Throws with the reason when it is not stored. */
   async function backupPack(commitment: string, sealed: string) {
@@ -549,12 +581,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const owner = await ensureOwner();
       if (!d.indexerUrl || !port.commitmentsOf) return undefined;
       const rows = (await port.commitmentsOf()).slice(0, 40);
+      const token = await indexerSession(owner);
       for (const c of rows) {
-        const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${c.hash}`).catch(() => undefined);
+        const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${c.hash}`, { headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
         if (!r || !r.ok) continue;
         const b = (await r.json().catch(() => undefined)) as { ciphertext?: string } | undefined;
         if (!b?.ciphertext) continue;
-        const blob = await unseal<PackBlob>(await packMaster(c.hash), b.ciphertext).catch(() => undefined);
+        const blob = await unsealPack(c.hash, b.ciphertext).catch(() => undefined);
         if (!blob) continue;
         const salts = blob.salts ?? (await saltsOf(blob.seed, blob.questions.length));
         const qs = await Promise.all(blob.questions.map(async (q, i) => ({ ...q, answer: blob.answers[i]!, salt: salts[i]!, hash: hex(await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(blob.answers[i]!), unhex(salts[i]!))) })));

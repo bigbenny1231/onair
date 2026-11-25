@@ -8,6 +8,7 @@ import type { Mode } from "../types";
 import type { TxResult } from "./port";
 import { createSolanaStudio, packLeaf, packRoot, QUESTION_META_DOMAIN, STUDIO_DOMAIN } from "./studio";
 import type { CreatorAccount, CreatorDispute, StudioCall, StudioPort } from "./studioPort";
+import { legacyPackKeyMessage, masterKey, packKeyMessage, seal, unseal } from "./packVault";
 
 const T0 = 1_800_000_000;
 const OWNER = "67vHA8qZGCJKw1UNGUJZME4MwEWDRGWzp7MGvsut43A8";
@@ -533,6 +534,7 @@ describe("pack secrets (P6-05)", () => {
     const http = fakeHttp({
       "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
       "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+      "/v1/follows/session": () => ({ body: { token: "ab".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 3600 } }),
       "/v1/pack-backups/": (b, url) => {
         const hash = url.split("/").pop()!;
         if (b) { backups.set(hash, b); return { body: { ok: true } }; }
@@ -572,7 +574,7 @@ describe("pack secrets (P6-05)", () => {
     a.port.signMessage = async (m) => { order.push("sign"); return real(m); };
     a.port.commitPack = vi.fn(async () => { order.push("commit"); expect(JSON.parse(storage.getItem(`onair.studio.pack.${a.port.owner()}`)!).sealed).toBeTruthy(); return tx(); });
     await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
-    expect(order.slice(0, 2)).toEqual(["sign", "commit"]); // the key signature comes first
+    expect(order.slice(0, 3)).toEqual(["sign", "sign", "commit"]); // the key signature (signed twice: a wallet must sign it the same way again) comes first
     // a wallet that refuses the key signature: nothing is committed, nothing is kept
     const b = mk(memStorage(), new Map());
     await b.studio.goLive();
@@ -610,6 +612,54 @@ describe("pack secrets (P6-05)", () => {
     await b.shows.open(0);
     expect(b.port.openQuestion).toHaveBeenCalledOnce();
     expect(Buffer.from((b.port.openQuestion as unknown as { mock: { calls: { salt: Uint8Array }[][] } }).mock.calls[0]![0]!.salt).toString("hex")).toBe(salt);
+  });
+  it("the pack key message is domain separated (v2): it names the app and the pack and warns, and is never the old bare text (P6-05 low)", async () => {
+    const a = mk(memStorage(), new Map());
+    await a.studio.goLive();
+    const seen: string[] = [];
+    a.port.signMessage = async (m) => { seen.push(new TextDecoder().decode(m)); return new Uint8Array(64).fill(7); };
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    const m = seen.find((x) => x.startsWith("Onair pack key"))!;
+    expect(m.startsWith("Onair pack key v2\n")).toBe(true);
+    expect(m).toMatch(/Never sign it for another site/);
+    expect(m).toContain("app: ");
+    expect(m).toContain(`pack: ${p.root}`);
+    expect(seen.some((x) => x.startsWith("Onair pack key v1:"))).toBe(false);
+  });
+  it("a wallet that signs the same message differently each time is refused before anything is committed (P6-05 low)", async () => {
+    const a = mk(memStorage(), new Map());
+    await a.studio.goLive();
+    a.port.signMessage = async () => crypto.getRandomValues(new Uint8Array(64));
+    a.port.commitPack = vi.fn(async () => tx());
+    await expect(a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] })).rejects.toThrow(/differently every time.*Nothing was committed/);
+    expect(a.port.commitPack).not.toHaveBeenCalled();
+  });
+  it("a pack sealed under the v1 key message still opens (one extra signature), and recovery reads the backup with the owner's indexer session (P6-05 low)", async () => {
+    const sigOf = async (m: Uint8Array) => Uint8Array.from({ length: 64 }, (_, i) => (m[i % m.length]! * 3 + i) & 255);
+    const storage = memStorage(); const backups = new Map();
+    const a = mk(storage, backups);
+    await a.studio.goLive();
+    a.port.signMessage = sigOf;
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    await settle();
+    // re-seal the stored blob the way the first version did
+    const key = `onair.studio.pack.${a.port.owner()}`;
+    const stored = JSON.parse(storage.getItem(key)!);
+    const blob = await unseal<unknown>(await masterKey(await sigOf(packKeyMessage(p.root))), stored.sealed);
+    stored.sealed = await seal(await masterKey(await sigOf(legacyPackKeyMessage(p.root))), blob);
+    storage.setItem(key, JSON.stringify(stored));
+    const b = mk(storage, backups, a.port);
+    b.port.signMessage = sigOf;
+    await b.shows.open(0);
+    expect(b.port.openQuestion).toHaveBeenCalledOnce();
+    // recovery asks the indexer for a session first and sends it with the read
+    a.port.commitmentsOf = async () => [{ subject: "S", hash: p.root, committedAt: 1 }];
+    const f = mk(memStorage(), backups, a.port);
+    f.port.signMessage = sigOf;
+    await f.shows.recoverPack!();
+    const read = f.calls.find((c) => c.url.includes(`/v1/pack-backups/${p.root}`));
+    expect(read).toBeDefined();
+    expect(f.calls.some((c) => c.url.endsWith("/v1/follows/session"))).toBe(true);
   });
   it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
     const backups = new Map();

@@ -174,24 +174,32 @@ describe("P5-07 pack backups", () => {
     const s = await sign(who, { domain: PACK_BACKUP_DOMAIN, commitment, ciphertextSha256: createHash("sha256").update(bytes).digest("hex"), ...over });
     return call("PUT", `/v1/pack-backups/${commitment}`, { ...s, ciphertext });
   };
-  it("the creator that committed first stores a backup; GET returns the ciphertext", async () => {
+  // the ciphertext is read with the owner's session token (final integration, P6-05)
+  const tokenOf = async (who: KeyPairSigner) => `Bearer ${(await call("POST", "/v1/follows/session", await sign(who, { domain: FOLLOW_SESSION_DOMAIN }))).body.token}`;
+  const get = async (commitment: string, who: KeyPairSigner = owner, headers: Record<string, string> = {}) => call("GET", `/v1/pack-backups/${commitment}`, undefined, { authorization: await tokenOf(who), ...headers });
+  it("the creator that committed first stores a backup; GET returns the ciphertext only to that wallet's session", async () => {
     const r = await put(owner);
     expect(r).toMatchObject({ status: 200, body: { ok: true, size: 60 } });
-    const g = await call("GET", `/v1/pack-backups/${PACK_HASH}`);
+    const g = await get(PACK_HASH);
     expect(g).toMatchObject({ status: 200, body: { commitment: PACK_HASH, ciphertext: ct, wallet: owner.address } });
-    expect((await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`)).status).toBe(404);
-    expect((await call("GET", "/v1/pack-backups/nothex")).status).toBe(400);
+    expect((await get("cd".repeat(32))).status).toBe(404);
+    expect((await get("nothex")).status).toBe(400);
+    // no session, a bad token, or another wallet's session: the ciphertext is not served (and a missing commitment is not told apart from a present one)
+    expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`)).status).toBe(401);
+    expect((await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`)).status).toBe(401);
+    expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`, undefined, { authorization: `Bearer ${"00".repeat(32)}` })).status).toBe(401);
+    expect((await get(PACK_HASH, other)).status).toBe(403);
   });
   it("only the signer's own commitment: another wallet, even one that copied the hash later, cannot write or overwrite", async () => {
     expect((await put(other, Buffer.from("evil".repeat(20)).toString("base64"))).status).toBe(403);
-    expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`)).body.ciphertext).toBe(ct);
+    expect((await get(PACK_HASH)).body.ciphertext).toBe(ct);
   });
   it("replace semantics: a newer signed message replaces, an older or replayed one is refused", async () => {
     const newer = Buffer.from("y".repeat(80)).toString("base64");
     expect((await put(owner, newer, { ts: Math.floor(Date.now() / 1000) + 5 })).status).toBe(200);
-    expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`)).body.ciphertext).toBe(newer);
+    expect((await get(PACK_HASH)).body.ciphertext).toBe(newer);
     expect((await put(owner, ct, { ts: Math.floor(Date.now() / 1000) - 20 })).status).toBe(409);
-    expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`)).body.ciphertext).toBe(newer);
+    expect((await get(PACK_HASH)).body.ciphertext).toBe(newer);
   });
   it("size cap 96 KB, ciphertext bound to the signature, commitment bound to the path, unknown commitment 404", async () => {
     expect((await put(owner, Buffer.alloc(96 * 1024 + 1, 1).toString("base64"), { ts: Math.floor(Date.now() / 1000) + 10 })).status).toBe(413);
@@ -209,9 +217,10 @@ describe("P5-07 pack backups", () => {
   });
   it("is rate limited per address", async () => {
     const out: number[] = [];
-    for (let i = 0; i < 30; i++) out.push((await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`, undefined, { "x-forwarded-for": "5.5.5.5" })).status);
+    const auth = { authorization: await tokenOf(owner) };
+    for (let i = 0; i < 30; i++) out.push((await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`, undefined, { ...auth, "x-forwarded-for": "5.5.5.5" })).status);
     expect(out.slice(0, 20).every((s) => s === 404)).toBe(true);
-    expect(await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`, undefined, { "x-forwarded-for": "5.5.5.6" })).toMatchObject({ status: 404 });
+    expect(await call("GET", `/v1/pack-backups/${"cd".repeat(32)}`, undefined, { ...auth, "x-forwarded-for": "5.5.5.6" })).toMatchObject({ status: 404 });
   });
 });
 

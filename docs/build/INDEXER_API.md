@@ -199,7 +199,7 @@ The browser stores a wallet-key-encrypted copy of a pack's answers so losing loc
   signed by the wallet (Ed25519, 64 bytes hex). `ts` must be within 300 s, newer than any stored backup, and later than the
   service start; the wallet must be the authority of the creator that committed that hash FIRST (a later copy of the hash by another
   creator is not the owner). Replace semantics. 20 per minute per address, 10 per wallet.
-- `GET /v1/pack-backups/:commitment` returns `{ commitment, ciphertext, wallet, ts }` or 404 (ciphertext only; 120 per minute per address).
+- `GET /v1/pack-backups/:commitment` returns `{ commitment, ciphertext, wallet, ts }` or 404 (ciphertext only; 120 per minute per address). It needs the storing wallet's session token (`Authorization: Bearer`, from `POST /v1/follows/session`): 401 without one, 403 for another wallet's session.
 
 ### Follows (P5-15)
 
