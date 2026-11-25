@@ -542,11 +542,15 @@ fn pcv3_cancel_withdraw_unblocks_the_queue() {
     assert_eq!(v.env.balance(&b.tokens), before, "FIFO: B waits behind the whale");
     // only the owner can cancel
     expect_fail(v.cancel_withdraw(&b, rw), "someone else cancels the whale's request");
+    // NF-5: the whale's head request was partly filled with what the utilisation gate allows; the rest is cancelled
+    let left = v.env.fetch::<quorum_vaults::WithdrawRequest>(&rw).shares;
     v.cancel_withdraw(&whale, rw).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    assert_eq!(v.env.balance(&whale.shares), whale_shares, "escrowed shares are back");
+    assert_eq!(v.env.balance(&whale.shares), whale_shares - 3_000 * PTS + left, "the unserved escrowed shares are back");
     assert_eq!(v.vault().queued_shares, 10 * PTS);
     expect_err(v.cancel_withdraw(&whale, rw), e(VaultError::ZeroAmount), "cancel twice");
     // the emptied slot is closed and skipped by the crank; B is paid in the same call
+    // (the whale's partial fill already used the gate's headroom, so some funds must come back first)
+    v.repay(pool, 1_000 * PTS, 0).unwrap();
     v.process(5, &[(rw, &whale), (rb, &b)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert!(v.env.balance(&b.tokens) > before, "B's 10 PTS request is served once the whale cancelled");
     assert!(!v.env.exists(&rw));

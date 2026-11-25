@@ -467,6 +467,7 @@ fn holder_fund_takes_fees_and_spends_only_on_a_passed_vote() {
 
     // RT-B-4: the fund pays at most 25% of its lifetime inflow (125 of 500) per 7 days
     let second = decide(&mut t, &k, action::HOLDER_FUND_SPEND, dest, 100 * PTS, 0, 30_000_000 * TOK, 0);
+    t.env.warp(onair_coins::KNOWN_PAYEE_DELAY_SECS);
     expect_err(t.spend(&k, &second, dest), e(CoinsError::SpendCap), "over the period cap");
     t.env.warp(7 * DAY);
     t.spend(&k, &second, dest).unwrap();

@@ -455,6 +455,7 @@ fn withdraw_queue_fifo_delay_and_liquidity() {
     v.draw(pool, 2_500 * PTS).unwrap();
     v.check(&[alw]);
     let before_a = v.env.balance(&a.tokens);
+    let before_b0 = v.env.balance(&b.tokens);
     let r = v.process(5, &[(ra, &a), (rb, &b)]).unwrap();
     println!("process_withdrawals (1 paid): {} CU", r.compute_units_consumed);
     // P2-01: the 2,500 lent out are priced at 90% for the exit (haircut 250), so 1,000 shares of 5,000 pay 950 PTS
@@ -466,9 +467,10 @@ fn withdraw_queue_fifo_delay_and_liquidity() {
     v.check(&[alw]);
     // the grantee repays, then the rest of the queue clears
     v.repay(pool, 2_500 * PTS, 0).unwrap();
-    let before_b = v.env.balance(&b.tokens);
+    // NF-5: B's request was partly filled behind A's (what the gate allowed, at the exit price), the rest now at par
     v.process(5, &[(rb, &b)]).unwrap();
-    assert_eq!(v.env.balance(&b.tokens) - before_b, 2_000 * PTS);
+    let got_b = v.env.balance(&b.tokens) - before_b0;
+    assert!(got_b > 1_950 * PTS && got_b <= 2_000 * PTS, "B got {got_b}");
     let vault = v.vault();
     assert_eq!((vault.queue_head, vault.queue_tail, vault.queued_shares), (2, 2, 0));
     assert_eq!(v.env.supply(&v.share_mint), 2_000 * PTS);
