@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { services } from "./index";
 import { engine, resolveHooks } from "./engine";
 import { toUnit } from "../math";
@@ -172,4 +172,48 @@ describe("mock creator", () => {
     await shows.launch!({ template: "call", question: "Does it land?", dur: "30s", exposure: 1, mode: "play" });
     expect(studio.state().withdrawable).toBe(0);
   });
+
+  it("counts calls put on air, even after their exposure is released", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    expect((studio.state() as { callsAired?: number }).callsAired ?? 0).toBe(0);
+    await shows.launch!({ template: "call", question: "Does it land?", dur: "30s", exposure: 1, mode: "play" });
+    expect((studio.state() as { callsAired?: number }).callsAired).toBe(1);
+    await studio.endLive();
+    expect((studio.state() as { callsAired?: number }).callsAired).toBe(1);
+  });
+
+  it("gives the creator's stream one viewer count, zero off air", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    expect(studio.own()?.stream.viewers).toBe(0);
+    await studio.goLive();
+    const live = studio.own()?.stream.viewers ?? 0;
+    expect(live).toBeGreaterThan(0);
+    await studio.endLive();
+    expect(studio.own()?.stream.viewers).toBe(0);
+  });
+
+  it("puts the typed question on air at once, even while the current call is already in its watch window", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    await studio.goLive();
+    const first = engine.current("me-test_kitchen");
+    // Move the clock past the lock and the window's start; the engine's own tick walks the call into its watch window.
+    const spy = vi.spyOn(Date, "now").mockReturnValue(first.watchAt + 1000);
+    try {
+      for (let i = 0; i < 40 && engine.current("me-test_kitchen").status !== "watch"; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(engine.current("me-test_kitchen").status).toBe("watch");
+      expect(engine.current("me-test_kitchen").question).not.toBe("Does the pan flip?");
+
+      await shows.launch!({ template: "call", question: "Does the pan flip?", dur: "30s", exposure: 1, mode: "play" });
+      // The live call (same id, same window) carries the creator's question now, not the placeholder.
+      const live = engine.current("me-test_kitchen");
+      expect(live.question).toBe("Does the pan flip?");
+      expect(live.id).toBe(first.id);
+      expect(live.status).toBe("watch");
+    } finally {
+      spy.mockRestore();
+    }
+  }, 20000);
 });

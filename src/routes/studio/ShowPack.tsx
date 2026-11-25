@@ -30,9 +30,9 @@ export function ShowPackScreen() {
         <label className="mt-5 block"><span className="text-[12.5px] text-fg-3">Pack title</span><input value={title} onChange={(e) => setTitle(e.target.value)} className={cn(inputCls, "mt-1.5")} /></label>
         <div className="mt-4 space-y-2">
           {qs.map((x, i) => (
-            <div key={i} className="flex flex-wrap items-center gap-2 rounded-[16px] border border-line-1 bg-white/[.02] p-3">
-              <span className="num w-6 text-center text-[12px] text-fg-3">{i + 1}</span>
-              <input value={x.q} onChange={(e) => set(i, { q: e.target.value })} aria-label={`Question ${i + 1}`} className="h-10 min-w-[12rem] flex-1 rounded-[12px] bg-white/[.04] px-3 text-[14px] outline-none ring-1 ring-line-1 focus:ring-white/25" />
+            <div key={i} className="flex flex-wrap items-start gap-2 rounded-[16px] border border-line-1 bg-white/[.02] p-3">
+              <span className="num w-6 pt-2.5 text-center text-[12px] text-fg-3">{i + 1}</span>
+              <textarea value={x.q} rows={2} onChange={(e) => set(i, { q: e.target.value })} aria-label={`Question ${i + 1}`} className="min-w-0 basis-[calc(100%-3.5rem)] flex-1 resize-y break-words rounded-[12px] bg-white/[.04] px-3 py-2 text-[14px] leading-snug outline-none ring-1 ring-line-1 focus:ring-white/25 sm:basis-0" />
               <Segmented size="sm" value={x.answer} onChange={(v) => set(i, { answer: v })} tone={(v) => (v === "YES" ? "!bg-yes/20" : "!bg-no/20")} options={[{ v: "YES", l: "Yes" }, { v: "NO", l: "No" }]} />
               <Button size="icon" variant="ghost" aria-label={`Remove question ${i + 1}`} onClick={() => setQs((xs) => xs.filter((_, j) => j !== i))}><Icon name="close" size={15} /></Button>
             </div>

@@ -17,7 +17,9 @@ export type LaunchPhase = "idle" | "launching" | "launched";
 
 const STEPS = ["Fair-play bond", "Name and ticker", "Screening swarm", "Register and open the curve"];
 const PITCH_DEFAULT = "Holders unlock perks in my streams.";
-const linkCls = "inline-flex h-10 items-center justify-center rounded-[12px] px-4 text-[14px] font-semibold transition hover:brightness-110";
+// Multi-line twin of inputCls: wraps long pitches instead of cutting them off.
+const textareaCls = "min-h-[48px] w-full min-w-0 resize-none whitespace-pre-wrap break-words rounded-[14px] bg-white/[.04] px-4 py-3 text-[15px] font-medium leading-snug outline-none ring-1 ring-line-1 focus:ring-white/25 disabled:opacity-60";
+const linkCls ="inline-flex h-10 items-center justify-center rounded-[12px] px-4 text-[14px] font-semibold transition hover:brightness-110";
 
 /** Shown once the coin is live: the coin, then where to go next. */
 export function LaunchedCard({ coin, onManage }: { coin: Coin; onManage: () => void }) {
@@ -111,11 +113,12 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
         </div>
         <label className="mt-3 block">
           <span className="text-[12.5px] text-fg-3">Why hold it</span>
-          <input value={pitch} onChange={(e) => setPitch(e.target.value)} className={cn(inputCls, "mt-1.5")} disabled={!editable} />
+          <textarea value={pitch} rows={2} onChange={(e) => setPitch(e.target.value)} className={cn(textareaCls, "mt-1.5")} disabled={!editable} />
           {errors.pitch && <span className="mt-1 block text-[12px] text-no">{errors.pitch}</span>}
         </label>
 
-        <div className="mt-5"><StepRows steps={STEPS} done={doneCount} /></div>
+        {/* One checklist at a time: the wizard steps before a launch, then the launch steps once it runs. */}
+        {run === "idle" && !launched && <div className="mt-5"><StepRows steps={STEPS} done={doneCount} /></div>}
 
         {screening && (
           <div className={cn("mt-4 rounded-[14px] p-3.5 text-[13px]", screenFailed ? "border border-no/30 bg-no/10" : "bg-white/[.025]")}>
@@ -128,10 +131,10 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
             </div>
             <div className="mt-2 space-y-1">
               {screening.checks.map((c) => (
-                <div key={c.id} className="flex min-w-0 items-center gap-2 text-[12.5px]">
-                  <Icon name={c.pass ? "check" : "close"} size={13} className={cn("shrink-0", c.pass ? "text-yes" : "text-no")} />
+                <div key={c.id} className="flex min-w-0 items-start gap-2 text-[12.5px] leading-snug">
+                  <Icon name={c.pass ? "check" : "close"} size={13} className={cn("mt-[3px] shrink-0", c.pass ? "text-yes" : "text-no")} />
                   <span className="shrink-0 text-fg-2">{c.id}</span>
-                  {c.detail && <span className="min-w-0 truncate text-fg-3">· {c.detail}</span>}
+                  {c.detail && <span className="min-w-0 flex-1 break-words text-fg-3">· {c.detail}</span>}
                 </div>
               ))}
             </div>

@@ -1,4 +1,5 @@
 /* Creator Studio shell: one Studio for whoever the current creator is. Hero, tabs, and the screen for the tab in the URL. */
+import { useEffect, useRef } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
@@ -34,6 +35,11 @@ export default function Studio() {
   const own = useOwn();
   const st = useStudio();
   const seg = pathname.replace(/^\/studio\/?/, "").split("/")[0] ?? "";
+  const tabsWrap = useRef<HTMLDivElement>(null);
+  // Keep the selected tab in view in the phone tab strip whenever the route changes.
+  useEffect(() => {
+    tabsWrap.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
+  }, [pathname]);
 
   // No profile yet: only the step 1 screen exists. Every other Studio address goes there.
   if (!own) {
@@ -67,13 +73,13 @@ export default function Studio() {
             <h1 className="mt-1 break-words text-[30px] font-semibold tracking-[-0.03em]">{c.name}</h1>
             <div className="break-words text-[13.5px] text-fg-2">{own.stream.title} · {fmt(own.stream.viewers)} watching</div>
           </div>
-          <div className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <Link to={`/live/${own.stream.id}`} className="min-w-0 flex-1 sm:flex-none"><Button variant="glass" size="lg" className="w-full"><Icon name="eye" size={16} />View as viewer</Button></Link>
-            <Link to="/studio/launch" className="min-w-0 flex-1 sm:flex-none"><Button variant="tally" size="lg" className="w-full"><Icon name="plus" size={16} />New market</Button></Link>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+            <Link to={`/live/${own.stream.id}`} className="w-full sm:w-auto"><Button variant="glass" size="lg" className="w-full px-4 sm:px-5"><Icon name="eye" size={16} />View as viewer</Button></Link>
+            <Link to="/studio/launch" className="w-full sm:w-auto"><Button variant="tally" size="lg" className="w-full px-4 sm:px-5"><Icon name="plus" size={16} />New market</Button></Link>
           </div>
         </div>
       </section>
-      <div className="scrollbar-none -mx-4 mt-6 overflow-x-auto px-4 md:mx-0 md:px-0">
+      <div ref={tabsWrap} className="scrollbar-none -mx-4 mt-6 overflow-x-auto px-4 md:mx-0 md:px-0">
         <Tabs className="w-max min-w-full" value={tab} onChange={(v) => nav(v === "overview" ? "/studio" : `/studio/${v}`)} options={TABS} />
       </div>
       <AnimatePresence mode="wait">

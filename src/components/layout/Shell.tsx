@@ -58,18 +58,18 @@ export function Header() {
   return (
     <header className="sticky top-0 z-50 pt-[var(--safe-t)]">
       <div className="absolute inset-0 border-b border-line-1 bg-ink-0/90 backdrop-blur-2xl md:bg-ink-0/70 backdrop-saturate-150" />
-      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-6 md:px-8">
+      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-3 xl:gap-6 md:px-8">
         <Link to="/" aria-label="Onair home" className="shrink-0"><Logo /></Link>
         {studio ? (
           <>
-            <span className="hidden items-center gap-2 rounded-full bg-tally-soft px-3 py-1 text-[12.5px] font-semibold text-tally md:flex"><Icon name="studio" size={14} />Creator Studio</span>
-            <nav className="hidden items-center gap-1 md:flex">{STUDIO.map((s) => <HeaderLink key={s.to} to={s.to} active={s.to === "/studio" ? pathname === "/studio" : pathname.startsWith(s.to)} label={s.l} group="studio" />)}</nav>
+            <span title="Creator Studio" className="hidden h-8 shrink-0 items-center gap-2 rounded-full bg-tally-soft px-2.5 text-[12.5px] font-semibold text-tally md:flex xl:px-3"><Icon name="studio" size={14} /><span className="hidden whitespace-nowrap xl:inline">Creator Studio</span></span>
+            <nav className="hidden shrink-0 items-center gap-1 md:flex">{STUDIO.map((s) => <HeaderLink key={s.to} to={s.to} active={s.to === "/studio" ? pathname === "/studio" : pathname.startsWith(s.to)} label={s.l} group="studio" />)}</nav>
           </>
         ) : (
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">{NAV.map((n) => <HeaderLink key={n.to} to={n.to} active={isActive(pathname, n.to)} label={n.l} live={n.to === "/live"} group="main" />)}</nav>
+          <nav className="hidden shrink-0 items-center gap-1 md:flex" aria-label="Primary">{NAV.map((n) => <HeaderLink key={n.to} to={n.to} active={isActive(pathname, n.to)} label={n.l} live={n.to === "/live"} group="main" />)}</nav>
         )}
         <div className="ml-auto flex items-center gap-2 md:gap-3">
-          <button onClick={() => setPalette(true)} className="hidden h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-3 pr-2 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex" aria-label="Search (Command K)"><Icon name="command" size={14} />Search streams, markets…<Kbd>⌘K</Kbd></button>
+          <button onClick={() => setPalette(true)} className="hidden h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-line-1 bg-white/[.03] px-2.5 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex xl:justify-start xl:pl-3 xl:pr-2" aria-label="Search (Command K)"><Icon name="command" size={14} /><span className="hidden items-center gap-2 xl:flex"><span>Search streams, markets…</span><Kbd>⌘K</Kbd></span></button>
           <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Icon name="command" size={17} /></button>
           {studio ? <button onClick={() => nav("/")} className="hidden h-9 items-center md:flex gap-1.5 rounded-full border border-line-1 px-3 text-[13px] font-semibold text-fg-2 hover:text-fg-1"><Icon name="arrowLeft" size={14} />Viewer</button>
             : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Create</Link>}
@@ -83,7 +83,7 @@ export function Header() {
 
 function HeaderLink({ to, active, label, live, group }: { to: string; active: boolean; label: string; live?: boolean; group: string }) {
   return (
-    <NavLink to={to} className={cn("relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-semibold transition-colors", active ? "text-fg-1" : "text-fg-3 hover:text-fg-1")}>
+    <NavLink to={to} className={cn("relative flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[14px] font-semibold transition-colors xl:px-3.5", active ? "text-fg-1" : "text-fg-3 hover:text-fg-1")}>
       {active && <motion.span layoutId={`nav-${group}`} transition={spring.snappy} className="absolute inset-0 -z-0 rounded-full bg-white/[.08]" />}
       {live && <span className="live-dot relative h-1.5 w-1.5 rounded-full bg-tally" />}
       <span className="relative">{label}</span>

@@ -22,17 +22,16 @@ export function kindQuestion(name: string, kind: CreatorKind): string {
   return `Does ${name} finish the dish in 30 s?`;
 }
 
-const q = (name: string, kind: CreatorKind) => kindQuestion(name, kind);
-
+/** Each template's own default yes-or-no question, worded for its length: a segment or a season is not a 30-second call. */
 export const LAUNCH_TEMPLATES: LaunchTemplateDef[] = [
-  { k: "call", l: "30-second call", icon: "call", defaultQuestion: q, dur: "30s", exposure: 1.5, needs: "bond" },
-  { k: "seg", l: "Segment", icon: "clock", defaultQuestion: q, dur: "Segment", exposure: 3, needs: "bond" },
-  { k: "ou", l: "Over / under", icon: "sliders", defaultQuestion: q, dur: "5m", exposure: 2, needs: "bond" },
-  { k: "h2h", l: "Head to head", icon: "versus", defaultQuestion: q, dur: "5m", exposure: 2, needs: "bond" },
-  { k: "show", l: "Game show", icon: "gameshow", defaultQuestion: q, dur: "30s", exposure: 1.5, needs: "pack" },
-  { k: "perp", l: "Season perp", icon: "perps", defaultQuestion: q, dur: "Stream", exposure: 5, needs: "bond" },
-  { k: "chal", l: "Viewer challenge", icon: "streak", defaultQuestion: q, dur: "Stream", exposure: 0.5, needs: "coin" },
-  { k: "vote", l: "Holder vote", icon: "vote", defaultQuestion: q, dur: "Stream", exposure: 0.2, needs: "coin" },
+  { k: "call", l: "30-second call", icon: "call", defaultQuestion: kindQuestion, dur: "30s", exposure: 1.5, needs: "bond" },
+  { k: "seg", l: "Segment", icon: "clock", defaultQuestion: (n) => `Does ${n} finish this segment without a reset?`, dur: "Segment", exposure: 3, needs: "bond" },
+  { k: "ou", l: "Over / under", icon: "sliders", defaultQuestion: (n) => `Will ${n} land more than 3 in 5 min?`, dur: "5m", exposure: 2, needs: "bond" },
+  { k: "h2h", l: "Head to head", icon: "versus", defaultQuestion: (n) => `Does ${n} beat their own best time in 5 min?`, dur: "5m", exposure: 2, needs: "bond" },
+  { k: "show", l: "Game show", icon: "gameshow", defaultQuestion: () => "Does the contestant get this answer right?", dur: "30s", exposure: 1.5, needs: "pack" },
+  { k: "perp", l: "Season perp", icon: "perps", defaultQuestion: (n) => `Does ${n} finish the season in the top 10?`, dur: "Stream", exposure: 5, needs: "bond" },
+  { k: "chal", l: "Viewer challenge", icon: "streak", defaultQuestion: (n) => `Will chat fund ${n}'s next stunt by stream end?`, dur: "Stream", exposure: 0.5, needs: "coin" },
+  { k: "vote", l: "Holder vote", icon: "vote", defaultQuestion: (n) => `Should ${n} take the next challenge?`, dur: "Stream", exposure: 0.2, needs: "coin" },
 ];
 
 export interface LaunchDraft { t: LaunchTemplate; q: string; dur: LaunchDur; exp: number }

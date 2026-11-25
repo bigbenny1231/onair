@@ -29,8 +29,11 @@ const HOLD_LEVELS = [1000, 10000, 100000];
 const fresh = (): StudioState => ({
   live: false, ingestUrl: "rtmps://ingest.onair.local/live", bond: 0, exposure: 0, exposureCap: 0, slashed: 0,
   fees30d: { calls: 0, markets: 0, coin: 0 }, source: "sample", registered: false, ingest: { kind: "sample", proof: "sample" },
-  bridgeStatus: { state: "no-key", via: "sample" }, withdrawable: 0, disputesOpen: 0,
+  bridgeStatus: { state: "no-key", via: "sample" }, withdrawable: 0, disputesOpen: 0, callsAired: 0,
 });
+
+/** The creator's own stream's audience while it is on air (one source: the stream's viewers, read by every screen). */
+const ON_AIR_VIEWERS = 120;
 
 const minBond = (mode: Mode) => (mode === "play" ? MIN_BOND_PLAY_PTS / 100 : 0.1);
 const minBondMessage = (mode: Mode) => (mode === "play" ? `Bond must be at least ${MIN_BOND_PLAY_PTS.toLocaleString("en-US")} pts` : "Bond must be at least 0.1 SOL");
@@ -117,6 +120,9 @@ export function createMockCreator(deps: MockCreatorDeps) {
   async function goLive() {
     if (!(state.bond >= minBond(state.bondMode ?? "play"))) throw new Error("Post your fair-play bond first");
     const streamKey = `live_${sig(24)}`;
+    // The stream's viewer count is written before the state emits, so the hero, the stream room and the bug all read the same number.
+    const s = myStream();
+    if (s) s.viewers = ON_AIR_VIEWERS;
     set({ live: true, streamKey, streamAddress: sig(44) });
     return { ingestUrl: state.ingestUrl, streamKey };
   }
@@ -125,6 +131,8 @@ export function createMockCreator(deps: MockCreatorDeps) {
     // Segment markets stop counting against the bond when the stream ends; calls release on resolution.
     const ended = held.filter((h) => h.kind === "market").reduce((a, h) => a + h.exp, 0);
     held = held.filter((h) => h.kind === "call");
+    const s = myStream();
+    if (s) s.viewers = 0;
     set({ live: false, streamKey: undefined, streamAddress: undefined, exposure: Math.max(0, +(state.exposure - ended).toFixed(4)) });
   }
 
@@ -214,7 +222,8 @@ export function createMockCreator(deps: MockCreatorDeps) {
     };
     switch (input.template) {
       case "call": {
-        engine.setNextQuestion(stream.id, q);
+        engine.putOnAir(stream.id, q);
+        set({ callsAired: (state.callsAired ?? 0) + 1 });
         return onAir({ kind: "call", id: engine.current(stream.id).id, tx, title: "Call is on air", body: q }, "call");
       }
       case "seg":

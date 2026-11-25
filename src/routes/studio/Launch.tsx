@@ -115,11 +115,12 @@ export function Launch() {
             })}
           </div>
         )}
-        <input value={shown} readOnly={bridged} onChange={(e) => setD({ ...d, q: e.target.value })} aria-label="Question" className="mt-3 h-14 w-full min-w-0 rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />
+        {/* A textarea wraps the whole question at phone width (a one-line input cut it off), growing to three lines for a long one. */}
+        <textarea value={shown} readOnly={bridged} rows={Math.min(3, Math.max(2, Math.ceil(shown.length / 34)))} onChange={(e) => setD({ ...d, q: e.target.value })} aria-label="Question" className="mt-3 block w-full min-w-0 resize-none whitespace-normal break-words rounded-[14px] bg-white/[.04] px-4 py-3 text-[16px] font-medium leading-snug outline-none ring-1 ring-line-1 focus:ring-white/25" />
         <p className="mt-2 text-[12px] text-fg-3">{bridged ? "This exact sentence goes on chain; your Bridge settles the call from your game's signed events." : d.t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
         <Micro className="mt-7">3 · Settings</Micro>
         <Segmented className="mt-3" value={d.dur} onChange={(v) => setD({ ...d, dur: v })} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
-        <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn">You can influence this — counts against your bond</Chip></div>
+        <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn" className="h-auto min-w-0 max-w-full whitespace-normal break-words py-1 text-left leading-snug">You can influence this — counts against your bond</Chip></div>
         <div className="mt-5 flex items-center justify-between gap-3 text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{money(toUnit(d.exp, mode), mode)}</span></div>
         <input aria-label="Max exposure" type="range" min={0.1} max={9.5} step={0.1} value={d.exp} onChange={(e) => setD({ ...d, exp: +e.target.value })} className="rng mt-1" style={{ ["--p" as string]: `${((d.exp - 0.1) / 9.4) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
         {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}

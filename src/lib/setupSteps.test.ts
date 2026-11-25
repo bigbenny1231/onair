@@ -41,6 +41,11 @@ describe("setupSteps", () => {
     expect(setupSteps({ ...empty, markets: 2 }, "real")[3]!.done).toBe(true);
   });
 
+  it("ticks once a call has been put on air, even with no exposure or market left", () => {
+    expect(setupSteps({ ...empty, markets: 0, callsAired: 1 }, "real")[3]!.done).toBe(true);
+    expect(setupSteps({ ...empty, markets: 0, callsAired: 0 }, "real")[3]!.done).toBe(false);
+  });
+
   it("treats an empty coin ticker as not launched", () => {
     expect(setupSteps({ ...empty, coin: "" }, "real")[4]!.done).toBe(false);
   });

@@ -200,10 +200,14 @@ export const engine = {
     const i = streams.findIndex((s) => s.id === sid);
     if (i >= 0) streams.splice(i, 1);
   },
-  /** The question for the stream's next call. An open call takes it at once; otherwise the call after the current one does. */
-  setNextQuestion(sid: string, text: string) {
+  /**
+   * The creator's question goes on air at once: the current call shows it from now on, whatever its phase (a creator
+   * stream's outcome comes from the moment in the window, not from the words). Between calls (the verdict is up) the
+   * next call opens with it.
+   */
+  putOnAir(sid: string, text: string) {
     const c = calls.get(sid);
-    if (c && c.status === "open") emit({ ...c, question: text });
+    if (c && c.status !== "resolved" && c.status !== "resolving") emit({ ...c, question: text });
     else pendingQ.set(sid, text);
   },
   addFlow(sid: string, side: Side, amt: number) { const c = calls.get(sid); if (c && c.status === "open") emit(side === "YES" ? { ...c, yesPool: c.yesPool + amt } : { ...c, noPool: c.noPool + amt }); },

@@ -21,6 +21,8 @@ export interface SetupInput {
   live: boolean;
   /** Segment markets open on the creator's stream. */
   markets: number;
+  /** Calls the creator has put on air so far (any call counts, resolved or not). */
+  callsAired?: number;
   /** Ticker of the creator's Show Coin, once launched. */
   coin?: string;
 }
@@ -34,7 +36,8 @@ export function setupSteps(s: SetupInput, mode: Mode): SetupStep[] {
     { id: "profile", label: "Create your profile", done: s.hasProfile, to: "/studio/start" },
     { id: "bond", label: "Post your fair-play bond", done: bondDone, to: "/studio/bond" },
     { id: "live", label: "Go live", done: s.live, to: "/studio/live" },
-    { id: "market", label: "Put a call on air", done: s.markets > 0, to: "/studio/launch" },
+    // Ticks once any call has been put on air: not on current exposure or open markets, which can go back to zero.
+    { id: "market", label: "Put a call on air", done: (s.callsAired ?? 0) > 0 || s.markets > 0, to: "/studio/launch" },
     { id: "coin", label: "Launch your Show Coin", done: !!s.coin, to: "/studio/coin" },
   ];
 }

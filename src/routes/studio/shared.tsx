@@ -98,7 +98,9 @@ export function SetupChecklist() {
   const mode = useUI((s) => s.mode);
   // A demo call opens a call, not a segment market, so an exposed call also counts as a market on air.
   const markets = useStreamMarkets(own?.stream.id).length + (st.exposure > 0 ? 1 : 0);
-  const steps = setupSteps({ hasProfile: !!own, bond: st.bond, live: st.live, markets, coin: own?.coin?.sym }, mode);
+  // Calls aired is a counter kept by the data layer (mock: creator.ts); it never goes back down.
+  const callsAired = st.callsAired ?? 0;
+  const steps = setupSteps({ hasProfile: !!own, bond: st.bond, live: st.live, markets, callsAired, coin: own?.coin?.sym }, mode);
   const next = nextSetupStep(steps);
   const done = steps.filter((s) => s.done).length;
   return (

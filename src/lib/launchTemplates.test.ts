@@ -8,8 +8,17 @@ describe("applyTemplate", () => {
       const d = applyTemplate(undefined, t.k, "Nova", "IRL");
       expect(d.t).toBe(t.k);
       expect([d.dur, d.exp]).toEqual(want[t.k]);
-      expect(d.q).toBe("Does Nova finish the dish in 30 s?");
+      expect(d.q.length).toBeGreaterThan(0);
     }
+  });
+  it("gives the 30-second call the kind question and every other template its own", () => {
+    expect(applyTemplate(undefined, "call", "Nova", "IRL").q).toBe("Does Nova finish the dish in 30 s?");
+    const qs = LAUNCH_TEMPLATES.map((t) => applyTemplate(undefined, t.k, "Nova", "IRL").q);
+    expect(new Set(qs).size).toBe(qs.length);
+  });
+  it("never words a segment or a season as a 30-second question", () => {
+    expect(applyTemplate(undefined, "seg", "Nova", "IRL").q).not.toMatch(/30 s/);
+    expect(applyTemplate(undefined, "perp", "Nova", "IRL").q).not.toMatch(/30 s/);
   });
   it("changes the question per creator kind", () => {
     expect(applyTemplate(undefined, "call", "Ada", "Game show").q).toBe("Does the contestant answer in 10 s?");

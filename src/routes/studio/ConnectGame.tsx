@@ -40,11 +40,11 @@ export function ConnectGame() {
           {creatorExamples.map((g) => {
             const on = st.bridge?.game === g.game; const picked = game === g.game;
             return (
-              <div key={g.title} className={cn("flex flex-wrap items-center gap-3 rounded-[16px] border p-4", on ? "border-yes/30 bg-yes-soft" : picked ? "border-line-2 bg-white/[.04]" : "border-line-1 bg-white/[.02]")}>
-                <Coin sym={g.coin} size={36} />
-                <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-2 text-[14.5px] font-semibold">{g.game}<span className="text-[12px] font-normal text-fg-3">· {g.title}</span></div><div className="truncate text-[12.5px] text-fg-3">{g.feed}</div></div>
-                {g.cleared ? <Chip tone="yes">Cleared</Chip> : <Chip tone="warn">Not yet cleared</Chip>}
-                <Button size="md" variant={on || picked ? "ghost" : "secondary"} disabled={!g.cleared || busy} onClick={() => setGame(g.game)}>{on ? <><Icon name="check" size={14} />Connected</> : picked ? "Selected" : "Select"}</Button>
+              <div key={g.title} className={cn("grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 rounded-[16px] border p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto_auto]", on ? "border-yes/30 bg-yes-soft" : picked ? "border-line-2 bg-white/[.04]" : "border-line-1 bg-white/[.02]")}>
+                <div className="row-span-3 self-start sm:row-span-1 sm:self-center"><Coin sym={g.coin} size={36} /></div>
+                <div className="col-start-2 row-start-1 min-w-0"><div className="break-words text-[14.5px] font-semibold">{g.game}<span className="ml-2 text-[12px] font-normal text-fg-3">· {g.title}</span></div><div className="mt-0.5 break-words text-[12.5px] text-fg-3">{g.feed}</div></div>
+                <div className="col-start-2 row-start-2 justify-self-start sm:col-start-3 sm:row-start-1">{g.cleared ? <Chip tone="yes">Cleared</Chip> : <Chip tone="warn">Not yet cleared</Chip>}</div>
+                <Button size="md" className="col-start-2 row-start-3 w-full sm:col-start-4 sm:row-start-1 sm:w-auto" variant={on || picked ? "ghost" : "secondary"} disabled={!g.cleared || busy} onClick={() => setGame(g.game)}>{on ? <><Icon name="check" size={14} />Connected</> : picked ? "Selected" : "Select"}</Button>
               </div>
             );
           })}

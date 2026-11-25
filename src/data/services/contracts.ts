@@ -184,6 +184,8 @@ export interface StudioState {
   streamId?: string;
   /** SOL-equivalent the creator has lost to slashing (appended, creator flow). */
   slashed?: number;
+  /** Calls the creator has put on air (appended, creator flow). Never reset by going off air; the setup checklist reads it. */
+  callsAired?: number;
   /** The creator's profile, mirrored here so useStudio() re-renders when it changes (appended, creator flow). */
   profile?: CreatorProfile;
   /** Solana mode: ticker of the connected creator's registered Show Coin (read from the chain), so the Show Coin tab shows the real coin. */
