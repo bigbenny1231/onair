@@ -288,6 +288,7 @@ export class HouseRunner {
       );
     }
     if (this.host) {
+      this.host.onDied = (reason) => onFatal(new Error(reason));
       // The feed lives on its own thread: hand it fresh hello/status documents, Botball frames and the heartbeat's progress marker.
       const host = this.host;
       this.timers.push(setInterval(() => host.snapshot(this.hello(), { ...this.hello(), now: this.clock.now() }), 500));

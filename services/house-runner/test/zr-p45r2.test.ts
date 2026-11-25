@@ -159,3 +159,34 @@ describe("P4-01 a separate attestation signer", () => {
     expect(loadConfig({ DATA_DIR: "x", AI_ATTEST_URL: "http://attest-signer:8787", AI_ATTEST_TOKEN: "t" })).toMatchObject({ aiAttestUrl: "http://attest-signer:8787", aiAttestToken: "t" });
   });
 });
+
+describe("P4-06 a feed worker that dies takes the process down (the watchdog or container restarts it)", () => {
+  it("reports the worker's death to the runner's fatal handler; a normal close does not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "feed-worker-died-"));
+    const { FeedWorkerHost } = await import("../src/feed-host.ts");
+    const host = new FeedWorkerHost({ dataDir: dir, host: "127.0.0.1", port: 0, heartbeatFile: join(dir, "hb"), staleMs: 1500 }, () => undefined);
+    await host.listen();
+    const died: string[] = [];
+    host.onDied = (r) => died.push(r);
+    // kill the worker thread behind the host's back (as an out-of-memory or an uncaught error would)
+    await (host as unknown as { worker: { terminate(): Promise<number> } }).worker.terminate();
+    await new Promise((r) => setTimeout(r, 200));
+    expect(died).toHaveLength(1);
+    expect(died[0]).toMatch(/feed worker exited/);
+    const ok = new FeedWorkerHost({ dataDir: dir, host: "127.0.0.1", port: 0, heartbeatFile: join(dir, "hb2"), staleMs: 1500 }, () => undefined);
+    await ok.listen();
+    const calm: string[] = [];
+    ok.onDied = (r) => calm.push(r);
+    await ok.close();
+    expect(calm).toEqual([]);
+    // the runner wires it to onFatal (run() installs it when the feed is on its own thread)
+    const env = await makeEnv({ channels: ["hilo"], overrides: { noServer: false }, cfg: { feedWorker: true } });
+    const fatal: Error[] = [];
+    env.runner.run((e) => fatal.push(e));
+    await (env.runner.host as unknown as { worker: { terminate(): Promise<number> } }).worker.terminate();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(fatal.length).toBeGreaterThan(0);
+    expect(fatal[0]!.message).toMatch(/feed worker/);
+    env.runner.stopped = true;
+  }, 60_000);
+});

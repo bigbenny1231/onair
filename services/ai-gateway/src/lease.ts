@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -57,7 +57,25 @@ export function acquireLease(path: string, o: { ttlMs?: number; pid?: number; ho
     if (!mine && age < ttlMs) {
       throw new LeaseError(`another gateway instance holds ${path} (pid ${String(held.pid)} on ${String(held.host)}); refusing to start a second writer, which would double the spend cap`);
     }
-    write("w");
+    // Take the stale lock over atomically: only one process can rename it away (the other gets ENOENT), and the lock is then created
+    // exclusively, so two starters racing for a stale lock cannot both win (the old check-then-write could let both through).
+    const aside = `${lockPath}.stale-${rec.token}`;
+    try {
+      renameSync(lockPath, aside);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    try {
+      write("wx");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new LeaseError(`another gateway instance took over ${path} at the same moment; refusing to start a second writer`);
+      throw err;
+    }
+    try {
+      unlinkSync(aside);
+    } catch {
+      // nothing to clean up
+    }
   }
   const timer = setInterval(() => {
     try {

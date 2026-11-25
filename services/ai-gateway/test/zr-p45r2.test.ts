@@ -377,3 +377,21 @@ describe("P4-09 the question screen does not reject ordinary prediction question
     expect(screenQuestion("Will it rain‍ tomorrow?").pass).toBe(false);
   });
 });
+
+describe("P4-08 a stale lease is taken over atomically", () => {
+  it("a stale lock is taken over (rename away, then exclusive create) and leaves no stale file; a second starter is refused", async () => {
+    const { acquireLease, LeaseError } = await import("../src/lease.js");
+    const { readdirSync, utimesSync } = await import("node:fs");
+    const dir = tmp();
+    const path = join(dir, "ledger.jsonl");
+    const dead = acquireLease(path, { pid: 1, host: "old", ttlMs: 30_000 });
+    dead.release(); // removes the lock; recreate a stale one by hand
+    writeFileSync(`${path}.lock`, JSON.stringify({ token: "dead", pid: 1, host: "old", at: "2020-01-01T00:00:00Z" }));
+    utimesSync(`${path}.lock`, new Date(0), new Date(0));
+    const a = acquireLease(path, { pid: 2, host: "new", ttlMs: 30_000 });
+    expect(readdirSync(dir).filter((f) => f.includes("stale"))).toEqual([]);
+    expect(() => acquireLease(path, { pid: 3, host: "other", ttlMs: 30_000 })).toThrow(LeaseError);
+    a.release();
+    rmSync(dir, { recursive: true, force: true });
+  });
+});

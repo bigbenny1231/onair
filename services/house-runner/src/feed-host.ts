@@ -8,6 +8,9 @@ export class FeedWorkerHost {
   port = 0;
   private readonly data: FeedWorkerData;
   private readonly log: (m: string) => void;
+  /** Set when the worker dies on its own (not through close()): the process must not keep running with a dead feed (P4-06). */
+  onDied: ((reason: string) => void) | null = null;
+  private closing = false;
 
   constructor(data: Omit<FeedWorkerData, "staleMs"> & { staleMs?: number }, log: (m: string) => void) {
     this.data = { staleMs: 10_000, ...data };
@@ -27,9 +30,13 @@ export class FeedWorkerHost {
       w.once("error", (e) => {
         this.log(`feed worker error: ${e.message}`);
         reject(e);
+        if (!this.closing) this.onDied?.(`feed worker error: ${e.message}`);
       });
       w.once("exit", (code) => {
         if (code !== 0) reject(new Error(`feed worker exited with code ${code}`));
+        // After a clean start a worker that exits (crash, out of memory, an uncaught error) takes the live feed with it: say so, so the runner exits
+        // and the watchdog or the container restarts it from the last committed window, instead of airing windows nobody can watch.
+        if (!this.closing) this.onDied?.(`feed worker exited with code ${code}`);
       });
     });
   }
@@ -50,6 +57,7 @@ export class FeedWorkerHost {
   async close(): Promise<void> {
     const w = this.worker;
     if (!w) return;
+    this.closing = true;
     this.worker = null;
     w.postMessage({ t: "close" });
     await new Promise<void>((r) => {
