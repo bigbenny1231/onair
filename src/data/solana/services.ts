@@ -465,6 +465,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const PAYEE_TIMELOCK_MS = 48 * 3_600_000;
   const FUND_STALL_MS = 30 * 86_400_000;
   const FAIL_GRACE_MS = 10 * 86_400_000;
+  /** release_milestone: a passed holder vote the backers have not approved (2/3 of the outside money) waits this long after it passed, then counts as failed. */
+  const BACKER_WINDOW_MS = 7 * 86_400_000;
+  const BACKER_APPROVAL_BPS = 6_667n;
   const govCache = new Map<string, { at: number; votes: Vote[]; funds: NonNullable<Coin["fund"]>[] }>();
   const GOV_TTL = 15_000;
   async function refreshGov(sym: string, md: Mode, force = false) {
@@ -504,11 +507,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const next = pending ? vs.find((x) => x.address === f.pendingVote) : undefined;
       const mineVote = f.votedMilestone && f.votedMilestone.milestone === f.nextMilestone ? (f.votedMilestone.yes ? "yes" as const : "no" as const) : undefined;
       const sole = (v: bigint) => toSolEq(md, v);
+      // The program refuses a PASSED release vote with BackerApproval until the backers approve (2/3 of the outside money) or BACKER_WINDOW after it passed (then it counts
+      // as failed): the button waits, with its reason, instead of sending a transaction that is refused.
+      const releaseState = (fund: typeof f, vote: (typeof vs)[number]): { canRelease: boolean; releaseWaitsUntil?: number; releaseNote?: string } => {
+        if (vote.status === VOTE_STATUS.OPEN) return { canRelease: false };
+        if (vote.status !== VOTE_STATUS.PASSED) return { canRelease: true };
+        const outside = fund.raised - (fund.creatorRaised ?? 0n);
+        if ((fund.backerYes ?? 0n) * 10_000n >= outside * BACKER_APPROVAL_BPS) return { canRelease: true };
+        const until = (vote.passedAt ?? 0) + BACKER_WINDOW_MS;
+        return t >= until ? { canRelease: true } : { canRelease: false, releaseWaitsUntil: until, releaseNote: "Backers have not approved yet: it can be settled once they do, or after 7 days from the vote" };
+      };
       return {
         title, raised: sole(f.raised), goal: sole(f.goal), backers: f.backers,
         chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime || failedByGrace || stalled),
           ...(isCreator && closed && f.nextMilestone < f.milestoneCount && !pending ? { canProposeRelease: true } : {}),
-          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, canRelease: next.status !== VOTE_STATUS.OPEN } } : {}),
+          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, ...releaseState(f, next) } } : {}),
           ...(!!f.mine && !isCreator && closed ? { canBackerVote: true, ...(mineVote ? { backerVoted: mineVote } : {}) } : {}) },
       };
     }));
@@ -570,29 +583,87 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const t = setInterval(() => void tick(), 4000);
     return () => { stopped = true; clearInterval(t); };
   }
-  /** Follow / unfollow: a wallet-signed message (docs/build/SIGNED_MESSAGES.md, domain onair-follow-v1) the indexer verifies. */
+  /**
+   * Follows are private: the indexer answers a wallet's list only to the wallet's session token, which ONE signature buys (domain onair-follows-session-v1) and which
+   * every follow / unfollow (signed anyway) renews. The token lives in memory for the page's session. With no valid token the list is read from this device's own copy
+   * (kept up to date by every follow, unfollow and read) and a wallet that would pop up is NOT asked just for a read: only a wallet that signs silently (a quick-call key)
+   * starts a session by itself.
+   */
+  const followSession: { owner?: string; token?: string; exp?: number } = {};
+  const followSessionListeners = new Set<() => void>();
+  const setFollowSession = (owner: string, v: unknown) => {
+    const x = v as { token?: unknown; expiresAt?: unknown } | undefined;
+    if (!x || typeof x.token !== "string" || typeof x.expiresAt !== "number") return;
+    Object.assign(followSession, { owner, token: x.token, exp: x.expiresAt * 1000 });
+    for (const l of followSessionListeners) l();
+  };
+  const liveFollowToken = (owner: string): string | undefined => (followSession.owner === owner && followSession.token && (followSession.exp ?? 0) > now() + 30_000 ? followSession.token : undefined);
+  const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  const nonce = () => hex(crypto.getRandomValues(new Uint8Array(12)));
+  async function signFollowMsg(owner: string, body: Record<string, unknown>): Promise<{ message: string; signature: string }> {
+    const message = JSON.stringify({ ...body, wallet: owner, ts: Math.floor(now() / 1000), nonce: nonce() });
+    return { message, signature: hex(await port.signMessage!(new TextEncoder().encode(message))) };
+  }
+  /** Starts a session with the wallet's signature. Only when `quiet` is false, or the wallet signs silently, so a page load never opens a wallet popup. */
+  async function startFollowSession(owner: string, quiet: boolean): Promise<string | undefined> {
+    const have = liveFollowToken(owner);
+    if (have) return have;
+    if (!port.signMessage || (quiet && !port.canSignSilently())) return undefined;
+    try { setFollowSession(owner, await indexer.signed("POST", "/v1/follows/session", await signFollowMsg(owner, { domain: "onair-follows-session-v1" }))); } catch { return undefined; }
+    return liveFollowToken(owner);
+  }
+  const followCacheKey = (owner: string) => `onair.follows.${owner}`;
+  const readFollowCache = (owner: string): string[] => { try { const v = JSON.parse(globalThis.localStorage?.getItem(followCacheKey(owner)) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; } catch { return []; } };
+  const writeFollowCache = (owner: string, streams: string[]) => { try { globalThis.localStorage?.setItem(followCacheKey(owner), JSON.stringify([...new Set(streams)].slice(0, 400))); } catch { /* storage blocked */ } };
+  /** Follow / unfollow: a wallet-signed message (docs/build/SIGNED_MESSAGES.md, domain onair-follow-v1) the indexer verifies. The answer carries a fresh follows session. */
   async function followMsg(action: "follow" | "unfollow", sid: string) {
     await ready;
     const owner = await ensureOwner(); const md = mode.get();
     const stream = streamAddr(sid, md);
     if (!stream) throw new Error("This stream is not on chain, so there is nothing to follow");
     if (!port.signMessage) throw new Error("This wallet cannot sign messages, so it cannot follow");
-    const message = JSON.stringify({ domain: "onair-follow-v1", action, wallet: owner, stream, ts: Math.floor(now() / 1000), nonce: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("") });
-    const signature = Array.from(await port.signMessage(new TextEncoder().encode(message)), (b) => b.toString(16).padStart(2, "0")).join("");
-    await indexer.signed(action === "follow" ? "POST" : "DELETE", "/v1/follows", { message, signature });
+    const signed = await signFollowMsg(owner, { domain: "onair-follow-v1", action, stream });
+    const out = await indexer.signed(action === "follow" ? "POST" : "DELETE", "/v1/follows", signed);
+    setFollowSession(owner, out?.session);
+    const cur = readFollowCache(owner);
+    writeFollowCache(owner, action === "follow" ? [...cur, sid] : cur.filter((x) => x !== sid));
   }
-  /** A ping for every followed stream that goes live (indexer topic follows:<wallet>). Reconnects with backoff; silent without an indexer or a wallet. */
+  /** The app ids of the streams this wallet follows: from the indexer with its session token, else this device's copy (never a wallet popup for a read). */
+  async function followList(): Promise<string[]> {
+    await ready;
+    const owner = port.owner();
+    if (!owner) return [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = liveFollowToken(owner) ?? (await startFollowSession(owner, true));
+      if (!token) break;
+      const rows = await indexer.followsMe(token);
+      if (rows === "unauthorized") { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); continue; }
+      if (rows) { const ids = rows.map((f) => streamIdOf(f.stream)).filter((x): x is string => !!x); writeFollowCache(owner, ids); return ids; }
+      break;
+    }
+    return readFollowCache(owner);
+  }
+  /** A ping for every followed stream that goes live (indexer topic follows:<wallet>, joined with the wallet's session token). Reconnects with backoff; silent without an indexer or a wallet. */
   function watchFollowPings(cb: (streamId: string) => void): Unsub {
     const url = indexer.wsUrl;
     if (!url || typeof WebSocket === "undefined") return () => undefined;
-    let ws: WebSocket | undefined; let stopped = false; let backoff = 1000; let timer: ReturnType<typeof setTimeout> | undefined; let sub: string | undefined;
+    let ws: WebSocket | undefined; let stopped = false; let backoff = 1000; let timer: ReturnType<typeof setTimeout> | undefined; let sub: string | undefined; let opened = false;
+    const join = async () => {
+      const owner = port.owner();
+      if (!owner || !sub || !opened) return;
+      const token = liveFollowToken(owner) ?? (await startFollowSession(owner, true));
+      if (token && opened) ws?.send(JSON.stringify({ subscribe: [sub], token }));
+    };
+    const onSession = () => void join();
+    followSessionListeners.add(onSession);
     const open = () => {
       const owner = port.owner();
       if (stopped) return;
       if (!owner) { timer = setTimeout(open, 3000); return; }
       sub = `follows:${owner}`;
       try { ws = new WebSocket(`${url}/ws`); } catch { return; }
-      ws.onopen = () => { backoff = 1000; ws?.send(JSON.stringify({ subscribe: [sub] })); };
+      opened = false;
+      ws.onopen = () => { backoff = 1000; opened = true; void join(); };
       ws.onmessage = (e) => {
         try {
           const m = JSON.parse(String(e.data)) as { topic?: string; data?: { type?: string; stream?: string } };
@@ -601,10 +672,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
           void ready.then(() => { const id = streamIdOf(addr); if (id) cb(id); });
         } catch { /* a bad frame is dropped */ }
       };
-      ws.onclose = () => { if (!stopped) { timer = setTimeout(open, backoff); backoff = Math.min(30_000, backoff * 2); } };
+      ws.onclose = () => { opened = false; if (!stopped) { timer = setTimeout(open, backoff); backoff = Math.min(30_000, backoff * 2); } };
     };
     open();
-    return () => { stopped = true; if (timer) clearTimeout(timer); ws?.close(); };
+    return () => { stopped = true; followSessionListeners.delete(onSession); if (timer) clearTimeout(timer); ws?.close(); };
   }
   const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
   const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
@@ -715,10 +786,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       subscribeCall,
       async follow(sid) { await followMsg("follow", sid); },
       async unfollow(sid) { await followMsg("unfollow", sid); },
-      async follows() {
-        await ready; const owner = port.owner(); if (!owner) return [];
-        return ((await indexer.follows(owner)) ?? []).map((f) => streamIdOf(f.stream)).filter((x): x is string => !!x);
-      },
+      async follows() { return followList(); },
       subscribeLive(cb) { return watchFollowPings(cb); },
       subscribeChat(sid: string, cb: (m: ChatMsg) => void) {
         if (d.chat) { const offChat = d.chat.subscribe(sid, cb); const offAct = watchCallActivity(sid, cb); return () => { offChat(); offAct(); }; }

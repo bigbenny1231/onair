@@ -120,6 +120,8 @@ export interface VerifyResult {
   checks: VerifyCheck[];
   /** True when lock_at, the drand round and the window commitment were all pinned to on-chain Call fields. */
   pinned: boolean;
+  /** True when every on-chain pin holds and only the moves' independence is missing (an operator-trusted LLM window): the replay itself is sound. */
+  pinnedExceptTrust?: boolean;
   /**
    * Who the window's play depends on: "deterministic" (pure replay), "gateway-attested" (LLM moves signed by the committed gateway key AND
    * independently checked: re-derived by the committed local model, or the key equals `expectedAttestKey`) or "operator-trusted" (LLM
@@ -491,7 +493,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
   const pinned = pinnedBind && anchorOk && opts.expectedOpenAnchor !== undefined && (bundle.channel !== "hilo" || opts.expectedPackSeedRound !== undefined) && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
   // LLM moves nobody pinned (no attestation key in the committed config) can never be a pinned window.
   const finalTrust = trust === "operator-trusted" ? trust : trust;
-  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", trust: finalTrust, attestCheck, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
+  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", pinnedExceptTrust: pinned && finalTrust === "operator-trusted", trust: finalTrust, attestCheck, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
 }
 
 /** The `timing` part must be the window shape verify() replays (OPEN, WATCH, VERDICT, CHECKPOINT); `openTimeoutMs` is read separately. */

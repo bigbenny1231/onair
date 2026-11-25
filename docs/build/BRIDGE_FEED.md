@@ -96,6 +96,28 @@ settleSig, ed25519Ix}`; `call_rejected {subject, reason}` when a call is not val
    evidenceRoot, the settle event at `seq` records this exact `settleMsg`, and `ed25519Ix` is the precompile data
    for it. On chain the `Verdict` PDA is per subject, so a settle cannot land twice.
 
+## Grade F cross-check feed (the creator's signed scoreboard)
+
+A Grade F call settles on the creator's signed feed, and a frame of the stream's scoreboard is cross-checked against that same feed by the
+agents (`crossCheckFeed`: a disagreement drops the call to grade M). The feed value to compare with is the creator's own signed
+scoreboard, recorded per call at verdict time:
+
+1. The relay keeps, per Bridge session, the latest score-bearing events with the Bridge's signature: Rocket League `match_end`
+   (`score: [blue, orange]`), CS2 `round_end` / `match_end` (`ct`, `t`). Lichess has no scoreboard, so a chess call has no feed value and no cross-check.
+2. When it accepts a settle it picks the latest such event with a seq below the settle's decision event and posts
+   `{subject, message, signature}` to the indexer (`POST /v1/feed-values`, internal token; retried until the indexer answers and again when the chain result arrives).
+3. The indexer stores it (first write wins), reads the numbers out of the signed message itself (`services/indexer/src/feed-score.ts`) and,
+   when it serves a call, verifies the signature under the key that signed the on-chain `settle_feed` (`feed_sigs.feed_key`, which `onair_proof` matched to the creator's
+   `feed_key`). A value that does not verify, or from an event after the settle, is served as `feed: null`. The same record is on the call's proof view as `feedScoreboard`,
+   so anyone can re-check message and signature.
+4. The agents' feeder (`tickFeedChecks`) reads `GET /v1/events?kind=feed_checks`, takes the call's last committed frame from the proof worker
+   (re-hashed), and sends frame + feed to `crossCheckFeed`. `home` is the first team in `label` (`blue-orange`, `ct-t`). A settle with no
+   recorded scoreboard is waited for `FEED_GRACE_MS` (default 120 s) and then skipped; an abandoned match is skipped.
+
+Why this source: it is the one value that is already signed by the creator's feed key, carried by the relay, and bound to the chain by the settle
+signature, so it needs no new key, no new trust in the relay (the indexer re-verifies) and no program change. A settle's leaves are not used
+because windowed templates do not always include the end event.
+
 ## Delivery and records
 
 - The Bridge keeps every unacknowledged frame and an outbox file per session; on reconnect it resends from the

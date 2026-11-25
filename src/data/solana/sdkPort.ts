@@ -730,7 +730,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const out: CoinFundView[] = [];
       for (const { address: a, data: f } of rows) {
         const c = owner ? await safe(async () => read.contribution(await pda.coins.contribution(a, A(owner)))) : undefined;
-        out.push({ address: a, id: Number(f.id), creator: f.creator, titleHash: hex(f.titleHash), goal: f.goal, raised: f.raised, released: f.released, deadline: Number(f.deadline) * 1000, status: f.status, backers: f.backers, milestoneCount: f.milestoneCount, nextMilestone: f.nextMilestone, lastReleaseAt: Number(f.lastReleaseAt) * 1000, failMarkedAt: Number(f.failMarkedAt) * 1000, pendingVote: f.pendingVote, backerYes: f.backerYes, backerNo: f.backerNo, ...(c && c.votedMilestone > 0 ? { votedMilestone: { milestone: c.votedMilestone - 1, yes: c.votedYes } } : {}), ...(c && c.amount > 0n ? { mine: c.amount } : {}) });
+        out.push({ address: a, id: Number(f.id), creator: f.creator, titleHash: hex(f.titleHash), goal: f.goal, raised: f.raised, released: f.released, deadline: Number(f.deadline) * 1000, status: f.status, backers: f.backers, milestoneCount: f.milestoneCount, nextMilestone: f.nextMilestone, lastReleaseAt: Number(f.lastReleaseAt) * 1000, failMarkedAt: Number(f.failMarkedAt) * 1000, pendingVote: f.pendingVote, backerYes: f.backerYes, backerNo: f.backerNo, creatorRaised: f.creatorRaised, ...(c && c.votedMilestone > 0 ? { votedMilestone: { milestone: c.votedMilestone - 1, yes: c.votedYes } } : {}), ...(c && c.amount > 0n ? { mine: c.amount } : {}) });
       }
       return out.sort((x, y) => y.id - x.id);
     },

@@ -175,7 +175,8 @@ takes the older `INDEXER_ADMIN_TOKEN`. u64 values are decimal strings.
 | `GET /v1/vault-state` | `[{ address, kind, mode, free, reserved, outstanding, paused, totalLoss, totalGain, slot }]` (the vault agents' inputs; replaces a Vault getProgramAccounts scan) |
 | `GET /v1/perps?compact=1` | `[{ market, tempoVault, reserved, openInterest, cap, settled, slot }]` |
 | `GET /v1/markets?open=1` | `[{ link, mode, status, endTs, lpDeposited, lpReturned, stage, creator, slot }]` for open markets and any with liquidity still lent out |
-| `GET /v1/events?kind=feed_checks&sinceSlot=&limit=` | Grade F `VerdictSettled` events as `{ subject, outcome, status, mode, evidenceRoot, settledAt, disputeEndsAt, creator, signature, slot }`: the FeedChecker's scoreboard cross-check requests |
+| `GET /v1/events?kind=feed_checks&sinceSlot=&limit=` | Grade F `VerdictSettled` events as `{ subject, outcome, status, mode, evidenceRoot, settledAt, disputeEndsAt, creator, signature, slot, feed }`: the FeedChecker's scoreboard cross-check requests. `feed` is the creator's own signed scoreboard at verdict time `{ home, away, label, game, kind, seq, atMs, abandoned, message, signature, feedKey }` (parsed from the signed Bridge event and verified under the key that signed the on-chain settle) or `null` when none was recorded or it does not verify |
+| `POST /v1/feed-values` | `{ subject, message, signature }` (event hex, Ed25519 hex): the relay records the latest score-bearing Bridge event before a settle. Internal token only (404 at the edge). First write wins. Answers `{ ok, stored, same }` |
 | `GET /v1/events?kind=milestones` | Herald's milestone state: `{ coin, fund, milestoneId, approvedByVote, requested, released: false, creator, quoteMint }` for the next milestone of every funded, raising CreatorFund |
 | `GET /v1/events?kind=fee_sweeps` | per coin `{ coin, baseMint, mode, pool, holderFund, holderFundIn, holderFundOut, accrued, baseFee, quoteFee }`; `accrued` (= `quoteFee`) is the DBC pool's partner quote fee read by RPC (null when the pool cannot be read) |
 
@@ -206,7 +207,14 @@ The browser stores a wallet-key-encrypted copy of a pack's answers so losing loc
   `{ "domain": "onair-follow-v1", "wallet", "stream", "action": "follow" | "unfollow" (must match the method), "ts", "nonce" }`
   signed by `wallet` (same freshness and replay rules as `POST /v1/questions`; send a random `nonce` so two identical actions in
   one second are not taken for a replay). The stream must be indexed; at most 200 streams per wallet (409 past it).
-- `GET /v1/follows/:wallet` returns `[{ stream, since }]` (public, like the on-chain accounts it points at).
+- **Follows are private.** `POST /v1/follows/session` takes `{ message, signature }` with `message` JSON `{ domain: "onair-follows-session-v1", wallet, ts, nonce }`
+  signed by the wallet (the same freshness and replay rules as the other signed messages) and answers `{ token, expiresAt }`: a random bearer token (kept as its sha256, in
+  memory, so an indexer restart asks the wallet again), valid `INDEXER_FOLLOW_SESSION_TTL_S` (default 7200 s), at most 8 per wallet. `POST` / `DELETE /v1/follows` answer with a
+  fresh `session` too (the wallet signed anyway). `GET /v1/follows/me` with `Authorization: Bearer <token>` returns `[{ stream, since }]` of THAT wallet (401 without a valid
+  token, `Cache-Control: private, no-store`). `GET /v1/follows/:wallet` answers only with that wallet's own token. The WebSocket topic `follows:<wallet>` needs the token too:
+  send `{ "subscribe": ["follows:<wallet>"], "token": "<token>" }`. `INDEXER_FOLLOWS_PUBLIC=true` makes the per-wallet list and the topic public again (the old behaviour).
+  The web app reads with the token inside its existing UI: the signature of a follow / unfollow starts the session, a wallet that signs silently starts one itself, and a
+  wallet that would show a popup is never asked just to read (it shows this device's own copy of the list).
 - WebSocket topics: `live:<stream>` and `follows:<wallet>` push `{ "type": "live", "stream", "call", "at" }` when the stream opens a
   call after 10 minutes without one (`follows:<wallet>` for every stream that wallet follows).
 

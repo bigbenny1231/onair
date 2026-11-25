@@ -31,7 +31,7 @@ async function heldMints(wallet: string): Promise<string[]> {
   }
   return out;
 }
-const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, internalToken: cfg.internalToken, poolFees: (pools) => readPoolFees(client, pools), corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy });
+const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, internalToken: cfg.internalToken, poolFees: (pools) => readPoolFees(client, pools), corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy, followsPublic: cfg.followsPublic, followSessionTtlS: cfg.followSessionTtlS });
 server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: redactUrl(cfg.rpcUrl) }));
 await ingestor.start();
 log("ingester running");

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { EventEmitter } from "node:events";
 import { generateKeyPairSigner, signBytes, type KeyPairSigner } from "@solana/kit";
-import { createApi, FOLLOW_DOMAIN, PACK_BACKUP_DOMAIN, TtlCache, validTopic } from "../src/api.ts";
+import { createApi, FOLLOW_DOMAIN, FOLLOW_SESSION_DOMAIN, PACK_BACKUP_DOMAIN, TtlCache, validTopic } from "../src/api.ts";
 import type { AccountRow, Db, Json } from "../src/db.ts";
 import { DBC_PARTNER_BASE_FEE_OFFSET, DBC_PARTNER_QUOTE_FEE_OFFSET, DBC_PROGRAM, parsePoolFees } from "../src/pool-fees.ts";
 
@@ -22,6 +22,7 @@ const rows: AccountRow[] = [];
 const meta = new Map<string, Json>();
 const follows = new Map<string, Set<string>>();
 let queries = 0;
+let dbRef!: Db;
 let base = "";
 let ingestor: EventEmitter;
 let close: () => void;
@@ -71,6 +72,7 @@ beforeAll(async () => {
     async followsOf(w: string) { return [...(follows.get(w) ?? [])].map((stream) => ({ stream, since: 1 })); },
     async followersOf(s: string) { return [...follows].filter(([, set]) => set.has(s)).map(([w]) => w); },
   } as unknown as Db;
+  dbRef = db;
   ingestor = new EventEmitter();
   const poolFees = async (pools: string[]) => new Map(pools.map((p) => [p, { baseFee: "11", quoteFee: "22" }]));
   const { server } = createApi({ db, log: (m, e) => { if (process.env.ZR_DEBUG) console.log(m, e); }, startedAtS: 0, internalToken: TOKEN, adminToken: "admin-token-0123456789abcdef0", ingestor: ingestor as never, poolFees, maxFollows: 2 });
@@ -216,16 +218,61 @@ describe("P5-07 pack backups", () => {
 describe("P5-15 follows", () => {
   const sendFollow = async (who: KeyPairSigner, stream: string, action: "follow" | "unfollow", method = action === "follow" ? "POST" : "DELETE", over: Record<string, unknown> = {}) =>
     call(method, "/v1/follows", await sign(who, { domain: FOLLOW_DOMAIN, stream, action, ...over }));
-  it("follow, list, unfollow; persisted per wallet; only the wallet can write", async () => {
-    expect((await sendFollow(owner, S1, "follow")).body).toEqual({ ok: true, following: true });
-    expect((await call("GET", `/v1/follows/${owner.address}`)).body).toEqual([{ stream: S1, since: 1 }]);
-    expect((await call("GET", `/v1/follows/${other.address}`)).body).toEqual([]);
+  it("follow, list, unfollow; persisted per wallet; only the wallet can write; the list is read with the wallet's session token", async () => {
+    const f1 = await sendFollow(owner, S1, "follow");
+    expect(f1.body).toMatchObject({ ok: true, following: true, session: { token: expect.stringMatching(/^[0-9a-f]{64}$/) } });
+    const mine = { authorization: `Bearer ${f1.body.session.token}` };
+    expect((await call("GET", "/v1/follows/me", undefined, mine)).body).toEqual([{ stream: S1, since: 1 }]);
+    expect((await call("GET", `/v1/follows/${owner.address}`, undefined, mine)).body).toEqual([{ stream: S1, since: 1 }]);
+    // private by default: no token, a made-up token, and a token of another wallet read nothing of this wallet's list
+    expect((await call("GET", `/v1/follows/${owner.address}`)).status).toBe(401);
+    expect((await call("GET", "/v1/follows/me", undefined, { authorization: `Bearer ${"ab".repeat(32)}` })).status).toBe(401);
+    expect((await call("GET", `/v1/follows/${other.address}`, undefined, mine)).status).toBe(401);
     // a message signed by someone else but naming the owner's wallet is refused
     const forged = await sign(other, { domain: FOLLOW_DOMAIN, stream: S2, action: "follow", wallet: owner.address });
     expect((await call("POST", "/v1/follows", forged)).status).toBe(401);
-    expect((await call("GET", `/v1/follows/${owner.address}`)).body).toHaveLength(1);
-    expect((await sendFollow(owner, S1, "unfollow")).body).toEqual({ ok: true, following: false });
-    expect((await call("GET", `/v1/follows/${owner.address}`)).body).toEqual([]);
+    expect((await call("GET", "/v1/follows/me", undefined, mine)).body).toHaveLength(1);
+    expect((await sendFollow(owner, S1, "unfollow")).body).toMatchObject({ ok: true, following: false });
+    expect((await call("GET", "/v1/follows/me", undefined, mine)).body).toEqual([]);
+  });
+  it("one signature buys a session: POST /v1/follows/session, read /v1/follows/me with it, never cached, replay and other wallets refused, it expires", async () => {
+    const msg = await sign(owner, { domain: FOLLOW_SESSION_DOMAIN });
+    const r = await call("POST", "/v1/follows/session", msg);
+    expect(r.status).toBe(200);
+    expect(r.body.expiresAt).toBeGreaterThan(Math.floor(Date.now() / 1000) + 3000);
+    const tok = { authorization: `Bearer ${r.body.token}` };
+    await sendFollow(owner, S1, "follow");
+    const read = await fetch(`${base}/v1/follows/me`, { headers: tok });
+    expect(read.status).toBe(200);
+    expect(read.headers.get("cache-control")).toBe("private, no-store");
+    expect(await read.json()).toEqual([{ stream: S1, since: 1 }]);
+    // the same signed message is not accepted twice, and a follow message is not a session message
+    expect((await call("POST", "/v1/follows/session", msg)).status).toBe(409);
+    expect((await call("POST", "/v1/follows/session", await sign(owner, { domain: FOLLOW_DOMAIN, stream: S1, action: "follow" }))).status).toBe(400);
+    // another wallet's session reads another list
+    const o2 = await call("POST", "/v1/follows/session", await sign(other, { domain: FOLLOW_SESSION_DOMAIN }));
+    expect((await call("GET", "/v1/follows/me", undefined, { authorization: `Bearer ${o2.body.token}` })).body).toEqual([]);
+    expect((await call("GET", "/v1/follows/me")).status).toBe(401);
+    // a short-lived token: past its time it reads nothing
+    const short = createApi({ db: dbRef, startedAtS: 0, followSessionTtlS: 60, internalToken: TOKEN });
+    await new Promise<void>((res) => short.server.listen(0, "127.0.0.1", res));
+    const sb = `http://127.0.0.1:${(short.server.address() as AddressInfo).port}`;
+    const real = Date.now; let skew = 0; Date.now = () => real() + skew;
+    try {
+      const sm = await sign(owner, { domain: FOLLOW_SESSION_DOMAIN });
+      const s2 = (await (await fetch(`${sb}/v1/follows/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sm) })).json()) as { token: string };
+      expect((await fetch(`${sb}/v1/follows/me`, { headers: { authorization: `Bearer ${s2.token}` } })).status).toBe(200);
+      skew = 61_000;
+      expect((await fetch(`${sb}/v1/follows/me`, { headers: { authorization: `Bearer ${s2.token}` } })).status).toBe(401);
+    } finally { Date.now = real; short.server.close(); }
+  });
+  it("INDEXER_FOLLOWS_PUBLIC=true brings the old public list back", async () => {
+    const pub = createApi({ db: dbRef, startedAtS: 0, followsPublic: true, internalToken: TOKEN });
+    await new Promise<void>((res) => pub.server.listen(0, "127.0.0.1", res));
+    try {
+      const r = await fetch(`http://127.0.0.1:${(pub.server.address() as AddressInfo).port}/v1/follows/${owner.address}`);
+      expect(r.status).toBe(200);
+    } finally { pub.server.close(); }
   });
   it("a signed follow cannot be replayed as an unfollow, nor twice; unknown stream 404; a cap per wallet", async () => {
     const s = await sign(owner, { domain: FOLLOW_DOMAIN, stream: S1, action: "follow" });
@@ -247,7 +294,12 @@ describe("P5-15 follows", () => {
     const got: any[] = [];
     ws.on("message", (d) => got.push(JSON.parse(String(d))));
     await new Promise((r) => ws.on("open", r));
-    ws.send(JSON.stringify({ subscribe: [`live:${S1}`, `follows:${owner.address}`] }));
+    // follows:<wallet> needs that wallet's session token (private follows); without it only live:<stream> is joined
+    const sess = await call("POST", "/v1/follows/session", await sign(owner, { domain: FOLLOW_SESSION_DOMAIN }));
+    ws.send(JSON.stringify({ subscribe: [`follows:${owner.address}`] }));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(got.at(-1)).toEqual({ subscribed: [] });
+    ws.send(JSON.stringify({ subscribe: [`live:${S1}`, `follows:${owner.address}`], token: sess.body.token }));
     await new Promise((r) => setTimeout(r, 100));
     const nowS = Math.floor(Date.now() / 1000);
     ingestor.emit("account", row("Call1111111111111111111111111111111", "Call", { stream: S1, phase: 0, opened_at: String(nowS) }));

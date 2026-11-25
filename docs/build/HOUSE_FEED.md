@@ -263,6 +263,16 @@ where `bindStateHash` is the sim state hash at `bindTick` (the same hash the liv
 - The relay also keeps every window's signed events for disputers: `GET <relay>/house/archive/<channel>/<windowId>.json` returns
   `{channel, windowId, live, events, settled, truncated}` (`live`: the signed live checkpoints before the open; `events`: the window's
   phase, checkpoint, input, hilo and verdict events in arrival order). Bounded, and dropped 2 h after the verdict (`RELAY_ARCHIVE_*`).
+- **Daily on-chain digest of the archive.** A window is sealed 30 s after its verdict (no event is added to it after that) and its leaf, `sha256(canonical JSON of
+  {v:1, channel, windowId, live, events, settled, truncated})` (keys sorted, no spaces), goes into a per-UTC-day ledger that lives 60 days (`<RELAY_ARCHIVE_FILE>.digests.jsonl`),
+  longer than the window itself. When a day is over its digest is the Merkle root of that day's leaves ordered by (channel, windowId) (leaf = `sha256(0x00 || item)`, node =
+  `sha256(0x01 || l || r)`, an odd node moves up). The house runner (`ARCHIVE_DIGEST_RELAY_URL`, solana adapter) recomputes the root from the leaves and posts the SPL Memo
+  `onair-archive-v1 <day> <count> <root> <prevRoot>` signed by the house keeper (`prevRoot` chains the days); see `archiveDigest` in its `/status`. The relay serves
+  `GET /house/archive/digest` (days), `GET /house/archive/digest?day=YYYY-MM-DD` (leaves and root) and `GET /house/archive/proof/<channel>/<windowId>.json` (leaf, path, root).
+  **How a disputer checks a window:** save `/house/archive/<channel>/<windowId>.json` while it is served; later fetch the proof and the day's memo (the house wallet's
+  memo whose text starts `onair-archive-v1 <day>`), then `verifyArchiveWindow(window, proof, memoText)` from `@onair/house-sim` (`packages/house-sim/src/archive.ts`)
+  says which step fails: the window no longer hashes to its leaf (it was changed), the path does not reach the day's root, or the root is not the one posted on chain.
+  A window the operator never put in the archive is not covered (it has no leaf); a window served but absent from the next digest is itself the evidence.
 - HTTP on the same port: `/health`, `/status`, `/feed-key`, `/bundles/<channel>/<id>.json`, `/voids`, `/voids/<channel>[/<id>.json]`,
   `/packs/<packId>.json` (public pack without answers; it also lists the seed round and the dataset root).
 

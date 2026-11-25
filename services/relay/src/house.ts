@@ -9,10 +9,11 @@
  * `/house/bundle/<call>` can hand out the replay bundle, and publishes question text to the indexer keyed by
  * the sha256 it computes itself.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
+import { DigestLedger, windowLeaf } from "./archive-digest.ts";
 
 export const CHANNELS = ["botball", "engine-room", "hilo"] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -54,7 +55,7 @@ export interface WindowArchive {
   lastAt: number;
 }
 
-interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number }
+interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number; /** leaf of the sealed window (archive-digest.ts); no event is recorded after it */ sealed?: string }
 
 export interface VerdictRef { channel: Channel; windowId: number; call: string; outcome: string; at: number }
 
@@ -70,8 +71,15 @@ export interface HouseOptions {
     archiveMaxBytesPerWindow?: number;
     archiveMaxTotalBytes?: number;
     archiveRetentionMs?: number;
-    /** P5-08: where the archive is kept on disk (a JSON snapshot, written atomically after changes). Unset: memory only, lost on restart. */
+    /**
+     * P5-08: where the archive is kept on disk. `archivePath` names the legacy single-file snapshot (still read, then migrated); the windows live one file each in
+     * `<archivePath>.d/` (`<channel>-<windowId>.json`, written atomically, only the windows that changed) plus `tail.json`. Unset: memory only, lost on restart.
+     */
     archivePath?: string;
+    /** A window is sealed this long after its verdict: later events are not recorded and its leaf joins the day's digest (default 30000 ms). */
+    archiveSealMs?: number;
+    /** How long after a change the changed windows are written (default 5000 ms; a stop writes at once). */
+    archiveSaveMs?: number;
     now?: () => number;
   }
 
@@ -94,46 +102,113 @@ export class HouseHub {
 
   private readonly o: HouseOptions;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The per-day ledger of sealed windows (archive-digest.ts): what the daily on-chain digest is computed from. */
+  readonly digests: DigestLedger;
   constructor(o: HouseOptions) {
     this.o = o;
+    this.digests = new DigestLedger(o.archivePath ? `${o.archivePath}.digests.jsonl` : undefined, () => this.nowMs());
     this.loadArchive();
+    // a window whose seal time passed while the relay was down is sealed now
+    for (const [k, a] of this.archive) if (a.settled && !a.sealed) this.sealLater(k, 0);
   }
 
-  /** Restores the archive written before a restart (windows past their retention are dropped by the first gc). A corrupt file starts empty. */
+  private sealTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private sealLater(key: string, ms: number): void {
+    if (this.sealTimers.has(key)) return;
+    const t = setTimeout(() => { this.sealTimers.delete(key); this.seal(key); }, ms);
+    t.unref?.();
+    this.sealTimers.set(key, t);
+  }
+  /** Seals a settled window: its leaf is fixed, recorded in the day's ledger, and nothing more is added to it. */
+  seal(key: string): void {
+    const a = this.archive.get(key);
+    if (!a || a.sealed || !a.settled) return;
+    a.sealed = windowLeaf(a);
+    this.digests.add(a.channel, a.windowId, a.sealed, this.nowMs());
+    this.scheduleSave(key);
+  }
+
+  private get archiveDir(): string | undefined { return this.o.archivePath ? `${this.o.archivePath}.d` : undefined; }
+  /** Windows changed (or dropped) since the last write. */
+  private dirty = new Set<string>();
+  private tailDirty = false;
+  private static fileOf(key: string): string { return `${key.replace(":", "-")}.json`; }
+
+  private restoreWindow(a: ArchiveEntry): boolean {
+    if (!a || !CHANNELS.includes(a.channel) || !Number.isSafeInteger(a.windowId) || !Array.isArray(a.events) || !Array.isArray(a.live) || !Number.isFinite(a.bytes)) return false;
+    const key = `${a.channel}:${a.windowId}`;
+    if (this.archive.has(key)) return false;
+    this.archive.set(key, a);
+    this.archiveBytes += a.bytes;
+    return true;
+  }
+
+  /**
+   * Restores the archive written before a restart: one file per window (a damaged file loses only that window), the live tail, and the older
+   * single-file snapshot when one is still there (its windows are written into the directory by the next save). Windows past their retention are dropped by the first gc.
+   */
   private loadArchive(): void {
     const path = this.o.archivePath;
-    if (!path || !existsSync(path)) return;
+    if (!path) return;
+    const dir = this.archiveDir!;
+    let bad = 0;
     try {
-      const d = JSON.parse(readFileSync(path, "utf8")) as { v?: number; windows?: ArchiveEntry[]; liveTail?: Record<string, FeedEvent[]> };
-      if (d.v !== 1 || !Array.isArray(d.windows)) throw new Error("unknown format");
-      for (const a of d.windows) {
-        if (!a || !CHANNELS.includes(a.channel) || !Number.isSafeInteger(a.windowId) || !Array.isArray(a.events) || !Array.isArray(a.live)) continue;
-        this.archive.set(`${a.channel}:${a.windowId}`, a);
-        this.archiveBytes += a.bytes;
+      if (existsSync(dir)) {
+        for (const f of readdirSync(dir)) {
+          if (f === "tail.json") {
+            try {
+              const t = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, FeedEvent[]>;
+              for (const c of CHANNELS) if (Array.isArray(t[c])) this.liveTail.set(c, t[c]!.slice(-32));
+            } catch { bad++; }
+          } else if (f.endsWith(".json")) {
+            try { if (!this.restoreWindow(JSON.parse(readFileSync(join(dir, f), "utf8")) as ArchiveEntry)) bad++; } catch { bad++; }
+          }
+        }
       }
-      for (const c of CHANNELS) if (Array.isArray(d.liveTail?.[c])) this.liveTail.set(c, d.liveTail![c]!.slice(-32));
+      if (existsSync(path)) {
+        try {
+          const d = JSON.parse(readFileSync(path, "utf8")) as { v?: number; windows?: ArchiveEntry[]; liveTail?: Record<string, FeedEvent[]> };
+          if (d.v !== 1 || !Array.isArray(d.windows)) throw new Error("unknown format");
+          for (const a of d.windows) if (this.restoreWindow(a)) this.dirty.add(`${a.channel}:${a.windowId}`);
+          for (const c of CHANNELS) if (Array.isArray(d.liveTail?.[c]) && !(this.liveTail.get(c)?.length)) this.liveTail.set(c, d.liveTail![c]!.slice(-32));
+          this.tailDirty = true;
+          this.migrateLegacy = true;
+        } catch (e) {
+          this.o.log("dispute archive snapshot unreadable; starting from the window files", { error: String(e) });
+        }
+      }
       this.gcArchive();
-      this.o.log("dispute archive restored", { windows: this.archive.size });
+      this.o.log("dispute archive restored", { windows: this.archive.size, unreadableFiles: bad });
     } catch (e) {
       this.o.log("dispute archive unreadable; starting empty", { error: String(e) });
     }
   }
+  private migrateLegacy = false;
 
-  /** Writes the archive soon (one write per burst of events): temp file and rename, so a crash leaves the previous snapshot whole. */
-  private scheduleSave(): void {
-    if (!this.o.archivePath || this.saveTimer) return;
-    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveArchive(); }, 2000);
+  /** Writes the changed windows soon (one pass per burst of events). */
+  private scheduleSave(key?: string): void {
+    if (!this.o.archivePath) return;
+    if (key) this.dirty.add(key); else this.tailDirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveArchive(); }, this.o.archiveSaveMs ?? 5000);
     this.saveTimer.unref?.();
   }
 
+  /** Atomic writes (temp file and rename) of only the windows that changed, removal of the ones dropped, and the live tail. */
   saveArchive(): void {
-    const path = this.o.archivePath;
-    if (!path) return;
+    const dir = this.archiveDir;
+    if (!dir) return;
     try {
-      mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, windows: [...this.archive.values()], liveTail: Object.fromEntries(this.liveTail) }));
-      renameSync(tmp, path);
+      mkdirSync(dir, { recursive: true });
+      const write = (file: string, text: string) => { const tmp = join(dir, `${file}.tmp`); writeFileSync(tmp, text); renameSync(tmp, join(dir, file)); };
+      for (const key of [...this.dirty]) {
+        const a = this.archive.get(key);
+        if (a) write(HouseHub.fileOf(key), JSON.stringify(a));
+        else { try { unlinkSync(join(dir, HouseHub.fileOf(key))); } catch { /* already gone */ } }
+        this.dirty.delete(key);
+      }
+      if (this.tailDirty) { write("tail.json", JSON.stringify(Object.fromEntries(this.liveTail))); this.tailDirty = false; }
+      if (this.migrateLegacy && this.o.archivePath) { try { renameSync(this.o.archivePath, `${this.o.archivePath}.migrated`); } catch { /* keep it */ } this.migrateLegacy = false; }
     } catch (e) {
       this.o.log("could not write the dispute archive", { error: String(e) });
     }
@@ -149,6 +224,8 @@ export class HouseHub {
     this.stopped = true;
     this.ws?.terminate();
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    for (const t of this.sealTimers.values()) clearTimeout(t);
+    this.sealTimers.clear();
     this.saveArchive();
   }
 
@@ -259,6 +336,7 @@ export class HouseHub {
       const tail = this.liveTail.get(ch)!;
       tail.push(e);
       if (tail.length > 32) tail.shift();
+      this.scheduleSave();
     }
     if (!Number.isSafeInteger(wid) || wid < 0) return;
     const key = `${ch}:${wid}`;
@@ -271,6 +349,7 @@ export class HouseHub {
       this.archive.set(key, a);
       this.archiveBytes += a.bytes;
     }
+    if (a.sealed) return; // sealed: its digest leaf is fixed
     a.lastAt = t;
     if (a.events.length >= (this.o.archiveMaxEventsPerWindow ?? 600) || a.bytes + text.length > (this.o.archiveMaxBytesPerWindow ?? 1_000_000)) {
       // The verdict is always kept (it is one event and settles the window); anything else past the caps is dropped.
@@ -286,9 +365,10 @@ export class HouseHub {
     if (e.type === "verdict" && !a.settled) {
       a.settled = true;
       a.settledAt = t;
+      this.sealLater(key, this.o.archiveSealMs ?? 30_000);
     }
     this.gcArchive();
-    this.scheduleSave();
+    this.scheduleSave(key);
   }
 
   /** Drops windows past the retention, then the oldest while a window or byte cap is exceeded. */
@@ -301,6 +381,7 @@ export class HouseHub {
       const a = this.archive.get(k);
       if (a) this.archiveBytes -= a.bytes;
       this.archive.delete(k);
+      if (this.o.archivePath) this.dirty.add(k);
     };
     for (const [k, a] of this.archive) if (t - (a.settledAt ?? a.lastAt) > keep) drop(k);
     while (this.archive.size > maxWindows || this.archiveBytes > maxBytes) {

@@ -355,6 +355,28 @@ describe("P4-01 the attestation key file (compose secret)", () => {
     const loose = buildFromEnv({ ...env, GATEWAY_ATTEST_KEY_MODE_CHECK: "off" });
     loose.release();
   });
+
+  it("a damaged attestation log switches attestation OFF with an alert; the gateway still starts and serves every other job", () => {
+    const dir = tmp();
+    const key = join(dir, "attest.key");
+    writeFileSync(key, "07".repeat(32), { mode: 0o600 });
+    // a line that is not a decision (an edited, restored or half-synced file)
+    writeFileSync(join(dir, "attest.jsonl"), "this is not a decision line\n");
+    const lines: string[] = [];
+    const logger = { log: (level: string, msg: string) => void lines.push(`${level}: ${msg}`), addSecret: () => undefined } as never;
+    const env = { GATEWAY_ATTEST_KEY_FILE: key, GATEWAY_DATA_DIR: dir, GATEWAY_LEDGER_PATH: join(dir, "usage.jsonl"), GEMINI_VISION_MODEL: "g" };
+    const built = buildFromEnv(env, logger);
+    expect(built.attestor).toBeUndefined();
+    expect(built.gateway).toBeTruthy();
+    expect(built.attestLogAlert).toMatch(/not valid|edited/);
+    expect(built.missing.join(" ")).toMatch(/attestation is OFF until an operator repairs it/);
+    expect(lines.some((l) => /^error: ALERT: the attestation log failed its checks/.test(l))).toBe(true);
+    expect(built.gateway.fingerprint().attestKey).toBeNull();
+    built.release();
+    // anything else wrong with the key file is still fatal
+    chmodSync(key, 0o644);
+    expect(() => buildFromEnv(env)).toThrow(/chmod 0600/);
+  });
 });
 
 describe("P4-09 the question screen does not reject ordinary prediction questions", () => {

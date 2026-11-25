@@ -28,7 +28,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { TransactionSigner } from "@solana/kit";
+import { AccountRole, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { bytesToHex, type ChannelName, type FeedSigner } from "@onair/house-sim";
 import { base58Encode, fromHex, pubkeyBytes, toHex } from "./chain/idl-codec.ts";
 import {
@@ -103,6 +103,9 @@ export interface SolanaHouseChainOptions {
 }
 
 type Step = () => Promise<void>;
+
+/** SPL Memo v2. */
+export const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" as Address;
 
 export class SolanaHouseChain implements ChainAdapter {
   readonly client: OnairClient;
@@ -188,6 +191,17 @@ export class SolanaHouseChain implements ChainAdapter {
       await this.checkBond().catch((e: Error) => this.log(`house bond check failed: ${e.message}`));
     }
     return { keeper: this.keeper, creator: this.creator };
+  }
+
+  /**
+   * Posts `text` as an SPL Memo signed by the house keeper (the daily archive digest, archive-digest.ts). The keeper pays and signs, so the memo is
+   * attributable to the house wallet; it rides the same send lane as the settles, so it never overtakes a window's own transactions.
+   */
+  async postMemo(text: string): Promise<string> {
+    if (Buffer.byteLength(text) > 566) throw new Error("memo too long");
+    const { keeper } = await this.ready();
+    const ix = { programAddress: MEMO_PROGRAM, accounts: [{ address: keeper.address, role: AccountRole.READONLY_SIGNER, signer: keeper }], data: new TextEncoder().encode(text) } as unknown as Instruction;
+    return (await this.client.send([ix], { payer: keeper, computeUnits: 60_000 })).signature;
   }
 
   /** Like enqueue, but resolves with the step's value (undefined when it failed; the failure is logged and kept in `failures`). */

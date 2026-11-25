@@ -68,7 +68,22 @@ function earlierSessionFrame(key: FeedKey, programId: string): (sessionId: strin
   };
 }
 
+/**
+ * The Grade F settle message is bound to the proof config's cluster tag, which the Bridge reads from chain (ONAIR_RPC_URL). With no RPC it would sign a zero tag, and once
+ * the admin sets a tag the settler refuses every settle of this Bridge: calls stay open and the only trace is a log line. So a Bridge that talks to a relay other than a
+ * local one must have an RPC; a loopback relay (a local test run) may go without. Returns why this configuration is refused, or null.
+ */
+export function clusterTagProblem(c: Pick<BridgeConfig, "relayUrl" | "rpcUrl">): string | null {
+  if (!c.relayUrl || c.rpcUrl) return null;
+  let host = "";
+  try { host = new URL(c.relayUrl).hostname.replace(/^\[|\]$/g, ""); } catch { return `relay URL ${c.relayUrl} is not a valid URL`; }
+  const local = host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+  return local ? null : "ONAIR_RPC_URL (the cluster's RPC) is required with a relay that is not local: the Bridge reads the proof config's cluster tag from chain, and without it every settle it signs would be refused once a tag is set (calls would stay open)";
+}
+
 export async function startApp(o: { dir: string; config: BridgeConfig; secrets: AppSecrets; log: Log; source?: GameSource; uiPort?: number; /** tests */ chainTime?: ChainTime }): Promise<RunningApp> {
+  const tagProblem = clusterTagProblem(o.config);
+  if (tagProblem) throw new Error(tagProblem);
   // One Bridge per data folder: the ledger and the outbox are not shared safely (P6-18).
   const lock = acquireBridgeLock(o.dir);
   try {

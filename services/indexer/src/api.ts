@@ -3,13 +3,14 @@
  * (docs/build/INDEXER_API.md). Read-only except POST /v1/admin/meta (bearer token).
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createHash, createPublicKey, timingSafeEqual, verify as edVerify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as edVerify } from "node:crypto";
 import { getAddressEncoder, type Address } from "@solana/kit";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { AccountRow, Db, EventRow } from "./db.ts";
 import type { Ingestor } from "./ingest.ts";
 import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
-import { Views, type Mode } from "./views.ts";
+import { parseFeedEvent } from "./feed-score.ts";
+import { FEED_VALUE_KIND, Views, type Mode } from "./views.ts";
 
 export interface ApiOptions {
   db: Db;
@@ -27,6 +28,13 @@ export interface ApiOptions {
   poolFees?: (pools: string[]) => Promise<Map<string, { baseFee: string; quoteFee: string }>>;
   /** Streams one wallet may follow (default 200). */
   maxFollows?: number
+  /**
+   * A wallet's follow list is private by default: it is read with a short-lived session token the wallet obtained with ONE signature (POST /v1/follows/session),
+   * and so is the follows:<wallet> push topic. `true` brings the old public GET /v1/follows/:wallet back (INDEXER_FOLLOWS_PUBLIC=true).
+   */
+  followsPublic?: boolean;
+  /** Lifetime of a follows session token in seconds (default 7200, at most 86400). */
+  followSessionTtlS?: number;
   /** Allowed CORS origin ("*" by default: the API is public, read-only data). */
   corsOrigin?: string;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
@@ -204,6 +212,7 @@ class RateLimit {
 export const QUESTION_META_DOMAIN = "onair-question-meta-v1";
 const SPKI_ED25519 = Buffer.from("302a300506032b6570032100", "hex");
 export const FOLLOW_DOMAIN = "onair-follow-v1";
+export const FOLLOW_SESSION_DOMAIN = "onair-follows-session-v1";
 export const PACK_BACKUP_DOMAIN = "onair-pack-backup-v1";
 const n0 = (v: unknown) => Number(v ?? 0);
 const TEMPLATE_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -426,6 +435,24 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     }
     return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
   });
+  // The creator's signed scoreboard for a Grade F call (Grade F cross-check feed). Internal token only (the relay posts it when it
+  // accepts a Bridge settle). The scoreboard is parsed out of the signed event message here and verified against the key that signed
+  // the on-chain settle when it is served (GET /v1/events?kind=feed_checks, GET /v1/proofs/:id), so this route never has to be trusted
+  // for the numbers. First write wins: the value at verdict time is not replaced by a later event.
+  route("POST", "/v1/feed-values", async (_p, _q, req) => {
+    internalOnly(req);
+    const b = (await body(req, 16 * 1024)) as { subject?: unknown; message?: unknown; signature?: unknown } | null;
+    if (!b || typeof b.subject !== "string" || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "subject, message and signature are required");
+    const subject = addr(b.subject, "subject");
+    if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new HttpError(400, "signature must be 64 bytes of hex");
+    if (!parseFeedEvent(b.message)) throw new HttpError(400, "message is not a score-bearing Bridge event");
+    const call = await o.db.account(subject);
+    if (!call || call.name !== "Call") throw new HttpError(404, "no such call");
+    const held = (await o.db.meta(FEED_VALUE_KIND, [subject])).get(subject);
+    if (held) return { ok: true, stored: false, same: held.message === b.message.toLowerCase() };
+    await o.db.putMeta(FEED_VALUE_KIND, subject, { message: b.message.toLowerCase(), signature: b.signature.toLowerCase(), recordedAt: Math.floor(Date.now() / 1000) });
+    return { ok: true, stored: true, same: true };
+  });
   route("POST", "/v1/admin/meta", async (_p, _q, req) => {
     // The admin token (kept) or the internal token (P5-10) opens the admin routes.
     if (!sameToken(bearer(req), o.adminToken) && !sameToken(bearer(req), o.internalToken)) throw new HttpError(401, "unauthorized");
@@ -553,17 +580,66 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     if (!(await streamKnown(stream))) throw new HttpError(404, "stream not found");
     if (method === "POST") {
       if (!(await o.db.addFollow(wallet, stream, maxFollows))) throw new HttpError(409, `a wallet may follow at most ${maxFollows} streams`);
-      return { ok: true, following: true };
+      return { ok: true, following: true, session: issueSession(wallet) };
     }
     await o.db.removeFollow(wallet, stream);
-    return { ok: true, following: false };
+    return { ok: true, following: false, session: issueSession(wallet) };
   };
   route("POST", "/v1/follows", followRoute("POST"));
   route("DELETE", "/v1/follows", followRoute("DELETE"));
-  route("GET", "/v1/follows/:wallet", async (p, _q, req) => {
-    const wallet = addr(p.wallet, "wallet");
+  // ---- private reads: one wallet signature per session buys a short-lived bearer token ----
+  // POST /v1/follows/session {message, signature}: message { domain: "onair-follows-session-v1", wallet, ts, nonce } signed by the wallet. The answer is a random token (kept
+  // here only as its sha256, in memory: a restart asks the wallet again), valid `followSessionTtlS`, that reads THIS wallet's follow list (GET /v1/follows/me) and
+  // opens the follows:<wallet> push topic. A follow / unfollow (which the wallet signs anyway) answers with a fresh token too, so the app rarely has to ask.
+  const sessionTtlS = Math.min(86_400, Math.max(60, o.followSessionTtlS ?? 7200));
+  const sessions = new Map<string, { wallet: string; exp: number }>(); // sha256(token) -> session
+  const perWallet = new Map<string, string[]>();
+  const MAX_SESSIONS_PER_WALLET = 8;
+  const MAX_SESSIONS = 20_000;
+  const hashTok = (t: string) => createHash("sha256").update(t).digest("hex");
+  const issueSession = (wallet: string) => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const token = randomBytes(32).toString("hex");
+    const h = hashTok(token);
+    sessions.set(h, { wallet, exp: nowS + sessionTtlS });
+    const mine = (perWallet.get(wallet) ?? []).filter((x) => sessions.has(x));
+    mine.push(h);
+    while (mine.length > MAX_SESSIONS_PER_WALLET) sessions.delete(mine.shift()!);
+    perWallet.set(wallet, mine);
+    if (sessions.size > MAX_SESSIONS) for (const [k, v] of sessions) { if (v.exp <= nowS || sessions.size > MAX_SESSIONS) sessions.delete(k); else break; }
+    return { token, expiresAt: nowS + sessionTtlS };
+  };
+  /** The wallet a follows token belongs to, or null (unknown, expired). */
+  const sessionWallet = (token: string): string | null => {
+    if (!/^[0-9a-f]{64}$/.test(token)) return null;
+    const h = hashTok(token);
+    const s = sessions.get(h);
+    if (!s) return null;
+    if (s.exp <= Math.floor(Date.now() / 1000)) { sessions.delete(h); return null; }
+    return s.wallet;
+  };
+  const sessionByIp = new RateLimit(30, 60_000);
+  route("POST", "/v1/follows/session", async (_p, _q, req) => {
+    if (!sessionByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
+    const { wallet } = readSigned((await body(req, 4 * 1024)) as { message?: unknown; signature?: unknown } | null, FOLLOW_SESSION_DOMAIN);
+    if (!followByWallet.take(wallet)) throw new HttpError(429, "slow down");
+    return issueSession(wallet);
+  });
+  const readFollows = async (wallet: string, req: IncomingMessage) => {
     heavyGate(req, "scan", true);
     return (await o.db.followsOf(wallet)).map((f) => ({ stream: f.stream, since: f.since }));
+  };
+  // Your own list: the bearer token names the wallet, nothing else is asked. Never cached by anyone else.
+  route("GET", "/v1/follows/me", async (_p, _q, req) => {
+    const wallet = sessionWallet(bearer(req));
+    if (!wallet) throw new HttpError(401, "sign in to read your follows (POST /v1/follows/session)");
+    return readFollows(wallet, req);
+  });
+  route("GET", "/v1/follows/:wallet", async (p, _q, req) => {
+    const wallet = addr(p.wallet, "wallet");
+    // Private unless INDEXER_FOLLOWS_PUBLIC: only the wallet's own session token reads its list.
+    if (!o.followsPublic && sessionWallet(bearer(req)) !== wallet) throw new HttpError(401, "this follow list is private: read it with your session token (GET /v1/follows/me)");
+    return readFollows(wallet, req);
   });
 
   // Encrypted pack backups: the browser derives a key from a wallet signature and stores ONLY ciphertext here, so losing
@@ -629,6 +705,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     if (req.method === "OPTIONS") return void res.writeHead(204).end();
     const url = parseTarget(req.url);
     if (!url) return void res.writeHead(400, { "content-type": "application/json" }).end('{"error":"bad request target"}');
+    // a follow list and the session tokens are one wallet's: never stored by a cache in between
+    if (url.pathname.startsWith("/v1/follows")) res.setHeader("cache-control", "private, no-store");
     try {
       for (const [m, re, keys, h] of routes) {
         if (m !== req.method) continue;
@@ -674,14 +752,20 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       tokensAt = t;
       if (tokens < 1) return;
       tokens -= 1;
-      let m: { subscribe?: string[] | string; unsubscribe?: string[] | string };
+      let m: { subscribe?: string[] | string; unsubscribe?: string[] | string; token?: string };
       try {
         m = JSON.parse(String(raw));
       } catch {
         return sendTo(ws, JSON.stringify({ error: "messages must be JSON" }));
       }
       const set = subs.get(ws)!;
-      for (const t of [m.subscribe ?? []].flat()) if (typeof t === "string" && t.length < 80 && set.size < 64 && validTopic(t)) set.add(t);
+      const sessionOf = typeof m.token === "string" ? sessionWallet(m.token) : null;
+      for (const t of [m.subscribe ?? []].flat()) {
+        if (typeof t !== "string" || t.length >= 80 || set.size >= 64 || !validTopic(t)) continue;
+        // follows:<wallet> says which streams that wallet follows: with private follows only that wallet's session may listen
+        if (!o.followsPublic && t.startsWith("follows:") && sessionOf !== t.slice("follows:".length)) continue;
+        set.add(t);
+      }
       for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
       sendTo(ws, JSON.stringify({ subscribed: [...set] }));
     });

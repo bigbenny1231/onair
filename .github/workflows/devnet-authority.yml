@@ -12,7 +12,7 @@
 # Hardening (round 2): the job runs only on the ref build/onair-v1 (a user with write access cannot dispatch it from another branch whose
 # scripts differ and that would then hold the decrypted key); the free-text new_authority input is validated as a base58 32-byte address
 # BEFORE it is written anywhere, and is written with printf '%s' so no newline can add environment variables for the key-handling steps; all
-# three chain workflows (deploy, bootstrap, authority) share one concurrency group, so a handover never overlaps an upgrade. Set this by hand
+# three chain workflows (deploy, bootstrap, authority) each have their own concurrency group and wait for each other (scripts/ci/wait-devnet-chain.sh), so a handover never overlaps an upgrade and no queued request is dropped. Set this by hand
 # in GitHub (Settings > Environments > devnet): required reviewers, "Deployment branches: build/onair-v1 only", and keep DEVNET_KEY_PASSPHRASE
 # as an environment secret of devnet (not a repo secret) so no other workflow or branch can read it.
 name: devnet-authority
@@ -30,9 +30,11 @@ on:
         default: false
 permissions:
   contents: read
-# One group for deploy, bootstrap and authority: only one of them touches the programs at a time.
+  actions: read
+# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
+# waits for the other two (scripts/ci/wait-devnet-chain.sh).
 concurrency:
-  group: devnet-chain
+  group: devnet-authority
   cancel-in-progress: false
 env:
   RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
@@ -48,6 +50,10 @@ jobs:
     if: github.ref == 'refs/heads/build/onair-v1'
     steps:
       - uses: actions/checkout@v4
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/wait-devnet-chain.sh devnet-authority.yml
       - uses: actions/setup-node@v4
         with:
           node-version: 22.18.0

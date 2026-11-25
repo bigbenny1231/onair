@@ -37,7 +37,7 @@ export interface Config {
   /** Read X-Forwarded-For (last element) from private peers only; set when the port is reachable through the proxy alone. */
   trustProxy: boolean;
   studio: {
-    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; openShare: number; walletShare: number; file: string };
+    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; openShare: number; walletShare: number; firstCalls: number; guaranteeShare: number; file: string };
     ipLimit: { burst: number; refillS: number };
     ingest: "livekit" | "rtmp";
     livekitInput: "rtmp" | "whip";
@@ -126,8 +126,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             perWalletCalls: num(env.PROOF_PAYER_WALLET_DAILY_CALLS, 400, "PROOF_PAYER_WALLET_DAILY_CALLS"),
             lamportsPerCall: num(env.PROOF_PAYER_LAMPORTS_PER_CALL, 2_500_000, "PROOF_PAYER_LAMPORTS_PER_CALL", 1),
             // the share of the day a free-to-make (Play) creator wallet may use alone, and all of them together; Real-bonded creators have the rest (1 = no bound)
-            openShare: Number(env.PROOF_PAYER_OPEN_SHARE ?? 0.6) || 0.6,
-            walletShare: Number(env.PROOF_PAYER_WALLET_SHARE ?? 0.4) || 0.4,
+            // openShare: all Play creators together; walletShare: one of them. Every wallet's first PROOF_PAYER_FIRST_CALLS calls of a day come from a reserved
+            // slice (PROOF_PAYER_GUARANTEE_SHARE of the day) no matter what the rest used, so throwaway wallets cannot lock a newcomer out.
+            openShare: Number(env.PROOF_PAYER_OPEN_SHARE ?? 0.5) || 0.5,
+            walletShare: Number(env.PROOF_PAYER_WALLET_SHARE ?? 0.1) || 0.1,
+            firstCalls: num(env.PROOF_PAYER_FIRST_CALLS, 5, "PROOF_PAYER_FIRST_CALLS"),
+            guaranteeShare: Number(env.PROOF_PAYER_GUARANTEE_SHARE ?? 0.2) || 0.2,
             file: env.PROOF_PAYER_BUDGET_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/payer-budget.json`,
           },
           replayFile: env.PROOF_STUDIO_REPLAY_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-replay.log`,

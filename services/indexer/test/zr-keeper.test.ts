@@ -328,3 +328,85 @@ describe("P1 close hooks and incremental closeouts (integration)", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("final round: sweep_dispute_remainder never follows a claim_seed_dispute that may still land", () => {
+  async function overturned() {
+    const w = await world();
+    w.c.accs.set(w.stream, { creator: w.creator, is_house: true, mode: 0 });
+    const callAddr = (await generateKeyPairSigner()).address;
+    w.c.lists.Call = [{ address: callAddr, data: call(w.stream, { open_positions: 0, outcome: 1, seed_each: 5n, seed_dispute_claimed: false, ride_claims_open: 0 }) }];
+    (w.keeper as any).verdictOf = async () => ({ status: 4, original_outcome: 1, outcome: 2 });
+    const mk = (name: string) => async () => ({ programAddress: ZERO, accounts: [], data: new Uint8Array(), name }) as any;
+    const ix = (w.keeper as any).closeIx;
+    ix.claimSeedDispute = mk("claim_seed_dispute");
+    ix.sweepDisputeRemainder = mk("sweep_dispute_remainder");
+    ix.closeCall = mk("close_call");
+    return { ...w, callAddr };
+  }
+  const names = (c: any) => c.sent.map((s: any) => s.names[0]);
+
+  it("a transient failure of the claim: no sweep, no close; the claim is retried and the sweep follows only after it landed", async () => {
+    const { c, keeper } = await overturned();
+    let n = 0;
+    const origSend = c.send.bind(c);
+    (c as any).send = async (ixs: any, o: any) => { if (ixs[0].name === "claim_seed_dispute" && n++ === 0) throw new ChainError("boom", { code: 6000, errorName: "Boom" }); return origSend(ixs, o); };
+    const a1 = await keeper.closeouts(NOW);
+    expect(a1.map((a) => a.action)).toEqual(["claim_seed_dispute"]);
+    expect(a1[0]!.ok).toBe(false);
+    expect(names(c)).toEqual([]); // the failed send landed nothing, and no sweep followed it
+    // inside the retry delay: nothing at all, in particular no sweep
+    expect(await keeper.closeouts(NOW + 5)).toEqual([]);
+    expect(names(c)).toEqual([]);
+    // after it: the claim lands, then the sweep, then the close
+    const a3 = await keeper.closeouts(NOW + 31);
+    expect(a3.map((a) => a.action)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
+    expect(a3.every((a) => a.ok)).toBe(true);
+    expect(names(c)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
+  });
+
+  it("a claim the program provably refuses (NothingOwed, AlreadyClaimed, NotOverturned) does not hold the sweep back", async () => {
+    for (const errorName of ["NothingOwed", "AlreadyClaimed", "NotOverturned"]) {
+      const { c, keeper } = await overturned();
+      const origSend = c.send.bind(c);
+      (c as any).send = async (ixs: any, o: any) => { if (ixs[0].name === "claim_seed_dispute") throw new ChainError("no", { code: 6001, errorName }); return origSend(ixs, o); };
+      const acts = await keeper.closeouts(NOW);
+      expect(acts.map((a) => a.action), errorName).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
+      // and it is not retried
+      const again = await keeper.closeouts(NOW + 100);
+      expect(again.filter((a) => a.action === "claim_seed_dispute")).toHaveLength(0);
+    }
+  });
+
+  it("a claim that succeeds is followed by the sweep in the same pass", async () => {
+    const { c, keeper } = await overturned();
+    const acts = await keeper.closeouts(NOW);
+    expect(acts.map((a) => a.action)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
+    expect(names(c)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
+  });
+});
+
+describe("final round: closeProof is incremental (no full scan of the proof program's history)", () => {
+  it("reads at most closeScan accounts per kind per pass, never an account again before its wait is over, and closes the eligible one", async () => {
+    const { c, keeper } = await world();
+    const subjectMarket = (await generateKeyPairSigner()).address;
+    // a market's verdict (the subject is not a call) stays: many of them, all old and FINAL
+    const rows: any[] = [];
+    for (let i = 0; i < 300; i++) rows.push({ address: `V${String(i).padStart(4, "0")}`, data: { status: 2, settled_at: BigInt(NOW - PROOF_CLAIM_GRACE_SECS_ - 10), subject: subjectMarket, rent_payer: "R" } });
+    c.lists.Verdict = rows;
+    c.raws.set(subjectMarket, { data: new Uint8Array(200), owner: ZERO, lamports: 1n }); // not a Call
+    (c as any).codec = () => ({ accountDiscriminator: () => Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) });
+    (c as any).pdas = { ...(c as any).pdas, proof: { dispute: async () => "NoDispute" } };
+    let reads = 0;
+    const inner = c.account.bind(c);
+    c.account = (async (...a: any[]) => { if (a[2] === "Verdict") reads++; return (inner as any)(...a); }) as never;
+    await keeper.closeouts(NOW);
+    expect(reads).toBe(200); // closeScan default
+    await keeper.closeouts(NOW + 10);
+    expect(reads).toBe(300); // the other 100; the first 200 are waiting (6 hours: the subject is a market)
+    await keeper.closeouts(NOW + 20);
+    expect(reads).toBe(300);
+    await keeper.closeouts(NOW + 7 * 3600);
+    expect(reads).toBe(500); // all 300 are due again but only closeScan (200) are read per pass
+  });
+});
+const PROOF_CLAIM_GRACE_SECS_ = 30 * 24 * 3600;

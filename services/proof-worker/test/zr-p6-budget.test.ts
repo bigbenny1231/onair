@@ -18,13 +18,17 @@ function signed(w: { address: string; privateKey: KeyObject }, action: string, p
 }
 
 describe("P6-15 payer budget", () => {
-  it("refuses past the daily lamport budget, alerts at 80%, and starts the next UTC day fresh", () => {
+  it("refuses past the daily lamport budget, alerts at 50% and at 80%, and starts the next UTC day fresh", () => {
     let t = Date.UTC(2026, 0, 1, 12); const alerts: string[] = [];
     const b = new PayerBudget({ dailyLamports: 10, perWalletCalls: 0, lamportsPerCall: 1, now: () => t, alert: (m) => alerts.push(m) });
-    for (let i = 0; i < 7; i++) b.charge("w", "bonded");
+    for (let i = 0; i < 4; i++) b.charge("w", "bonded");
     expect(alerts).toHaveLength(0);
-    b.charge("w", "bonded"); b.charge("x", "bonded");
+    b.charge("w", "bonded");
+    expect(alerts).toHaveLength(1); // 50%
+    for (let i = 0; i < 2; i++) b.charge("w", "bonded");
     expect(alerts).toHaveLength(1);
+    b.charge("w", "bonded"); b.charge("x", "bonded");
+    expect(alerts).toHaveLength(2); // 80%
     b.charge("y", "bonded");
     expect(() => b.charge("z", "bonded")).toThrow(/spending limit/);
     t += 24 * 3_600_000;
@@ -67,19 +71,58 @@ describe("P6-21 screen share is opt-in", () => {
   });
 });
 
-describe("P6-15 judge: throwaway creator wallets cannot exhaust the payer's day", () => {
-  it("free-to-make (open) wallets share 60% of the day and one of them 40%; bonded creators keep the rest", () => {
-    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 1 });
-    for (let i = 0; i < 40; i++) b.charge("wallet-a");
+describe("P6-15 judge + final round: throwaway creator wallets cannot exhaust the payer's day, and every creator's first calls are guaranteed", () => {
+  const drain = (b: PayerBudget, w: string, tier: "open" | "bonded" = "open") => { let n = 0; for (;;) { try { b.charge(w, tier); n++; } catch { return n; } } };
+  it("a free-to-make (open) wallet may use 10% of the day, all open wallets together 50% plus the reserved first-call slice; bonded creators keep the rest", () => {
+    const b = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 1 });
+    expect(drain(b, "wallet-a")).toBe(100); // 5 guaranteed + 95 of the open tier, then "this wallet used its share"
     expect(() => b.charge("wallet-a")).toThrow(/this wallet used its share/);
-    for (let i = 0; i < 20; i++) b.charge(`sybil-${i}`);        // 60 open calls in total
-    expect(() => b.charge("sybil-new")).toThrow(/new creators is used up/);
-    for (let i = 0; i < 40; i++) b.charge("real-creator", "bonded"); // the reserved 40% is still there
+    // five more throwaways fill the open tier (500); the sixth only gets its first calls and what is left
+    for (let i = 0; i < 4; i++) expect(drain(b, `sybil-${i}`)).toBe(100);
+    expect(drain(b, "sybil-4")).toBe(30);
+    expect(() => b.charge("sybil-4")).toThrow(/new creators is used up/);
+    // a brand-new creator still gets its first 5 calls (the reserved slice), then the open tier is closed to it like to everyone
+    for (let i = 0; i < 5; i++) b.charge("newcomer");
+    expect(() => b.charge("newcomer")).toThrow(/first calls of the day are still served/);
+    // bonded (Real) creators keep the rest of the day
+    expect(drain(b, "real-creator", "bonded")).toBe(1000 - (100 + 400 + 30 + 5));
     expect(() => b.charge("real-creator", "bonded")).toThrow(/spending limit/);
   });
+  it("two throwaway wallets alone cannot lock the others out of the open tier", () => {
+    const b = new PayerBudget({ dailyLamports: 200, perWalletCalls: 0, lamportsPerCall: 1 }); // the default demo day: 200 calls
+    drain(b, "throwaway-1"); drain(b, "throwaway-2");
+    for (const w of ["honest-1", "honest-2", "honest-3"]) { for (let i = 0; i < 5; i++) expect(() => b.charge(w), w).not.toThrow(); }
+    // and they can go on: two wallets used at most 20% of the day each... 10% each here
+    expect(() => b.charge("honest-1")).not.toThrow();
+  });
+  it("the reserved slice is bounded: many wallets cannot take more than guaranteeShare of the day with their first calls", () => {
+    const b = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 1 });
+    let admitted = 0;
+    for (let i = 0; i < 500; i++) { for (let k = 0; k < 5; k++) { try { b.charge(`farm-${i}`); admitted++; } catch { /* refused */ } } }
+    expect(admitted).toBeLessThanOrEqual(500 + 200); // open share (500) + guarantee slice (200)
+    expect(b.snapshot().lamports).toBeLessThanOrEqual(700);
+  });
+  it("guaranteed and open calls are refunded to the bucket they came from", () => {
+    const b = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 1, firstCalls: 2, guaranteeShare: 0.002, openShare: 0.002, walletShare: 1 });
+    b.charge("w"); b.charge("w"); // both guaranteed (slice = 2 lamports)
+    b.charge("v"); // the slice is full: v's first call is refused ... the open tier (2) takes it
+    b.charge("v");
+    expect(() => b.charge("v")).toThrow(/new creators is used up/);
+    b.refund("w"); // w's 2nd call (guaranteed) is given back: the slice has room again, so a newcomer's first call is served
+    expect(() => b.charge("newcomer")).not.toThrow();
+  });
+  it("alerts once at 50% of the day (and once at 80%)", () => {
+    const alerts: string[] = [];
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 1, alert: (m) => alerts.push(m) });
+    for (let i = 0; i < 49; i++) b.charge(`w${i}`, "bonded");
+    expect(alerts).toHaveLength(0);
+    b.charge("x", "bonded");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatch(/50%/);
+  });
   it("a refused or failed call gives its share back", () => {
-    const b = new PayerBudget({ dailyLamports: 10, perWalletCalls: 0, lamportsPerCall: 1 });
-    for (let i = 0; i < 4; i++) b.charge("w");
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 1 });
+    for (let i = 0; i < 10; i++) b.charge("w");
     expect(() => b.charge("w")).toThrow();
     b.refund("w");
     b.charge("w");

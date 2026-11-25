@@ -28,6 +28,9 @@ services:
       RL_PROOF_STUDIO_EVENTS: ${RL_PROOF_STUDIO_EVENTS:-30}
       RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-3000}
       RL_STUDIO_EVENTS: ${RL_STUDIO_EVENTS:-20}
+      RL_STUDIO_TEXT_EVENTS: ${RL_STUDIO_TEXT_EVENTS:-30}
+      RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
+      RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -185,7 +188,8 @@ services:
       PORT: "8787"
     volumes:
       - signer_data:/data
-      - ./keys/gateway:/run/secrets/gateway:ro
+      # its OWN key directory (keys/signer/attest.key): the container with the API keys never mounts the signing key when the signer is used
+      - ./keys/signer:/run/secrets/gateway:ro
     networks: [internal, llm]
     deploy:
       replicas: 1
@@ -266,6 +270,8 @@ services:
     image: onair/house-runner:local
     restart: unless-stopped
     environment:
+      # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
+      ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
       AI_GATEWAY_URL: http://ai-gateway:8787
@@ -324,6 +330,8 @@ services:
       # Per-address limits (POST /v1/questions, WebSocket clients) use the client address Caddy puts in X-Forwarded-For.
       INDEXER_TRUST_PROXY: ${INDEXER_TRUST_PROXY:-true}
       INDEXER_WS_MAX_PER_IP: ${INDEXER_WS_MAX_PER_IP:-20}
+      INDEXER_FOLLOWS_PUBLIC: ${INDEXER_FOLLOWS_PUBLIC:-false}
+      INDEXER_FOLLOW_SESSION_TTL_S: ${INDEXER_FOLLOW_SESSION_TTL_S:-7200}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
       HOST: 0.0.0.0
@@ -356,6 +364,7 @@ services:
       KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
       KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
       KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
+      DAMM_V2_CONFIGS: ${DAMM_V2_CONFIGS:-}
     volumes:
       # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.
       - ./keys/keeper/keeper.json:/keys/keeper.json:ro
@@ -467,6 +476,11 @@ services:
       PROOF_COMMITMENT: ${PROOF_COMMITMENT:-confirmed}
       PROOF_FEED_KEYPAIRS: ${PROOF_FEED_KEYPAIRS:-}
       PROOF_PAYER_KEYPAIR: ${PROOF_PAYER_KEYPAIR:-}
+      # daily payer budget shares (see services/proof-worker/src/budget.ts): Play creators together / one Play creator / first calls guaranteed per wallet
+      PROOF_PAYER_OPEN_SHARE: ${PROOF_PAYER_OPEN_SHARE:-0.5}
+      PROOF_PAYER_WALLET_SHARE: ${PROOF_PAYER_WALLET_SHARE:-0.1}
+      PROOF_PAYER_FIRST_CALLS: ${PROOF_PAYER_FIRST_CALLS:-5}
+      PROOF_PAYER_GUARANTEE_SHARE: ${PROOF_PAYER_GUARANTEE_SHARE:-0.2}
       PROOF_DEFAULT_CREATOR: ${PROOF_DEFAULT_CREATOR:-}
       PROOF_CLIP_MODE: ${PROOF_CLIP_MODE:-copy}
       PROOF_JPEG_QUALITY: ${PROOF_JPEG_QUALITY:-4}

@@ -13,6 +13,8 @@ import type { FrameInclusion } from "./verdict/service.js";
  *   vault_snapshot      every FEED_VAULT_MS: Vault, PerpMarket and MarketLink accounts read from chain (ChainReader)
  *   verdict_requested   a new FramesCommitted event on the indexer (GET /v1/events) for a call on a grade M stream:
  *                       the question from /v1/calls/:id, frames and inclusion proofs from the proof worker
+ *   verdict_requested   (grade F) a Grade F settle on the indexer (GET /v1/events?kind=feed_checks, internal token) that carries the
+ *                       creator's signed scoreboard: the call's last committed frame is cross-checked against it (crossCheckFeed)
  *   symbols             Coin symbols from the indexer (GET /v1/coins) feed the screener's symbol_unique check
  *
  * Packs (host lines) are pulled from the house runner's public pack files by pack id (GET /packs/:id.json), listed
@@ -20,7 +22,7 @@ import type { FrameInclusion } from "./verdict/service.js";
  *
  * A source that fails is logged and retried on the next tick; one failing source never stops the others.
  */
-export type Fetch = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; arrayBuffer(): Promise<ArrayBuffer> }>;
+export type Fetch = (url: string, init?: { signal?: AbortSignal; headers?: Record<string, string> }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; arrayBuffer(): Promise<ArrayBuffer> }>;
 
 /** Chain reads for vault snapshots, in the units the strategies use (u64 base units). */
 export interface ChainReader {
@@ -64,6 +66,8 @@ export interface FeederConfig {
    * Off by default: without chain facts no model is asked (the call goes to the staked panel).
    */
   trustIndexer?: boolean;
+  /** A Grade F settle with no recorded scoreboard is waited for this long (ms after its settle time, default 120000), then skipped. */
+  feedGraceMs?: number;
   /** A verdict is requested only after the call's watch window ended (ms since epoch, from the indexer). */
   requireWatchEnded?: boolean;
 }
@@ -120,6 +124,9 @@ export class EventFeeder {
   private seenSubjects = new Set<string>();
   private seenPacks = new Set<string>();
   private cursorSlot = 0;
+  /** feed_checks cursor: Grade F settles up to this slot are resolved. */
+  private feedCursorSlot = 0;
+  private feedCursorInitialised = false;
   private running = new Set<string>();
   /** subject -> failed attempts and when it may be tried again. */
   private attempts = new Map<string, { n: number; nextAt: number; error: string }>();
@@ -128,7 +135,7 @@ export class EventFeeder {
   private cache = new Map<string, { at: number; value: unknown }>();
   private stateFile: string | null = null;
   private cursorInitialised = false;
-  readonly stats = { vaultTicks: 0, verdicts: 0, packs: 0, errors: 0 };
+  readonly stats = { vaultTicks: 0, verdicts: 0, feedChecks: 0, packs: 0, errors: 0 };
 
   constructor(private readonly cfg: FeederConfig, private readonly deps: FeederDeps) {
     this.logger = deps.logger ?? silentLogger;
@@ -148,9 +155,10 @@ export class EventFeeder {
 
   private loadState() {
     try {
-      const st = JSON.parse(readFileSync(this.stateFile!, "utf8")) as { cursorSlot?: number; seen?: string[]; packs?: string[]; dead?: { subject: string; reason: string; at: string; attempts: number }[]; attempts?: Record<string, { n: number; nextAt: number; error: string }> };
+      const st = JSON.parse(readFileSync(this.stateFile!, "utf8")) as { cursorSlot?: number; feedCursorSlot?: number; seen?: string[]; packs?: string[]; dead?: { subject: string; reason: string; at: string; attempts: number }[]; attempts?: Record<string, { n: number; nextAt: number; error: string }> };
       this.cursorSlot = Number(st.cursorSlot ?? 0) || 0;
       this.cursorInitialised = true;
+      if (st.feedCursorSlot !== undefined) { this.feedCursorSlot = Number(st.feedCursorSlot) || 0; this.feedCursorInitialised = true; }
       for (const x of st.seen ?? []) this.seenSubjects.add(x);
       for (const x of st.packs ?? []) this.seenPacks.add(x);
       for (const d of st.dead ?? []) this.deadLetters.push(d);
@@ -164,7 +172,7 @@ export class EventFeeder {
     if (!this.stateFile) return;
     try {
       const tmp = `${this.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ cursorSlot: this.cursorSlot, seen: [...this.seenSubjects], packs: [...this.seenPacks].slice(-2000), dead: this.deadLetters.slice(-500), attempts: Object.fromEntries(this.attempts) }), { mode: 0o600 });
+      writeFileSync(tmp, JSON.stringify({ cursorSlot: this.cursorSlot, feedCursorSlot: this.feedCursorSlot, seen: [...this.seenSubjects], packs: [...this.seenPacks].slice(-2000), dead: this.deadLetters.slice(-500), attempts: Object.fromEntries(this.attempts) }), { mode: 0o600 });
       renameSync(tmp, this.stateFile);
     } catch (e) {
       this.logger.log("warn", "feeder state not saved", { error: e instanceof Error ? e.message : String(e) });
@@ -200,6 +208,7 @@ export class EventFeeder {
     };
     if (this.deps.chain) every("vaults", vault, () => this.tickVaults());
     if (this.cfg.indexerUrl && this.cfg.proofUrl) every("verdicts", poll, () => this.tickVerdicts());
+    if (this.cfg.indexerUrl && this.cfg.proofUrl && this.cfg.indexerToken) every("feedchecks", poll, () => this.tickFeedChecks());
     if (this.cfg.houseUrl) every("packs", poll, () => this.tickPacks());
   }
 
@@ -347,6 +356,110 @@ export class EventFeeder {
     this.cursorSlot = blockedAt === Infinity ? resolvedMax : Math.max(this.cursorSlot, Math.min(resolvedMax, blockedAt - 1));
     this.saveState();
     return handled;
+  }
+
+  /* ---------------- Grade F cross-check (the creator's signed scoreboard against the frame) ---------------- */
+
+  /**
+   * Grade F calls settle on the creator's signed feed. For every such settle the indexer serves the creator's own scoreboard at
+   * verdict time (`feed`: parsed from the Bridge's signed event and verified under the key that signed the on-chain settle). This
+   * tick takes the call's last committed frame from the proof worker (the scoreboard as it stood when the window closed) and hands
+   * both to crossCheckFeed: a scoreboard that disagrees with the feed drops the call to grade M (a panel, or an AI moment verdict
+   * when the call's question verifies against the chain). A settle with no recorded scoreboard (no scoreboard game, an unverifiable
+   * value) is waited for `feedGraceMs`, then skipped: nothing is invented.
+   */
+  async tickFeedChecks(): Promise<number> {
+    const idx = this.cfg.indexerUrl!.replace(/\/$/, "");
+    const proof = this.cfg.proofUrl!.replace(/\/$/, "");
+    const enc = encodeURIComponent;
+    if (!this.feedCursorInitialised) {
+      this.feedCursorInitialised = true;
+      const window = this.cfg.bootWindowSlots ?? 9000;
+      if (this.deps.chain && window >= 0) this.feedCursorSlot = Math.max(0, (await Promise.resolve().then(() => this.deps.chain!.slot()).catch(() => 0)) - window);
+    }
+    const res = await this.fetchImpl(`${idx}/v1/events?kind=feed_checks&sinceSlot=${this.feedCursorSlot}&limit=100`, { signal: AbortSignal.timeout(8000), headers: { authorization: `Bearer ${this.cfg.indexerToken}` } });
+    if (!res.ok) throw new Error(`indexer feed_checks: HTTP ${res.status}`);
+    const rows = (await res.json()) as { subject: string; slot: number; settledAt: number; feed: { home: number; away: number; label: string; abandoned?: boolean } | null }[];
+    const grace = this.cfg.feedGraceMs ?? 120_000;
+    const maxAttempts = this.cfg.maxAttempts ?? 5;
+    let handled = 0;
+    let blockedAt = Infinity;
+    let resolvedMax = this.feedCursorSlot;
+    for (const row of [...rows].sort((a, b) => a.slot - b.slot)) {
+      const subject = String(row.subject ?? "");
+      const key = `feed:${subject}`;
+      if (!subject) continue;
+      if (this.seenSubjects.has(key)) { if (row.slot < blockedAt) resolvedMax = Math.max(resolvedMax, row.slot); continue; }
+      const tries = this.attempts.get(key);
+      if (tries && this.now() < tries.nextAt) { blockedAt = Math.min(blockedAt, row.slot); continue; }
+      const young = this.now() < (Number(row.settledAt) * 1000 || 0) + grace;
+      try {
+        if (!row.feed || row.feed.abandoned) {
+          // Nothing to compare with. A scoreboard may still be on its way (the relay posts it with the settle), so wait a little.
+          if (!row.feed && young) { blockedAt = Math.min(blockedAt, row.slot); continue; }
+          this.logger.log("info", "grade F cross-check skipped: no creator scoreboard recorded", { subject, abandoned: Boolean(row.feed?.abandoned) });
+          this.remember(key);
+        } else {
+          const view = await this.getJson<{ frames: { index: number; hash: string }[]; root: { hash: string } | null; frameCount: number }>(`${proof}/calls/${enc(subject)}/frames`).catch(() => null);
+          if (!view || !view.root || view.frames.length < 1) {
+            if (young) { blockedAt = Math.min(blockedAt, row.slot); continue; }
+            this.logger.log("info", "grade F cross-check skipped: no committed frames", { subject });
+            this.remember(key);
+          } else {
+            const last = [...view.frames].sort((a, b) => a.index - b.index).at(-1)!;
+            const frame = await this.fetchFrame(proof, last.hash);
+            const moment = await this.feedMoment(idx, proof, subject, view.frames).catch(() => undefined);
+            await this.deps.handle({ type: "verdict_requested", grade: "F", subject, feed: { home: row.feed.home, away: row.feed.away, label: `${row.feed.label} (home is the first team named, away the second)` }, frame, ...(moment ? { moment } : {}) });
+            this.stats.feedChecks++;
+            handled++;
+            this.remember(key);
+          }
+        }
+        this.attempts.delete(key);
+        if (row.slot < blockedAt) resolvedMax = Math.max(resolvedMax, row.slot);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const n = (tries?.n ?? 0) + 1;
+        this.stats.errors++;
+        this.logger.log("warn", "grade F cross-check failed", { subject, attempt: n, error: msg });
+        if (n >= maxAttempts) {
+          this.deadLetter(key, msg, n);
+          if (row.slot < blockedAt) resolvedMax = Math.max(resolvedMax, row.slot);
+        } else {
+          const delay = Math.min((this.cfg.retryBaseMs ?? 5000) * 2 ** (n - 1), this.cfg.maxRetryMs ?? 300_000);
+          this.attempts.set(key, { n, nextAt: this.now() + delay, error: msg.slice(0, 200) });
+          blockedAt = Math.min(blockedAt, row.slot);
+        }
+      }
+    }
+    this.feedCursorSlot = blockedAt === Infinity ? resolvedMax : Math.max(this.feedCursorSlot, Math.min(resolvedMax, blockedAt - 1));
+    this.saveState();
+    return handled;
+  }
+
+  /** One committed frame from the proof worker, re-hashed here (the worker is not trusted for what a hash names). */
+  private async fetchFrame(proof: string, hash: string): Promise<{ mime: "image/jpeg"; data: string }> {
+    const r = await this.fetchImpl(`${proof}/frames/${encodeURIComponent(hash)}`);
+    if (!r.ok) throw new Error(`frame ${hash}: HTTP ${r.status}`);
+    const bytes = Buffer.from(await r.arrayBuffer());
+    if (createHash("sha256").update(bytes).digest("hex") !== hash.toLowerCase()) throw new Error(`frame ${hash}: bytes do not hash to the committed frame`);
+    return { mime: "image/jpeg", data: bytes.toString("base64") };
+  }
+
+  /**
+   * The grade M fallback for a mismatch: the call's frames and its question, only when the question text hashes to the Call's
+   * on-chain question_hash (otherwise undefined and a mismatch goes to the staked panel).
+   */
+  private async feedMoment(idx: string, proof: string, subject: string, frames: { index: number; hash: string }[]) {
+    if (!this.deps.chain?.callFacts || frames.length < 2) return undefined;
+    const facts = await this.deps.chain.callFacts(subject);
+    const call = await this.getJson<{ question?: string } | null>(`${idx}/v1/calls/${encodeURIComponent(subject)}`).catch(() => null);
+    if (!facts || !call || typeof call.question !== "string" || createHash("sha256").update(call.question, "utf8").digest("hex") !== facts.questionHash.toLowerCase()) return undefined;
+    const lim = (await this.deps.frameLimits?.().catch(() => undefined)) ?? { min: 2, max: 8, defaultCreatorGradeM: 6 };
+    const want = Math.min(lim.max, frames.length, Math.max(lim.min, this.cfg.framesPerVerdict ?? lim.defaultCreatorGradeM));
+    const seed = this.deps.sampleSeed ? await this.deps.sampleSeed(subject, "") : randomBytes(32);
+    const picked = sampleFrameIndices(frames.length, want, seed).map((i) => frames[i]!);
+    return { question: call.question, frames: await Promise.all(picked.map((f) => this.fetchFrame(proof, f.hash))) };
   }
 
   private deadLetter(subject: string, reason: string, attempts: number) {

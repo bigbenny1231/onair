@@ -62,7 +62,7 @@ describe("milestone release from the app", () => {
     expect(port.proposeCoinVote).toHaveBeenCalledWith(expect.objectContaining({ mint: "MintNova", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", param: 0, durationSecs: DAY }));
     // the vote ended: the fund names it as its pending vote
     port.coinVotes.mockImplementation(async () => [vote({ address: "RelVote", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", status: VOTE_STATUS.OPEN })]);
-    port.coinFunds.mockImplementation(async () => [fund({ pendingVote: "RelVote", lastReleaseAt: (T0 - 5 * DAY) * 1000, mine: undefined, creator: "Cr" })]);
+    port.coinFunds.mockImplementation(async () => [fund({ pendingVote: "RelVote", lastReleaseAt: (T0 - 5 * DAY) * 1000, mine: undefined, creator: "Cr", backerYes: 3_000_000_000n })]);
     const after = (await api.coins.funds!("NOVA", "play"))[0]!;
     expect(after.chain).toMatchObject({ release: { vote: "RelVote", canRelease: false, open: true } });
     expect(after.chain?.canProposeRelease).toBeUndefined();
@@ -70,6 +70,26 @@ describe("milestone release from the app", () => {
     await api.coins.funds!("NOVA", "play");
     await api.coins.releaseMilestone!({ sym: "NOVA", fundId: "Fund1", mode: "play" });
     expect(port.releaseFundMilestone).toHaveBeenCalledWith({ mint: "MintNova", fund: "Fund1", vote: "RelVote" });
+  });
+  it("a PASSED release vote the backers have not approved cannot be settled before 7 days after it passed (the program answers BackerApproval); approval or the window opens it", async () => {
+    const passedAt = (T0 - 2 * DAY) * 1000;
+    const voteAt = (over: Partial<CoinVoteView> = {}) => vote({ address: "RelVote", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", status: VOTE_STATUS.PASSED, passedAt, ...over });
+    const f = (over: Partial<CoinFundView> = {}) => fund({ pendingVote: "RelVote", lastReleaseAt: (T0 - 5 * DAY) * 1000, mine: undefined, creator: "Cr", ...over });
+    // 3000 raised, the creator put in 1000: the backers need 2/3 of 2000
+    const waiting = await setup({ owner: "Cr", votes: [voteAt()], funds: [f({ creatorRaised: 1_000_000_000n, backerYes: 1_000_000_000n })] });
+    const w = (await waiting.api.coins.funds!("NOVA", "play"))[0]!.chain!.release!;
+    expect(w).toMatchObject({ canRelease: false, open: false, releaseWaitsUntil: passedAt + 7 * DAY * 1000 });
+    expect(w.releaseNote).toMatch(/backers have not approved/i);
+    await expect(waiting.api.coins.releaseMilestone!({ sym: "NOVA", fundId: "Fund1", mode: "play" })).rejects.toThrow(/No release vote to settle yet/);
+    // approved by 2/3 of the outside money (the creator's own money does not count)
+    const approved = await setup({ owner: "Cr", votes: [voteAt()], funds: [f({ creatorRaised: 1_000_000_000n, backerYes: 1_400_000_000n })] });
+    expect((await approved.api.coins.funds!("NOVA", "play"))[0]!.chain!.release).toMatchObject({ canRelease: true });
+    // not approved, but the window is over (it then counts as failed on chain)
+    const late = await setup({ owner: "Cr", votes: [voteAt({ passedAt: (T0 - 8 * DAY) * 1000 })], funds: [f({ creatorRaised: 1_000_000_000n, backerYes: 0n })] });
+    expect((await late.api.coins.funds!("NOVA", "play"))[0]!.chain!.release).toMatchObject({ canRelease: true });
+    // a failed holder vote has no backer condition
+    const failed = await setup({ owner: "Cr", votes: [voteAt({ status: VOTE_STATUS.FAILED })], funds: [f({ backerYes: 0n })] });
+    expect((await failed.api.coins.funds!("NOVA", "play"))[0]!.chain!.release).toMatchObject({ canRelease: true });
   });
   it("a backer (not the creator) approves or rejects; the creator's own wallet is never offered it", async () => {
     const { api, port } = await setup({ funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000 })] });

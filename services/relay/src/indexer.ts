@@ -123,4 +123,24 @@ export class IndexerClient {
       return false;
     }
   }
+
+  /**
+   * Records the creator's signed scoreboard for a Grade F call (POST /v1/feed-values, internal token only). True once the indexer
+   * holds a value for the call (stored now or already there). The indexer reads the numbers from the signed message itself.
+   */
+  async putFeedValue(subject: string, message: string, signature: string): Promise<boolean> {
+    if (!this.base || !this.internalToken) return false;
+    try {
+      const r = await this.f(`${this.base.replace(/\/$/, "")}/v1/feed-values`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.internalToken}` },
+        body: JSON.stringify({ subject, message, signature }),
+        signal: AbortSignal.timeout(5000),
+      });
+      // 400 = the indexer will never take this message (not a score-bearing event): done, not retried
+      return r.ok || r.status === 400;
+    } catch {
+      return false;
+    }
+  }
 }

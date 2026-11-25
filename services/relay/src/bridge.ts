@@ -17,6 +17,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { fromBase58, hexToBytes } from "@onair/bridge/src/bytes.ts";
+import { isScoreEvent, rememberScore, scoreForSettle, type ScoreEvent } from "./feed-value.ts";
 import { decodeEventMessage, decodeSettleMessage, FeedChecker, kindName, programIdBytes, type BridgeFrame, type SettleFrame } from "@onair/bridge/src/protocol.ts";
 import { toBase58 } from "@onair/bridge/src/bytes.ts";
 import type { CreatorRow, IndexerClient } from "./indexer.ts";
@@ -45,6 +46,8 @@ interface Session {
   callsRefused: Map<string, number>;
   /** bytes of event messages kept in checker.messages (see trim) */
   bytes: number;
+  /** The latest score-bearing events (message + the Bridge's signature), for the Grade F cross-check feed (feed-value.ts). */
+  scores: ScoreEvent[];
 }
 
 /** What Studio shows for a feed key: GET /bridges/:feedKey. */
@@ -215,6 +218,7 @@ export class BridgeHub {
       callsSent: new Set(),
       callsRefused: prev?.callsRefused ?? new Map(),
       bytes: prev?.bytes ?? 0,
+      scores: prev?.scores ?? [],
     };
     const resume = prev?.checker.sessionId ? { sessionId, nextSeq: Number(prev.checker.nextSeq) } : undefined;
     sock.send(JSON.stringify({ type: "hello", nonce: Buffer.from(nonce).toString("hex"), serverTimeMs: this.now(), ...(resume ? { resume } : {}) }));
@@ -410,7 +414,9 @@ export class BridgeHub {
       s.lastEventAt = this.now();
       this.trim(key, s);
       sock.send(JSON.stringify({ type: "ack", seq: frame.seq }));
-      const e = decodeEventMessage(hexToBytes(frame.msg));
+      const msgBytes = hexToBytes(frame.msg);
+      const e = decodeEventMessage(msgBytes);
+      if (isScoreEvent(msgBytes)) rememberScore(s.scores, { seq: Number(e.seq), msg: frame.msg.toLowerCase(), sig: frame.sig.toLowerCase() });
       let payload: unknown = null;
       try {
         payload = JSON.parse(e.payload);
@@ -522,7 +528,8 @@ export class BridgeHub {
       return;
     }
     const leafMessages = f.leaves.map((q) => Buffer.from(s.checker.messages.get(q) ?? new Uint8Array(0)).toString("hex"));
-    const d: SettleDelivery = { creator: creatorId, feedKey, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages };
+    const score = scoreForSettle(s.scores, f.seq);
+    const d: SettleDelivery = { creator: creatorId, feedKey, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages, ...(score ? { feed: { message: score.msg, signature: score.sig } } : {}) };
     let added: ReturnType<SettleStore["add"]>;
     try {
       added = this.store.add(d);
@@ -540,6 +547,7 @@ export class BridgeHub {
     const w = this.waiting.get(sk) ?? new Set<string>();
     w.add(key);
     this.waiting.set(sk, w);
+    void this.publishFeed(d);
     void this.deliver(d);
   }
 
@@ -582,7 +590,31 @@ export class BridgeHub {
         this.report({ type: "rejected", subject: e.delivery.frame.subject, feedKey: e.delivery.feedKey, reason: "expired before it could be recorded on chain" });
         continue;
       }
+      void this.publishFeed(e.delivery);
       if (this.settlers.size) void this.deliver(e.delivery);
+    }
+  }
+
+  /** Subjects whose feed value the indexer holds (bounded). */
+  private readonly feedPublished = new Set<string>();
+
+  /**
+   * Posts the creator's signed scoreboard for this settle to the indexer (once it has answered ok; retried by the redeliver loop
+   * while the settle is pending and again when the chain result arrives). Never blocks or fails a settle: no scoreboard, no indexer
+   * route or a refusal only means the call has no cross-check.
+   */
+  private async publishFeed(d: SettleDelivery): Promise<void> {
+    const subject = d.frame.subject;
+    if (!d.feed || this.feedPublished.has(subject)) return;
+    const put = (this.o.indexer as { putFeedValue?: (s: string, m: string, g: string) => Promise<boolean> }).putFeedValue;
+    if (typeof put !== "function") return;
+    try {
+      if (await put.call(this.o.indexer, subject, d.feed.message, d.feed.signature)) {
+        this.feedPublished.add(subject);
+        if (this.feedPublished.size > 5000) this.feedPublished.delete(this.feedPublished.values().next().value as string);
+      }
+    } catch (e) {
+      this.o.log("feed value could not be published", { subject, error: (e as Error).message });
     }
   }
 
@@ -614,6 +646,7 @@ export class BridgeHub {
     } catch (err) {
       this.o.log("settle result could not be stored", { subject, error: (err as Error).message });
     }
+    if (m.type === "settled") void this.publishFeed(e.delivery);
     if (!wasPending) return;
     this.o.log(m.type === "settled" ? "bridge settle on chain" : "bridge settle refused by the chain", { subject, signature: m.signature, reason: m.reason });
     const sk = settleKey(feedKey, subject);

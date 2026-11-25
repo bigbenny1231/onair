@@ -113,7 +113,7 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route } = {}) {
+function setup(o: { text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
@@ -129,7 +129,7 @@ function setup(o: { text?: Route; relay?: Route; screen?: Route; mode?: Mode; au
   });
   const s = createSolanaStudio({
     port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen || o.text ? "http://agents.test" : undefined,
-    relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, agentsAudience: o.agentsAudience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
+    relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, agentsAudience: o.agentsAudience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: o.storage ?? memStorage(),
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
 }
@@ -347,6 +347,23 @@ describe("Show pack and host console", () => {
     port.advance(40);
     await shows.settle!(0);
     expect(shows.calls!()[0]!.status).toBe("settled");
+  });
+
+  it("a commit that fails keeps the previous pack on this device (its answers are not wiped)", async () => {
+    const storage = memStorage();
+    const { port, studio, shows } = setup({ storage });
+    await studio.goLive();
+    const first = await shows.commitPack({ title: "first", questions: QS });
+    const keyOf = () => `onair.studio.pack.${OWNER}`;
+    const storedBefore = storage.getItem(keyOf());
+    (port.commitPack as any).mockRejectedValueOnce(new Error("rpc down"));
+    await expect(shows.commitPack({ title: "second", questions: QS })).rejects.toThrow(/rpc down/);
+    expect(storage.getItem(keyOf())).toBe(storedBefore); // the device copy is the first pack, untouched (not the draft, not blank)
+    expect(shows.pack()!.id).toBe(first.id);
+    expect(shows.pack()!.questions.map((q: any) => q.answer)).toEqual(["YES", "NO"]);
+    // and a later session still finds it in storage (the draft did not replace it)
+    const open = await shows.open(0);
+    expect(open.callId).toBeTruthy();
   });
 
   it("reports a hash mismatch instead of paying", async () => {
