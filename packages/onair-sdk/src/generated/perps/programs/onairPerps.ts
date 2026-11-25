@@ -46,6 +46,7 @@ import {
   getCloseInstructionAsync,
   getCloseWithLimitInstructionAsync,
   getCreateMarketInstructionAsync,
+  getDelistMarketInstructionAsync,
   getFreezeMomentInstruction,
   getKnockoutInstructionAsync,
   getOpenInstructionAsync,
@@ -55,6 +56,7 @@ import {
   parseCloseInstruction,
   parseCloseWithLimitInstruction,
   parseCreateMarketInstruction,
+  parseDelistMarketInstruction,
   parseFreezeMomentInstruction,
   parseKnockoutInstruction,
   parseOpenInstruction,
@@ -64,12 +66,14 @@ import {
   type CloseAsyncInput,
   type CloseWithLimitAsyncInput,
   type CreateMarketAsyncInput,
+  type DelistMarketAsyncInput,
   type FreezeMomentInput,
   type KnockoutAsyncInput,
   type OpenAsyncInput,
   type ParsedCloseInstruction,
   type ParsedCloseWithLimitInstruction,
   type ParsedCreateMarketInstruction,
+  type ParsedDelistMarketInstruction,
   type ParsedFreezeMomentInstruction,
   type ParsedKnockoutInstruction,
   type ParsedOpenInstruction,
@@ -126,6 +130,7 @@ export enum OnairPerpsEvent {
   MarkPoked,
   MomentFrozen,
   PerpMarketCreated,
+  PerpMarketDelisted,
   PerpSettled,
   PositionClosed,
   PositionOpened,
@@ -172,6 +177,17 @@ export function identifyOnairPerpsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([241, 201, 17, 6, 95, 92, 94, 47]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsEvent.PerpMarketDelisted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([181, 13, 17, 229, 147, 4, 206, 249]),
       ),
       0,
@@ -210,6 +226,7 @@ export enum OnairPerpsInstruction {
   Close,
   CloseWithLimit,
   CreateMarket,
+  DelistMarket,
   FreezeMoment,
   Knockout,
   Open,
@@ -254,6 +271,17 @@ export function identifyOnairPerpsInstruction(
     )
   ) {
     return OnairPerpsInstruction.CreateMarket;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([159, 116, 65, 106, 234, 42, 248, 251]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsInstruction.DelistMarket;
   }
   if (
     containsBytes(
@@ -340,6 +368,9 @@ export type ParsedOnairPerpsInstruction<
       instructionType: OnairPerpsInstruction.CreateMarket;
     } & ParsedCreateMarketInstruction<TProgram>)
   | ({
+      instructionType: OnairPerpsInstruction.DelistMarket;
+    } & ParsedDelistMarketInstruction<TProgram>)
+  | ({
       instructionType: OnairPerpsInstruction.FreezeMoment;
     } & ParsedFreezeMomentInstruction<TProgram>)
   | ({
@@ -382,6 +413,13 @@ export function parseOnairPerpsInstruction<TProgram extends string>(
       return {
         instructionType: OnairPerpsInstruction.CreateMarket,
         ...parseCreateMarketInstruction(instruction),
+      };
+    }
+    case OnairPerpsInstruction.DelistMarket: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairPerpsInstruction.DelistMarket,
+        ...parseDelistMarketInstruction(instruction),
       };
     }
     case OnairPerpsInstruction.FreezeMoment: {
@@ -468,6 +506,11 @@ export type OnairPerpsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCreateMarketInstructionAsync> &
     SelfPlanAndSendFunctions;
+  delistMarket: (
+    input: DelistMarketAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getDelistMarketInstructionAsync> &
+    SelfPlanAndSendFunctions;
   freezeMoment: (
     input: FreezeMomentInput,
     config?: { programAddress?: Address | HasAddress },
@@ -542,6 +585,14 @@ export function onairPerpsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getCreateMarketInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          delistMarket: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDelistMarketInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

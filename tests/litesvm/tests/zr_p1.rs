@@ -613,7 +613,7 @@ fn p1_04_withheld_reveal_pays_the_players_a_penalty() {
     env.set_time(cc.reveal_deadline + 1);
     let bond0 = env.creator_acct(&stream).bond[0];
     ok(env.settle(&call));
-    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 40 * UNIT, "100% of the 40-point stake, slashed by the void itself");
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 80 * UNIT, "100% of the 40-point stake plus the unseeded bonus (R4 NF-D), slashed by the void itself");
     assert_err(env.penalize_house_void(&call), E::NoPenalty);
     ok(env.claim(&call, &kp(&y)));
     ok(env.claim(&call, &kp(&n)));

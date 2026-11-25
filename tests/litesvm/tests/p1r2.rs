@@ -205,7 +205,7 @@ fn n2_withholding_slashes_the_bond_atomically_and_in_full() {
     let c = env.call(&call);
     assert!(c.void_penalty_set, "the penalty was set by the void itself");
     assert_eq!(c.void_penalty, 40 * UNIT, "100% of the players' stake");
-    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 40 * UNIT);
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 80 * UNIT, "the players' 100% plus the same again (R4 NF-D virtual seed bonus, kept in the dispute pool)");
     assert_eq!(env.creator_acct(&stream).exposure[0], 0, "exposure released after the slash");
     // the old crank has nothing left to do
     assert_err(env.penalize_house_void(&call), E::NoPenalty);
@@ -234,7 +234,7 @@ fn n2_withholding_never_pays_a_crony() {
     let crony_gain = env.balance(&kp(&crony)) as i128 - 1000 * UNIT as i128;
     let bond_loss = (bond0 - env.creator_acct(&stream).bond[0]) as i128;
     let joint = crony_gain - bond_loss;
-    assert_eq!(joint, -(10 * UNIT as i128), "withholding costs the pair exactly the honest stake");
+    assert_eq!(joint, -(50 * UNIT as i128), "withholding costs the pair the honest stake plus the bonus (R4 NF-D: the players' stake again)");
     // revealing a win pays the crony 98% of the honest stake at most
     let win = onair_math::calls::payout(30 * UNIT, 30 * UNIT, 10 * UNIT).unwrap() as i128 - 30 * UNIT as i128;
     assert!(win <= 10 * UNIT as i128);
@@ -278,7 +278,7 @@ fn n2_a_void_verdict_is_not_a_free_refund() {
     let c = env.call(&call);
     assert_eq!((c.phase, c.void_reason), (phase::VOIDED, onair_calls::state::void_reason::NO_REVEAL));
     assert_eq!(c.void_penalty, 40 * UNIT);
-    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 40 * UNIT);
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 80 * UNIT, "the players' 100% plus the same again (R4 NF-D virtual seed bonus, kept in the dispute pool)");
     // the FINAL verdict makes the claims "over" at once, but the penalty is not swept (forfeited) before the players had the
     // claim grace: a cranker cannot sweep it away in the same block
     assert_err(env.sweep_dispute_remainder(&call), E::CloseNotReady);
@@ -309,7 +309,7 @@ fn n2_stale_house_void_slashes_in_the_same_transaction() {
     let c = env.call(&call);
     assert_eq!((c.phase, c.void_reason), (phase::VOIDED, onair_calls::state::void_reason::STALE));
     assert_eq!(c.void_penalty, 40 * UNIT);
-    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 40 * UNIT);
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 80 * UNIT, "the players' 100% plus the same again (R4 NF-D virtual seed bonus, kept in the dispute pool)");
     assert_eq!(env.creator_acct(&stream).exposure[0], 0);
 }
 

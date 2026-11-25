@@ -1063,7 +1063,8 @@ pub mod onair_proof {
         c.ai_fast_max_pot = params::DEFAULT_AI_FAST_MAX_POT;
         // N7: the cluster tag is derived here, never zero, so the settle message is always bound to a cluster. It mixes this
         // program, the admin and the clock at init (slot and the epoch's start time differ between clusters); the settler
-        // reads it from this account (`clusterTagOf`) and `update_extra_params` can replace it with the genesis hash.
+        // reads it from this account (`clusterTagOf`). R3-8: a live tag is never replaced (`update_extra_params` takes all-zero to keep it and
+        // refuses any other value with ClusterTagLive), so it cannot be rotated without a redeploy.
         let clock = Clock::get()?;
         c.cluster_tag = solana_sha256_hasher::hashv(&[
             b"onair_proof_cluster_v1",

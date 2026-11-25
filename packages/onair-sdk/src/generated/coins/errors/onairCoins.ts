@@ -123,6 +123,10 @@ export const ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER = 0x17a3; // 6051
 export const ONAIR_COINS_ERROR__NOTHING_TO_SYNC = 0x17a4; // 6052
 /** NotDammMigration: The coin's DBC config does not migrate to a DAMM v2 pool this program knows */
 export const ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION = 0x17a5; // 6053
+/** DammPoolNotMigrated: The DAMM pool is not a pool DBC's migration created for this coin */
+export const ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED = 0x17a6; // 6054
+/** DammVaultBound: This coin's DAMM vault is already bound to another vault */
+export const ONAIR_COINS_ERROR__DAMM_VAULT_BOUND = 0x17a7; // 6055
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BACKER_APPROVAL
@@ -145,6 +149,8 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE
   | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO
   | typeof ONAIR_COINS_ERROR__CREATOR_DELEGATED
+  | typeof ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED
+  | typeof ONAIR_COINS_ERROR__DAMM_VAULT_BOUND
   | typeof ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED
   | typeof ONAIR_COINS_ERROR__FUND_CLOSED
   | typeof ONAIR_COINS_ERROR__FUND_NOT_FUNDED
@@ -203,6 +209,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE]: `The coin creator's own wallet cannot vote as a backer`,
     [ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO]: `The coin creator's wallet cannot veto`,
     [ONAIR_COINS_ERROR__CREATOR_DELEGATED]: `A backer's token account may not be delegated to the coin creator`,
+    [ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED]: `The DAMM pool is not a pool DBC's migration created for this coin`,
+    [ONAIR_COINS_ERROR__DAMM_VAULT_BOUND]: `This coin's DAMM vault is already bound to another vault`,
     [ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED]: `This coin's DAMM vault is bound: pass it`,
     [ONAIR_COINS_ERROR__FUND_CLOSED]: `Fund is not raising`,
     [ONAIR_COINS_ERROR__FUND_NOT_FUNDED]: `Fund has not met its goal by the deadline`,

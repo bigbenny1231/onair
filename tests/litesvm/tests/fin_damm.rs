@@ -453,3 +453,92 @@ fn derivation_vector_is_pinned() {
 const PINNED_POOL: &str = "6gPppEVwg7Uh54wyfRVcPSJYioUpqeqW9vv9957SD9CY";
 const PINNED_BASE_VAULT: &str = "7f3R5nuBgVGJPgF95dkNHhst5jwvs4CnqjuJpw69pFCz";
 const PINNED_QUOTE_VAULT: &str = "DgPSjPZU7aPhaE3fEZyT9aNNAXaMbvCSfs5FwVxi1Epv";
+
+/// R4 (NF-C): DBC migrated the coin with a DAMM v2 config that is NOT in the table (this DBC build does not pin the config
+/// address). `bind_damm_vault` cannot find the pool, so before this round the coin stayed unbindable forever. The fallback
+/// `bind_damm_vault_from_pool` verifies the migrated pool itself (DAMM-owned config whose pool_creator_authority is DBC's pool
+/// authority, the pool derived from that config and the coin's mints, mints and vault read from the pool account).
+#[test]
+fn nf_c_bind_falls_back_to_the_migrated_pool_when_the_config_is_not_in_the_table() {
+    let mut t = setup_with(&[("cp_amm", DAMM)]);
+    // a content-valid config at an address the program's table does not know
+    let table_cfg = install_damm_config(&mut t);
+    let untabled = Pubkey::new_unique();
+    let lamports = t.env.svm.minimum_balance_for_rent_exemption(8 + 320);
+    let (protocol, referral) = {
+        let d = t.env.account(&table_cfg).unwrap().data;
+        (d[8 + 144], d[8 + 146])
+    };
+    t.env
+        .svm
+        .set_account(untabled, Account { lamports, data: damm_config_bytes(7, protocol, referral), owner: DAMM, executable: false, rent_epoch: 0 })
+        .unwrap();
+    // a decoy config: DAMM-owned, but creatable by anyone (pool_creator_authority = default)
+    let decoy = Pubkey::new_unique();
+    let mut decoy_data = damm_config_bytes(8, protocol, referral);
+    decoy_data[8 + 32..8 + 64].fill(0);
+    t.env.svm.set_account(decoy, Account { lamports, data: decoy_data, owner: DAMM, executable: false, rent_epoch: 0 }).unwrap();
+    // a config account that DAMM does not own
+    let fake = Pubkey::new_unique();
+    t.env.svm.set_account(fake, Account { lamports, data: damm_config_bytes(9, protocol, referral), owner: SYS, executable: false, rent_epoch: 0 }).unwrap();
+
+    let k = launch_ordered(&mut t, true, 0);
+    let buyer = t.env.funded();
+    t.buy_to_graduation(&k, &buyer, 20_000 * PTS);
+    let m = derive_migrated(&untabled, &k.base, &k.quote);
+    migrate(&mut t, &k, untabled, &m);
+    assert_eq!(key_at(&t.env.account(&m.pool).unwrap().data, 8 + 160 + 64), m.base_vault);
+
+    let rando = t.env.funded();
+    let table_path = |t: &mut T, vault: Pubkey| {
+        t.env.send(
+            &[ix(
+                COINS,
+                ca::BindDammVault { coin: k.coin, dbc_config: k.dbc_cfg, damm_vault: vault, damm_pool_authority: damm_pool_authority(), signer: rando.pubkey() },
+                ci::BindDammVault {},
+            )],
+            &[&rando],
+        )
+    };
+    let fallback = |t: &mut T, config: Pubkey, pool: Pubkey, vault: Pubkey| {
+        t.env.send(
+            &[ix(
+                COINS,
+                ca::BindDammVaultFromPool {
+                    coin: k.coin,
+                    damm_config: config,
+                    damm_pool: pool,
+                    damm_vault: vault,
+                    damm_pool_authority: damm_pool_authority(),
+                    signer: rando.pubkey(),
+                },
+                ci::BindDammVaultFromPool {},
+            )],
+            &[&rando],
+        )
+    };
+    // the table path cannot bind this pool: the coin would stay unbindable without the fallback
+    expect_fail(table_path(&mut t, m.base_vault), "the table derives another pool");
+    // the fallback refuses: a config DAMM does not own, a config anyone may create pools under, a pool of another config,
+    // the pool's quote vault, a vault of another owner
+    expect_fail(fallback(&mut t, fake, m.pool, m.base_vault), "config not owned by DAMM");
+    expect_fail(fallback(&mut t, decoy, m.pool, m.base_vault), "decoy config: its pool is another address");
+    expect_fail(fallback(&mut t, table_cfg, m.pool, m.base_vault), "the real pool does not belong to the table config");
+    expect_fail(fallback(&mut t, untabled, m.pool, m.quote_vault), "not the base vault");
+    expect_fail(fallback(&mut t, untabled, m.pool, dbc_vault(&k.base, &k.pool)), "DBC's own vault");
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, Pubkey::default(), "nothing bound by the refused calls");
+    // a decoy pool at the PDA of the decoy config is not DAMM-owned (nobody can create it without DBC's authority); even a
+    // DAMM-owned account with the right bytes but a config that anyone could use is refused by the creator-authority check
+    let (dv, dp) = onair_coins::damm_base_vault_of(&k.base, &k.quote, &decoy);
+    let mut pool_bytes = t.env.account(&m.pool).unwrap().data;
+    pool_bytes[8 + 160 + 64..8 + 160 + 96].copy_from_slice(dv.as_ref()); // token_a_vault of the decoy pool
+    t.env.svm.set_account(dp, Account { lamports, data: pool_bytes, owner: DAMM, executable: false, rent_epoch: 0 }).unwrap();
+    let real_vault = t.env.svm.get_account(&m.base_vault).unwrap();
+    t.env.svm.set_account(dv, real_vault).unwrap(); // same mint, same DAMM pool authority owner
+    expect_fail(fallback(&mut t, decoy, dp, dv), "a config without DBC's pool authority as creator authority: everything else matches");
+    // the verified fallback binds
+    fallback(&mut t, untabled, m.pool, m.base_vault).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, m.base_vault);
+    // idempotent, never re-pointed
+    fallback(&mut t, untabled, m.pool, m.base_vault).map_err(|e| e.meta.logs.join("\n")).unwrap();
+}

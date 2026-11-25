@@ -10,6 +10,8 @@ import {
   combineCodec,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getI64Decoder,
   getI64Encoder,
   getStructDecoder,
@@ -73,6 +75,8 @@ export type MarketLink = {
    * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
    */
   creatorDeposits: number;
+  /** The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp. */
+  isHouse: boolean;
 };
 
 export type MarketLinkArgs = {
@@ -115,6 +119,8 @@ export type MarketLinkArgs = {
    * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
    */
   creatorDeposits: number;
+  /** The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp. */
+  isHouse: boolean;
 };
 
 export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
@@ -145,6 +151,7 @@ export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
     ["voidYes", getU64Encoder()],
     ["voidNo", getU64Encoder()],
     ["creatorDeposits", getU8Encoder()],
+    ["isHouse", getBooleanEncoder()],
   ]);
 }
 
@@ -176,6 +183,7 @@ export function getMarketLinkDecoder(): FixedSizeDecoder<MarketLink> {
     ["voidYes", getU64Decoder()],
     ["voidNo", getU64Decoder()],
     ["creatorDeposits", getU8Decoder()],
+    ["isHouse", getBooleanDecoder()],
   ]);
 }
 

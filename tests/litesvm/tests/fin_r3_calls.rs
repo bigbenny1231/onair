@@ -52,10 +52,11 @@ fn bond(env: &Env, stream: &solana_pubkey::Pubkey) -> u64 {
 
 // ====================================================================== R3-1 a dispute-made VOID is not a no-reveal
 
-/// A valid Grade R verdict that `lapse_dispute` turns into VOID (no panel was drawn for 6 h) voids the call WITHOUT slashing
-/// the honest operator: no penalty, no void-rate record, everybody simply refunded.
+/// R4 (NF-A) supersedes the R3-1 lapse rule: a valid Grade R verdict whose dispute LAPSED (no panel was drawn for 6 h) is FINAL
+/// with outcome VOID and original YES; the house call settles on the ORIGINAL outcome (deterministic, chain-checked), it is no
+/// void at all and no slash for the honest operator either. See fin_r4_calls.rs for the crony attack.
 #[test]
-fn r3_1_lapsed_dispute_voids_the_house_call_without_a_slash() {
+fn r3_1_lapsed_dispute_settles_the_house_call_on_the_original_outcome() {
     let mut env = Env::new();
     let (house, stream, call, users) = house_call(&mut env, 0, &[(YES, 30), (NO, 10)]);
     let cc = env.call(&call);
@@ -71,17 +72,14 @@ fn r3_1_lapsed_dispute_voids_the_house_call_without_a_slash() {
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.status, v.outcome, v.original_outcome), (status::FINAL, outcome::VOID, outcome::YES));
     let before = bond(&env, &stream);
-    let bits0 = env.stream(&stream).void_bits;
     ok(env.settle(&call));
     let c = env.call(&call);
-    assert_eq!((c.phase, c.void_reason), (phase::VOIDED, void_reason::VERDICT), "a verdict void, not NO_REVEAL");
+    assert_eq!((c.phase, c.outcome), (phase::SETTLED, outcome::YES), "settled on the original YES, not voided");
     assert_eq!(bond(&env, &stream), before, "the honest operator's bond is untouched");
     assert!(!c.void_penalty_set && c.void_penalty == 0, "no penalty was set");
-    assert_eq!(env.stream(&stream).void_bits, bits0 << 1, "the void-rate record books a clean resolution");
     for u in &users {
         ok(env.claim(&call, &kp(u)));
     }
-    assert!(env.claim_void_penalty(&call, &kp(&users[0])).is_err(), "no penalty to claim");
     env.check_conservation();
 }
 
@@ -126,7 +124,7 @@ fn r3_1_a_genuine_no_reveal_is_still_slashed() {
     ok(env.settle(&call));
     let c = env.call(&call);
     assert_eq!((c.phase, c.void_reason), (phase::VOIDED, void_reason::NO_REVEAL));
-    assert_eq!(before - bond(&env, &stream), 40 * UNIT, "100% of the 40-point stake");
+    assert_eq!(before - bond(&env, &stream), 80 * UNIT, "100% of the 40-point stake, plus the virtual seed bonus (R4 NF-D)");
     assert_eq!(c.void_penalty, 40 * UNIT);
 }
 
@@ -258,16 +256,17 @@ fn r3_3_withholding_when_losing_is_negative_ev_for_a_group_holding_the_whole_poo
 
 /// With no seed (no Sentinel) there is no counterparty to drain and the penalty stays as it was (players only).
 #[test]
-fn r3_3_no_seed_no_bonus() {
+fn r3_3_no_seed_takes_the_virtual_seed_bonus() {
     let mut env = Env::new();
     let (_h, stream, call, _users) = house_call(&mut env, 0, &[(YES, 30), (NO, 10)]);
     let cc = env.call(&call);
     env.set_time(cc.reveal_deadline + 1);
     let b0 = bond(&env, &stream);
     let meta = ok(env.settle(&call));
-    assert_eq!(b0 - bond(&env, &stream), 40 * UNIT);
+    assert_eq!(b0 - bond(&env, &stream), 80 * UNIT, "players' 100% plus the same again for the pool");
     let ev = &events::<onair_calls::events::HouseVoidPenalized>(&meta.logs)[0];
-    assert_eq!((ev.slashed, ev.seed_bonus), (40 * UNIT, 0));
+    // R4 (NF-D): the seed bonus is taken on an unseeded call too (a virtual seed of the players' stake): see fin_r4_calls.rs
+    assert_eq!((ev.slashed, ev.seed_bonus), (40 * UNIT, 40 * UNIT));
 }
 
 /// A stale void (void_forward after the stale wait) takes the same seed bonus (min(2 x seed, players' stake)); a call nobody

@@ -89,6 +89,8 @@ export const ONAIR_PERPS_ERROR__CREATOR_NOT_FUNDED = 0x1792; // 6034
 export const ONAIR_PERPS_ERROR__CREATOR_PERP_TERMS = 0x1793; // 6035
 /** MarketNotOpen: the market is not open */
 export const ONAIR_PERPS_ERROR__MARKET_NOT_OPEN = 0x1794; // 6036
+/** PerpInUse: only a perp nobody has traded can be delisted */
+export const ONAIR_PERPS_ERROR__PERP_IN_USE = 0x1795; // 6037
 
 export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__ALREADY_SETTLED
@@ -119,6 +121,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__OVERFLOW
   | typeof ONAIR_PERPS_ERROR__PAST_CUT
   | typeof ONAIR_PERPS_ERROR__PAUSED
+  | typeof ONAIR_PERPS_ERROR__PERP_IN_USE
   | typeof ONAIR_PERPS_ERROR__SLIPPAGE
   | typeof ONAIR_PERPS_ERROR__STALE_MARK
   | typeof ONAIR_PERPS_ERROR__VERDICT_NOT_READY
@@ -160,6 +163,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__OVERFLOW]: `math overflow`,
     [ONAIR_PERPS_ERROR__PAST_CUT]: `market past its cut; use settle_cut`,
     [ONAIR_PERPS_ERROR__PAUSED]: `Onair is paused`,
+    [ONAIR_PERPS_ERROR__PERP_IN_USE]: `only a perp nobody has traded can be delisted`,
     [ONAIR_PERPS_ERROR__SLIPPAGE]: `mark moved past your limit`,
     [ONAIR_PERPS_ERROR__STALE_MARK]: `mark is stale; poke it first`,
     [ONAIR_PERPS_ERROR__VERDICT_NOT_READY]: `verdict is not usable yet`,

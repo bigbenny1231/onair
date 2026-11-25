@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, createNoopSigner, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient, latestCut, cutCheck, oiRoom, sideCap, perpsClient } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient, latestCut, cutCheck, oiRoom, sideCap, perpsClient, coinsClient } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -299,8 +299,8 @@ describe("wave 1g clients", () => {
 
   it("decodes MarketLink.void_at and VoidRefunded, and has copy for the new errors", () => {
     const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
-    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64) and the NF-1 creator deposit count (u8)
-    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2 - 1, 1_700_009_999n, true);
+    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64) and the NF-1 creator deposit count (u8) and the R4 is_house flag (bool)
+    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2 - 1 - 1, 1_700_009_999n, true);
     expect(marketsClient.getMarketLinkDecoder().decode(link).voidAt).toBe(1_700_009_999n);
     const ev = marketsClient.getVoidRefundedEventEncoder().encode({ link: A, holder: B, yes: 10n, no: 4n, payout: 7n });
     const line = `Program data: ${getBase64Decoder().decode(ev)}`;
@@ -463,5 +463,17 @@ describe("wave 1h clients", () => {
     expect(so.accounts.some((a) => a.address === PROGRAM_IDS.perps)).toBe(true); // the absent verdict is the program id
     const d = proofClient.getDisputeDecoder();
     expect(d.decode(proofClient.getDisputeEncoder().encode({ ...d.decode(new Uint8Array(proofClient.getDisputeSize())), marketSubject: true })).marketSubject).toBe(true);
+  });
+});
+
+describe("R4 interface additions", () => {
+  it("has builders and decoders for bind_damm_vault_from_pool, delist_market, MarketLink.is_house and Vote.last_vetoer", () => {
+    expect(typeof coinsClient.getBindDammVaultFromPoolInstruction).toBe("function");
+    expect(typeof perpsClient.getDelistMarketInstruction).toBe("function");
+    const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
+    link[link.length - 1] = 1;
+    expect(marketsClient.getMarketLinkDecoder().decode(link).isHouse).toBe(true);
+    const vote = new Uint8Array(coinsClient.getVoteSize()); vote.set(coinsClient.VOTE_DISCRIMINATOR, 0);
+    expect(coinsClient.getVoteDecoder().decode(vote).lastVetoer).toBeDefined();
   });
 });

@@ -59,6 +59,15 @@ pub fn damm_base_vault_of(base: &Pubkey, quote: &Pubkey, damm_config: &Pubkey) -
     let vault = Pubkey::find_program_address(&[b"token_vault", base.as_ref(), pool.as_ref()], &DAMM_V2_ID).0;
     (vault, pool)
 }
+/// R4 (NF-C): DAMM v2 account discriminators (`sha256("account:Pool")[..8]`, `sha256("account:Config")[..8]`) and the byte offsets
+/// in them this program reads (damm-v2 @ 8ea1d74, pinned by tests/litesvm/tests/fin_damm.rs against the real program): a Config's
+/// `pool_creator_authority` (after the 8 byte discriminator and the 32 byte vault_config_key), a Pool's `token_a_mint`,
+/// `token_b_mint`, `token_a_vault`, `token_b_vault` (after discriminator + 160 bytes of pool_fees).
+pub const DAMM_POOL_DISC: [u8; 8] = [241, 154, 109, 4, 17, 177, 109, 188];
+pub const DAMM_CONFIG_DISC: [u8; 8] = [155, 12, 170, 224, 30, 250, 204, 130];
+pub const DAMM_CFG_POOL_CREATOR_OFFSET: usize = 8 + 32;
+pub const DAMM_POOL_TOKEN_A_MINT_OFFSET: usize = 8 + 160;
+pub const DAMM_POOL_MIN_LEN: usize = DAMM_POOL_TOKEN_A_MINT_OFFSET + 128;
 pub const DAMM_CLAIM_POSITION_FEE_DISC: [u8; 8] = [180, 38, 154, 17, 133, 33, 162, 211];
 pub const BPS: u64 = 10_000;
 pub const MAX_MILESTONES: usize = 4;
@@ -103,8 +112,9 @@ pub const BACKER_APPROVAL_BPS: u64 = 6_667;
 /// cannot veto) and the veto only cancels the spend when `veto_staked * VETO_OVERRIDE_MULT > yes tally`; a spend whose
 /// yes tally is at least twice the staked veto weight goes through despite the veto.
 pub const VETO_OVERRIDE_MULT: u128 = 2;
-/// R3-5: a veto staked AFTER the vote passed is a last-mover's veto (the result is known, the tokens can be bought for the
-/// purpose): it counts once, while a stake made while the vote was open counts `VETO_OVERRIDE_MULT` times. A spend is
+/// R3-5 / R4: a veto staked AFTER the vote passed, or in the vote's last ANTI_SNIPE_SECS (when the yes side can no longer answer
+/// it), is a last-mover's veto (the result is known or about to be, the tokens can be bought for the purpose): it counts once,
+/// while a stake made at least ANTI_SNIPE_SECS before the vote's end counts `VETO_OVERRIDE_MULT` times. A spend is
 /// cancelled when `veto_early * 2 + veto_late > yes tally`; so a holder who buys in after seeing the result needs more than
 /// the whole yes tally, not half of it, and a holder of more than half the final yes tally can no longer cancel it late.
 pub const VETO_LATE_MULT: u128 = 1;
@@ -369,6 +379,9 @@ pub struct Vote {
     // ---- appended (final round 3, R3-5) ----
     /// Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double.
     pub veto_early: u64,
+    // ---- appended (R4, NF-G) ----
+    /// The vetoer whose stake was the latest one counted against this vote (what `VoteVetoed` reports for an early-veto cancel).
+    pub last_vetoer: Pubkey,
 }
 
 #[account]
@@ -577,6 +590,10 @@ pub enum CoinsError {
     NothingToSync,
     #[msg("The coin's DBC config does not migrate to a DAMM v2 pool this program knows")]
     NotDammMigration,
+    #[msg("The DAMM pool is not a pool DBC's migration created for this coin")]
+    DammPoolNotMigrated,
+    #[msg("This coin's DAMM vault is already bound to another vault")]
+    DammVaultBound,
 }
 
 /// Whether the vote would pass with its current tally: option 0 beats option 1 and the total meets the quorum
@@ -1134,12 +1151,12 @@ pub mod onair_coins {
         let mut passed = vote_passes(v, quorum);
         // R3-5: vetoes staked while the vote was open (double weight) decide here, before the result is a settled fact
         // anyone can buy a veto against
-        let vetoed = passed && v.veto_early > 0 && veto_cancels(v);
+        let vetoed = passed && v.veto_staked > 0 && veto_cancels(v);
         if vetoed {
             passed = false;
             v.status = vote_status::VETOED;
             v.consumed = true;
-            emit!(VoteVetoed { coin: v.coin, vote: vote_key, vetoer: Pubkey::default(), vetoer_amount: v.veto_staked });
+            emit!(VoteVetoed { coin: v.coin, vote: vote_key, vetoer: v.last_vetoer, vetoer_amount: v.veto_staked });
         } else {
             v.status = if passed { vote_status::PASSED } else { vote_status::FAILED };
         }
@@ -1817,7 +1834,7 @@ pub mod onair_coins {
     /// NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)
     /// against a spend vote. The tokens move into the vote's escrow and stay locked until the veto window is over, so a
     /// flash-bought stake cannot veto. R3-5: a stake made while the vote is still open (before its result is known)
-    /// counts twice; one made after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once
+    /// counts twice if it precedes the end by at least ANTI_SNIPE_SECS; one made in the last ANTI_SNIPE_SECS or after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once
     /// `2 * veto_early + veto_late` exceeds the yes tally: at `execute_vote` for early stakes, at once for late ones. A
     /// spend whose yes tally is at least that veto weight goes through anyway (holders override a veto by out-voting it,
     /// no re-vote needed). Stake comes back through `release_veto`.
@@ -1827,16 +1844,19 @@ pub mod onair_coins {
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
         require_keys_neq!(vetoer, ctx.accounts.coin.creator, CoinsError::CreatorCannotVeto);
-        let early;
+        let (early, open);
         {
             let v = &ctx.accounts.vote;
             require!(
                 v.action == action::HOLDER_FUND_SPEND || v.action == action::HOLDER_BASE_SPEND,
                 CoinsError::NotVetoable
             );
-            early = v.status == vote_status::OPEN && now < v.ends_at;
+            open = v.status == vote_status::OPEN && now < v.ends_at;
+            // R4 (NF-B): "early" needs the stake to precede the vote's end by at least the anti-snipe window: a stake in the last
+            // ANTI_SNIPE_SECS (the yes side cannot answer it) counts once like a late one, but still acts only at execute_vote
+            early = open && now < v.ends_at.saturating_sub(ANTI_SNIPE_SECS);
             let late = v.status == vote_status::PASSED && !v.consumed && now < v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS);
-            require!(early || late, CoinsError::NotVetoable);
+            require!(open || late, CoinsError::NotVetoable);
         }
         // the floor is the larger of the creation snapshot and 1% of today's circulating supply
         let circulating = circulating_supply(
@@ -1858,7 +1878,7 @@ pub mod onair_coins {
         )?;
         // the lock outlasts the veto window: an early stake from the vote's last possible end (anti-snipe extensions
         // included) plus the timelock, a late one from now
-        let unlocks_at = if early {
+        let unlocks_at = if open {
             ctx.accounts
                 .vote
                 .ends_at
@@ -1881,8 +1901,9 @@ pub mod onair_coins {
         if early {
             v.veto_early = add(v.veto_early, amount)?;
         }
-        // an early stake only counts once the vote is executed; a late one cancels at once
-        let cancelled = !early && veto_cancels(v);
+        // a stake made while the vote is open only counts once the vote is executed; a late one cancels at once
+        v.last_vetoer = vetoer;
+        let cancelled = !open && veto_cancels(v);
         if cancelled {
             v.status = vote_status::VETOED;
             v.consumed = true;
@@ -1937,6 +1958,50 @@ pub mod onair_coins {
         let vault = ctx.accounts.damm_vault.key();
         require_keys_eq!(vault, vault_expected, CoinsError::BadDammAccount);
         let c = &mut ctx.accounts.coin;
+        c.damm_base_vault = vault;
+        emit!(DammVaultBound { coin: c.key(), vault });
+        Ok(())
+    }
+
+    /// R4 (NF-C), anyone: the fallback for `bind_damm_vault` when DBC migrated the coin with a DAMM v2 config that is not in
+    /// `DAMM_V2_MIGRATION_CONFIGS` (a DBC build that does not pin the config address, or a table entry that is wrong): the
+    /// vault is verified from the migrated DAMM pool itself instead of the table. The pool must be the DAMM v2 pool
+    /// `["pool", config, max(base, quote), min(base, quote)]` of a config account owned by DAMM v2 whose
+    /// `pool_creator_authority` is DBC's pool authority (so only DBC's own migration could have created it: nobody can
+    /// make a decoy pool for the coin under such a config), the pool account is owned by DAMM v2 and names the coin's
+    /// base mint and quote mint, and the vault is that pool's vault for the base mint. Binding never re-points a bound coin.
+    pub fn bind_damm_vault_from_pool(ctx: Context<BindDammVaultFromPool>) -> Result<()> {
+        let c = &ctx.accounts.coin;
+        let config = ctx.accounts.damm_config.key();
+        {
+            let cfg = ctx.accounts.damm_config.try_borrow_data()?;
+            require!(cfg.len() >= DAMM_CFG_POOL_CREATOR_OFFSET + 32, CoinsError::DammPoolNotMigrated);
+            require!(cfg[..8] == DAMM_CONFIG_DISC, CoinsError::DammPoolNotMigrated);
+            require!(
+                cfg[DAMM_CFG_POOL_CREATOR_OFFSET..DAMM_CFG_POOL_CREATOR_OFFSET + 32] == DBC_POOL_AUTHORITY.to_bytes(),
+                CoinsError::DammPoolNotMigrated
+            );
+        }
+        let (vault_expected, pool_expected) = damm_base_vault_of(&c.base_mint, &c.quote_mint, &config);
+        let pool = ctx.accounts.damm_pool.key();
+        require_keys_eq!(pool, pool_expected, CoinsError::DammPoolNotMigrated);
+        let (mint_a, mint_b, vault_a, vault_b) = {
+            let d = ctx.accounts.damm_pool.try_borrow_data()?;
+            require!(d.len() >= DAMM_POOL_MIN_LEN && d[..8] == DAMM_POOL_DISC, CoinsError::DammPoolNotMigrated);
+            let k = |o: usize| Pubkey::new_from_array(d[o..o + 32].try_into().unwrap());
+            let o = DAMM_POOL_TOKEN_A_MINT_OFFSET;
+            (k(o), k(o + 32), k(o + 64), k(o + 96))
+        };
+        let (a_is_base, b_is_base) = (mint_a == c.base_mint, mint_b == c.base_mint);
+        require!(
+            (a_is_base && mint_b == c.quote_mint) || (b_is_base && mint_a == c.quote_mint),
+            CoinsError::DammPoolNotMigrated
+        );
+        let vault = ctx.accounts.damm_vault.key();
+        require_keys_eq!(vault, if a_is_base { vault_a } else { vault_b }, CoinsError::BadDammAccount);
+        require_keys_eq!(vault, vault_expected, CoinsError::BadDammAccount);
+        let c = &mut ctx.accounts.coin;
+        require!(c.damm_base_vault == Pubkey::default() || c.damm_base_vault == vault, CoinsError::DammVaultBound);
         c.damm_base_vault = vault;
         emit!(DammVaultBound { coin: c.key(), vault });
         Ok(())
@@ -2444,6 +2509,25 @@ pub struct BindDammVault<'info> {
     pub dbc_config: UncheckedAccount<'info>,
     /// A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);
     /// the handler requires it to be the derived pool's vault.
+    #[account(token::mint = coin.base_mint, token::authority = damm_pool_authority)]
+    pub damm_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: DAMM v2 pool authority PDA (owner of every DAMM pool vault).
+    #[account(seeds = [seeds::DAMM_POOL_AUTHORITY], bump, seeds::program = DAMM_V2_ID)]
+    pub damm_pool_authority: UncheckedAccount<'info>,
+    pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct BindDammVaultFromPool<'info> {
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    /// CHECK: a DAMM v2 Config account (owner checked, discriminator and pool_creator_authority read in the handler).
+    #[account(owner = DAMM_V2_ID @ CoinsError::DammPoolNotMigrated)]
+    pub damm_config: UncheckedAccount<'info>,
+    /// CHECK: the DAMM v2 pool derived from the config and the coin's mints (key checked in the handler); its bytes are read.
+    #[account(owner = DAMM_V2_ID @ CoinsError::DammPoolNotMigrated)]
+    pub damm_pool: UncheckedAccount<'info>,
+    /// A token account of the coin's base mint owned by the DAMM v2 pool authority PDA; the handler requires it to be the pool's vault.
     #[account(token::mint = coin.base_mint, token::authority = damm_pool_authority)]
     pub damm_vault: Box<InterfaceAccount<'info, TokenAccount>>,
     /// CHECK: DAMM v2 pool authority PDA (owner of every DAMM pool vault).
