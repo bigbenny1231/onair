@@ -15,19 +15,20 @@ import { Chip } from "@/components/ui";
 const C = tokens.color;
 const RED = C.tally.DEFAULT, BLUE = C.play.DEFAULT;
 
-export function HouseScreen({ streamId, renderer, className }: { streamId: string; renderer: StreamRenderer; className?: string }) {
+/** `bare`: drawn as a faint background (no scoreboard, names or card text), e.g. behind a page title. */
+export function HouseScreen({ streamId, renderer, className, bare }: { streamId: string; renderer: StreamRenderer; className?: string; bare?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const inView = useInView(ref, 0.05);
   const tick = useHouseTicks(inView ? streamId : undefined);
   return (
-    <div ref={ref} className={cn("relative h-full w-full overflow-hidden bg-ink-1", className)}>
-      {renderer === "botball" ? <Arena tick={tick?.kind === "botball" ? tick : undefined} /> : renderer === "chess" ? <Board tick={tick?.kind === "chess" ? tick : undefined} /> : <ShowCard tick={tick?.kind === "show" ? tick : undefined} />}
+    <div ref={ref} className={cn("relative h-full w-full overflow-hidden bg-ink-1 [container-type:size]", className)}>
+      {renderer === "botball" ? <Arena tick={tick?.kind === "botball" ? tick : undefined} bare={bare} /> : renderer === "chess" ? <Board tick={tick?.kind === "chess" ? tick : undefined} bare={bare} /> : <ShowCard tick={tick?.kind === "show" ? tick : undefined} bare={bare} />}
     </div>
   );
 }
 
 /* ---------------- Botball arena ---------------- */
-function Arena({ tick }: { tick?: BotballTick }) {
+function Arena({ tick, bare }: { tick?: BotballTick; bare?: boolean }) {
   const cv = useRef<HTMLCanvasElement>(null);
   const last = useRef<BotballTick>();
   if (tick) last.current = tick;
@@ -70,11 +71,11 @@ function Arena({ tick }: { tick?: BotballTick }) {
   return (
     <>
       <canvas ref={cv} className="absolute inset-0 h-full w-full" aria-label="Botball arena" />
-      <div className="absolute left-1/2 top-[3%] flex -translate-x-1/2 items-center overflow-hidden rounded-[10px] bg-black/60 text-[13px] font-bold backdrop-blur-md ring-1 ring-white/10">
+      {!bare && <div className="absolute left-1/2 top-[max(3%,44px)] flex -translate-x-1/2 items-center overflow-hidden rounded-[10px] bg-black/60 text-[13px] font-bold backdrop-blur-md ring-1 ring-white/10">
         <span className="px-2.5 py-1" style={{ color: RED }}>EMBER</span>
         <span className="num bg-white/[.06] px-2.5 py-1 text-white">{t ? `${t.score.red} – ${t.score.blue}` : "0 – 0"}</span>
         <span className="px-2.5 py-1" style={{ color: BLUE }}>TIDE</span>
-      </div>
+      </div>}
     </>
   );
 }
@@ -84,17 +85,17 @@ function rr(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: num
 
 /* ---------------- Engine Room board ---------------- */
 const GLYPH: Record<string, string> = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
-function Board({ tick }: { tick?: ChessTick }) {
+function Board({ tick, bare }: { tick?: ChessTick; bare?: boolean }) {
   const board = tick?.board ?? [];
   const ev = Math.max(-900, Math.min(900, tick?.evalCp ?? 20));
   const whiteShare = 50 + (ev / 900) * 45;
   return (
-    <div className="absolute inset-0 flex items-center justify-center gap-[3%] bg-[radial-gradient(70%_80%_at_50%_45%,#17171e,#060608)] p-[5%]">
+    <div className="absolute inset-0 flex items-center justify-center gap-[3%] bg-[radial-gradient(70%_80%_at_50%_45%,#17171e,#060608)] p-[5%] pt-[max(5%,40px)]">
       <div className="relative h-full max-h-full w-[2.2%] min-w-[6px] overflow-hidden rounded-full bg-ink-5" aria-label="Engine evaluation">
         <motion.div className="absolute inset-x-0 bottom-0 bg-fg-1" animate={{ height: `${whiteShare}%` }} transition={spring.smooth} />
       </div>
       <div className="flex h-full flex-col justify-center gap-[2%]">
-        <Player name={tick?.black ?? "Stockfish, depth 12"} dark illegal={tick?.illegal.black ?? 0} />
+        {!bare && <Player name={tick?.black ?? "Stockfish, depth 12"} dark illegal={tick?.illegal.black ?? 0} />}
         <div className="grid aspect-square h-[78%] grid-cols-8 overflow-hidden rounded-[10px] ring-1 ring-white/10">
           {Array.from({ length: 64 }, (_, i) => {
             const p = board[i] ?? ""; const light = (Math.floor(i / 8) + i) % 2 === 0;
@@ -107,7 +108,7 @@ function Board({ tick }: { tick?: ChessTick }) {
             );
           })}
         </div>
-        <Player name={tick?.white ?? "Claude Haiku 5.5"} illegal={tick?.illegal.white ?? 0} move={tick?.moveNo} />
+        {!bare && <Player name={tick?.white ?? "Claude Haiku 5.5"} illegal={tick?.illegal.white ?? 0} move={tick?.moveNo} />}
       </div>
     </div>
   );
@@ -124,22 +125,22 @@ function Player({ name, dark, illegal, move }: { name: string; dark?: boolean; i
 }
 
 /* ---------------- Higher or Lower card ---------------- */
-function ShowCard({ tick }: { tick?: ShowTick }) {
+function ShowCard({ tick, bare }: { tick?: ShowTick; bare?: boolean }) {
   const prompt = tick?.prompt || "Next card coming up";
   return (
-    <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(70%_80%_at_50%_40%,#ffc43d22,transparent_70%),#060608] p-[6%]">
-      <AnimatePresence mode="wait">
+    <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(70%_80%_at_50%_40%,#ffc43d22,transparent_70%),#060608] p-[6%] pt-[max(6%,40px)]">
+      {!bare && <AnimatePresence mode="wait">
         <motion.div key={prompt} initial={{ rotateY: -90, opacity: 0 }} animate={{ rotateY: 0, opacity: 1 }} exit={{ rotateY: 90, opacity: 0 }} transition={spring.smooth} style={{ perspective: 800 }}
-          className="glass-strong relative w-full max-w-[460px] rounded-[22px] p-[5%] text-center shadow-float">
-          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-[.16em] text-real"><span>Higher or Lower</span><span className="num flex items-center gap-1 text-white/70"><Icon name="streak" size={12} />chain {tick?.chain ?? 0}</span></div>
-          <div className="mt-3 text-[clamp(14px,2.2vw,20px)] font-semibold leading-snug text-white">{prompt}</div>
-          {tick?.value && <div className="num mt-2 text-[clamp(26px,5vw,48px)] font-bold tracking-[-0.03em] text-real">{tick.value}</div>}
-          <div className="mt-3 h-8">
+          className="glass-strong relative w-full max-w-[460px] rounded-[clamp(12px,8cqh,22px)] p-[min(5%,6cqh)] text-center shadow-float">
+          <div className="flex items-center justify-between text-[clamp(9px,4.4cqh,11px)] font-bold uppercase tracking-[.16em] text-real"><span>Higher or Lower</span><span className="num flex items-center gap-1 text-white/70"><Icon name="streak" size={12} />chain {tick?.chain ?? 0}</span></div>
+          <div className="mt-[min(12px,3cqh)] text-[clamp(11px,min(2.2vw,7cqh),20px)] font-semibold leading-snug text-white">{prompt}</div>
+          {tick?.value && <div className="num mt-[min(8px,2cqh)] text-[clamp(18px,min(5vw,13cqh),48px)] font-bold leading-none tracking-[-0.03em] text-real">{tick.value}</div>}
+          <div className="mt-[min(12px,3cqh)] h-[clamp(18px,10cqh,32px)]">
             {tick?.revealed ? <motion.span initial={{ scale: 1.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring.bouncy} className={cn("inline-flex rounded-[10px] px-3 py-1 text-[15px] font-extrabold", tick.revealed === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{tick.revealed}</motion.span>
-              : <span className="text-[12px] text-white/50">Answer sealed before air</span>}
+              : <span className="text-[clamp(10px,4.6cqh,12px)] text-white/50">Answer sealed before air</span>}
           </div>
         </motion.div>
-      </AnimatePresence>
+      </AnimatePresence>}
     </div>
   );
 }
@@ -154,7 +155,7 @@ export function CoachStrip({ streamId, className }: { streamId: string; classNam
         <AnimatePresence key={c.team} mode="wait">
           <motion.div key={c.card} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={spring.smooth} className="flex items-center gap-2.5 rounded-[14px] border border-line-1 bg-white/[.02] p-2.5">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] text-ink-0" style={{ background: c.team === "red" ? RED : BLUE }}><Icon name="agent" size={15} /></span>
-            <div className="min-w-0"><div className="truncate text-[11px] font-semibold text-fg-3">{c.coach}</div><div className="truncate text-[13px] font-semibold">{c.card}</div><div className="truncate text-[11px] text-fg-3">{c.reason}</div></div>
+            <div className="min-w-0"><div className="truncate text-[11px] font-semibold text-fg-3">{c.coach}</div><div className="line-clamp-2 text-[13px] font-semibold leading-snug">{c.card}</div><div className="line-clamp-2 text-[11px] leading-snug text-fg-3">{c.reason}</div></div>
           </motion.div>
         </AnimatePresence>
       ))}

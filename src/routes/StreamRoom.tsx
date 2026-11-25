@@ -105,8 +105,8 @@ function Room({ s }: { s: Stream }) {
               <div className="truncate text-[13px] text-fg-3">{c.name} · {s.category} · <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /></div>
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
-            <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={async () => {
+            <div className="flex w-full items-center gap-2 md:w-auto">
+              <Button size="md" variant={following ? "secondary" : "primary"} className="flex-1 md:flex-none" onClick={async () => {
                 if (api.streams.follow && api.streams.unfollow) {
                   try { await (following ? api.streams.unfollow(s.id) : api.streams.follow(s.id)); setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }
                   catch (e) { toast({ title: "Couldn't update your follow", body: (e as Error).message, tone: "no" }); }

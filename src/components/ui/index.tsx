@@ -105,8 +105,8 @@ export function Stat({ label, value, sub, tone, className }: { label: string; va
   return (
     <div className={cn("min-w-0", className)}>
       <Micro>{label}</Micro>
-      <div className={cn("num mt-1.5 truncate text-[22px] font-semibold tracking-[-0.03em]", tone === "yes" && "text-yes", tone === "no" && "text-no")}>{value}</div>
-      {sub && <div className="mt-0.5 truncate text-xs text-fg-3">{sub}</div>}
+      <div className={cn("num mt-1.5 break-words text-[19px] font-semibold leading-tight tracking-[-0.03em] sm:text-[22px]", tone === "yes" && "text-yes", tone === "no" && "text-no")}>{value}</div>
+      {sub && <div className="mt-0.5 line-clamp-2 text-xs text-fg-3">{sub}</div>}
     </div>
   );
 }

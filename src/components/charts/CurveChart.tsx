@@ -34,7 +34,7 @@ export function CurveChart({ supply, max, after, hue, fmtPrice }: { supply: numb
       {/* HTML markers & labels (legible at any width) */}
       <span className="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-ink-0" style={{ left: pct(supply), top: top(supply), background: hue, boxShadow: `0 0 0 4px color-mix(in oklab, ${hue} 25%, transparent)` }} />
       {after && after > supply && <span className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-[2.5px] border-white bg-ink-0" style={{ left: pct(after), top: top(after) }} />}
-      <span className="num absolute -translate-x-1/2 whitespace-nowrap rounded-[6px] bg-ink-0/70 px-1.5 py-0.5 text-[12px] font-semibold text-fg-1" style={{ left: pct(supply), top: `calc(${top(supply)} - 34px)` }}>{Math.round(supply)}M sold</span>
+      <span className="num absolute -translate-x-1/2 whitespace-nowrap rounded-[6px] bg-ink-0/70 px-1.5 py-0.5 text-[12px] font-semibold text-fg-1" style={{ left: `clamp(36px, ${pct(supply)}, calc(100% - 36px))`, top: supply / max > 0.6 ? `calc(${top(supply)} + 12px)` : `calc(${top(supply)} - 34px)` }}>{Math.round(supply)}M sold</span>
       <span className="absolute right-1 top-0 text-[11.5px] text-fg-3">Graduation · {max}M</span>
       <div className="mt-1 flex justify-between text-[11.5px] text-fg-3"><span>0</span><span>Supply →</span></div>
       {scrub != null && (

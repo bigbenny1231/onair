@@ -62,7 +62,7 @@ function CoinView({ c }: { c: Coin }) {
 
       {/* 1 — what it is, why hold, where you stand */}
       <div className="surface relative mt-5 overflow-hidden rounded-[28px]">
-        {s && <div className="absolute inset-0 opacity-30"><StreamVideo src={s.video} poster={s.poster} /></div>}
+        {s && <div className="absolute inset-0 opacity-30"><StreamVideo src={s.video} poster={s.poster} bare /></div>}
         <div className="absolute inset-0 bg-gradient-to-r from-ink-1 via-ink-1/90 to-ink-1/40" />
         <div className="absolute inset-0" style={{ background: `radial-gradient(70% 90% at 0% 0%, ${tint(c.hue, 16)}, transparent 60%)` }} />
         <div className="relative grid gap-6 p-5 md:p-8 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-end">

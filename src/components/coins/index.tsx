@@ -219,7 +219,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
         </div>
         <div className="mt-3 flex items-center gap-2.5 border-t pt-3" style={{ borderColor: tint(c.hue, 14) }}>
           <LevelPips idx={lvl.idx} hue={c.hue} size="sm" />
-          <span className="min-w-0 flex-1 truncate text-[12px] text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {compact(c.holders)} holders</>}</span>
+          <span className="line-clamp-2 min-w-0 flex-1 text-[12px] leading-snug text-fg-3">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Fan from <b className="font-semibold text-fg-2">{money(nextCost, mode)}</b> · {compact(c.holders)} holders</>}</span>
           <span className="inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full pl-3 pr-2 text-[12.5px] font-semibold text-ink-0" style={{ background: c.hue }}>{lvl.idx >= 0 ? "Level up" : `Get $${sym}`}<Icon name="chevronRight" size={14} /></span>
         </div>
       </div>

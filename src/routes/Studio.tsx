@@ -136,7 +136,7 @@ function Overview() {
             {[["Finishes the volcano noodles in 30 s", "30-second call", "23.8 SOL", 3.8], ["Tries all 8 stalls tonight", "Stream", "14.5 SOL", 2.4], ["Spice level 5 gets ordered", "Segment", "5.1 SOL", 1.2]].map(([q, k, v, e]) => (
               <div key={q as string} className="flex items-center gap-3 py-3.5">
                 <LiveBadge className="shrink-0" />
-                <div className="min-w-0 flex-1"><div className="truncate text-[14px] font-semibold">{q}</div><div className="text-[12px] text-fg-3">{k} · {v} traded · {e} SOL exposure</div></div>
+                <div className="min-w-0 flex-1"><div className="line-clamp-2 text-[14px] font-semibold leading-snug">{q}</div><div className="text-[12px] text-fg-3">{k} · {v} traded · {e} SOL exposure</div></div>
                 <Button size="sm" variant="ghost">End</Button>
               </div>
             ))}

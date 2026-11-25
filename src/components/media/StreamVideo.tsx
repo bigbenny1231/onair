@@ -21,10 +21,10 @@ function afterLoad() {
  * under reduced motion. In production `src` becomes an HLS/LL-HLS URL.
  * House channels have no video (`src` is empty): they are drawn live from the house tick feed instead.
  */
-export function StreamVideo(props: { src: string; poster: string; play?: boolean; className?: string; priority?: boolean; fit?: "cover" | "contain" }) {
+export function StreamVideo(props: { src: string; poster: string; play?: boolean; className?: string; priority?: boolean; fit?: "cover" | "contain"; bare?: boolean }) {
   if (!props.src) {
     const h = streams.find((s) => s.kind === "house" && s.poster === props.poster);
-    return h ? <HouseScreen streamId={h.id} renderer={h.renderer} className={props.className} /> : <img src={props.poster} alt="" aria-hidden className={cn("h-full w-full object-cover", props.className)} />;
+    return h ? <HouseScreen streamId={h.id} renderer={h.renderer} className={props.className} bare={props.bare} /> : <img src={props.poster} alt="" aria-hidden className={cn("h-full w-full object-cover", props.className)} />;
   }
   return <VideoEl {...props} />;
 }

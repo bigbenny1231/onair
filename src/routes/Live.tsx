@@ -78,7 +78,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         <Link to="/" className="rounded-full bg-black/40 px-3 py-1.5 text-[12px] font-semibold text-white/80 backdrop-blur-md">onair</Link>
       </div>
       {/* right action rail */}
-      <div className="absolute bottom-[calc(330px+var(--safe-b))] right-3 flex flex-col items-center gap-5">
+      <div className="absolute bottom-[calc(330px+var(--safe-b))] right-3 top-[calc(64px+var(--safe-t))] flex flex-col items-center justify-end gap-[clamp(6px,1.5vh,20px)]">
         <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
         <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
         <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
@@ -87,7 +87,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
       </div>
       {/* bottom: title + call */}
       <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(96px+var(--safe-b))]">
-        <Link to={`/live/${s.id}`} className="block pr-16">
+        <Link to={`/live/${s.id}`} className="block pr-20">
           <div className="text-[13px] font-semibold text-white/75">@{c.handle} · {s.category}</div>
           <div className="mt-1 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-white">{s.title}</div>
         </Link>
@@ -114,6 +114,6 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
   );
 }
 function RailBtn({ icon, label, onClick, to }: { icon: ReactNode; label: string; onClick?: () => void; to?: string }) {
-  const inner = <motion.span whileTap={{ scale: 0.85 }} className="flex flex-col items-center gap-1 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,.6)]"><span className="grid h-11 w-11 place-items-center rounded-full bg-black/35 backdrop-blur-md">{icon}</span><span className="text-[11px] font-semibold">{label}</span></motion.span>;
+  const inner = <motion.span whileTap={{ scale: 0.85 }} className="flex flex-col items-center gap-0.5 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,.6)]"><span className="grid h-[clamp(34px,5.4vh,44px)] w-[clamp(34px,5.4vh,44px)] place-items-center rounded-full bg-black/35 backdrop-blur-md">{icon}</span><span className="text-[clamp(10px,1.45vh,11px)] font-semibold">{label}</span></motion.span>;
   return to ? <Link to={to} aria-label={label}>{inner}</Link> : <button onClick={onClick} aria-label={label}>{inner}</button>;
 }

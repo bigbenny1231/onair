@@ -36,7 +36,7 @@ export default function Markets() {
           {!marketList.items.length && empty("markets")}
           {marketList.items.map((m) => { const s = streams.find((x) => x.id === m.streamId)!; return (
             <div key={m.id} data-market={m.id} className="grid gap-3 border-b border-line-1 px-5 py-4 last:border-0 md:grid-cols-[1fr_140px_120px_200px] md:items-center md:gap-4">
-              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="block truncate text-[14.5px] font-semibold">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : `closes in ${m.closesIn}`}</span></span></Link>
+              <Link to={`/live/${s.id}`} className="flex min-w-0 items-center gap-3"><span className="relative h-10 w-16 shrink-0 overflow-hidden rounded-[8px]"><img src={s.poster} alt="" className="h-full w-full object-cover" /></span><span className="min-w-0"><span className="line-clamp-2 block text-[14.5px] font-semibold leading-snug">{m.question}</span><span className="block truncate text-[12px] text-fg-3">{s.title} · {m.kind} · {m.voided ? refundNote(m) : `closes in ${m.closesIn}`}</span></span></Link>
               <div className="flex items-center gap-2"><Bar value={m.yes} color="#23e5a1" className="w-16" /><span className="num text-[13px]">{m.voided ? "Void" : `${m.yes}%`}</span></div>
               <span className="num hidden text-[13px] text-fg-2 md:block">{compact(m.volume)}</span>
               {m.voided ? <RefundButton m={m} onDone={marketList.reload} /> : <div className="grid grid-cols-2 gap-2"><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-yes-soft text-[13px] font-semibold text-yes">Yes {m.yes}¢</Link><Link to={`/live/${s.id}`} className="num grid h-9 place-items-center rounded-[10px] bg-no-soft text-[13px] font-semibold text-no">No {100 - m.yes}¢</Link></div>}
@@ -97,7 +97,7 @@ function PerpView({ p }: { p: Perp }) {
           </div>
           <Link to={`/live/${s.id}`} className="surface group flex items-center gap-4 rounded-[20px] p-3 pr-5 transition hover:bg-white/[.04]">
             <span className="relative h-16 w-28 shrink-0 overflow-hidden rounded-[12px]"><StreamVideo src={s.video} poster={s.poster} /></span>
-            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Icon name="live" size={13} />Underlying stream is live</span><span className="block truncate text-[15px] font-semibold">{s.title}</span></span>
+            <span className="min-w-0 flex-1"><span className="flex items-center gap-1.5 text-[12px] font-semibold text-tally"><Icon name="live" size={13} />Underlying stream is live</span><span className="line-clamp-2 block text-[15px] font-semibold leading-snug">{s.title}</span></span>
             <span className="flex items-center gap-1 text-[13px] font-semibold text-fg-2 group-hover:text-fg-1">Watch<Icon name="arrowRight" size={14} className="transition-transform group-hover:translate-x-0.5" /></span>
           </Link>
           <PerpPositions sym={p.sym} />
