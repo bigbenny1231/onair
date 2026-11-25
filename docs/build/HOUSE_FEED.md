@@ -251,6 +251,17 @@ overturned, the replay is compared with the house's ORIGINAL outcome (`original_
 (`seed.call`), and the first pack after a restart (no earlier call) replays fine and is reported as "pack seed not pinned". It prints one line per check
 and exits 0 only when every requested check passed. `--chain` takes the same facts as JSON (see the header of the script) for a verifier that reads them another way.
 
+## Disputes and voids on chain (R3-1, R4 NF-A and NF-D)
+
+- A house verdict whose dispute LAPSED (FINAL, outcome VOID, original outcome YES or NO) is not a void: `settle_call` replaces it with its original outcome, runs `house_verdict_check` (Grade R, the drand round,
+  window hash, creator, kind, `committed_at`) and settles YES / NO. The outcome is a deterministic, chain-checked function of the revealed secret, so a lapse proves nothing about it: a griefer's dispute only
+  delays settlement by `LAPSE_SECS` (the bond is refunded on lapse) and a crony group cannot void a losing house call by disputing it. Only a PANEL-decided VOID (the verdict OVERTURNED) voids with no slash and no
+  void-rate record. A lapse over a verdict that fails the house checks stays a NO_REVEAL slash. `verify-window` compares an overturned verdict with the house's original outcome.
+- A house no-reveal void slashes the operator's bond: the players' share first, then a bonus. Seeded calls: 2 x the Sentinel seed, repaid into the Sentinel vault with the seed. Calls with NO seed (R4): a virtual
+  seed equal to the players' stake, bonus = min(2 x seed, players) kept in the onair_core dispute pool (nothing to repay it to), clamped to the bond with the players first. Withholding therefore costs a group up to
+  2x the players' stake whether or not Sentinel seeded the call. `HouseVoidPenalized.seed_bonus` reports the bonus; `void_penalty` is the players' part.
+- A house operator's creator perp (`onair_perps create_market` by the market's own creator) is a house perp (`MarketLink.is_house`), so the freeze guard applies; the symbol is the market's name, not free text.
+
 ## Void rate (P4-05)
 
 `/status` per channel has `voidRate: {locked, postLockVoids, rate, cap, atCap}`: the post-lock void rate over the last `of` locked windows no older than the cooldown.

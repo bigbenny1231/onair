@@ -30,9 +30,26 @@ by address, so a cluster may use its own config: `dammMigrated({ dammConfig })` 
 - `resolveMigratedDamm(read, { coin, extraConfigs? })` reads the coin, its DBC pool and config, and the DAMM pool account, and answers `not-migrated`,
   `bound` (already bound), `not-found` (no candidate config has a DAMM pool that names the coin's mints and the derived vault) or `ok`.
   It never names a vault it has not checked: the DAMM pool account must be owned by DAMM and carry the derived mints and vaults.
-- `bindMigratedDammVaultIx(read, { signer, coin })` builds `bind_damm_vault` for a graduated coin (permissionless since R3-6: the program derives the vault from the DBC config's migration fee option and accepts no other), or says why not.
+- `bindMigratedDammVaultIx(read, { signer, coin, extraConfigs? })` builds the bind instruction for a graduated coin, or says why not (`not-migrated`, `not-found`, `bound`). Permissionless since R3-6.
+  When the migrated pool sits under the config the program's table names for the coin's fee option, it is `bind_damm_vault` (the program derives the vault from the DBC config's migration fee option and
+  accepts no other). When DBC migrated the coin under any other DAMM v2 config (a DBC build that does not pin the config address, or a table entry that is wrong), it is the R4 fallback
+  `bind_damm_vault_from_pool` (below).
 
-A keeper pass: for each coin whose `damm_base_vault` is unset, call `bindMigratedDammVaultIx`; send the instruction when it has one.
+A keeper pass: for each coin whose `damm_base_vault` is unset, call `bindMigratedDammVaultIx`; send the instruction when it has one. `services/indexer/src/keeper/damm.ts` does the same with the
+`OnairClient`: the table derivation and the DBC `migration_damm_v2` transaction must agree; a pool that only the transaction names is bound through the fallback with the DAMM config found in that
+transaction (the account that derives exactly the migrated pool).
+
+## The fallback: `bind_damm_vault_from_pool` (R4, NF-C)
+
+Accounts `coin (mut), damm_config, damm_pool, damm_vault, damm_pool_authority, signer`; permissionless, idempotent, never re-points a bound coin. The program checks, with no trusted key:
+
+1. `damm_config` is owned by DAMM v2, carries the Config discriminator, and its `pool_creator_authority` is DBC's pool authority (so only DBC's own migration could create a pool under it; nobody can make a decoy
+   pool for the coin under such a config);
+2. `damm_pool` is the PDA `["pool", config, max(base, quote), min(base, quote)]`, owned by DAMM v2, with the Pool discriminator, naming the coin's base and quote mint;
+3. `damm_vault` is that pool's token vault for the base mint and equals the derived `["token_vault", base_mint, pool]`.
+
+Errors: `DammPoolNotMigrated` (any of 1 or 2 fails), `DammVaultBound` (the coin is bound to a different vault already), `BadDammAccount` (the vault is not the pool's). The DAMM v2 Config and Pool byte offsets it reads are
+pinned by the real-program test (`tests/litesvm/tests/fin_damm.rs`). The `damm_pool_authority` account is the DAMM v2 `["pool_authority"]` PDA, as for `bind_damm_vault`.
 
 ## Test setup facts (LiteSVM)
 

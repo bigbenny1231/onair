@@ -448,6 +448,47 @@ Layouts only grew at the end (re-initialise devnet accounts of the three program
 - House bundle: `bind.attestHead {seq, h}` (the AI gateway's decision-log head at the bind tick) is part of the open anchor's preimage (`openAnchorCommitment(openMsg, bindDigest, call, attestHead)`),
   attestations carry `log {seq, prev, h}`; `verify()` checks both (HOUSE_FEED.md). `scripts/verify-window.mjs` verifies a window offline.
 - Studio perp template: the creator lists the perp itself (`admin.createCreatorPerpMarketIx`); `launchMarket({perp: {sym}})` refuses before any transaction when it cannot be listed.
-- Pack key message v2 (SIGNED_MESSAGES.md); `GET /v1/pack-backups/:commitment` needs the owner's indexer session.
+- Pack key message v2 (v3 since off-chain round 2, SIGNED_MESSAGES.md section 9); `GET /v1/pack-backups/:commitment` needs the owner's indexer session.
 - `scripts/chain/devnet-preflight.mjs` (step of devnet-bootstrap): the DAMM v2 migration config accounts exist on the cluster with the content DBC checks.
 - devnet-bootstrap sets `set_market_verdict_secs(3 h)`; the web shows a veto on an open spend vote (counts double) and sizes the stake by phase.
+
+### Final round 4 and off-chain round 2 (fin-r4, fin-off2, wiring)
+
+Programs (fin-r4; `idls/` and the SDK `generated/` clients are regenerated, `sync-chain-codec --check` is clean):
+- onair_calls (NF-A) `settle_call`: a house verdict whose dispute LAPSED (FINAL, outcome VOID, original outcome YES or NO) is replaced by its original outcome, goes through
+  `house_verdict_check` (Grade R, drand round, window hash / creator / kind / committed_at) and `apply_outcome`, and settles YES / NO (SETTLED). Only a panel-decided VOID (OVERTURNED) voids
+  without a slash. A lapse over a verdict that fails the house checks stays a NO_REVEAL slash. No instruction or account change. (NF-D) `slash_house_withhold`: a call with no Sentinel seed takes the
+  bonus against a virtual seed equal to the players' stake (min(2 x seed, players) with seed = players), players first, clamped to the bond; it stays in the onair_core dispute pool. Seeded calls are unchanged.
+  `HouseVoidPenalized.seed_bonus` reports the bonus in both cases; `void_penalty` stays the players' part.
+- onair_coins (NF-B) `veto_vote`: a stake counts double only when made at least `ANTI_SNIPE_SECS` (300 s) before `ends_at`; one in the last window counts once (`veto_staked` only) and, like early
+  stakes, acts at `execute_vote` (which now cancels on `veto_staked > 0 && veto_cancels`). (NF-G) `Vote` appends `last_vetoer: Pubkey` (+32 bytes), set on every veto stake; `VoteVetoed.vetoer` at
+  `execute_vote` is that vetoer (it was the default key). New instruction (NF-C) `bind_damm_vault_from_pool()`: accounts `coin (mut), damm_config, damm_pool, damm_vault, damm_pool_authority, signer`;
+  permissionless, idempotent, never re-points a bound coin (DAMM_MIGRATION.md). New errors at the end of the enum: `DammPoolNotMigrated`, `DammVaultBound`.
+- onair_markets (NF-E): `MarketLink` appends `is_house: bool` (+1 byte after `creator_deposits`), set at `create_market` from the creator's core account.
+- onair_perps (NF-E, NF-F): `create_market` on the creator path overwrites `args.is_house` with `link.is_house` (a house operator's own funded market is a house perp with the freeze guard; passing
+  `is_house = true` is still `CreatorPerpTerms`) and `sym` with the first 16 bytes of the pm-AMM market name (admin keeps free text). New admin instruction `delist_market()`: accounts `admin (signer, mut,
+  == core config admin), core_config, perp_market (mut, closed to rent_to), market_link, escrow (mut), grantee_auth, rent_to (mut, == market_link.creator), token_program`; it closes a perp that was never
+  traded (`next_position_id` 0, no collateral, reserve, fees or open interest, not settled, empty escrow) and its escrow, so a squatted slot can be relisted. New event `PerpMarketDelisted {perp,
+  market_link}`, new error `PerpInUse` (end of the enum).
+- onair_proof: no change (a comment).
+
+SDK and tooling for them:
+- `actions.coins.bindDammVaultFromPoolIx`, `admin.delistPerpMarketIx({ admin, marketLink, marketCreator })` (the operator tooling is the SDK `admin.*` namespace; no screen exists for it, so none was added),
+  `damm.bindMigratedDammVaultIx` returns the fallback instruction when the migrated config is not the table entry. `ERROR_COPY` has the friendly copy for `DammPoolNotMigrated`, `DammVaultBound`, `PerpInUse`.
+- Keeper (`services/indexer/src/keeper/damm.ts`, `keeper.ts`): the same split. Table path (`bind_damm_vault`, `dbc_config`) when the pool derives from `DAMM_V2_MIGRATION_CONFIGS`; otherwise the DAMM
+  config is the account of the DBC `migration_damm_v2` transaction that derives exactly the migrated pool, and the keeper sends `bind_damm_vault_from_pool` (the program re-verifies everything). A pool
+  under neither is never bound.
+- Indexer: events are stored by name as decoded from the IDL, so `PerpMarketDelisted` and `VoteVetoed` (with the real `vetoer`) need no mapping; a delisted perp's account disappears from `/v1/perps`
+  like any closed account. The web shows `lastVetoer` on a vote (`CoinVoteView.lastVetoer`), and its veto hint says a stake in the vote's last 5 minutes counts once (`vetoDoubles`).
+
+Off-chain (fin-off2):
+- proof-worker: `GET /studio/config` adds `payer`, `callFeeLamports`, `minBondLamports`; new `POST /studio/credit` (signed `add_credit {feeTx}`, SIGNED_MESSAGES.md section 11); `open_call` can answer
+  `credit_required`. Env: `PROOF_PAYER_MIN_BOND_LAMPORTS` (default 0.1 SOL; 0 = everyone covered, for a localnet) and `PROOF_PAYER_WALLET_SHARE` (default 0.2) added;
+  `PROOF_PAYER_OPEN_SHARE`, `PROOF_PAYER_FIRST_CALLS`, `PROOF_PAYER_GUARANTEE_SHARE` removed (PROOF_WORKER.md).
+- web: `VITE_PACK_APP_ID` (default `onair`, never change after launch) and `VITE_PACK_ORIGINS` (comma separated origins old v2 packs were sealed on); `ShowService.recoverIssues / frameFees / payFrameFees`;
+  `StudioPort.sendLamports`; `verify()` result `seedPinned`. The follows session starts on an explicit Connect click for a wallet that would pop up a prompt, the token is kept for the tab in sessionStorage.
+- house-sim: `PackSeed.call?`, `resolvePackSeed()`, `verify()` result `pinnedExceptSeed`, archive helpers `authenticateMemoTx / checkDayMemoChain / houseSignedOutcome`.
+- indexer keeper: `KeeperOptions.alert`, `DISPUTE_STATUS_OFFSET` (open disputes only), seed-claim retries back off 30 s doubling to 1 h and alert after 6 failures; `verifiedFeed(..., openedAtS)` drops a
+  feed value older than the call's `opened_at` (5 s slack); the relay requires the score event to follow the call's own event. WS follows pushes end with their session.
+- `scripts/verify-window.mjs`: `--keeper`, authenticated `--memo-tx`, `--allow-unauthenticated-memo`; `scripts/ci/wait-devnet-chain.sh` orders runs by run id and fails closed.
+- Program ids are rotated to `devnet/pubkeys.json` (`node scripts/chain/rotate-ids.mjs --check` must exit 0; DEVNET.md / devnet/README.md).

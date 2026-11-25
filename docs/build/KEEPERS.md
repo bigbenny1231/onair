@@ -126,8 +126,8 @@ config is `DAMM_V2_MIGRATION_CONFIGS[migration_fee_option]` of the coin's DBC co
 `["token_vault", baseMint, pool]`. The keeper reads the coin's DBC pool (`is_migrated`, its config and base mint) and DBC config (`migration_option` must be 1, DAMM v2),
 derives the same vault, requires the pool account to exist and be owned by cp-amm and, when the DBC `migration_damm_v2` transaction is in the virtual pool's history,
 that it names the same pool and vault (a mismatch binds nothing). The vault is read from chain (token program owned, mint, owner = the cp-amm pool authority) and
-`bind_damm_vault` is sent with `dbc_config` = the coin's config. A coin that has not migrated is looked at again every 10 minutes; DAMM v1 coins are skipped for good.
-If a cluster's DAMM v2 uses other config accounts than the table, the bind is refused on chain: `scripts/chain/devnet-preflight.mjs` (a step of devnet-bootstrap before
+`bind_damm_vault` is sent with `dbc_config` = the coin's config; a pool migrated under a DAMM config outside the program's table (R4, NF-C) is bound with `bind_damm_vault_from_pool` (`damm_config`, `damm_pool`, `damm_vault`), the config being the account of the migration transaction that derives that pool. A coin that has not migrated is looked at again every 10 minutes; DAMM v1 coins are skipped for good.
+If a cluster's DAMM v2 uses other config accounts than the table, the table path is refused on chain and the keeper takes the verified pool path instead; `scripts/chain/devnet-preflight.mjs` (a step of devnet-bootstrap before
 any write) checks that they exist with the content DBC's migration needs. It is a hard gate: run it by hand first (`node scripts/chain/devnet-preflight.mjs`) so a cluster
 with other configs is found before a bootstrap run is started.
 

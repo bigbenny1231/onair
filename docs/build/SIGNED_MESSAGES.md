@@ -205,19 +205,38 @@ the nonce, so one signature signs in one socket once. It carries no amount, no i
 program accepts; it only names the wallet that speaks in chat.
 
 
-## Pack key message (v2, final integration)
+## 9. Pack key message (v3; v2 and v1 still open old packs)
 
 The creator's wallet signs this text (Ed25519, deterministic) and the signature is the only secret the pack's master key is derived from. It is domain separated: a
 signature of anything else cannot decrypt a pack, and the text itself tells the signer it must not be signed for another site.
 
 ```
-Onair pack key v2
-This only unlocks the answers of your own question pack on this device. It sends nothing and costs nothing.
+Onair pack key v3
+This only unlocks the answers of your own question pack. It sends nothing and costs nothing.
 Never sign it for another site: with this signature anyone can read your answers before you reveal them.
-app: <the page's origin>
+app: <stable app id, VITE_PACK_APP_ID, default "onair">
 pack: <pack root, 64 lowercase hex>
 ```
 
-Lines are joined with `\n`, no trailing newline. The first save of a pack signs it twice and refuses a wallet whose two signatures differ (the key could not be
-derived again). A pack sealed before this (`"Onair pack key v1:<root>"`) still opens, with one extra signature. The indexer serves a pack backup's ciphertext only to the
-session of the wallet that stored it (`GET /v1/pack-backups/:commitment` with the `POST /v1/follows/session` token).
+Lines are joined with `\n`, no trailing newline. The app line is a STABLE app id, not the page's origin (v2 tied the key to one origin, so a pack sealed on a preview or localhost URL could not be
+opened on the production domain, and the answers exist nowhere else). The origin line never added protection (a phishing page can print the real origin in the text it asks you to sign); the warning
+and the pack root are what separate this text from a login challenge. Never change the app id after launch: packs sealed under one id open only under that id. A v3 sealed blob starts with the
+marker byte 3, so opening a new pack costs one signature and no trial. A blob without it was sealed by v2 or v1: it is tried with the v2 message (`Onair pack key v2`, `app: <origin>`) for this page's
+origin and every origin in `VITE_PACK_ORIGINS`, then with v1 (`"Onair pack key v1:<root>"`), each key cached per pack root; a wallet refusal stops the search. The first save of a pack signs it twice
+and refuses a wallet whose two signatures differ (the key could not be derived again). The indexer serves a pack backup's ciphertext only to the session of the wallet that stored it
+(`GET /v1/pack-backups/:commitment` with the `POST /v1/follows/session` token; `cache-control: private, no-store`).
+
+## 10. Follows session (services/indexer, off chain)
+
+`POST /v1/follows/session {message, signature}`: `message` is the JSON `{ "domain": "onair-follows-session-v1", "wallet", "ts", "nonce" }` signed by the wallet. The answer is a random bearer token
+(kept only as its sha256, in memory), valid `followSessionTtlS` (default 2 h), that reads that wallet's follow list (`GET /v1/follows/me`) and pack backups and opens the private `follows:<wallet>` push
+topic. A push is delivered only while the session that opened the subscription is alive (it is dropped with a `dropped` notice otherwise); a 60 s sweep removes expired sessions. The web starts the
+session on an explicit Connect click for a wallet that pops up a prompt (never on page load) and keeps the token for the tab in sessionStorage (2 h, bound to its owner), so a reload signs nothing.
+
+## 11. Studio requests and prepaid frame fees (services/proof-worker)
+
+Every Studio request is `{message, signature}`: `message` is a JSON string `{ domain, action, aud, authority, ts, payload }` signed by `authority` (hex Ed25519 over the UTF-8 bytes), `ts` within 300 s, `aud` the
+worker's audience when it has one, a signature usable once. `action: "add_credit"` with `payload: { feeTx }` is how a creator WITHOUT a real on-chain bond (`>= PROOF_PAYER_MIN_BOND_LAMPORTS`; a Play-points bond
+never counts) pays for its frame proofs: it sends lamports from its own wallet to the payer address in `GET /studio/config`, and posts the transaction signature. The worker accepts a successful system transfer
+from that wallet to the payer, once per signature, and each `open_call` then spends `callFeeLamports` of the credit (`credit_required` when it is used up). `POST /studio/credit` answers `{credit, callFeeLamports}`.
+
