@@ -66,8 +66,9 @@ const indexerUrl = env.INDEXER_URL?.trim().replace(/\/$/, "") || undefined;
 // Fail closed: only the exact word "accept" keeps an unchecked feed; anything else (or nothing) asks the panel.
 const uncheckedFeedPolicy = env.VERDICT_UNCHECKED_FEED === "accept" ? "accept" : "panel";
 if (uncheckedFeedPolicy === "accept") logger.log("warn", "VERDICT_UNCHECKED_FEED=accept: a grade F feed the AI could not check is kept as signed", {});
+const gatewayClient = new HttpGatewayClient(env.GATEWAY_URL ?? "http://ai-gateway:8787", gatewayToken);
 const runner = new Runner({
-  gateway: new HttpGatewayClient(env.GATEWAY_URL ?? "http://ai-gateway:8787", gatewayToken),
+  gateway: gatewayClient,
   chain,
   keys,
   policies: loadPolicies(env.AGENTS_POLICY_PATH),
@@ -124,6 +125,7 @@ const feeder = new EventFeeder(
     logger,
     // Which frames the models see is chosen with the verdict key's signature over (call, committed root): unpredictable to the
     // creator, yet reproducible from the signature by anyone who audits it.
+    frameLimits: () => gatewayClient.limits(),
     sampleSeed: (subject, root) => keys.verdict.sign(new TextEncoder().encode(`onair-frame-sample-v1|${subject}|${root}`)),
   },
 );

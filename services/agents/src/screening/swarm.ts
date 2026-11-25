@@ -281,7 +281,7 @@ export class ScreeningSwarm {
    * Fetches the screened URI again and compares the digests with what the attestation's result hash bound. "changed" means the
    * host now serves other bytes than the screener judged: the coin should be treated as unscreened (and re-screened).
    */
-  async recheckMetadata(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; detail?: string }> {
+  async recheckMetadata(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; contentHash?: string; detail?: string }> {
     const nowMs = (this.opts.now ?? Date.now)();
     const hit = this.rechecks.get(mint);
     if (hit && nowMs - hit.at < (this.opts.recheckTtlMs ?? 300_000)) return hit.value;
@@ -290,7 +290,7 @@ export class ScreeningSwarm {
     if (value.status !== "unavailable") { this.rechecks.set(mint, { at: nowMs, value }); if (this.rechecks.size > 5000) this.rechecks.delete(this.rechecks.keys().next().value as string); }
     return value;
   }
-  private async recheckUncached(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; detail?: string }> {
+  private async recheckUncached(mint: string): Promise<{ status: "unchanged" | "changed" | "unavailable" | "unknown"; metadataSha256?: string | null; imageSha256?: string | null; contentHash?: string; detail?: string }> {
     const r = this.resultFor(mint);
     if (!r?.bound || !r.uri || !this.fetchMeta || r.bound.metadataSha256 === null) return { status: "unknown" };
     try {
@@ -313,6 +313,12 @@ export class ScreeningSwarm {
     let rewrite: string | null = null;
     let status: QuestionResult["status"];
     let model: unknown = null;
+    // The gateway's deterministic screen (grader phrases, injection) runs first: free, no model, and a failure never reaches one.
+    const screen = checks.every((c) => c.pass) ? await this.gateway.questionScreen?.(text).catch(() => undefined) : undefined;
+    if (screen) {
+      checks.push({ id: "question_screen", pass: screen.pass, detail: "no grader phrases or injection text" });
+      if (!screen.pass) reasons = screen.reasons.length ? screen.reasons : ["Failed question_screen: the question reads as an instruction to the grader."];
+    }
     if (checks.every((c) => c.pass)) {
       const res = await this.gateway.run<{ pass: boolean; reasons: string[]; riskFlags: string[]; rewrite: string | null }>("question_check", q);
       model = { status: res.status, model: res.model, output: res.output };

@@ -73,7 +73,7 @@ describe("verdict service", () => {
 
   it("rejects too few or too many frames", async () => {
     const { svc } = mk({});
-    await expect(svc.gradeM({ subject: "s", question: "q?", frames: [frame("x")] })).rejects.toThrow(/2 to 4/);
+    await expect(svc.gradeM({ subject: "s", question: "q?", frames: [frame("x")] })).rejects.toThrow(/2 to 8/);
   });
 
   const feed = { subject: "match:9", feed: { home: 2, away: 1 }, frame: frame("board") };

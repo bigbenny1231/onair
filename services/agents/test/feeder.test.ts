@@ -55,7 +55,7 @@ describe("feeder: verdict requests (OFFAI-9)", () => {
     const e = events[0];
     expect(e).toMatchObject({ type: "verdict_requested", grade: "M", subject: w.subject, question: "Did Red score?", committedRoot: w.root, creatorAuthored: true });
     expect(e.frames.length).toBeGreaterThanOrEqual(2);
-    expect(e.frames.length).toBeLessThanOrEqual(4);
+    expect(e.frames.length).toBeLessThanOrEqual(8);
     e.frames.forEach((fr: any, i: number) => expect(verifyInclusion(sha(Buffer.from(fr.data, "base64")), e.inclusion[i], w.root)).toBe(true));
     // The same subject is not requested twice.
     expect(await f.tickVerdicts()).toBe(0);

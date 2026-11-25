@@ -193,7 +193,7 @@ export class VerdictService {
   ) {}
 
   async gradeM(req: MomentRequest): Promise<MomentResult> {
-    if (req.frames.length < 2 || req.frames.length > 4) throw new Error("grade M needs 2 to 4 frames");
+    if (req.frames.length < 2 || req.frames.length > 8) throw new Error("grade M needs 2 to 8 frames");
     if (req.committedRoot !== undefined && !/^[0-9a-f]{64}$/i.test(req.committedRoot)) throw new Error("committedRoot must be 64 hex characters");
     const hashes = req.frames.map(frameHash);
     const evidenceRoot = Buffer.from(merkleRoot(hashes.map((h) => Buffer.from(h, "hex")))).toString("hex");

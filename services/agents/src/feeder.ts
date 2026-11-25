@@ -46,7 +46,7 @@ export interface FeederConfig {
   pollMs?: number;
   /** Vault snapshot interval. */
   vaultMs?: number;
-  /** At most this many frames go to the models (the gateway takes 2 to 4). */
+  /** At most this many frames go to the models (the gateway takes 2 to 8; unset = the gateway's creator Grade M default, 6). */
   framesPerVerdict?: number;
   /** Directory that survives restarts (the agents data volume): cursor, seen set and dead letters live here. Memory only when unset. */
   stateDir?: string;
@@ -79,6 +79,8 @@ export interface FeederDeps {
    * captured (main.ts: the verdict key's signature over the call and its committed frame root). Without one a fresh random seed
    * is used. Never derived from the frame root alone: the creator knows that before the window ends.
    */
+  /** The gateway's frame limits (GET /v1/limits); the creator Grade M default sets how many frames a verdict uses when framesPerVerdict is unset. */
+  frameLimits?: () => Promise<{ min: number; max: number; defaultCreatorGradeM: number } | undefined>;
   sampleSeed?: (subject: string, root: string) => Uint8Array | Promise<Uint8Array>;
   /** Bearer token for the house runner or indexer when they have one (none today: public reads). */
 }
@@ -390,7 +392,8 @@ export class EventFeeder {
     if (this.cfg.requireWatchEnded !== false && watchEndsAt && watchEndsAt > this.now()) throw new WaitError("watch window not over yet");
     const view = await this.getJson<{ frames: { index: number; hash: string }[]; root: { hash: string } | null; frameCount: number }>(`${proof}/calls/${enc(subject)}/frames`);
     if (!view.root || view.root.hash !== root || view.frames.length !== frameCount) throw new Error("proof worker frames do not match the committed root yet");
-    const want = Math.min(4, Math.max(2, this.cfg.framesPerVerdict ?? 4));
+    const lim = (await this.deps.frameLimits?.().catch(() => undefined)) ?? { min: 2, max: 8, defaultCreatorGradeM: 6 };
+    const want = Math.min(lim.max, Math.max(lim.min, this.cfg.framesPerVerdict ?? lim.defaultCreatorGradeM));
     if (view.frames.length < 2) return false;
     // One frame from each of `want` equal parts of the window (so the models see the whole window), at a position the creator
     // cannot predict: the seed comes from a secret (see FeederDeps.sampleSeed), not from the public frame root.

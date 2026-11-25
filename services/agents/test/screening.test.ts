@@ -59,7 +59,7 @@ describe("screening swarm", () => {
     expect(r.status).toBe("passed");
     expect(gw.jobs()).toEqual(["coin_screening"]);
     const rec = chain.of("attestScreening")[0]!;
-    expect(rec.args).toEqual({ mint: coin().mint, passed: true, resultHash: r.resultHash, creator: coin().creator });
+    expect(rec.args).toEqual({ mint: coin().mint, passed: true, resultHash: r.resultHash, contentHash: expect.stringMatching(/^[0-9a-f]{64}$/), creator: coin().creator });
     expect(verifyIntent(rec.intent, "attestScreening", rec.args)).toBe(true);
     expect(r.resultHash).toBe(rationaleHash({ v: 2, kind: "coin_screening", mint: r.mint, symbol: "RALLY", name: coin().name, bound: { description: createHash("sha256").update(coin().description ?? "").digest("hex"), uri: null, metadataSha256: null, imageSha256: null, links: coin().links }, checks: r.checks, model: r.model, status: "passed" }).hex);
   });

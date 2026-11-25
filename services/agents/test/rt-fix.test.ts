@@ -242,7 +242,7 @@ describe("RT-C-12 the frames the models see cannot be predicted from public data
     };
     for (let i = 0; i < 12; i++) await run();
     expect(new Set(picks.map((p) => p.join(","))).size).toBeGreaterThan(6);
-    expect(picks.every((p) => p.length === 4)).toBe(true);
+    expect(picks.every((p) => p.length === 6)).toBe(true);
     // a fixed secret seed reproduces the same sample
     const before = picks.length;
     await run(() => Buffer.from("k")); await run(() => Buffer.from("k"));
