@@ -12,7 +12,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { address, generateKeyPairSigner, getAddressEncoder, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes, type Address, type Instruction, type KeyPairSigner } from "@solana/kit";
 import type { Wallet } from "@wallet-standard/base";
-import { actions, admin, CALL_PHASE, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, Onair, OUTCOME, pda, PROGRAM_IDS, proofClient, toBase, verdictSubjectAccounts, withRemaining } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, COMMIT_KIND, GRADE, INSTRUCTIONS_SYSVAR, Onair, OUTCOME, pda, PROGRAM_IDS, proofClient, settle as sdkSettle, toBase, verdictSubjectAccounts, withRemaining } from "@onair/sdk";
 import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
 import { solanaConfig } from "./config";
 import { createSolanaStudio } from "./studio";
@@ -27,7 +27,7 @@ const load = (p: string) => import(/* @vite-ignore */ new URL(p, import.meta.url
 
 interface BridgeKey { publicKey: Uint8Array; publicKeyBase58: string; sign(m: Uint8Array): Uint8Array }
 interface BridgeProtocol {
-  settleMessage(f: { programId: Uint8Array; grade: number; mode: number; subject: Uint8Array; outcome: 1 | 2 | 3; evidenceRoot: Uint8Array; drandRound: bigint }): Uint8Array;
+  settleMessage(f: { programId: Uint8Array; grade: number; mode: number; subject: Uint8Array; outcome: 1 | 2 | 3; evidenceRoot: Uint8Array; drandRound: bigint; clusterTag?: Uint8Array }): Uint8Array;
   ed25519InstructionData(pk: Uint8Array, sig: Uint8Array, msg: Uint8Array): Uint8Array;
 }
 
@@ -156,7 +156,7 @@ describe.skipIf(!ENABLED)("Creator Studio on solana-test-validator", () => {
     await waitClock(call1.lockAt); await send([await admin.lockCallIx(o.read, address(q1.callId))], keeper);
     await waitClock(call1.watchEndsAt);
     const evidence = await sha32("lichess game 42: white wins");
-    const msg = bridgeProto.settleMessage({ programId: new Uint8Array(getAddressEncoder().encode(PROGRAM_IDS.proof)), grade: GRADE.FEED, mode: 0, subject: new Uint8Array(getAddressEncoder().encode(address(q1.callId))), outcome: OUTCOME.YES as 1, evidenceRoot: evidence, drandRound: 0n });
+    const msg = bridgeProto.settleMessage({ programId: new Uint8Array(getAddressEncoder().encode(PROGRAM_IDS.proof)), grade: GRADE.FEED, mode: 0, subject: new Uint8Array(getAddressEncoder().encode(address(q1.callId))), outcome: OUTCOME.YES as 1, evidenceRoot: evidence, drandRound: 0n, clusterTag: await sdkSettle.clusterTagOf(o.read) });
     const sig = bridge.sign(msg);
     const precompile: Instruction = { programAddress: address("Ed25519SigVerify111111111111111111111111111"), accounts: [], data: bridgeProto.ed25519InstructionData(bridge.publicKey, sig, msg) };
     // Wave 1e: the subject call and its Stream trail the IDL accounts (the program checks the verdict's mode).
