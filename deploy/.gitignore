@@ -1,5 +1,8 @@
 .env
 keys/*
 !keys/.gitkeep
+!keys/gateway/
+keys/gateway/*
+!keys/gateway/.gitkeep
 agents-config/*.json
 agents-config/*.txt

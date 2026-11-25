@@ -52,5 +52,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate Caddyfile, docker compose and the Ollama pin guard
         run: scripts/ci/validate-deploy.sh
+      - name: Deploy lint tests (Caddy defaults and IPv6 keys, settler data dir, devnet-authority guards, gateway key wiring)
+        run: node --test deploy/tests/*.test.mjs
       - name: Caddy smoke test (429 past the limit, internal routes 404, X-Forwarded-For replaced)
         run: scripts/ci/caddy-smoke.sh

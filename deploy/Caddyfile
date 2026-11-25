@@ -4,8 +4,16 @@
 #
 # Rate limits (P5-05): per client address, per route family, from the caddy-ratelimit module (this file needs the image built by
 # deploy/caddy/Dockerfile; stock Caddy has no rate_limit directive). Events per minute, defaults (override in .env):
-#   RL_API_EVENTS 600 (/api), RL_LIVE_EVENTS 600 (/live), RL_RELAY_EVENTS 120 (/relay: one socket upgrade or poll each),
-#   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs), RL_PROOF_EVENTS 600 (/proof reads), RL_STUDIO_EVENTS 20 (/studio/screen-coin).
+#   RL_API_EVENTS 3000 (/api: the indexer's own read gate is 3000/min per address), RL_LIVE_EVENTS 1200 (/live), RL_RELAY_EVENTS 600
+#   (/relay: one page opens about 3 sockets, reconnect storms add more), RL_PROOF_EVENTS 3000 (/proof reads: frame lists and JPEGs),
+#   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs, wallet-signed), RL_STUDIO_EVENTS 20 (/studio/screen-coin, wallet-signed).
+# Sizing: these numbers are per client address, and a venue or campus Wi-Fi is ONE address (a NAT). With about 20 events a page and a
+# reconnect or two, 600 relay events a minute carry roughly 150 people opening the app in the same minute behind one address; 3000 API
+# events carry about the same for reads. Raise the RL_* values for bigger rooms; they must stay at or above the services' own caps
+# (the indexer allows 3000 reads/min per address and its tests assert a NAT'd page is never limited), or this layer becomes the tighter one.
+# IPv6 clients are keyed by their /64 (one subscriber's whole prefix), never by the single /128 address, so rotating the low 64 bits does not
+# multiply the budget and a household of devices shares one. An address whose first 64 bits are compressed with "::" is keyed by the part
+# before the "::" (a coarser bucket for those few ranges). IPv4 is keyed by the address.
 # These are a first, cheap layer: the services keep their own per-address, per-wallet and global caps. Over the limit: 429.
 {
 	email {$ACME_EMAIL}
@@ -15,6 +23,14 @@
 
 {$ONAIR_DOMAIN} {
 	encode zstd gzip
+
+	# The rate-limit key: the client address, with an IPv6 address reduced to its /64 (see the sizing note at the top). The captured prefix
+	# is written back with $1 (Go regexp expansion, not a Caddy placeholder).
+	map {client_ip} {rl_key} {
+		~^((?:[0-9a-f]{1,4}:){3}[0-9a-f]{1,4}): "v6/$1"
+		~^((?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{0,4}):: "v6c/$1"
+		default {client_ip}
+	}
 
 	# Internal only: the admin meta write (bearer token, used by the relay over the internal network) and the settler socket.
 	# Never reachable from the internet, so a leaked token alone cannot be used from outside.
@@ -68,8 +84,8 @@
 	handle_path /api/* {
 		rate_limit {
 			zone api {
-				key {client_ip}
-				events {$RL_API_EVENTS:600}
+				key {rl_key}
+				events {$RL_API_EVENTS:3000}
 				window 1m
 			}
 		}
@@ -81,8 +97,8 @@
 	handle_path /live/* {
 		rate_limit {
 			zone live {
-				key {client_ip}
-				events {$RL_LIVE_EVENTS:600}
+				key {rl_key}
+				events {$RL_LIVE_EVENTS:1200}
 				window 1m
 			}
 		}
@@ -93,8 +109,8 @@
 	handle_path /relay/* {
 		rate_limit {
 			zone relay {
-				key {client_ip}
-				events {$RL_RELAY_EVENTS:120}
+				key {rl_key}
+				events {$RL_RELAY_EVENTS:600}
 				window 1m
 			}
 		}
@@ -112,7 +128,7 @@
 	handle @proofstudio {
 		rate_limit {
 			zone proofstudio {
-				key {client_ip}
+				key {rl_key}
 				events {$RL_PROOF_STUDIO_EVENTS:30}
 				window 1m
 			}
@@ -130,8 +146,8 @@
 	handle @proofread {
 		rate_limit {
 			zone proofread {
-				key {client_ip}
-				events {$RL_PROOF_EVENTS:600}
+				key {rl_key}
+				events {$RL_PROOF_EVENTS:3000}
 				window 1m
 			}
 		}
@@ -149,7 +165,7 @@
 	handle @studio {
 		rate_limit {
 			zone studio {
-				key {client_ip}
+				key {rl_key}
 				events {$RL_STUDIO_EVENTS:20}
 				window 1m
 			}

@@ -34,7 +34,8 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", $UPSTREAM_PORT), H).serve_forever()
 PY
 python3 "$UP/up.py" & UP_PID=$!
-cleanup() { kill "$UP_PID" 2>/dev/null || true; docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$UP"; }
+NAME2="$NAME-defaults"
+cleanup() { kill "$UP_PID" 2>/dev/null || true; docker rm -f "$NAME" "$NAME2" >/dev/null 2>&1 || true; rm -rf "$UP"; }
 trap cleanup EXIT
 
 docker run -d --rm --name "$NAME" --network host \
@@ -59,3 +60,20 @@ xff=$(curl -s -H 'X-Forwarded-For: 6.6.6.6' "http://127.0.0.1:$PORT/api/v1/perps
 n429=0; for i in $(seq 1 45); do [ "$(code "http://127.0.0.1:$PORT/api/v1/perps")" = 429 ] && n429=$((n429+1)); done
 [ "$n429" -ge 10 ] || fail "expected 429s past 30 requests a minute, got $n429 of 45"
 echo "OK: 429 after the limit ($n429 of 45), internal routes 404, X-Forwarded-For replaced"
+# 4. the DEFAULT limits carry a venue or campus NAT (P5-05): no RL_* override, 100 distinct sessions behind this one address open the app
+# (an API read, a relay socket poll and a proof read each) and none of them is limited. The old defaults (relay 120/min) limited this.
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+PORT2=$((PORT + 1))
+docker run -d --rm --name "$NAME2" --network host \
+  --add-host indexer:127.0.0.1 --add-host relay:127.0.0.1 --add-host house-runner:127.0.0.1 --add-host proof-worker:127.0.0.1 --add-host agents:127.0.0.1 \
+  -e ONAIR_DOMAIN="http://127.0.0.1:$PORT2" -e ACME_EMAIL=ops@example.com \
+  "${mounts[@]}" -v "$ROOT/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMAGE" >/dev/null
+for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT2/healthz" && break; sleep 0.2; done
+limited=0
+for i in $(seq 1 100); do
+  for p in /api/v1/perps /relay/health /proof/frames; do
+    [ "$(code -H "Cookie: session=$i" "http://127.0.0.1:$PORT2$p")" = 429 ] && limited=$((limited+1))
+  done
+done
+[ "$limited" -eq 0 ] || fail "$limited of 300 requests from 100 sessions behind one address were rate limited with the default limits"
+echo "OK: 100 sessions behind one address are not limited with the default limits"

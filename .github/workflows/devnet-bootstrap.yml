@@ -20,7 +20,10 @@ on:
     paths: [devnet/request-bootstrap]
 permissions:
   contents: write
-concurrency: devnet-bootstrap
+# One group for deploy, bootstrap and authority: only one of them touches the programs at a time.
+concurrency:
+  group: devnet-chain
+  cancel-in-progress: false
 env:
   RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
   # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted deployer key is mounted into this image.

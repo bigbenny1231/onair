@@ -22,11 +22,11 @@ services:
       ONAIR_DOMAIN: ${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
       # Per-address rate limits, events per minute (see the top of Caddyfile).
-      RL_API_EVENTS: ${RL_API_EVENTS:-600}
-      RL_LIVE_EVENTS: ${RL_LIVE_EVENTS:-600}
-      RL_RELAY_EVENTS: ${RL_RELAY_EVENTS:-120}
+      RL_API_EVENTS: ${RL_API_EVENTS:-3000}
+      RL_LIVE_EVENTS: ${RL_LIVE_EVENTS:-1200}
+      RL_RELAY_EVENTS: ${RL_RELAY_EVENTS:-600}
       RL_PROOF_STUDIO_EVENTS: ${RL_PROOF_STUDIO_EVENTS:-30}
-      RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-600}
+      RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-3000}
       RL_STUDIO_EVENTS: ${RL_STUDIO_EVENTS:-20}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -39,16 +39,26 @@ services:
 
   ollama:
     image: ollama/ollama:0.40.17
-    restart: unless-stopped
+    # P5-17: until the models are pinned (OLLAMA_*_MANIFEST) the entrypoint exits without serving; do not spin it up for ever. Set
+    # OLLAMA_RESTART=unless-stopped once every model you use is pinned.
+    restart: ${OLLAMA_RESTART:-on-failure:3}
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
       OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
-      # P5-17: the weights layer (GGUF blob) sha256 each model must have; see deploy/ollama/pins.env and deploy/ollama/pin.sh.
-      # A model whose digest differs is removed and the container refuses to serve it (the gateway uses Haiku meanwhile).
+      # P5-17: the MANIFEST sha256 each model must have (the manifest names every layer: weights, template, system prompt, parameters;
+      # small layers are re-hashed at start); see deploy/ollama/pins.env and deploy/ollama/pin.sh. A model that differs is removed and the
+      # container refuses to serve it (the gateway uses Haiku meanwhile). The older weights-only pin is refused unless OLLAMA_ALLOW_PARTIAL_PIN=true.
+      OLLAMA_GUARD_MANIFEST: ${OLLAMA_GUARD_MANIFEST:-}
+      OLLAMA_HOST_MANIFEST: ${OLLAMA_HOST_MANIFEST:-}
       OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
       OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      # P4-01: the re-derivable headline chess model (empty = off) and its manifest pin.
+      OLLAMA_HEADLINE_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      OLLAMA_HEADLINE_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
       OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
+      OLLAMA_ALLOW_PARTIAL_PIN: ${OLLAMA_ALLOW_PARTIAL_PIN:-false}
+      OLLAMA_VERIFY_WEIGHTS: ${OLLAMA_VERIFY_WEIGHTS:-false}
       OLLAMA_GUARD_KEEP_ALIVE: ${OLLAMA_GUARD_KEEP_ALIVE:-24h}
       # One request at a time per model on 2 vCPU; both models may be loaded together.
       OLLAMA_NUM_PARALLEL: "1"
@@ -85,11 +95,19 @@ services:
       OLLAMA_PULL_ONLY: "1"
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
       OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
-      # P5-17: the weights layer (GGUF blob) sha256 each model must have; see deploy/ollama/pins.env and deploy/ollama/pin.sh.
-      # A model whose digest differs is removed and the container refuses to serve it (the gateway uses Haiku meanwhile).
+      # P5-17: the MANIFEST sha256 each model must have (the manifest names every layer: weights, template, system prompt, parameters;
+      # small layers are re-hashed at start); see deploy/ollama/pins.env and deploy/ollama/pin.sh. A model that differs is removed and the
+      # container refuses to serve it (the gateway uses Haiku meanwhile). The older weights-only pin is refused unless OLLAMA_ALLOW_PARTIAL_PIN=true.
+      OLLAMA_GUARD_MANIFEST: ${OLLAMA_GUARD_MANIFEST:-}
+      OLLAMA_HOST_MANIFEST: ${OLLAMA_HOST_MANIFEST:-}
       OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
       OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      # P4-01: the re-derivable headline chess model (empty = off) and its manifest pin.
+      OLLAMA_HEADLINE_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      OLLAMA_HEADLINE_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
       OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
+      OLLAMA_ALLOW_PARTIAL_PIN: ${OLLAMA_ALLOW_PARTIAL_PIN:-false}
+      OLLAMA_VERIFY_WEIGHTS: ${OLLAMA_VERIFY_WEIGHTS:-false}
     volumes:
       - ./ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama_models:/root/.ollama
@@ -123,8 +141,21 @@ services:
       OLLAMA_URL: http://ollama:11434
       GATEWAY_DATA_DIR: /data
       PORT: "8787"
+      # P4-01: the attestation key for gateway-signed headline moves, a 32-byte Ed25519 seed (64 hex) in a file only this container reads
+      # (keys/gateway/attest.key, chmod 600, owner uid 1000; see deploy/README.md). Empty = no attestation (Real-mode streams then take no
+      # headline calls). The gateway refuses a key file readable by group or others.
+      GATEWAY_ATTEST_KEY_FILE: ${GATEWAY_ATTEST_KEY_FILE:-}
+      # P4-01: the re-derivable headline model: the Ollama model (OLLAMA_HEADLINE_MODEL) and its manifest digest (OLLAMA_HEADLINE_MANIFEST).
+      # Both set = the gateway can play the headline game with it in greedy mode and anyone can re-derive every move.
+      GATEWAY_HEADLINE_LOCAL_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      GATEWAY_HEADLINE_LOCAL_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
     volumes:
       - gateway_data:/data
+      # The key directory is mounted read-only (a directory, so an absent key never turns into a created directory); only this service gets it.
+      - ./keys/gateway:/run/secrets/gateway:ro
+    # ONE instance only: the spend ledger and the once-per-position decision log are single-writer (a second replica is refused by their lease).
+    deploy:
+      replicas: 1
     networks: [internal, llm, egress]
     depends_on:
       ollama: { condition: service_started }
@@ -207,6 +238,9 @@ services:
       # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
       AI_GATEWAY_URL: http://ai-gateway:8787
       AI_GATEWAY_TOKEN: ${GATEWAY_TOKEN_HOUSE:?set GATEWAY_TOKEN_HOUSE in .env}
+      # P4-01: calls on LLM headline games on Real-mode streams need an independent check of the model's moves: off (Play streams only,
+      # the default), rederivable (the gateway's pinned local model plays; anyone re-derives every move) or independent-key.
+      HEADLINE_REAL_STREAMS: ${HEADLINE_REAL_STREAMS:-off}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
       CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}

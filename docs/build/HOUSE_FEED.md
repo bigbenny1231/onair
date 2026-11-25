@@ -65,17 +65,36 @@ reveal deadline). A beacon timeout never fires once the beacon signature is in h
 so the operator must not be able to choose or re-roll it. The gateway therefore **attests** every model move: it signs
 `"ONAIR/HOUSE/ATTEST/v1" || [32] configRoot || u64 windowId || u64 ply || [32] sha256(FEN) || u16 illegal || str16 modelId || str16 move`
 with an Ed25519 key whose public half is the config part `gateway.attest.key` (so it is on chain before air). `ply` is the sim tick at which the
-move is played. The gateway decides each `(position, ply)` **once** (answer cached on disk, so asking again, for another window or after a restart,
-returns the same move); when its model gives no legal move it attests a **decline** (`move = "none"`), which means "play the engine's best move at
-`chess.llm-fallback-nodes` (2000) nodes", which `verify()` recomputes. Route: `POST /v1/attest/headline_move` on the gateway; the runner
-checks the signature, the position and the key itself before playing the move. The bundle carries `attestations` (every LLM ply from the bind tick
+move is played. The gateway is the only source of truth for what it signs (round 2): it derives the legal moves from the FEN itself (a request's
+`legalMoves` is ignored), requires the FEN to be a real canonical position and the sent move list to replay from the standard start to it, ignores any caller
+deadline (the route's committed deadline applies) and uses a fixed game id in the prompt. It decides each **position and game** once (key
+`sha256(mode | sha256(FEN) | sha256(moves))`, not the ply or window, so asking again for another ply, window or after a restart returns the same move, and probing other
+ply values consumes the same slot). The decisions are a **hash-chained log** (`attest.jsonl`, each line `h = sha256(prev | seq | key | move | modelId | illegal | mode)`, plus a
+fsynced `attest.jsonl.head`): a deleted, edited or inserted line, a truncated file or a missing head stops the gateway from starting (fail closed); a torn last line (a crash
+during an append, which never released a decision) is cut off and the next decision starts on a fresh line. Every answer carries `proof: {record: {seq, prev, h}, head}`
+and the house runner keeps its own copy (`attest-witness.jsonl`), so a gateway whose log and head were both rewritten is refused. A timeout, a cap, a refusal or an
+outage signs **nothing** (503, nothing cached; the Real-mode window voids). Only when the model itself gave no legal move under the gateway's own check three times (cloud) or once
+(the deterministic local model) does it attest a **decline** (`move = "none"`), which means "play the engine's best move at `chess.llm-fallback-nodes` (2000) nodes",
+which `verify()` recomputes. An unsigned `POST /v1/run headline_chess` answers from the same decision, so the model cannot be sampled for free. Route:
+`POST /v1/attest/headline_move` on the gateway; the runner checks the signature, the position, the model id and the key itself before playing the move. The bundle carries `attestations` (every LLM ply from the bind tick
 to the end of the window); `verify()` checks each signature against the pinned key, refuses a second attestation for one ply, requires
 the signed input to equal the attested move, and replays the rest, including the live plies between the bind and the start tick, so the window can
 be `pinned` and is labelled `trust: "gateway-attested"` (`display.trust` in the bundle, `trust` on the `phase` `open`/`watch` and `verdict`
-events of a headline window). A **Real-mode** stream therefore takes calls on the headline game, but only while the gateway answers: with the
-gateway down it opens no headline call, and a window that loses an attestation mid-play is voided (`an LLM headline move was not attested by the
+events of a headline window).
+
+**Independence (round 2): a signature by a key the operator named proves nothing against the operator** (the key and its fingerprint sit in the operator-authored config
+root). So `verify()` labels a window `gateway-attested` and `pinned` only when the LLM moves have an independent check (`result.attestCheck`): **`rederived`** (the config
+commits the local model, `gateway.headline.model` = `{mode: "ollama-greedy/1", model, manifest, spec}`, the Ollama manifest digest plus the hash of the fixed prompt, enum-constrained
+output schema and greedy parameters `temperature 0, top_k 1, top_p 1, seed 0, num_ctx 4096, num_predict 24, num_thread 1`; `opts.rederiveMove` (house-sim `ollamaRederiver`, the
+verifier's own Ollama) must give every attested move again, and a decline needs the model to give no legal move) or **`expected-key`** (the committed key equals
+`opts.expectedAttestKey`, supplied from a source the operator does not control, e.g. a registry the independent signer publishes). Without either a signed window is
+`operator-trusted` and never `pinned`. The config also commits the model ids an attestation may name (`gateway.headline.model-ids`); a verify() whose bundle names
+another model fails. The runner's `HEADLINE_REAL_STREAMS` (default `off`) decides who may take calls on the headline game: `off` = **Play-mode streams only** (labelled
+`operator-trusted`, unchanged), `rederivable` = Real-mode streams too, the headline game is played by the gateway's pinned local model under its own name, `independent-key` =
+Real-mode streams too, with an attestation key held by an independent signer (the operator asserts it; the web must pass `expectedAttestKey`). A Real-mode stream still opens no headline call
+while the gateway is down, and a window that loses an attestation mid-play is voided (`an LLM headline move was not attested by the
 gateway on a Real-mode stream`), counted as a post-lock void. Without the key (no gateway, no `GATEWAY_ATTEST_KEY_FILE`, the fingerprint unreadable at
-start) the old rule stands: calls only on **Play-mode streams**, labelled `operator-trusted`, never `pinned`. `HEADLINE_WINDOWS=false` cuts calls on it everywhere.
+start) calls are on **Play-mode streams** only, labelled `operator-trusted`, never `pinned`. `HEADLINE_WINDOWS=false` cuts calls on it everywhere.
 `GET /status` carries `trust` (per channel: `current`, and how many windows were played of each kind) as the single source for the web label.
 
 **Headline schedule (P4-11).** Who plays the next game is not an operator action: the config part `chess.headline-schedule`
@@ -157,10 +176,12 @@ A voided window has no verdict message: the chain adapter calls `voidCall` inste
   and one `clock.<channel>` per running channel (values in `services/house-runner/src/runner.ts`, written to `DATA_DIR/config.json`).
 - **Higher or Lower packs (P4-03)**: the operator no longer authors them. The public fact sets are the dataset; their Merkle root
   (`"ONAIR/HILO/DATASET/v1"` leaves) is the config part `hilo.dataset`. A pack is a pure function of (dataset root, a drand beacon signature, pack id, count):
-  `packSeed = sha256("ONAIR/HILO/PACKSEED/v1" || datasetRoot || sig48 || u32 count || str16 packId)`, salts `sha256("ONAIR/HILO/PACKSALT/v1" || packSeed || u32 i)`.
+  `packSeed = sha256("ONAIR/HILO/PACKSEED/v1" || datasetRoot || sig48 || u32 count || str16 packId)` where `packId` is **derived, `hilo-<round>`** (never free text: a free id could be ground
+  offline until the first questions suit the operator; `derivePack` and `verify()` refuse any other id), salts `sha256("ONAIR/HILO/PACKSALT/v1" || packSeed || u32 i)`.
   The beacon is the lock round of the channel's latest window (fixed on chain, so it cannot be ground; the very first pack uses an already published round).
   The bundle's hilo question carries `seed: {round, signature, packId, count}`; `verify()` checks the BLS signature, that the round was published before
-  the call locked (`opts.expectedPackSeedRound` pins it to chain data) and re-derives the whole pack, root and entry. Answer commitment `sha256("ONAIR/HILO/ANSWER/v1" || str16 answer || salt32)`;
+  the call locked (`opts.expectedPackSeedRound` pins it to chain data and is **required for a Higher or Lower window to be `pinned`**: the web passes the lock round of the channel's call
+  immediately before the pack's first window; the first pack after a fresh start uses an already published round, so that window is only pinned when the web can name that round) and re-derives the whole pack, root and entry. Answer commitment `sha256("ONAIR/HILO/ANSWER/v1" || str16 answer || salt32)`;
   leaf item `"ONAIR/HILO/LEAF/v1" || u32 index || [32] sha256(canonicalQuestion) || [32] commitment`; the pack root is the
   Merkle root over the leaf items, committed (`commitPack`) before the pack's first question. Answers are decimal
   integers joined by commas. `canonicalQuestion` joins the question fields with U+001F (see `hilo/pack.ts`).
@@ -195,7 +216,9 @@ At open the runner signs a live checkpoint **at the bind tick** (`bind.checkpoin
 runner commits `anchor = sha256("ONAIR/HOUSE/OPENANCHOR/v1" || openMessage || sha256(bindCheckpointMessage))` on chain with the existing
 `onair_proof commit_questions` (kind CONFIG_ROOT, subject = base58(anchor), hash = anchor; no program change) in the `anchoring` phase, before the window
 opens to bets; if it does not land within 6 s the call is voided before lock. The `phase` `open` event carries `openAnchor`. `verify()` recomputes it (`result.openAnchor`)
-and `opts.expectedOpenAnchor` (read from the chain commitment) fails a re-signed open message; with `opts.call` a bundle without `bind.checkpoint` fails. The relay's archive
+and `opts.expectedOpenAnchor` (read from the chain commitment) fails a re-signed open message; with `opts.call` a bundle without `bind.checkpoint` fails. `pinned` now REQUIRES
+`expectedOpenAnchor` (the web reads it from chain: the **one** CONFIG_ROOT commit by the house feed key between `open_call` and `lock_call` of that call; an operator who posted alternates is
+detectable because only the first is the anchor) and the anchor preimage includes the call's address (`openAnchorCommitment(openMsg, bindDigest, call)`, the call's 32 bytes when the chain adapter knows it). The relay's archive
 of signed phase and checkpoint events (P5-08) lets anyone compare the checkpoint with what they recorded live.
 
 ## Void rate (P4-05)
@@ -248,7 +271,7 @@ where `bindStateHash` is the sim state hash at `bindTick` (the same hash the liv
 `POST {AI_GATEWAY_URL}/v1/run` with `Authorization: Bearer {AI_GATEWAY_TOKEN}` and
 `{ "job": "coach_pick" | "headline_chess", "input", "requestId", "deadlineMs" }`; reply `200 { status, output, model, ... }` (only `status: "ok"` is used).
 Also: `GET /v1/fingerprint` (read once at start: its `hash` becomes the config part `gateway.fingerprint`, its `attestKey` the part `gateway.attest.key`),
-`POST /v1/attest/headline_move` `{ configRoot, windowId, ply, gameId, fen, side, legalMoves, history, deadlineMs }` -> `{ attestation: {windowId, ply, positionHash, illegal, modelId, move, sig}, key }`
+`POST /v1/attest/headline_move` `{ configRoot, windowId, ply, fen, history, mode? }` (`legalMoves`, `side`, `gameId` and `deadlineMs` are ignored if sent) -> `{ attestation: {windowId, ply, positionHash, illegal, modelId, move, sig}, key, proof }`, 503 when the model could not answer (nothing signed)
 (the gateway needs `GATEWAY_ATTEST_KEY_FILE`, a 32-byte Ed25519 seed as 64 hex characters in a mounted file, mode 0600; without it the route answers 503),
 `POST /v1/question_screen` `{ question, context? }` -> `{ pass, reasons, matches }` (deterministic grader-phrase and injection screen for agents), `GET /v1/limits`
 (`verdictFrames`: min 2, max 8, creator Grade M default 6). A second gateway instance on the same ledger or attestation cache refuses to start (single-writer lease).

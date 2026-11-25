@@ -89,6 +89,14 @@ Ollama runs on the internal `llm` network only (no route out, reachable by the A
 `ollama-pull` job has internet access, so a foothold in the proof worker or agents cannot reach or reconfigure Ollama.
 If a model is missing the gateway sends that job to Haiku until you run the pull job again.
 
+**Pinning the Ollama models (P5-17).** The entrypoint refuses to serve a model unless it matches `OLLAMA_<ROLE>_MANIFEST`, the
+sha256 of the model's manifest file. The manifest names every layer (weights, projector, template, system prompt, parameters), so a pin covers
+the whole model, not only the weights; the small layers are re-hashed at every start (`OLLAMA_VERIFY_WEIGHTS=true` hashes the weights too).
+After `docker compose --profile setup run --rm ollama-pull` (with `OLLAMA_ALLOW_UNPINNED=true` the first time) run `ollama/pin.sh`, check
+the printed models are the ones you vetted, and put its lines in `.env`. The older weights-only pin (`OLLAMA_*_DIGEST`) is refused unless
+`OLLAMA_ALLOW_PARTIAL_PIN=true`. Until the models are pinned Ollama exits at start and compose restarts it at most 3 times
+(`OLLAMA_RESTART`, set `unless-stopped` once pinned); meanwhile the gateway uses Haiku. `ollama/test-entrypoint.sh` tests all of this against a fake `ollama`.
+
 Client addresses: Caddy overwrites `X-Forwarded-For` with the connecting address on every proxied service, and the
 indexer, relay and house runner believe it only from a private-network peer and only its last element; IPv6 clients are
 limited per /64. If you put a CDN or another proxy in front of Caddy, configure Caddy's `trusted_proxies` and keep
@@ -147,6 +155,38 @@ OLLAMA_MAX_LOADED_MODELS=1
 
 Host lines then go straight to Haiku 5.5 (a few hundred tokens per question, counted against the cap).
 
+## Headline games and independence (P4-01)
+
+The Engine Room's daily headline game is played by AI models. A gateway signature on a move proves only "signed by the key the operator
+named", which proves nothing against the operator, so a Real-mode stream (money at stake) takes calls on the headline game ONLY when an
+independent check of the moves exists. This is a switch on the house runner, `HEADLINE_REAL_STREAMS`:
+
+| value | headline game on Play-mode streams | on Real-mode streams |
+| --- | --- | --- |
+| `off` (default) | Claude and Gemini through the gateway, as before; labelled `operator-trusted` | no calls on it (the old no-call rule) |
+| `rederivable` | the gateway's pinned local model | the pinned local model; every move can be re-derived by anyone, labelled `gateway-attested` |
+| `independent-key` | cloud models | cloud models, the attestation key is held by a signer you do not control; the web verifies against that key from an independent source |
+
+What the gateway does for every signed move: it derives the legal moves from the FEN itself (a caller's list is ignored) and requires the move
+list to replay to that position; it applies its own committed deadline (a caller cannot shorten it); a timeout, cap, refusal or outage signs
+nothing (503, the Real-mode window voids, the runner never plays a signed decline for infrastructure trouble); a decision is made once per
+position and game, in a hash-chained log on the `gateway_data` volume (`attest.jsonl` with `attest.jsonl.head`) that the gateway refuses to
+start on if a line was deleted, edited or inserted or the file was truncated; the house runner keeps its own copy of what it saw
+(`attest-witness.jsonl`), so a gateway whose log and head were both rewritten is refused too. An unsigned `POST /v1/run headline_chess` answers from
+the same decision, so the model cannot be sampled for free first.
+
+To switch on the re-derivable game: set `OLLAMA_HEADLINE_MODEL` (an Ollama model name), run the pull job and `ollama/pin.sh`, put
+`OLLAMA_HEADLINE_MANIFEST` in `.env`, generate the attestation key, set `HEADLINE_REAL_STREAMS=rederivable`. The model, its manifest digest, the
+fixed prompt and the greedy decoding parameters go into the committed config root (`gateway.headline.model`); the verifier asks its own copy
+of that model for each move (`ollamaRederiver`) and requires the identical answer. Greedy decoding is reproducible on the same Ollama build and
+CPU architecture; a verifier on another build may see a mismatch, which is reported as a failure, never as a pass. The game then runs under the
+local model's own name (not under the Claude and Gemini names).
+
+The attestation key (needed for any attestation): `umask 077; mkdir -p keys/gateway; openssl rand -hex 32 > keys/gateway/attest.key;
+sudo chown 1000:1000 keys/gateway/attest.key; sudo chmod 600 keys/gateway/attest.key` and set `GATEWAY_ATTEST_KEY_FILE=/run/secrets/gateway/attest.key`.
+Only the gateway container mounts that directory (read-only) and the gateway refuses a key file that group or others can read. Run ONE gateway
+(`replicas: 1`): the decision log and the spend ledger are single-writer (a second instance is refused by their lease).
+
 ## Updating
 
 ```sh
@@ -177,6 +217,7 @@ the call loses, the smoke test calls again on a later window.
 Each service mounts only its own directory or file, read-only: `keys/agents/` (agents), `keys/house/` (house runner:
 keeper keypair and feed key), `keys/keeper/keeper.json` (keeper), `keys/proof/` (proof worker),
 `keys/settler/settler.json` (settler: a fee payer only, it pays settle fees and Verdict rent, so keep it funded but small).
+`keys/gateway/` (AI gateway: the headline attestation key `attest.key`, mounted at `/run/secrets/gateway`, nobody else gets it).
 Paths inside the containers are unchanged (`/keys/<file>`).
 
 ## Bridge settles (relay + settler)
@@ -188,6 +229,10 @@ connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the tran
 
 ## Public edge, limits and the settler payer (round 2)
 
+- Caddy rate limits are per client address and sized for a venue or campus NAT: `RL_API_EVENTS` 3000 and `RL_PROOF_EVENTS` 3000 (the indexer's own
+  read gate), `RL_LIVE_EVENTS` 1200, `RL_RELAY_EVENTS` 600 per minute. Roughly 150 people opening the app in one minute behind one address fit;
+  raise the values for bigger rooms, never below the services' own caps. IPv6 clients are keyed by their /64 (`map` in the Caddyfile).
+- The indexer image creates `/data` owned by `node`, so the settler's per-creator daily counters (`budget.json`, volume `settler_data`) persist.
 - Caddy blocks `/relay/settlers` and `/api/v1/admin/*` from the internet (404). The settler and the relay's admin writes use the internal network.
 - Caddy overwrites `X-Forwarded-For` with the real client address on `/api/*` and `/relay/*`. The indexer believes that header only from a
   private-network peer (the Caddy container) and uses it for every per-address limit (`POST /v1/questions`, WebSocket clients:
