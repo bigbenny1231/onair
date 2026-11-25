@@ -408,6 +408,23 @@ export class OnairClient {
     return out;
   }
 
+  /**
+   * Addresses of every account of one type (optionally filtered), with no account data: a getProgramAccounts with a zero-length
+   * dataSlice, so a scan costs 32 bytes per account instead of the whole account. Used by the keeper's incremental closeouts.
+   */
+  async addresses(program: OnairProgram, name: string, filters: { offset: number; bytes: string }[] = []): Promise<string[]> {
+    const disc = base58Encode(this.codec(program).accountDiscriminator(name));
+    const res = await this.rpc
+      .getProgramAccounts(this.ids[program], {
+        encoding: "base64",
+        commitment: this.commitment,
+        dataSlice: { offset: 0, length: 0 },
+        filters: [{ memcmp: { offset: 0n, bytes: disc, encoding: "base58" } }, ...filters.map((f) => ({ memcmp: { offset: BigInt(f.offset), bytes: f.bytes, encoding: "base58" as const } }))] as never,
+      } as never)
+      .send();
+    return (res as unknown as { pubkey: string }[]).map((r) => r.pubkey).sort();
+  }
+
   async now(): Promise<number> {
     // A skipped slot, a pruned block or a node without block-time answers with an RPC error: retry once on the next
     // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers).

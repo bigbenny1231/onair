@@ -88,6 +88,8 @@ export interface KeeperOptions {
   closeBudget?: number;
   /** A closeouts pass runs every this many passes (the first pass included). Default 15. */
   closeEveryPasses?: number;
+  /** Calls (and rides) read in full per closeouts pass; the rest wait their turn (a rotating cursor). Default 200. */
+  closeScan?: number;
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
   withdrawBatch?: number;
 }
@@ -104,6 +106,8 @@ export const RIDE_CLAIM_ESCAPE_SECS = 90 * 24 * 3600;
 export const SWEEP_WINDOW_SECS = 100 * 24 * 3600;
 export const PROOF_CLAIM_GRACE_SECS = 30 * 24 * 3600;
 export const DISPUTE_CLOSE_GRACE_SECS = 120 * 24 * 3600;
+/** A SETTLED / VOIDED call that needed no close this pass is read again after this long (its grace periods are days). */
+export const CLOSE_RECHECK_SECS = 3600;
 const VOID_NO_REVEAL = 1, VOID_STALE = 5;
 
 /** The verdict overturned a call's own (original) outcome: its dispute budget, seed share and riders' claims exist. */
@@ -169,7 +173,7 @@ export class Keeper {
   private readonly log: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
-  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "withdrawBatch">>;
+  private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "closeScan" | "withdrawBatch">>;
   private closePasses = 0;
   private passes = 0;
   private lastGood: { chain: number; wall: number } | null = null;
@@ -189,6 +193,7 @@ export class Keeper {
       concurrency: Math.max(1, o.concurrency ?? DEFAULT_CONCURRENCY),
       closeBudget: o.closeBudget ?? DEFAULT_CLOSE_BUDGET,
       closeEveryPasses: Math.max(1, o.closeEveryPasses ?? DEFAULT_CLOSE_EVERY_PASSES),
+      closeScan: Math.max(1, o.closeScan ?? 200),
       withdrawBatch: Math.max(1, o.withdrawBatch ?? DEFAULT_WITHDRAW_BATCH),
     };
   }
@@ -574,17 +579,34 @@ export class Keeper {
 
   private async closeCalls(now: number, budget: { left: number }): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
+    // Incremental (P5 judge): addresses only (no account data) for every SETTLED / VOIDED call, then at most `closeScan` of the
+    // ones that are due are read in full, from a rotating cursor; a call that needed nothing waits CLOSE_RECHECK_SECS before it is
+    // looked at again, and its positions are read per call (memcmp on Position.call) instead of every claimed position at once.
+    const addrs: string[] = [];
+    for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) addrs.push(...(await this.client.addresses("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])));
+    const live = new Set(addrs);
+    addrs.splice(0, addrs.length, ...[...live].sort());
+    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !live.has(k)) this.closeDue.delete(k);
+    if (!addrs.length) return out;
+    const due = addrs.filter((a) => (this.closeDue.get(a) ?? 0) <= now);
+    const start = due.findIndex((a) => a > this.callCursor);
+    const pick = (start < 0 ? due : [...due.slice(start), ...due.slice(0, start)]).slice(0, this.opt.closeScan);
+    if (pick.length) this.callCursor = pick[pick.length - 1]!;
     const finished: { address: string; data: CloseCall }[] = [];
-    for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) {
-      finished.push(...(await this.client.accounts<CloseCall>("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])).filter((c) => c.data.phase === phase));
-    }
-    if (!finished.length) return out;
+    await pooled(pick, this.opt.concurrency, async (address) => {
+      try {
+        const data = await this.client.account<CloseCall>("onair_calls", address, "Call");
+        if (data && (data.phase === PHASE.SETTLED || data.phase === PHASE.VOIDED)) finished.push({ address, data });
+      } catch (e) { this.log("keeper close skipped", { call: address, error: (e as Error).message }); }
+    });
     const byCall = new Map(finished.map((c) => [c.address, c]));
     const positions = new Map<string, { address: string; data: ClosePositionAcc }[]>();
-    for (const p of await this.client.accounts<ClosePositionAcc>("onair_calls", "Position", [{ offset: POSITION_CLAIMED_OFFSET, bytes: base58Encode(Uint8Array.of(1)) }])) {
-      if (!byCall.has(p.data.call) || !p.data.claimed) continue;
-      (positions.get(p.data.call) ?? positions.set(p.data.call, []).get(p.data.call)!).push(p);
-    }
+    await pooled(finished, this.opt.concurrency, async ({ address: call }) => {
+      try {
+        positions.set(call, (await this.client.accounts<ClosePositionAcc>("onair_calls", "Position", [{ offset: 8, bytes: call }, { offset: POSITION_CLAIMED_OFFSET, bytes: base58Encode(Uint8Array.of(1)) }])).filter((p) => p.data.claimed));
+      } catch (e) { this.log("keeper close skipped", { call, error: (e as Error).message }); }
+    });
+    void byCall;
     const streams = new Map<string, Promise<StreamAccount | null>>();
     const stream = (s: string) => (streams.has(s) ? streams.get(s)! : streams.set(s, this.client.account<StreamAccount>("onair_calls", s, "Stream")).get(s)!);
     const reads = { left: this.opt.closeBudget * 4 };
@@ -647,23 +669,42 @@ export class Keeper {
       }
       return acts;
     });
-    for (const r of results) out.push(...r);
+    results.forEach((r, k) => {
+      // acted on: look again next pass; nothing to do yet (grace, claims pending): wait before reading it again
+      this.closeDue.set(finished[k]!.address, r.length ? 0 : now + CLOSE_RECHECK_SECS);
+      out.push(...r);
+    });
     return out;
   }
 
+  /** Calls (and rides, keyed "ride:<address>") examined with nothing to do: not read again before this unix second. */
+  private readonly closeDue = new Map<string, number>();
+  private callCursor = "";
+  private rideCursor = "";
+
   private async closeRides(now: number, budget: { left: number }): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
+    const addrs: string[] = [];
+    for (const status of [RIDE.BUSTED, RIDE.ENDED]) addrs.push(...(await this.client.addresses("onair_calls", "RideRound", [{ offset: RIDE_STATUS_OFFSET, bytes: base58Encode(Uint8Array.of(status)) }])));
+    const live = new Set(addrs);
+    addrs.splice(0, addrs.length, ...[...live].sort());
+    for (const k of this.closeDue.keys()) if (k.startsWith("ride:") && !live.has(k.slice(5))) this.closeDue.delete(k);
+    const due = addrs.filter((a) => (this.closeDue.get(`ride:${a}`) ?? 0) <= now);
+    const start = due.findIndex((a) => a > this.rideCursor);
+    const pick = (start < 0 ? due : [...due.slice(start), ...due.slice(0, start)]).slice(0, this.opt.closeScan);
+    if (pick.length) this.rideCursor = pick[pick.length - 1]!;
     const rides = new Map<string, RideAcc>();
-    for (const status of [RIDE.BUSTED, RIDE.ENDED]) {
-      for (const r of await this.client.accounts<RideAcc>("onair_calls", "RideRound", [{ offset: RIDE_STATUS_OFFSET, bytes: base58Encode(Uint8Array.of(status)) }])) {
-        if (r.data.status === status) rides.set(r.address, r.data);
-      }
-    }
+    await pooled(pick, this.opt.concurrency, async (address) => {
+      try {
+        const r = await this.client.account<RideAcc>("onair_calls", address, "RideRound");
+        if (r && (r.status === RIDE.BUSTED || r.status === RIDE.ENDED)) rides.set(address, r);
+      } catch (e) { this.log("keeper close skipped", { ride: address, error: (e as Error).message }); }
+    });
     if (!rides.size) return out;
     const riders = new Map<string, { address: string; data: RidePositionAcc }[]>();
-    for (const p of await this.client.accounts<RidePositionAcc>("onair_calls", "RidePosition")) {
-      if (rides.has(p.data.ride)) (riders.get(p.data.ride) ?? riders.set(p.data.ride, []).get(p.data.ride)!).push(p);
-    }
+    await pooled([...rides.keys()], this.opt.concurrency, async (ride) => {
+      try { riders.set(ride, await this.client.accounts<RidePositionAcc>("onair_calls", "RidePosition", [{ offset: 8, bytes: ride }])); } catch (e) { this.log("keeper close skipped", { ride, error: (e as Error).message }); }
+    });
     const results = await pooled([...rides], this.opt.concurrency, async ([ride, r]) => {
       const acts: KeeperAction[] = [];
       try {
@@ -704,7 +745,10 @@ export class Keeper {
       }
       return acts;
     });
-    for (const r of results) out.push(...r);
+    [...rides.keys()].forEach((ride, k) => {
+      this.closeDue.set(`ride:${ride}`, results[k]!.length ? 0 : now + CLOSE_RECHECK_SECS);
+      out.push(...results[k]!);
+    });
     return out;
   }
 

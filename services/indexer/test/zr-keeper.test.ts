@@ -16,8 +16,18 @@ class Mock extends OnairClient {
   raws = new Map<string, any>();
   constructor() { super({ rpcUrl: "http://127.0.0.1:1" }); }
   // The keeper filters by phase / claimed / status itself as well, so returning every row is a faithful (stricter) fake.
-  async accounts(_p: any, name: string): Promise<any> { return this.lists[name] ?? []; }
-  async account(_p: any, addr: string, _name?: string): Promise<any> { return this.accs.has(addr) ? this.accs.get(addr) : null; }
+  // Position / RidePosition are read per call / ride (memcmp on the owner field): the fake filters the same way.
+  async accounts(_p: any, name: string, filters: { offset: number; bytes: string }[] = []): Promise<any> {
+    const key = filters.find((f) => f.offset === 8)?.bytes;
+    return (this.lists[name] ?? []).filter((r: any) => key === undefined || (r.data.call ?? r.data.ride) === key);
+  }
+  // incremental closeouts list addresses first (no data), then read the due ones
+  async addresses(_p: any, name: string): Promise<string[]> { return (this.lists[name] ?? []).map((r: any) => r.address).sort(); }
+  async account(_p: any, addr: string, _name?: string): Promise<any> {
+    if (this.accs.has(addr)) return this.accs.get(addr);
+    for (const rows of Object.values(this.lists)) { const r = rows.find((x: any) => x.address === addr); if (r) return r.data; }
+    return null;
+  }
   async fetchRaw(addr: string) { return this.raws.get(addr) ?? null; }
   async ix(_program: any, name: string, args: any, given: any): Promise<Instruction> {
     return { programAddress: ZERO, accounts: Object.entries(given).map(([k, v]) => ({ address: String(v), role: 1, k })), data: new Uint8Array(), name, args } as any;
@@ -229,5 +239,39 @@ describe("P5-02 OnairClient.send rebroadcast", () => {
     const c2 = new OnairClient({ rpcUrl: "http://127.0.0.1:1", pollMs: 5 });
     (c2 as any).rpc = fakeRpc({ confirmAfterPolls: 1, expireFirst: true }).rpc;
     await expect(c2.send([ix], { payer })).rejects.toThrow(/blockhash expired/);
+  });
+});
+
+describe("P1 close hooks and incremental closeouts (integration)", () => {
+  const V = (o: Record<string, unknown>) => ({ status: 4, original_outcome: 1, outcome: 2, ...o }) as any;
+  const C = (o: Record<string, unknown> = {}) => ({ phase: 2, outcome: 1, ride_claims_open: 0, settled_at: BigInt(NOW - 1000), ...o }) as any;
+  it("close_call waits for the riders' overturn claims (P1-05) until they are done or the 90 day escape passed", async () => {
+    const { rideClaimsDone, RIDE_CLAIM_ESCAPE_SECS } = await import("../src/keeper/keeper.ts");
+    expect(rideClaimsDone(V({}), C({ ride_claims_open: 2 }), NOW)).toBe(false);
+    expect(rideClaimsDone(V({}), C({ ride_claims_open: 0 }), NOW)).toBe(true);
+    expect(rideClaimsDone(V({}), C({ ride_claims_open: 2, settled_at: BigInt(NOW - RIDE_CLAIM_ESCAPE_SECS - 1) }), NOW)).toBe(true);
+    expect(rideClaimsDone(V({ status: 2 }), C({ ride_claims_open: 2 }), NOW)).toBe(true); // not overturned: nothing to claim
+  });
+  it("the dispute remainder is pending after an overturn or an unpaid house void penalty, inside the sweep window only (P1-11)", async () => {
+    const { remainderPending, SWEEP_WINDOW_SECS } = await import("../src/keeper/keeper.ts");
+    expect(remainderPending(V({}), C(), false, NOW)).toBe(true);
+    expect(remainderPending(V({ status: 2 }), C(), false, NOW)).toBe(false);
+    expect(remainderPending(null, C({ phase: 3, void_reason: 1, void_penalty_set: true, void_penalty: 10n, void_penalty_paid: 4n }), true, NOW)).toBe(true);
+    expect(remainderPending(null, C({ phase: 3, void_reason: 1, void_penalty_set: true, void_penalty: 10n, void_penalty_paid: 10n }), true, NOW)).toBe(false);
+    expect(remainderPending(V({}), C({ settled_at: BigInt(NOW - SWEEP_WINDOW_SECS - 1) }), false, NOW)).toBe(false);
+  });
+  it("a call that needed nothing is not read again until the recheck delay has passed", async () => {
+    const { c, keeper, stream } = await world();
+    const callAddr = (await generateKeyPairSigner()).address;
+    // settled a moment ago, positions still open and none claimed: nothing to do
+    c.lists.Call = [{ address: callAddr, data: call(stream, { settled_at: BigInt(NOW - 5) }) }];
+    let reads = 0;
+    const inner = c.account.bind(c);
+    c.account = (async (...a: any[]) => { if (a[2] === "Call") reads++; return (inner as any)(...a); }) as never;
+    await keeper.closeouts(NOW);
+    await keeper.closeouts(NOW + 60);
+    expect(reads).toBe(1);
+    await keeper.closeouts(NOW + 4000);
+    expect(reads).toBe(2);
   });
 });
