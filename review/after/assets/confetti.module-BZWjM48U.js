@@ -1,0 +1,1 @@
+export{t as default}from"./confetti.module-CAXNRs-2.js";
