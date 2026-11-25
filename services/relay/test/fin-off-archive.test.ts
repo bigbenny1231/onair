@@ -100,6 +100,28 @@ describe("sealing, the day ledger and the HTTP routes", () => {
     expect(l.proof("hilo", 99)).toBeUndefined();
     expect(utcDay(t)).toBe("2026-11-25");
   });
+  it("fin-off2: a finished day's tree is built once however many proofs and digests are asked, and rows older than 60 days leave memory while the relay runs", () => {
+    let t = T0;
+    const l = new DigestLedger(undefined, () => t);
+    for (let w = 0; w < 200; w++) l.add("botball", w, windowLeaf({ ...W, windowId: w }), t);
+    t += 86_400_000; // the day is over
+    const before = l.builds;
+    const root = l.digest("2026-11-24")!.root;
+    for (let i = 0; i < 50; i++) { l.digest("2026-11-24"); l.proof("botball", i * 3); l.days(); }
+    expect(l.builds - before).toBe(1);
+    expect(foldProof(l.proof("botball", 150)!.leaf, l.proof("botball", 150)!.path)).toBe(root);
+    // today's (open) day is rebuilt per request, never frozen: a window sealed into it shows up
+    l.add("hilo", 1, windowLeaf({ ...W, channel: "hilo", windowId: 1 }), t);
+    const open1 = l.digest("2026-11-25")!.root;
+    l.add("hilo", 2, windowLeaf({ ...W, channel: "hilo", windowId: 2 }), t);
+    expect(l.digest("2026-11-25")!.root).not.toBe(open1);
+    // 61 days later a new seal prunes the old day from memory (it used to be pruned only at load)
+    t += 61 * 86_400_000;
+    l.add("hilo", 3, windowLeaf({ ...W, channel: "hilo", windowId: 3 }), t);
+    expect(l.days()).toEqual([utcDay(t)]);
+    expect(l.size()).toBe(1);
+    expect(l.proof("botball", 5)).toBeUndefined();
+  });
   it("GET /house/archive/digest lists the days, returns a day's leaves and a window's proof; bad days are refused", async () => {
     let t = T0;
     const house = new HouseHub({ feedUrl: "", httpUrl: "", log, archiveSealMs: 10, now: () => t });
