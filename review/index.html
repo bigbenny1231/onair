@@ -110,6 +110,8 @@ function dedupe(list) { const seen = new Set(); return list.filter(x => { const 
   if (mode === "view") {
     const win = await load(ROUTES[0]); const y = +(q.get("y") || 0);
     if (y) { win.scrollTo(0, y); await sleep(1000); }
+    const tx = q.get("text");
+    if (tx) { const el = [...win.document.querySelectorAll("h1,h2,h3,h4,span,div,p")].find(e => e.childElementCount < 3 && (e.textContent || "").trim() === tx); if (el) { el.scrollIntoView({ block: "start" }); win.scrollBy(0, -(+(q.get("off") || 90))); await sleep(1200); } }
     st.textContent = "ready " + build + " " + W + " " + ROUTES[0] + " y=" + y; return;
   }
   const all = []; const done = new Set();
