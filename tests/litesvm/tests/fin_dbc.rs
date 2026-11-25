@@ -253,8 +253,7 @@ fn run_shape(s: &Shape) -> Value {
         patch(&mut a.data);
         t.env.svm.set_account(cfg, a).unwrap();
     }
-    let cfg_b64 = b64(&t.env.account(&cfg).unwrap().data);
-    let pool_b64 = b64(&t.env.account(&k.pool).unwrap().data);
+    let cfg_b64 = config_b64(&t.env, &cfg);
     let user = t.env.funded();
     let qacct = t.env.token_account(&k.quote, &user.pubkey(), u64::MAX / 4);
     let bacct = t.base_ata(&k, &user.pubkey());
@@ -306,12 +305,19 @@ fn run_shape(s: &Shape) -> Value {
             }
         }
     }
-    json!({ "name": s.name, "note": s.note, "exact": s.exact, "real": s.real, "config": cfg_b64, "pool": pool_b64, "steps": steps })
+    json!({ "name": s.name, "note": s.note, "exact": s.exact, "real": s.real, "config": cfg_b64, "steps": steps })
 }
 
 #[allow(non_snake_case)]
 fn LAST_CFG_KEY() -> Pubkey {
     coins_flow::last_cfg()
+}
+
+/// The config account's bytes with the one random key (leftover_receiver, the test payer) zeroed so the fixture is reproducible.
+fn config_b64(env: &Env, cfg: &Pubkey) -> String {
+    let mut d = env.account(cfg).unwrap().data;
+    d[8 + 64..8 + 96].fill(0);
+    b64(&d)
 }
 
 fn b64(d: &[u8]) -> String {
@@ -351,8 +357,7 @@ fn graduated_shape() -> Value {
     create_dbc_config(&mut t.env, params, quote).map_err(|e| e.meta.logs.join("\n")).unwrap();
     let cfg = LAST_CFG_KEY();
     let k = open_pool(&mut t, cfg, quote);
-    let cfg_b64 = b64(&t.env.account(&cfg).unwrap().data);
-    let pool_b64 = b64(&t.env.account(&k.pool).unwrap().data);
+    let cfg_b64 = config_b64(&t.env, &cfg);
     let user = t.env.funded();
     let (_tokens, _spent) = t.buy_to_graduation(&k, &user, 20_000 * PTS);
     let st = snap(&t.env, &k.pool);
@@ -371,5 +376,5 @@ fn graduated_shape() -> Value {
             "ok": false, "error": error_name(&e.meta.logs),
         }));
     }
-    json!({ "name": "play_graduated", "note": "the curve is full (and, once migrated, the pool is on DAMM): not tradable on DBC, never exact", "exact": false, "real": false, "config": cfg_b64, "pool": pool_b64, "steps": steps })
+    json!({ "name": "play_graduated", "note": "the curve is full (and, once migrated, the pool is on DAMM): not tradable on DBC, never exact", "exact": false, "real": false, "config": cfg_b64, "steps": steps })
 }

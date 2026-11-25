@@ -11,7 +11,7 @@ import { dbcMath } from "../src";
 import { getPoolConfigDecoder } from "../src/generated/dbc/accounts/poolConfig";
 
 interface Step { op: "buy" | "sell" | "warp"; secs?: number; amountIn?: string; sqrtBefore?: string; quoteReserveBefore?: string; isMigratedBefore?: number; migrationProgressBefore?: number; ok?: boolean; out?: string; sqrtAfter?: string; error?: string }
-interface Pool { name: string; note: string; exact: boolean; real: boolean; config: string; pool: string; steps: Step[] }
+interface Pool { name: string; note: string; exact: boolean; real: boolean; config: string; steps: Step[] }
 const doc = JSON.parse(readFileSync(new URL("./vectors/dbc_golden.json", import.meta.url), "utf8")) as { pools: Pool[] };
 const cfgOf = (p: Pool) => getPoolConfigDecoder().decode(Buffer.from(p.config, "base64"));
 const poolOf = (s: Step) => ({ sqrtPrice: BigInt(s.sqrtBefore!), isMigrated: s.isMigratedBefore, migrationProgress: s.migrationProgressBefore, quoteReserve: BigInt(s.quoteReserveBefore!) });
