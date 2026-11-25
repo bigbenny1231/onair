@@ -87,8 +87,47 @@ describe("P5-08 relay archives signed house events", () => {
     // the live tail came back too: the next window's anchor chain starts where it left off
     again.onUpstream(batch([{ type: "phase", channel: "botball", phase: "open", windowId: 6, question: { id: 1, text: "Q?" }, secretHash: "aa", sig: "s6" }]));
     expect(again.archiveOf("botball", 6)!.live.length).toBeGreaterThan(0);
-    writeFileSync(archivePath, readFileSync(archivePath, "utf8").slice(0, 20));
-    expect(new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath }).archiveOf("botball", 5)).toBeUndefined();
+    again.stop();
+    // a damaged window file loses only that window
+    const file = join(`${archivePath}.d`, "botball-5.json");
+    writeFileSync(file, readFileSync(file, "utf8").slice(0, 20));
+    const damaged = new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath });
+    expect(damaged.archiveOf("botball", 5)).toBeUndefined();
+    expect(damaged.archiveOf("botball", 6)).toBeDefined();
+  });
+  it("writes only the windows that changed (one file per window), removes dropped ones, and migrates the older single-file snapshot", async () => {
+    const { mkdtempSync, writeFileSync, readFileSync, existsSync, readdirSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    let t = 1_000;
+    const archivePath = join(mkdtempSync(join(tmpdir(), "relay-archive-")), "archive.json");
+    const h = new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath, archiveMaxWindows: 2, now: () => t });
+    window(h, 5); window(h, 6);
+    h.saveArchive();
+    const dir = `${archivePath}.d`;
+    expect(readdirSync(dir).sort()).toEqual(["botball-5.json", "botball-6.json", "tail.json"]);
+    // a sentinel in window 5's file survives a save that only touched window 6: window 5 is not rewritten
+    writeFileSync(join(dir, "botball-5.json"), "SENTINEL");
+    h.onUpstream(batch([{ type: "checkpoint", channel: "botball", windowId: 6, tick: 9, stateHash: "x", prevDigest: "y", sig: "z", inWindow: true }]));
+    h.saveArchive();
+    expect(readFileSync(join(dir, "botball-5.json"), "utf8")).toBe("SENTINEL");
+    expect(JSON.parse(readFileSync(join(dir, "botball-6.json"), "utf8")).events.length).toBeGreaterThan(2);
+    // a third window evicts the oldest: its file is removed on the next save
+    window(h, 7);
+    h.saveArchive();
+    expect(existsSync(join(dir, "botball-5.json"))).toBe(false);
+    expect(existsSync(join(dir, "botball-7.json"))).toBe(true);
+    // the old single-file snapshot is read once, written into the directory and set aside
+    const legacy = join(mkdtempSync(join(tmpdir(), "relay-archive-")), "archive.json");
+    const src = new HouseHub({ feedUrl: "", httpUrl: "", log });
+    window(src, 9);
+    writeFileSync(legacy, JSON.stringify({ v: 1, windows: [(src as any).archive.get("botball:9")], liveTail: {} }));
+    const mig = new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath: legacy });
+    expect(mig.archiveOf("botball", 9)).toBeDefined();
+    mig.stop();
+    expect(existsSync(join(`${legacy}.d`, "botball-9.json"))).toBe(true);
+    expect(existsSync(legacy)).toBe(false);
+    expect(new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath: legacy }).archiveOf("botball", 9)).toBeDefined();
   });
   it("is bounded: events per window, windows in all, and dropped after the retention", () => {
     let t = 1_000;
