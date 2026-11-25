@@ -233,6 +233,7 @@ export enum QuorumVaultsEvent {
   Unpaused,
   VaultInitialized,
   WithdrawCancelled,
+  WithdrawPartiallyProcessed,
   WithdrawProcessed,
   WithdrawRequested,
   WithdrawalsCranked,
@@ -450,6 +451,17 @@ export function identifyQuorumVaultsEvent(
     )
   ) {
     return QuorumVaultsEvent.WithdrawCancelled;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([4, 68, 159, 98, 48, 203, 73, 54]),
+      ),
+      0,
+    )
+  ) {
+    return QuorumVaultsEvent.WithdrawPartiallyProcessed;
   }
   if (
     containsBytes(

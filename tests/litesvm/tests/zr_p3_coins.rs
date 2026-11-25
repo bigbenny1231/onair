@@ -1,7 +1,8 @@
 //! Zero-residual round, package P3 (onair_coins): P3-01 .. P3-09. Every test fails on the previous program.
 use onair_coins::{
     accounts as ca, action, fund_status, instruction as ci, meta_hash, vote_status, Coin, CoinsConfig, CoinsError, CreatorFund,
-    PayeeApproval, Screening, Vote, ANTI_SNIPE_SECS, MAX_SNIPE_EXTENSIONS, PAYEE_TIMELOCK_SECS,
+    PayeeApproval, Screening, Vote, ANTI_SNIPE_SECS, KNOWN_PAYEE_DELAY_SECS, MAX_SNIPE_EXTENSIONS, PAYEE_BUDGET_MULT,
+    PAYEE_TIMELOCK_SECS,
 };
 use onair_litesvm_tests::coins_helpers::*;
 #[path = "../src/coins_flow.rs"]
@@ -94,9 +95,13 @@ fn p3_01_new_payee_needs_the_bar_and_the_timelock_then_is_approved() {
     assert_eq!(t.env.balance(&dest), 50 * PTS);
     let pa: PayeeApproval = t.env.fetch(&t.payee_pda(&k, &dest));
     assert_eq!((pa.owner, pa.coin, pa.spends), (fresh.pubkey(), k.coin, 1));
+    assert_eq!(pa.fund_budget, 50 * PTS * PAYEE_BUDGET_MULT, "NF-6: the approval carries a budget");
+    assert_eq!(pa.expires_at, pa.approved_at + onair_coins::PAYEE_APPROVAL_TTL_SECS, "NF-6: and expires");
 
-    // the approved payee is paid by an ordinary money vote (12.5% yes), with no timelock
+    // the approved payee is paid by an ordinary money vote (12.5% yes), after only the short known-payee delay (NF-6)
     let again = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, circ / 8, 0);
+    expect_err(t.spend(&k, &again, dest), e(CoinsError::PayeeTimelock), "known payees wait the short delay too");
+    t.env.warp(KNOWN_PAYEE_DELAY_SECS);
     t.spend(&k, &again, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(t.env.balance(&dest), 100 * PTS);
     assert_eq!(t.env.fetch::<PayeeApproval>(&t.payee_pda(&k, &dest)).spends, 2);
@@ -112,10 +117,12 @@ fn p3_01_new_payee_needs_the_bar_and_the_timelock_then_is_approved() {
     expect_err(t.spend(&k, &c2, cdest), e(CoinsError::PayeeBar), "creator payee stays under the bar");
 }
 
-/// P3-01 (1): a holder with 1% of the circulating supply vetoes a passed spend inside its timelock; the vote is dead,
-/// holders may pass a new one. Smaller holders, late vetoes, spent votes and non-spend votes cannot be vetoed.
+/// NF-2: a veto is a staked challenge. A 1% holder stakes tokens (locked in the vote's escrow until the lock runs
+/// out); a small stake does not cancel a spend that holders backed strongly (the vote is overridden by its own yes
+/// weight); a stake worth more than half of the yes tally cancels it. The creator wallet cannot veto, smaller holders,
+/// late vetoes, spent votes and non-spend votes cannot be vetoed.
 #[test]
-fn p3_01_a_one_percent_holder_vetoes_a_passed_spend_inside_the_timelock() {
+fn p3_01_a_staked_veto_cancels_a_passed_spend_only_when_it_outweighs_half_the_yes_tally() {
     let mut t = setup();
     let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
     fee_fund(&mut t, &k, 1_000 * PTS);
@@ -125,30 +132,51 @@ fn p3_01_a_one_percent_holder_vetoes_a_passed_spend_inside_the_timelock() {
     let dest = t.quote_account(&k, &fresh.pubkey(), 0);
     let vote = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, circ * 2 / 5, 0);
     let v = t.env.fetch::<Vote>(&vote);
-    assert_eq!(v.veto_floor, circ / 100);
+    assert!(v.veto_floor >= circ / 100, "at least 1% of the circulating supply (the holders' own buys raise it)");
     assert!(v.passed_at > 0);
 
     let small = holder(&mut t, &k, circ / 200);
     expect_err(t.veto(&k, &vote, &small), e(CoinsError::VetoTooSmall), "half a percent cannot veto");
-    let big = holder(&mut t, &k, circ / 50);
-    let m = t.veto(&k, &vote, &big).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // the creator wallet cannot veto, whatever it holds
+    let (cacct, _) = t.buy(&k, &creator, PTS / 100);
+    t.set_base_balance(&cacct, circ / 2);
+    expect_err(t.veto(&k, &vote, &creator), e(CoinsError::CreatorCannotVeto), "creator wallet");
+    // a 2% holder stakes: it is locked, and 2% x 2 is far under the 40% yes tally: the spend stays alive
+    let two = holder(&mut t, &k, circ / 50);
+    let m = t.veto(&k, &vote, &two).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(!events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled);
+    assert_eq!(t.env.balance(&ata(&two.pubkey(), &k.base, &TOKEN_2022)), 0, "the stake leaves the wallet: no flash veto");
+    assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::PASSED);
+    expect_err(t.release_veto(&k, &vote, &two), e(CoinsError::VetoLocked), "stake is locked");
+    // a whale staking 25% (x2 = 50% > 40% yes) cancels it
+    let whale = holder(&mut t, &k, circ / 4);
+    let m = t.veto(&k, &vote, &whale).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(events::<onair_coins::VoteVetoed>(&m.logs).len(), 1);
     assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::VETOED);
     t.env.warp(TL);
     expect_err(t.spend(&k, &vote, dest), e(CoinsError::VoteConsumed), "a vetoed vote cannot pay");
-    expect_err(t.veto(&k, &vote, &big), e(CoinsError::NotVetoable), "veto twice");
-
-    // holders re-vote and pass it again
+    expect_err(t.veto(&k, &vote, &whale), e(CoinsError::NotVetoable), "veto twice");
+    // holders re-vote and pass it; the whale's tokens are still locked from the first veto, so it cannot veto again,
+    // and a re-vote with more yes weight than twice any stake is not cancellable by a small one anyway
     let again = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, circ * 2 / 5, 0);
+    expect_err(t.veto(&k, &again, &whale), e(CoinsError::VetoTooSmall), "locked tokens cannot be staked again (balance is 0)");
     t.env.warp(TL);
     t.spend(&k, &again, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(t.env.balance(&dest), 50 * PTS);
+    // the stakes come home after their lock (max(48 h, max vote length) = 7 days here)
+    t.env.warp(7 * DAY);
+    t.release_veto(&k, &vote, &whale).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    t.release_veto(&k, &vote, &two).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&ata(&whale.pubkey(), &k.base, &TOKEN_2022)), circ / 4);
+    assert_eq!(t.env.balance(&ata(&two.pubkey(), &k.base, &TOKEN_2022)), circ / 50);
+    assert!(!t.env.exists(&veto_pda(&vote, &whale.pubkey())), "the stake account closes");
 
     // too late: the timelock has run out
     let w2 = t.env.funded();
     let dest2 = t.quote_account(&k, &w2.pubkey(), 0);
     let late = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest2, 50 * PTS, circ * 2 / 5, 0);
     t.env.warp(TL);
+    let big = holder(&mut t, &k, circ / 2);
     expect_err(t.veto(&k, &late, &big), e(CoinsError::NotVetoable), "veto after the timelock");
     t.spend(&k, &late, dest2).unwrap();
     expect_err(t.veto(&k, &late, &big), e(CoinsError::NotVetoable), "veto after the spend");
@@ -159,6 +187,233 @@ fn p3_01_a_one_percent_holder_vetoes_a_passed_spend_inside_the_timelock() {
     t.env.warp(600);
     t.execute(&sig).unwrap();
     expect_err(t.veto(&k, &sig, &big), e(CoinsError::NotVetoable), "not a spend vote");
+}
+
+/// NF-2: the veto floor is live: tokens that entered circulation after the vote was created raise it, so a holder that
+/// met the creation-time 1% cannot veto with less than 1% of today's circulating supply; and vote floors at execution
+/// are the larger of the snapshot and the live value.
+#[test]
+fn nf2_vote_floors_follow_the_live_circulating_supply() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    fee_fund(&mut t, &k, 1_000 * PTS);
+    let supply = t.env.supply(&k.base);
+    t.set_circulating(&k, supply / 10);
+    let creator = t.creator.insecure_clone();
+    let fresh = t.env.funded();
+    let dest = t.quote_account(&k, &fresh.pubkey(), 0);
+    let vote = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, 0, 600, None).unwrap();
+    let v0 = t.env.fetch::<Vote>(&vote);
+    assert_eq!(v0.quorum_floor, supply / 100);
+    cast_new(&mut t, &k, &vote, 0, supply / 4);
+    // the curve sells tokens during the vote: circulating grows 5x before it is settled
+    t.set_circulating(&k, supply / 2);
+    t.env.warp(600);
+    t.execute(&vote).unwrap();
+    let v1 = t.env.fetch::<Vote>(&vote);
+    assert_eq!((v1.quorum_floor, v1.payee_floor, v1.veto_floor), (supply / 20, supply / 8, supply / 200), "floors rose to the live values");
+    assert_eq!(v1.status, vote_status::PASSED);
+    // a 1% holder of the OLD circulating supply (0.2% of the new) cannot veto
+    let h = holder(&mut t, &k, supply / 1000);
+    expect_err(t.veto(&k, &vote, &h), e(CoinsError::VetoTooSmall), "stale snapshot floor");
+    // floors never fall: shrinking circulating keeps the snapshot
+    t.set_circulating(&k, 1);
+    let vote2 = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, 0, 600, None).unwrap();
+    let before = t.env.fetch::<Vote>(&vote2).quorum_floor;
+    t.set_circulating(&k, supply / 2);
+    t.env.warp(600);
+    t.execute(&vote2).unwrap();
+    assert!(t.env.fetch::<Vote>(&vote2).quorum_floor >= before);
+}
+
+/// NF-7: after graduation the admin or keeper binds the DAMM pool's base vault; its tokens are pool liquidity, not
+/// circulating supply, so floors drop it; once bound it must be passed. Anyone else cannot bind.
+#[test]
+fn nf7_floors_exclude_the_bound_damm_pool_vault() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    fee_fund(&mut t, &k, 1_000 * PTS);
+    let supply = t.env.supply(&k.base);
+    t.set_circulating(&k, supply); // nothing left on the curve: graduated
+    let creator = t.creator.insecure_clone();
+    let fresh = t.env.funded();
+    let dest = t.quote_account(&k, &fresh.pubkey(), 0);
+    let before = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, PTS, 0, 600, None).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&before).quorum_floor, supply / 10);
+    // a token account of the base mint owned by the DAMM pool authority holds 60% of the supply
+    let damm_auth = pda(&[b"pool_authority"], &onair_coins::DAMM_V2_ID);
+    let vault = t.base_ata(&k, &damm_auth);
+    t.set_base_balance(&vault, supply * 6 / 10);
+    let bind = |t: &mut T, who: &Keypair, vault: Pubkey, _base: Pubkey, coin: Pubkey| {
+        t.env.send(
+            &[ix(
+                COINS,
+                ca::BindDammVault { config: config_pda(), coin, damm_vault: vault, damm_pool_authority: damm_auth, signer: who.pubkey() },
+                ci::BindDammVault {},
+            )],
+            &[who],
+        )
+    };
+    let rando = t.env.funded();
+    expect_err(bind(&mut t, &rando, vault, k.base, k.coin), e(CoinsError::NotAdminOrKeeper), "random signer");
+    // a vault not owned by the DAMM authority is refused
+    let not_damm = t.base_ata(&k, &rando.pubkey());
+    let keeper = t.keeper.insecure_clone();
+    expect_fail(bind(&mut t, &keeper, not_damm, k.base, k.coin), "vault not owned by the DAMM authority");
+    bind(&mut t, &keeper, vault, k.base, k.coin).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, vault);
+    // floors now count only the 40% outside the pool
+    let after = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, PTS, 0, 600, None).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&after).quorum_floor, supply * 4 / 100);
+    // the bound vault must be passed
+    let id = t.env.fetch::<Coin>(&k.coin).next_vote;
+    let vote = t.vote_pda(&k, id);
+    let r = t.env.send(
+        &[ix(
+            COINS,
+            ca::CreateVote {
+                config: config_pda(),
+                coin: k.coin,
+                vote,
+                escrow: pda(&[onair_coins::seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
+                base_mint: k.base,
+                base_vault: dbc_vault(&k.base, &k.pool),
+                damm_vault: None,
+                fund: None,
+                proposer_token: None,
+                proposer: creator.pubkey(),
+                base_token_program: TOKEN_2022,
+                system_program: SYS,
+            },
+            ci::CreateVote {
+                vote_action: action::HOLDER_FUND_SPEND,
+                target: dest,
+                amount: PTS,
+                param: 0,
+                question_hash: h("q"),
+                duration_secs: 600,
+            },
+        )],
+        &[&creator],
+    );
+    expect_err(r, e(CoinsError::DammVaultRequired), "bound vault omitted");
+}
+
+/// NF-6: an approval expires after its TTL and carries a budget; a spend over the remaining budget or after expiry is
+/// an unknown payee again (payee bar and timelock).
+#[test]
+fn nf6_payee_approval_expires_and_has_a_budget() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    fee_fund(&mut t, &k, 4_000 * PTS); // weekly cap 1000 PTS
+    let circ = circulating(&mut t, &k);
+    let creator = t.creator.insecure_clone();
+    let fresh = t.env.funded();
+    let dest = t.quote_account(&k, &fresh.pubkey(), 0);
+    let first = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, circ * 2 / 5, 0);
+    t.env.warp(TL);
+    t.spend(&k, &first, dest).unwrap();
+    let pa: PayeeApproval = t.env.fetch(&t.payee_pda(&k, &dest));
+    assert_eq!(pa.fund_budget, 200 * PTS);
+    // over the budget: a 12.5% vote for 250 PTS is not enough any more
+    let big = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 250 * PTS, circ / 8, 0);
+    t.env.warp(TL);
+    expect_err(t.spend(&k, &big, dest), e(CoinsError::PayeeBar), "over the approval's budget");
+    // within it: 150 PTS goes through after the short delay and the budget shrinks
+    let ok = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 150 * PTS, circ / 8, 0);
+    t.env.warp(KNOWN_PAYEE_DELAY_SECS);
+    t.env.warp(7 * DAY);
+    t.spend(&k, &ok, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<PayeeApproval>(&t.payee_pda(&k, &dest)).fund_budget, 50 * PTS);
+    // after the TTL even a small spend needs the bar again
+    t.env.warp(onair_coins::PAYEE_APPROVAL_TTL_SECS);
+    let late = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 10 * PTS, circ / 8, 0);
+    t.env.warp(TL);
+    expect_err(t.spend(&k, &late, dest), e(CoinsError::PayeeBar), "expired approval");
+    let strong = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 10 * PTS, circ * 2 / 5, 0);
+    t.env.warp(TL);
+    t.spend(&k, &strong, dest).unwrap();
+    assert!(t.env.fetch::<PayeeApproval>(&t.payee_pda(&k, &dest)).expires_at > t.env.now());
+}
+
+/// NF-8: base tokens that reached holder_base outside the claim paths are booked by the permissionless sync.
+#[test]
+fn nf8_unbooked_holder_base_balance_can_be_synced() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    t.claim_fees(&k).unwrap(); // creates holder_base
+    let hb = pda(&[onair_coins::seeds::HOLDER_BASE, k.coin.as_ref()], &COINS);
+    let sync = |t: &mut T| {
+        t.env.send(&[ix(COINS, ca::SyncHolderBase { coin: k.coin, holder_base: hb }, ci::SyncHolderBase {})], &[])
+    };
+    expect_err(sync(&mut t), e(CoinsError::NothingToSync), "nothing unbooked");
+    t.set_base_balance(&hb, 8_000 * TOK);
+    sync(&mut t).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).holder_base_in, 8_000 * TOK);
+    expect_err(sync(&mut t), e(CoinsError::NothingToSync), "already booked");
+    // a spend then raises the out counter, and the books still balance
+    t.set_coin(&k, |c| c.holder_base_out = 1_000 * TOK);
+    t.set_base_balance(&hb, 7_500 * TOK); // 8000 in - 1000 out = 7000 expected; 500 arrived outside
+    sync(&mut t).unwrap();
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).holder_base_in, 8_500 * TOK);
+}
+
+/// P3-01 (d): sock-puppet backers. The approval bar is 2/3 of the outside money, so puppets funded by the creator must
+/// out-fund the honest backers two to one; a backer token account delegated to the creator is refused. (A creator
+/// can still fund puppets from fresh wallets: that residual is documented, not detectable on chain.)
+#[test]
+fn p3_01_sock_puppet_backers_need_two_thirds_of_the_outside_money() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    let creator = t.creator.insecure_clone();
+    let deadline = t.env.now() + DAY;
+    let fund = t.create_fund(&k, &creator, 100 * PTS, deadline, vec![10_000]).unwrap();
+    let (honest, puppet) = (t.env.funded(), t.env.funded());
+    let h_src = t.quote_account(&k, &honest.pubkey(), 300 * PTS);
+    let p_src = t.quote_account(&k, &puppet.pubkey(), 400 * PTS);
+    t.contribute(&k, &fund, &honest, h_src, 300 * PTS).unwrap();
+    // a token account the creator can spend from is the creator's money
+    let mut acc = t.env.account(&p_src).unwrap();
+    acc.data[72..76].copy_from_slice(&1u32.to_le_bytes());
+    acc.data[76..108].copy_from_slice(creator.pubkey().as_ref());
+    t.env.svm.set_account(p_src, acc).unwrap();
+    expect_err(t.contribute(&k, &fund, &puppet, p_src, 400 * PTS), e(CoinsError::CreatorDelegated), "delegated to the creator");
+    let mut acc = t.env.account(&p_src).unwrap();
+    acc.data[72..76].copy_from_slice(&0u32.to_le_bytes());
+    t.env.svm.set_account(p_src, acc).unwrap();
+    t.contribute(&k, &fund, &puppet, p_src, 400 * PTS).unwrap();
+    t.env.set_time(deadline);
+    let ct = t.quote_account(&k, &creator.pubkey(), 0);
+    let v0 = money_vote_release(&mut t, &k, fund, 0);
+    // the puppet is 57% of the outside money: under 2/3, so the honest backer who stays silent (or says no) stalls it
+    t.vote_milestone(&fund, &puppet, true).unwrap();
+    expect_err(t.release(&k, &fund, &v0, ct), e(CoinsError::BackerApproval), "57% is under 2/3");
+    t.vote_milestone(&fund, &honest, true).unwrap();
+    t.release(&k, &fund, &v0, ct).map_err(|e| e.meta.logs.join("\n")).unwrap();
+}
+
+/// P3-06: the production default mask blocks the harmful bits and lets advisory ones register; tests use u32::MAX.
+#[test]
+fn p3_06_production_default_mask_blocks_harm_but_not_advisory_flags() {
+    use onair_coins::risk::*;
+    assert_eq!(DEFAULT_BLOCKING_MASK & (PARODY | NEEDS_REVIEW | POLITICAL), 0, "advisory bits do not block");
+    for b in [SCAM, IMPERSONATION, HATE_OR_HARASSMENT, SEXUAL_CONTENT, COPYRIGHT_OR_TRADEMARK, MISLEADING_CLAIMS] {
+        assert_ne!(DEFAULT_BLOCKING_MASK & b, 0);
+    }
+    let mut t = setup();
+    let admin = t.admin.insecure_clone();
+    let mut p = params(t.screener.pubkey(), t.keeper.pubkey(), t.dbc_cfg, t.pts);
+    p.blocking_risk_mask = DEFAULT_BLOCKING_MASK;
+    t.env.ok(&[set_config_ix(&admin.pubkey(), p, None)], &[&admin]);
+    let creator = t.creator.insecure_clone();
+    let (name, sym, uri) = ("PixelMarrow", "MARROW", "https://onair.example/coins/MARROW.json");
+    let mh = meta_hash(name, sym, uri);
+    let content = h("screened content");
+    let m1 = Keypair::new();
+    attest_raw(&mut t, &m1.pubkey(), &creator.pubkey(), true, SCAM | PARODY, mh, content).unwrap();
+    expect_err(register_with(&mut t, &m1, name, sym, uri, content), e(CoinsError::RiskFlagged), "scam bit blocks");
+    attest_raw(&mut t, &m1.pubkey(), &creator.pubkey(), true, PARODY | NEEDS_REVIEW, mh, content).unwrap();
+    register_with(&mut t, &m1, name, sym, uri, content).map_err(|e| e.meta.logs.join("\n")).unwrap();
 }
 
 /// P3-01 (2): backers vote on every milestone, weighted by contribution; the release needs backers holding half of the
@@ -357,6 +612,7 @@ fn p3_04_base_spend_is_capped_per_week() {
     assert_eq!(t.env.balance(&dest) - before, 1_000 * TOK);
     // the payee is approved now, yet a second spend in the same week hits the cap
     let second = money_vote(&mut t, &k, &creator, action::HOLDER_BASE_SPEND, dest, 100 * TOK, circ / 8, 0);
+    t.env.warp(KNOWN_PAYEE_DELAY_SECS);
     expect_err(t.base_spend(&k, &second, dest), e(CoinsError::SpendCap), "same week");
     t.env.warp(7 * DAY);
     t.base_spend(&k, &second, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();

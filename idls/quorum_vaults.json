@@ -1676,6 +1676,19 @@
       ]
     },
     {
+      "name": "WithdrawPartiallyProcessed",
+      "discriminator": [
+        4,
+        68,
+        159,
+        98,
+        48,
+        203,
+        73,
+        54
+      ]
+    },
+    {
       "name": "WithdrawProcessed",
       "discriminator": [
         234,
@@ -2811,6 +2824,17 @@
           {
             "name": "nav_anchor_at",
             "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
+            "type": "i64"
           }
         ]
       }
@@ -2872,6 +2896,45 @@
           },
           {
             "name": "shares",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WithdrawPartiallyProcessed",
+      "docs": [
+        "NF-5: the head request was only partly paid (the utilisation gate left room for part of it); the rest stays queued."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "seq",
+            "type": "u64"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          },
+          {
+            "name": "assets",
+            "type": "u64"
+          },
+          {
+            "name": "remaining_shares",
+            "type": "u64"
+          },
+          {
+            "name": "nav_after",
             "type": "u64"
           }
         ]

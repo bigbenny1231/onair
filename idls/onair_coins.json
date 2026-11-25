@@ -171,6 +171,146 @@
       ]
     },
     {
+      "name": "bind_damm_vault",
+      "docs": [
+        "Admin or keeper: bind the migrated DAMM pool's base-token vault to the coin once it graduated. Its balance is",
+        "liquidity, not circulating supply, so vote floors stop counting it (NF-7). The vault must hold the coin's base",
+        "token and be owned by the DAMM pool authority."
+      ],
+      "discriminator": [
+        142,
+        8,
+        51,
+        97,
+        201,
+        55,
+        206,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens)."
+          ]
+        },
+        {
+          "name": "damm_pool_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "cast_vote",
       "docs": [
         "Lock `amount` tokens on `option` until the vote ends. The voter needs the voter level counting",
@@ -1846,6 +1986,13 @@
           }
         },
         {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault (NF-7): required once bound, ignored before."
+          ],
+          "optional": true
+        },
+        {
           "name": "fund",
           "docs": [
             "Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for."
@@ -2013,8 +2160,114 @@
           }
         },
         {
+          "name": "coin",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          },
+          "relations": [
+            "vote"
+          ]
+        },
+        {
           "name": "vote",
           "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_vault",
+          "docs": [
+            "The coin's DBC pool base vault (unsold curve tokens)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  111,
+                  107,
+                  101,
+                  110,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "base_mint"
+              },
+              {
+                "kind": "account",
+                "path": "coin.pool",
+                "account": "Coin"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault: required once bound."
+          ],
+          "optional": true
         }
       ],
       "args": []
@@ -2807,6 +3060,103 @@
       "args": []
     },
     {
+      "name": "release_veto",
+      "docs": [
+        "Returns a vetoer's staked tokens once their lock has run, and closes the stake (rent back to the vetoer)."
+      ],
+      "discriminator": [
+        132,
+        210,
+        67,
+        229,
+        132,
+        129,
+        5,
+        151
+      ],
+      "accounts": [
+        {
+          "name": "vote",
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  111,
+                  116,
+                  101,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  116,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              },
+              {
+                "kind": "account",
+                "path": "vetoer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vetoer_token",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "vetoer",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "set_config",
       "docs": [
         "Admin only. Existing coins keep the ladder they were registered with.",
@@ -2872,6 +3222,75 @@
           }
         }
       ]
+    },
+    {
+      "name": "sync_holder_base",
+      "docs": [
+        "Anyone: books base tokens that reached holder_base outside the claim paths (direct transfers, DBC leftovers)",
+        "into `holder_base_in`, so the 25% spend cap sees them (NF-8)."
+      ],
+      "discriminator": [
+        198,
+        107,
+        244,
+        221,
+        77,
+        226,
+        230,
+        216
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder_base",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114,
+                  95,
+                  98,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
     },
     {
       "name": "unlock",
@@ -2973,8 +3392,12 @@
     {
       "name": "veto_vote",
       "docs": [
-        "A holder with at least 1% of the circulating supply cancels a passed spend vote while its timelock runs",
-        "(P3-01). The vote cannot be spent; the proposer can open a new one and holders can pass it again."
+        "NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)",
+        "against a passed spend vote while its timelock runs. The tokens move into the vote's escrow and stay locked for",
+        "max(PAYEE_TIMELOCK_SECS, max_vote_secs), so a flash-bought stake cannot veto. The spend is cancelled (VETOED)",
+        "once `veto_staked * VETO_OVERRIDE_MULT` exceeds the yes tally; a spend whose yes tally is at least twice the",
+        "staked veto weight goes through anyway (holders override a veto by out-voting it, no re-vote needed). Stake",
+        "comes back through `release_veto`."
       ],
       "discriminator": [
         145,
@@ -2987,6 +3410,30 @@
         21
       ],
       "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
         {
           "name": "coin",
           "pda": {
@@ -3016,14 +3463,164 @@
           "writable": true
         },
         {
-          "name": "vetoer_token"
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  111,
+                  116,
+                  101,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  116,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              },
+              {
+                "kind": "account",
+                "path": "vetoer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vetoer_token",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_vault",
+          "docs": [
+            "The coin's DBC pool base vault (unsold curve tokens)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  111,
+                  107,
+                  101,
+                  110,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "base_mint"
+              },
+              {
+                "kind": "account",
+                "path": "coin.pool",
+                "account": "Coin"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault: required once bound."
+          ],
+          "optional": true
         },
         {
           "name": "vetoer",
+          "writable": true,
           "signer": true
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
     },
     {
       "name": "vote_milestone",
@@ -3173,6 +3770,19 @@
       ]
     },
     {
+      "name": "VetoStake",
+      "discriminator": [
+        152,
+        92,
+        139,
+        65,
+        167,
+        238,
+        10,
+        246
+      ]
+    },
+    {
       "name": "Vote",
       "discriminator": [
         96,
@@ -3253,6 +3863,19 @@
       ]
     },
     {
+      "name": "DammVaultBound",
+      "discriminator": [
+        36,
+        101,
+        124,
+        75,
+        171,
+        167,
+        106,
+        59
+      ]
+    },
+    {
       "name": "FundCreated",
       "discriminator": [
         31,
@@ -3289,6 +3912,19 @@
         189,
         171,
         6
+      ]
+    },
+    {
+      "name": "HolderBaseSynced",
+      "discriminator": [
+        170,
+        8,
+        42,
+        190,
+        239,
+        144,
+        61,
+        220
       ]
     },
     {
@@ -3406,6 +4042,32 @@
         104,
         163,
         134
+      ]
+    },
+    {
+      "name": "VetoReleased",
+      "discriminator": [
+        220,
+        64,
+        63,
+        201,
+        163,
+        1,
+        11,
+        177
+      ]
+    },
+    {
+      "name": "VetoStaked",
+      "discriminator": [
+        56,
+        203,
+        7,
+        159,
+        2,
+        207,
+        251,
+        175
       ]
     },
     {
@@ -3709,6 +4371,36 @@
       "code": 6046,
       "name": "BadDammAccount",
       "msg": "The DAMM pool or position is not this coin's"
+    },
+    {
+      "code": 6047,
+      "name": "CreatorCannotVeto",
+      "msg": "The coin creator's wallet cannot veto"
+    },
+    {
+      "code": 6048,
+      "name": "DammVaultRequired",
+      "msg": "This coin's DAMM vault is bound: pass it"
+    },
+    {
+      "code": 6049,
+      "name": "VetoLocked",
+      "msg": "The veto stake is still locked"
+    },
+    {
+      "code": 6050,
+      "name": "CreatorDelegated",
+      "msg": "A backer's token account may not be delegated to the coin creator"
+    },
+    {
+      "code": 6051,
+      "name": "NotAdminOrKeeper",
+      "msg": "Not the config admin or the keeper"
+    },
+    {
+      "code": 6052,
+      "name": "NothingToSync",
+      "msg": "Nothing unbooked to sync"
     }
   ],
   "types": [
@@ -3845,6 +4537,21 @@
               "The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol."
             ],
             "type": "string"
+          },
+          {
+            "name": "holder_base_out",
+            "docs": [
+              "Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "damm_base_vault",
+            "docs": [
+              "The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is",
+              "pool liquidity, not circulating supply. Default = not bound."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -4458,6 +5165,22 @@
       }
     },
     {
+      "name": "DammVaultBound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "FundCreated",
       "type": {
         "kind": "struct",
@@ -4554,6 +5277,26 @@
           },
           {
             "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderBaseSynced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total_in",
             "type": "u64"
           }
         ]
@@ -4717,6 +5460,25 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "expires_at",
+            "docs": [
+              "After this time the approval no longer counts."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "fund_budget",
+            "docs": [
+              "What later holder-fund / holder-base spends to this payee may still take without the payee bar: the approving",
+              "vote's amount times PAYEE_BUDGET_MULT, reduced by each spend."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "base_budget",
+            "type": "u64"
           }
         ]
       }
@@ -4962,6 +5724,92 @@
       }
     },
     {
+      "name": "VetoReleased",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VetoStake",
+      "docs": [
+        "A vetoer's tokens staked against one spend vote, held in the vote's escrow until `unlocks_at` (NF-2)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "unlocks_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VetoStaked",
+      "docs": [
+        "A vetoer staked tokens against a passed spend vote (NF-2); `cancelled` when the stake tipped the veto."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total_staked",
+            "type": "u64"
+          },
+          {
+            "name": "cancelled",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
       "name": "Vote",
       "type": {
         "kind": "struct",
@@ -5080,6 +5928,13 @@
               "How often a flipping last-window vote has already extended this money vote."
             ],
             "type": "u8"
+          },
+          {
+            "name": "veto_staked",
+            "docs": [
+              "Tokens vetoers have staked against this passed spend vote (NF-2)."
+            ],
+            "type": "u64"
           }
         ]
       }

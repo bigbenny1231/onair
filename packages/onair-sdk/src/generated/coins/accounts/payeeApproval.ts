@@ -25,6 +25,8 @@ import {
   getStructEncoder,
   getU32Decoder,
   getU32Encoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -62,6 +64,14 @@ export type PayeeApproval = {
   approvedAt: bigint;
   spends: number;
   bump: number;
+  /** After this time the approval no longer counts. */
+  expiresAt: bigint;
+  /**
+   * What later holder-fund / holder-base spends to this payee may still take without the payee bar: the approving
+   * vote's amount times PAYEE_BUDGET_MULT, reduced by each spend.
+   */
+  fundBudget: bigint;
+  baseBudget: bigint;
 };
 
 export type PayeeApprovalArgs = {
@@ -70,6 +80,14 @@ export type PayeeApprovalArgs = {
   approvedAt: number | bigint;
   spends: number;
   bump: number;
+  /** After this time the approval no longer counts. */
+  expiresAt: number | bigint;
+  /**
+   * What later holder-fund / holder-base spends to this payee may still take without the payee bar: the approving
+   * vote's amount times PAYEE_BUDGET_MULT, reduced by each spend.
+   */
+  fundBudget: number | bigint;
+  baseBudget: number | bigint;
 };
 
 /** Gets the encoder for {@link PayeeApprovalArgs} account data. */
@@ -82,6 +100,9 @@ export function getPayeeApprovalEncoder(): FixedSizeEncoder<PayeeApprovalArgs> {
       ["approvedAt", getI64Encoder()],
       ["spends", getU32Encoder()],
       ["bump", getU8Encoder()],
+      ["expiresAt", getI64Encoder()],
+      ["fundBudget", getU64Encoder()],
+      ["baseBudget", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: PAYEE_APPROVAL_DISCRIMINATOR }),
   );
@@ -96,6 +117,9 @@ export function getPayeeApprovalDecoder(): FixedSizeDecoder<PayeeApproval> {
     ["approvedAt", getI64Decoder()],
     ["spends", getU32Decoder()],
     ["bump", getU8Decoder()],
+    ["expiresAt", getI64Decoder()],
+    ["fundBudget", getU64Decoder()],
+    ["baseBudget", getU64Decoder()],
   ]);
 }
 
@@ -181,5 +205,5 @@ export async function fetchAllMaybePayeeApproval(
 }
 
 export function getPayeeApprovalSize(): number {
-  return 85;
+  return 109;
 }

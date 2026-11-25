@@ -167,6 +167,8 @@ export const coins = {
   vote: (coin: Address, n: bigint | number) => pda(ids.coins, ["vote", coin, { u64: n }]),
   voteEscrow: (vote: Address) => pda(ids.coins, ["vote_escrow", vote]),
   lock: (vote: Address, voter: Address) => pda(ids.coins, ["lock", vote, voter]),
+  /** A vetoer's staked tokens on one spend vote (NF-2). */
+  vetoStake: (vote: Address, vetoer: Address) => pda(ids.coins, ["veto", vote, vetoer]),
   fund: (coin: Address, n: bigint | number) => pda(ids.coins, ["fund", coin, { u64: n }]),
   fundVault: (fund: Address) => pda(ids.coins, ["fund_vault", fund]),
   contribution: (fund: Address, backer: Address) => pda(ids.coins, ["contrib", fund, backer]),

@@ -427,8 +427,8 @@ fn p2_01_exit_prices_lent_funds_with_a_haircut_and_the_rest_stays_for_remaining_
     assert!(nav_after_exit >= nav_no_exit - 1_000 * D + 15 * D, "remaining LPs keep the haircut: {nav_after_exit}");
 }
 
-/// P2-01: the utilisation gate: an exit that would leave free funds under 20% of NAV waits (nothing moves), and goes
-/// through when funds come back.
+/// P2-01: the utilisation gate: an exit that would leave free funds under 20% of NAV is only paid as far as the gate
+/// allows (a partial fill of the head request, NF-5), never past it; the rest is paid when funds come back.
 #[test]
 fn p2_01_utilisation_gate_holds_an_exit_that_drains_free_funds() {
     let mut v = setup(kind::TEMPO);
@@ -439,19 +439,76 @@ fn p2_01_utilisation_gate_holds_an_exit_that_drains_free_funds() {
     let allowance = v.grant(2_000 * D, 2_000 * D);
     let pool = pool_of(&mut v);
     v.draw(pool, 1_300 * D).unwrap();
-    // A asks for half: 500 shares ~ 467 PTS, free 700 -> 233 is 15% of the remaining NAV
+    // A asks for half: 500 shares ~ 467 PTS, free 700 -> 233 is 15% of the remaining NAV: only 375 PTS fit the gate
     let (r, req) = v.request(&a, 500 * D);
     r.unwrap();
     v.env.warp(3_601);
     v.process(5, &[(req, &a)]).unwrap();
-    assert_eq!(v.vault().queue_head, 0, "the gate keeps the request queued");
-    assert_eq!(v.env.balance(&a.tokens), 9_000 * D);
-    // a repayment brings free funds back: the same request now goes through
+    assert_eq!(v.vault().queue_head, 0, "the head request stays queued with its remainder");
+    let paid = v.env.balance(&a.tokens) - 9_000 * D;
+    assert!(paid > 0 && paid <= 375 * D, "paid {paid}: at most what the gate allows");
+    let vt = v.vault();
+    assert!(vt.free as u128 * 10_000 >= vt.nav().unwrap() as u128 * quorum_vaults::MIN_FREE_BPS, "free funds stay at or above 20% of NAV");
+    // a repayment brings free funds back: the rest goes through
     v.repay(pool, 600 * D, 0).unwrap();
     v.process(5, &[(req, &a)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(v.vault().queue_head, 1);
     assert!(v.env.balance(&a.tokens) > 9_000 * D + 400 * D);
     v.check(&[allowance]);
+}
+
+/// NF-5 / P2-01: one oversized head request cannot stall the queue: it is partly filled with whatever the gate leaves
+/// free, shrinks on every crank, and the requests behind it are served once it is done.
+#[test]
+fn nf5_an_oversized_head_request_is_partly_filled_instead_of_blocking_the_queue() {
+    let mut v = setup(kind::TEMPO);
+    let a = v.user(10_000 * D);
+    let b = v.user(10_000 * D);
+    v.deposit(&a, 1_000 * D).unwrap();
+    v.deposit(&b, 1_000 * D).unwrap();
+    let allowance = v.grant(2_000 * D, 2_000 * D);
+    let pool = pool_of(&mut v);
+    v.draw(pool, 1_300 * D).unwrap();
+    // A (head) wants everything, B behind it a little
+    let sa = v.env.balance(&a.shares);
+    let (r, req_a) = v.request(&a, sa);
+    r.unwrap();
+    let (r, req_b) = v.request(&b, 100 * D);
+    r.unwrap();
+    v.env.warp(3_601);
+    let a0 = v.env.balance(&a.tokens);
+    let m = v.process(5, &[(req_a, &a), (req_b, &b)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(events::<quorum_vaults::WithdrawPartiallyProcessed>(&m.logs).len(), 1);
+    let got1 = v.env.balance(&a.tokens) - a0;
+    assert!(got1 > 0, "the head made progress");
+    let r1: quorum_vaults::WithdrawRequest = v.env.fetch(&req_a);
+    assert!(r1.shares < sa && r1.shares > 0, "the remainder stays queued: {}", r1.shares);
+    assert_eq!(v.vault().queue_head, 0);
+    assert_eq!(v.vault().queued_shares, r1.shares + 100 * D);
+    assert_eq!(v.vault().queued_shares, v.env.balance(&v.escrow));
+    // the gate holds: free funds never drop under 20% of NAV
+    let vt = v.vault();
+    assert!(vt.free as u128 * 10_000 >= vt.nav().unwrap() as u128 * quorum_vaults::MIN_FREE_BPS);
+    // repayments release the rest, then B is served behind it
+    v.repay(pool, 1_300 * D, 0).unwrap();
+    v.process(5, &[(req_a, &a), (req_b, &b)]).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(v.vault().queue_head, 2, "head finished, B served");
+    assert_eq!(v.env.balance(&a.shares), 0);
+    v.check(&[allowance]);
+    // a partly filled request can still be cancelled for the remainder
+    let c = v.user(10_000 * D);
+    v.deposit(&c, 500 * D).unwrap();
+    v.draw(pool, 1_000 * D).unwrap();
+    let sc = v.env.balance(&c.shares);
+    let (r, req_c) = v.request(&c, sc);
+    r.unwrap();
+    v.env.warp(3_601);
+    v.process(5, &[(req_c, &c)]).unwrap();
+    let left: quorum_vaults::WithdrawRequest = v.env.fetch(&req_c);
+    if left.shares > 0 {
+        v.cancel_withdraw(&c, req_c).map_err(|e| e.meta.logs.join("\n")).unwrap();
+        assert_eq!(v.env.balance(&c.shares), left.shares);
+    }
 }
 
 /// P2-01: the haircut is a SetAllowance parameter (`adjust`), 0 keeps it, above 50% is refused.
@@ -474,34 +531,35 @@ fn p2_01_haircut_is_set_by_the_allowance_proposal() {
 }
 
 /// P2-02: a rogue quorum marks the deployed funds down, deposits at the low NAV, marks back and exits. Deposits are
-/// priced at the pre-mark-down NAV for a day, so the round trip makes nothing; after a day the price is the NAV again.
+/// priced at the pre-mark-down NAV (decaying over a day), so the round trip makes nothing; after a day the price is the
+/// NAV again.
 #[test]
 fn p2_02_mark_down_deposit_sandwich_gets_the_anchor_price() {
     let mut v = setup(kind::HERALD);
     let b = v.user(1_000_000 * D);
     v.deposit(&b, 10_000 * D).unwrap();
     deploy(&mut v, 8_000 * D);
-    // two quorum marks, 300 s apart (each within the 25% cap): NAV 10_000 -> 7_500 -> 5_000
+    // one quorum mark (within the 25% cap): NAV 10_000 -> 7_500
     v.env.warp(301);
     quorum_mark(&mut v, -2_500 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    v.env.warp(301);
-    quorum_mark(&mut v, -5_000 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    assert_eq!(v.vault().nav().unwrap(), 5_000 * D);
+    assert_eq!(v.vault().nav().unwrap(), 7_500 * D);
     assert_eq!(v.vault().nav_anchor, 10_000 * D);
-    // the attacker deposits 5000 at "NAV 5000": it gets 5000 shares, not 10000
+    // NF-4: the next 25% step is over the 24 h window cap
+    v.env.warp(301);
+    let r = quorum_mark(&mut v, -5_000 * D as i64);
+    expect_err(r, e(VaultError::MarkTooLarge), "50% inside the window");
+    // the attacker deposits 5000 at "NAV 7500": it would get 6667 shares, but the price is the pre-mark NAV: 5000
     let c = v.user(1_000_000 * D);
     v.env.warp(2);
     v.deposit(&c, 5_000 * D).unwrap();
     let got = v.env.balance(&c.shares);
-    assert!(got <= 5_000 * D + 1, "deposit must be priced at the pre-mark NAV, got {got} shares");
+    assert!(got <= 5_000 * D * 101 / 100, "deposit must be priced at the pre-mark NAV, got {got} shares");
     // mark back up and the round trip is worth what it put in
-    for adj in [-2_500 * D as i64, 0] {
-        v.env.warp(301);
-        quorum_mark(&mut v, adj).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    }
+    v.env.warp(301);
+    quorum_mark(&mut v, 0).map_err(|e| e.meta.logs.join("\n")).unwrap();
     let vault = v.vault();
     let worth = (vault.nav().unwrap() as u128 * got as u128 / v.env.supply(&v.share_mint) as u128) as u64;
-    assert!(worth <= 5_000 * D + 1_000, "the sandwich must not profit: worth {worth}");
+    assert!(worth <= 5_000 * D * 101 / 100, "the sandwich must not profit: worth {worth}");
     // a day after the mark-down the anchor is gone
     v.env.warp(86_401);
     let d = v.user(1_000_000 * D);
@@ -512,7 +570,42 @@ fn p2_02_mark_down_deposit_sandwich_gets_the_anchor_price() {
     assert_eq!(got_d as u128, want, "after the window deposits are priced at NAV");
 }
 
-/// P2-02: a quorum MarkNav moves NAV at most 25% of base NAV and is spaced 300 s from the last mark.
+/// NF-3: the anchor's premium decays linearly over the window and a further mark-down re-anchors from the decayed
+/// value: slow daily drift never keeps deposits priced at a stale high NAV.
+#[test]
+fn nf3_deposit_anchor_decays_and_does_not_extend_with_slow_drift() {
+    let mut v = setup(kind::HERALD);
+    let b = v.user(1_000_000 * D);
+    v.deposit(&b, 10_000 * D).unwrap();
+    deploy(&mut v, 8_000 * D);
+    let s1 = v.signers[1].insecure_clone();
+    // day 0: NAV 10_000 -> 9_900 (anchor 10_000)
+    v.env.warp(301);
+    v.mark(&s1, -100 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // 12 h later the premium (100) has decayed to about half
+    v.env.warp(43_200);
+    let now = v.env.now();
+    let dn = v.vault().deposit_nav(now).unwrap();
+    assert!(dn > 9_900 * D + 45 * D && dn < 9_900 * D + 55 * D, "half the premium left: {dn}");
+    // 23 h after the first mark: a second step down (-200 total, inside the 2% window cap)
+    v.env.warp(23 * 3_600 - 43_200 - 301);
+    v.mark(&s1, -200 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // a day on, a third (new window): NAV 9_700
+    v.env.warp(86_400);
+    v.mark(&s1, -300 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    let nav = v.vault().nav().unwrap();
+    assert_eq!(nav, 9_700 * D);
+    v.env.warp(1);
+    let now = v.env.now();
+    let dn = v.vault().deposit_nav(now).unwrap();
+    // only the latest step (100) is still a premium; the old anchor (10_000, a 300 premium) would have kept the full
+    // cumulative decline priced in
+    assert!(dn <= nav + 100 * D + 100, "premium {} must be at most the last step", dn - nav);
+    assert!(dn < 10_000 * D - 150 * D, "the original anchor must not survive: {dn}");
+}
+
+/// P2-02 / NF-4: a quorum MarkNav moves NAV at most 25% of base NAV per step AND per 24 h window, and is spaced 300 s
+/// from the last mark.
 #[test]
 fn p2_02_quorum_mark_is_capped_and_spaced() {
     let mut v = setup(kind::HERALD);
@@ -528,8 +621,15 @@ fn p2_02_quorum_mark_is_capped_and_spaced() {
     // straight after: too soon
     let r = quorum_mark(&mut v, -3_000 * D as i64);
     expect_err(r, e(VaultError::MarkTooSoon), "a second quorum mark inside 300 s");
+    // spaced, but a further 25% inside the same 24 h window is refused (cumulative cap)
     v.env.warp(301);
-    quorum_mark(&mut v, -5_000 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    let r = quorum_mark(&mut v, -5_000 * D as i64);
+    expect_err(r, e(VaultError::MarkTooLarge), "50% inside the window");
+    // the other direction back toward the window's start is fine, up to the window cap from its start
+    quorum_mark(&mut v, -1_000 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // a new window a day later allows another 25%
+    v.env.warp(86_401);
+    quorum_mark(&mut v, -3_500 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
 }
 
 /// P2-02: while a withdrawal is queued a solo mark may raise NAV only 0.5% of base per window (2% otherwise).

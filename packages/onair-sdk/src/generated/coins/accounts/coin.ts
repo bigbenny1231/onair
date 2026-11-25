@@ -93,6 +93,13 @@ export type Coin = {
   contentHash: ReadonlyUint8Array;
   /** The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol. */
   symbol: string;
+  /** Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8). */
+  holderBaseOut: bigint;
+  /**
+   * The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is
+   * pool liquidity, not circulating supply. Default = not bound.
+   */
+  dammBaseVault: Address;
 };
 
 export type CoinArgs = {
@@ -126,6 +133,13 @@ export type CoinArgs = {
   contentHash: ReadonlyUint8Array;
   /** The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol. */
   symbol: string;
+  /** Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8). */
+  holderBaseOut: number | bigint;
+  /**
+   * The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is
+   * pool liquidity, not circulating supply. Default = not bound.
+   */
+  dammBaseVault: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link CoinArgs} account data. */
@@ -157,6 +171,8 @@ export function getCoinEncoder(): Encoder<CoinArgs> {
       ["baseSpendPeriodOut", getU64Encoder()],
       ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
       ["symbol", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
+      ["holderBaseOut", getU64Encoder()],
+      ["dammBaseVault", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: COIN_DISCRIMINATOR }),
   );
@@ -190,6 +206,8 @@ export function getCoinDecoder(): Decoder<Coin> {
     ["baseSpendPeriodOut", getU64Decoder()],
     ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
     ["symbol", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
+    ["holderBaseOut", getU64Decoder()],
+    ["dammBaseVault", getAddressDecoder()],
   ]);
 }
 

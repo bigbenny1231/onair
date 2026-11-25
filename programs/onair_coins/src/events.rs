@@ -169,6 +169,37 @@ pub struct VoteVetoed {
     pub vetoer_amount: u64,
 }
 
+/// A vetoer staked tokens against a passed spend vote (NF-2); `cancelled` when the stake tipped the veto.
+#[event]
+pub struct VetoStaked {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub amount: u64,
+    pub total_staked: u64,
+    pub cancelled: bool,
+}
+
+#[event]
+pub struct VetoReleased {
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct DammVaultBound {
+    pub coin: Pubkey,
+    pub vault: Pubkey,
+}
+
+#[event]
+pub struct HolderBaseSynced {
+    pub coin: Pubkey,
+    pub amount: u64,
+    pub total_in: u64,
+}
+
 /// A spend to a new payee went through and the payee is now approved for this coin (P3-01).
 #[event]
 pub struct PayeeApproved {

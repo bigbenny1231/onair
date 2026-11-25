@@ -292,8 +292,8 @@ describe("wave 1g clients", () => {
 
   it("decodes MarketLink.void_at and VoidRefunded, and has copy for the new errors", () => {
     const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
-    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64)
-    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2, 1_700_009_999n, true);
+    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64) and the NF-1 creator deposit count (u8)
+    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2 - 1, 1_700_009_999n, true);
     expect(marketsClient.getMarketLinkDecoder().decode(link).voidAt).toBe(1_700_009_999n);
     const ev = marketsClient.getVoidRefundedEventEncoder().encode({ link: A, holder: B, yes: 10n, no: 4n, payout: 7n });
     const line = `Program data: ${getBase64Decoder().decode(ev)}`;

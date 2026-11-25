@@ -42,6 +42,17 @@ pub struct WithdrawProcessed {
     pub assets: u64,
     pub nav_after: u64,
 }
+/// NF-5: the head request was only partly paid (the utilisation gate left room for part of it); the rest stays queued.
+#[event]
+pub struct WithdrawPartiallyProcessed {
+    pub vault: Pubkey,
+    pub owner: Pubkey,
+    pub seq: u64,
+    pub shares: u64,
+    pub assets: u64,
+    pub remaining_shares: u64,
+    pub nav_after: u64,
+}
 #[event]
 pub struct WithdrawCancelled {
     pub vault: Pubkey,

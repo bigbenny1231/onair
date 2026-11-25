@@ -52,8 +52,11 @@ describe("coin vote builders", () => {
     expect(k[n.indexOf("voter_token")]).toBe(await pda.ata(W, BASE, TOKEN_2022_PROGRAM));
     const un = await actions.coins.unlockVoteIx(read, { voter: createNoopSigner(W), coin, vote });
     expect(keys(un).length).toBe(names("unlock").length);
-    const ex = await actions.coins.executeVoteIx(vote);
-    expect(keys(ex)).toEqual([await pda.coins.config(), vote]);
+    const ex = await actions.coins.executeVoteIx(read, { coin, vote });
+    const en = names("execute_vote");
+    expect(keys(ex).length).toBe(en.length);
+    expect(keys(ex)[en.indexOf("vote")]).toBe(vote);
+    expect(keys(ex)[en.indexOf("base_mint")]).toBe(BASE);
   });
 });
 
@@ -100,9 +103,24 @@ describe("creator fund builders", () => {
     expect(keys(hb)[names("holder_base_spend").indexOf("payee_approval")]).toBe(await pda.coins.payeeApproval(coin, W));
     expect(keys(fs).length).toBe(names("fund_spend").length);
   });
+  it("veto_vote stakes into the vote escrow; release_veto, bind_damm_vault and sync_holder_base follow the IDL order (NF-2/7/8)", async () => {
+    const { coin, read } = await fixture();
+    const vote = await pda.coins.vote(coin, 0n);
+    const vt = await actions.coins.vetoVoteIx(read, { vetoer: createNoopSigner(W), coin, vote, amount: 5n });
+    const vn = names("veto_vote");
+    expect(keys(vt).length).toBe(vn.length);
+    expect(keys(vt)[vn.indexOf("stake")]).toBe(await pda.coins.vetoStake(vote, W));
+    expect(keys(vt)[vn.indexOf("escrow")]).toBe(await pda.coins.voteEscrow(vote));
+    const rv = await actions.coins.releaseVetoIx(read, { vetoer: createNoopSigner(W), coin, vote });
+    expect(keys(rv).length).toBe(names("release_veto").length);
+    const bd = await actions.coins.bindDammVaultIx({ signer: createNoopSigner(W), coin, baseMint: BASE, dammVault: W });
+    expect(keys(bd).length).toBe(names("bind_damm_vault").length);
+    const sy = await actions.coins.syncHolderBaseIx({ coin });
+    expect(keys(sy)).toEqual([coin, await pda.coins.holderBase(coin)]);
+  });
   it("a missing coin is refused with a plain message", async () => {
     const { read } = await fixture();
-    await expect(actions.coins.executeVoteIx(W)).resolves.toBeTruthy();
+    await expect(actions.coins.executeVoteIx(read, { coin: W, vote: W })).rejects.toThrow(/coin not found/);
     await expect(actions.coins.claimMigrationFeeIx(read, W)).rejects.toThrow(/coin not found/);
   });
   it("textHash is sha256 of the UTF-8 text", async () => {

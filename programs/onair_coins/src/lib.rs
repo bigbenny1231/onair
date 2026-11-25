@@ -72,7 +72,36 @@ pub const VETO_BPS: u64 = 100;
 /// P3-01: a milestone needs yes votes from backers worth half of the outside money raised. A passing holder vote
 /// that still lacks it after this long counts as a failed vote.
 pub const BACKER_WINDOW_SECS: i64 = 7 * 86_400;
-pub const BACKER_APPROVAL_BPS: u64 = 5_000;
+/// Backers must approve with this share of the outside money raised (2/3: a creator who funds sock-puppet backers
+/// needs to out-fund the honest backers two to one; an honest third can always stall a release into a refund).
+pub const BACKER_APPROVAL_BPS: u64 = 6_667;
+/// NF-2: a veto is a staked challenge: the vetoer's tokens are locked in the vote's escrow (so a flash-bought stake
+/// cannot veto) and the veto only cancels the spend when `veto_staked * VETO_OVERRIDE_MULT > yes tally`; a spend whose
+/// yes tally is at least twice the staked veto weight goes through despite the veto.
+pub const VETO_OVERRIDE_MULT: u128 = 2;
+/// NF-6: a payee approval expires after this long and carries a budget (its approving vote's amount times this) per
+/// spend kind; a spend beyond the budget or after expiry faces the payee bar and the timelock again. A spend to a still
+/// approved payee waits KNOWN_PAYEE_DELAY_SECS after the vote passed, so the veto can act on it.
+pub const PAYEE_APPROVAL_TTL_SECS: i64 = 90 * 86_400;
+pub const PAYEE_BUDGET_MULT: u64 = 4;
+pub const KNOWN_PAYEE_DELAY_SECS: i64 = 3_600;
+/// P3-06: bits of `Screening.risk_flags` the screening agent sets. A coin is refused when its flags share a bit with the
+/// config's `blocking_risk_mask`; the production default blocks the harmful bits and leaves advisory ones registrable.
+/// (Tests configure `u32::MAX`, which blocks any flag.)
+pub mod risk {
+    pub const SCAM: u32 = 1 << 0;
+    pub const IMPERSONATION: u32 = 1 << 1;
+    pub const HATE_OR_HARASSMENT: u32 = 1 << 2;
+    pub const SEXUAL_CONTENT: u32 = 1 << 3;
+    pub const COPYRIGHT_OR_TRADEMARK: u32 = 1 << 4;
+    pub const MISLEADING_CLAIMS: u32 = 1 << 5;
+    /// Advisory (does not block): the coin is a parody, topical or otherwise needs a human glance.
+    pub const PARODY: u32 = 1 << 8;
+    pub const NEEDS_REVIEW: u32 = 1 << 9;
+    pub const POLITICAL: u32 = 1 << 10;
+    pub const DEFAULT_BLOCKING_MASK: u32 =
+        SCAM | IMPERSONATION | HATE_OR_HARASSMENT | SEXUAL_CONTENT | COPYRIGHT_OR_TRADEMARK | MISLEADING_CLAIMS;
+}
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"coins_config";
@@ -98,6 +127,8 @@ pub mod seeds {
     pub const CONTRIB: &[u8] = b"contrib";
     /// [PAYEE, coin, owner]: a wallet that was paid by a passed spend vote once (P3-01).
     pub const PAYEE: &[u8] = b"payee";
+    /// A vetoer's staked tokens on one vote (NF-2).
+    pub const VETO: &[u8] = b"veto";
     /// onair_core's creator PDA prefix.
     pub const CORE_CREATOR: &[u8] = b"creator";
     pub const DBC_EVENT_AUTHORITY: &[u8] = b"__event_authority";
@@ -261,6 +292,12 @@ pub struct Coin {
     /// The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol.
     #[max_len(10)]
     pub symbol: String,
+    // ---- appended (P2/P3 round 2) ----
+    /// Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8).
+    pub holder_base_out: u64,
+    /// The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is
+    /// pool liquidity, not circulating supply. Default = not bound.
+    pub damm_base_vault: Pubkey,
 }
 
 #[account]
@@ -297,6 +334,9 @@ pub struct Vote {
     pub passed_at: i64,
     /// How often a flipping last-window vote has already extended this money vote.
     pub extensions: u8,
+    // ---- appended (P2/P3 round 2) ----
+    /// Tokens vetoers have staked against this passed spend vote (NF-2).
+    pub veto_staked: u64,
 }
 
 #[account]
@@ -374,6 +414,24 @@ pub struct PayeeApproval {
     pub owner: Pubkey,
     pub approved_at: i64,
     pub spends: u32,
+    pub bump: u8,
+    // ---- appended (P2/P3 round 2, NF-6) ----
+    /// After this time the approval no longer counts.
+    pub expires_at: i64,
+    /// What later holder-fund / holder-base spends to this payee may still take without the payee bar: the approving
+    /// vote's amount times PAYEE_BUDGET_MULT, reduced by each spend.
+    pub fund_budget: u64,
+    pub base_budget: u64,
+}
+
+/// A vetoer's tokens staked against one spend vote, held in the vote's escrow until `unlocks_at` (NF-2).
+#[account]
+#[derive(InitSpace)]
+pub struct VetoStake {
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub amount: u64,
+    pub unlocks_at: i64,
     pub bump: u8,
 }
 
@@ -473,6 +531,18 @@ pub enum CoinsError {
     ContentMismatch,
     #[msg("The DAMM pool or position is not this coin's")]
     BadDammAccount,
+    #[msg("The coin creator's wallet cannot veto")]
+    CreatorCannotVeto,
+    #[msg("This coin's DAMM vault is bound: pass it")]
+    DammVaultRequired,
+    #[msg("The veto stake is still locked")]
+    VetoLocked,
+    #[msg("A backer's token account may not be delegated to the coin creator")]
+    CreatorDelegated,
+    #[msg("Not the config admin or the keeper")]
+    NotAdminOrKeeper,
+    #[msg("Nothing unbooked to sync")]
+    NothingToSync,
 }
 
 /// Whether the vote would pass with its current tally: option 0 beats option 1 and the total meets the quorum
@@ -484,6 +554,23 @@ fn vote_passes(v: &Vote, min_quorum: u64) -> bool {
         passed = passed && (v.tally[0] as u128) >= (v.tally[1] as u128) * MONEY_VOTE_SUPERMAJORITY as u128;
     }
     passed
+}
+
+/// Circulating supply: the mint supply minus the DBC pool's unsold base tokens and, once the admin or keeper bound it
+/// (graduation), the DAMM pool's base-token vault (P3-04, NF-7). The bound vault must be passed when bound.
+fn circulating_supply(
+    coin: &Coin,
+    supply: u64,
+    dbc_vault: u64,
+    damm_vault: &Option<Box<InterfaceAccount<TokenAccount>>>,
+) -> Result<u64> {
+    let mut excluded = dbc_vault;
+    if coin.damm_base_vault != Pubkey::default() {
+        let d = damm_vault.as_ref().ok_or(CoinsError::DammVaultRequired)?;
+        require_keys_eq!(d.key(), coin.damm_base_vault, CoinsError::DammVaultRequired);
+        excluded = excluded.saturating_add(d.amount);
+    }
+    Ok(supply.saturating_sub(excluded))
 }
 
 fn add(a: u64, b: u64) -> Result<u64> {
@@ -827,7 +914,12 @@ pub mod onair_coins {
         }
         let now = Clock::get()?.unix_timestamp;
         // P3-04: the floors count the circulating supply, not the unsold curve tokens the DBC pool still holds
-        let circulating = ctx.accounts.base_mint.supply.saturating_sub(ctx.accounts.base_vault.amount);
+        let circulating = circulating_supply(
+            &ctx.accounts.coin,
+            ctx.accounts.base_mint.supply,
+            ctx.accounts.base_vault.amount,
+            &ctx.accounts.damm_vault,
+        )?;
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
         if vote_action == action::RELEASE_MILESTONE {
@@ -989,9 +1081,22 @@ pub mod onair_coins {
         let now = Clock::get()?.unix_timestamp;
         let quorum = ctx.accounts.config.min_vote_quorum;
         let vote_key = ctx.accounts.vote.key();
+        // NF-7: a money vote's floors rise to the live circulating supply at settlement (never fall below the
+        // creation snapshot), so tokens that entered circulation during the vote cannot dilute the bars.
+        let circulating = circulating_supply(
+            &ctx.accounts.coin,
+            ctx.accounts.base_mint.supply,
+            ctx.accounts.base_vault.amount,
+            &ctx.accounts.damm_vault,
+        )?;
         let v = &mut ctx.accounts.vote;
         require!(v.status == vote_status::OPEN, CoinsError::VoteClosed);
         require!(now >= v.ends_at, CoinsError::VoteOpen);
+        if v.quorum_floor > 0 {
+            v.quorum_floor = v.quorum_floor.max(mul_div(circulating, MONEY_VOTE_QUORUM_BPS, BPS)?);
+            v.payee_floor = v.payee_floor.max(mul_div(circulating, CREATOR_PAYEE_QUORUM_BPS, BPS)?);
+            v.veto_floor = v.veto_floor.max(mul_div(circulating, VETO_BPS, BPS)?);
+        }
         let passed = vote_passes(v, quorum);
         v.status = if passed { vote_status::PASSED } else { vote_status::FAILED };
         if passed {
@@ -1070,6 +1175,11 @@ pub mod onair_coins {
         let now = Clock::get()?.unix_timestamp;
         let f = &ctx.accounts.fund;
         require!(f.status == fund_status::RAISING && now < f.deadline, CoinsError::FundClosed);
+        // a backer wallet whose token account the creator can spend from is the creator's own money
+        require!(
+            ctx.accounts.source.delegate != anchor_lang::solana_program::program_option::COption::Some(f.creator),
+            CoinsError::CreatorDelegated
+        );
         transfer(
             ctx.accounts.quote_token_program.to_account_info(),
             ctx.accounts.source.to_account_info(),
@@ -1578,6 +1688,7 @@ pub mod onair_coins {
             let next = add(c.base_spend_period_out, amount)?;
             require!(next <= cap, CoinsError::SpendCap);
             c.base_spend_period_out = next;
+            c.holder_base_out = add(c.holder_base_out, amount)?;
         }
         ctx.accounts.vote.consumed = true;
         let base_mint = ctx.accounts.coin.base_mint;
@@ -1659,26 +1770,117 @@ pub mod onair_coins {
         Ok(())
     }
 
-    /// A holder with at least 1% of the circulating supply cancels a passed spend vote while its timelock runs
-    /// (P3-01). The vote cannot be spent; the proposer can open a new one and holders can pass it again.
-    pub fn veto_vote(ctx: Context<VetoVote>) -> Result<()> {
+    /// NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)
+    /// against a passed spend vote while its timelock runs. The tokens move into the vote's escrow and stay locked for
+    /// max(PAYEE_TIMELOCK_SECS, max_vote_secs), so a flash-bought stake cannot veto. The spend is cancelled (VETOED)
+    /// once `veto_staked * VETO_OVERRIDE_MULT` exceeds the yes tally; a spend whose yes tally is at least twice the
+    /// staked veto weight goes through anyway (holders override a veto by out-voting it, no re-vote needed). Stake
+    /// comes back through `release_veto`.
+    pub fn veto_vote(ctx: Context<VetoVote>, amount: u64) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let vetoer = ctx.accounts.vetoer.key();
-        let amount = ctx.accounts.vetoer_token.amount;
         let vote_key = ctx.accounts.vote.key();
         let coin_key = ctx.accounts.coin.key();
+        require_keys_neq!(vetoer, ctx.accounts.coin.creator, CoinsError::CreatorCannotVeto);
+        {
+            let v = &ctx.accounts.vote;
+            require!(
+                (v.action == action::HOLDER_FUND_SPEND || v.action == action::HOLDER_BASE_SPEND)
+                    && v.status == vote_status::PASSED
+                    && !v.consumed
+                    && now < v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS),
+                CoinsError::NotVetoable
+            );
+        }
+        // the floor is the larger of the creation snapshot and 1% of today's circulating supply
+        let circulating = circulating_supply(
+            &ctx.accounts.coin,
+            ctx.accounts.base_mint.supply,
+            ctx.accounts.base_vault.amount,
+            &ctx.accounts.damm_vault,
+        )?;
+        let floor = ctx.accounts.vote.veto_floor.max(mul_div(circulating, VETO_BPS, BPS)?).max(1);
+        require!(amount >= floor, CoinsError::VetoTooSmall);
+        transfer(
+            ctx.accounts.base_token_program.to_account_info(),
+            ctx.accounts.vetoer_token.to_account_info(),
+            &ctx.accounts.base_mint,
+            ctx.accounts.escrow.to_account_info(),
+            ctx.accounts.vetoer.to_account_info(),
+            &[],
+            amount,
+        )?;
+        let unlocks_at = now
+            .checked_add(PAYEE_TIMELOCK_SECS.max(ctx.accounts.config.max_vote_secs))
+            .ok_or(CoinsError::MathOverflow)?;
+        let st = &mut ctx.accounts.stake;
+        if st.vetoer == Pubkey::default() {
+            st.vote = vote_key;
+            st.vetoer = vetoer;
+            st.bump = ctx.bumps.stake;
+        }
+        st.amount = add(st.amount, amount)?;
+        st.unlocks_at = unlocks_at;
         let v = &mut ctx.accounts.vote;
-        require!(
-            (v.action == action::HOLDER_FUND_SPEND || v.action == action::HOLDER_BASE_SPEND)
-                && v.status == vote_status::PASSED
-                && !v.consumed
-                && now < v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS),
-            CoinsError::NotVetoable
-        );
-        require!(v.veto_floor > 0 && amount >= v.veto_floor, CoinsError::VetoTooSmall);
-        v.status = vote_status::VETOED;
-        v.consumed = true;
-        emit!(VoteVetoed { coin: coin_key, vote: vote_key, vetoer, vetoer_amount: amount });
+        v.veto_staked = add(v.veto_staked, amount)?;
+        let cancelled = (v.veto_staked as u128) * VETO_OVERRIDE_MULT > v.tally[0] as u128;
+        if cancelled {
+            v.status = vote_status::VETOED;
+            v.consumed = true;
+            emit!(VoteVetoed { coin: coin_key, vote: vote_key, vetoer, vetoer_amount: v.veto_staked });
+        }
+        emit!(VetoStaked { coin: coin_key, vote: vote_key, vetoer, amount, total_staked: v.veto_staked, cancelled });
+        Ok(())
+    }
+
+    /// Returns a vetoer's staked tokens once their lock has run, and closes the stake (rent back to the vetoer).
+    pub fn release_veto(ctx: Context<ReleaseVeto>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let st = &ctx.accounts.stake;
+        require!(now >= st.unlocks_at, CoinsError::VetoLocked);
+        let amount = st.amount;
+        let v = &ctx.accounts.vote;
+        let coin_key = v.coin;
+        let id = v.id.to_le_bytes();
+        let bump = [v.bump];
+        let signer: &[&[u8]] = &[seeds::VOTE, coin_key.as_ref(), &id, &bump];
+        transfer(
+            ctx.accounts.base_token_program.to_account_info(),
+            ctx.accounts.escrow.to_account_info(),
+            &ctx.accounts.base_mint,
+            ctx.accounts.vetoer_token.to_account_info(),
+            ctx.accounts.vote.to_account_info(),
+            &[signer],
+            amount,
+        )?;
+        emit!(VetoReleased { vote: ctx.accounts.vote.key(), vetoer: ctx.accounts.vetoer.key(), amount });
+        Ok(())
+    }
+
+    /// Admin or keeper: bind the migrated DAMM pool's base-token vault to the coin once it graduated. Its balance is
+    /// liquidity, not circulating supply, so vote floors stop counting it (NF-7). The vault must hold the coin's base
+    /// token and be owned by the DAMM pool authority.
+    pub fn bind_damm_vault(ctx: Context<BindDammVault>) -> Result<()> {
+        let signer = ctx.accounts.signer.key();
+        let cfg = &ctx.accounts.config;
+        require!(signer == cfg.admin || signer == cfg.keeper, CoinsError::NotAdminOrKeeper);
+        let vault = ctx.accounts.damm_vault.key();
+        let c = &mut ctx.accounts.coin;
+        c.damm_base_vault = vault;
+        emit!(DammVaultBound { coin: c.key(), vault });
+        Ok(())
+    }
+
+    /// Anyone: books base tokens that reached holder_base outside the claim paths (direct transfers, DBC leftovers)
+    /// into `holder_base_in`, so the 25% spend cap sees them (NF-8).
+    pub fn sync_holder_base(ctx: Context<SyncHolderBase>) -> Result<()> {
+        let c = &mut ctx.accounts.coin;
+        let accounted = add(c.holder_base_in, 0)?.saturating_sub(c.holder_base_out);
+        let held = ctx.accounts.holder_base.amount;
+        require!(held > accounted, CoinsError::NothingToSync);
+        let got = held - accounted;
+        c.holder_base_in = add(c.holder_base_in, got)?;
+        emit!(HolderBaseSynced { coin: c.key(), amount: got, total_in: c.holder_base_in });
         Ok(())
     }
 }
@@ -1686,8 +1888,11 @@ pub mod onair_coins {
 /// P3-01 payee rules for a passed spend vote paying token account owner `payee`. A payee that no earlier spend vote
 /// paid, and any payee that is the coin's creator or the vote's proposer, needs the payee bar (`payee_floor` yes tokens,
 /// yes at least `CREATOR_PAYEE_SUPERMAJORITY` times no) and waits PAYEE_TIMELOCK_SECS after the vote passed (holder
-/// veto window). After one such spend a non-creator, non-proposer payee is recorded (`PayeeApproval`) and later votes
-/// for it only face the ordinary money-vote rules. Gives whether the payee was recorded now.
+/// veto window). After one such spend a non-creator, non-proposer payee is recorded (`PayeeApproval`): for
+/// PAYEE_APPROVAL_TTL_SECS and up to a budget of PAYEE_BUDGET_MULT times the approving amount per spend kind (NF-6),
+/// later votes for it only face the ordinary money-vote rules plus KNOWN_PAYEE_DELAY_SECS after passing (so the veto
+/// can act). An expired approval or a spend over the remaining budget counts as unknown. Gives whether the payee was
+/// recorded now.
 fn settle_payee(
     v: &Vote,
     coin: &Coin,
@@ -1697,7 +1902,10 @@ fn settle_payee(
     now: i64,
 ) -> Result<bool> {
     let special = payee == coin.creator || payee == v.proposer;
-    let known = approval.owner == payee && approval.coin == v.coin && payee != Pubkey::default();
+    let is_fund = v.action == action::HOLDER_FUND_SPEND;
+    let mine = approval.owner == payee && approval.coin == v.coin && payee != Pubkey::default();
+    let budget = if is_fund { approval.fund_budget } else { approval.base_budget };
+    let known = mine && now < approval.expires_at && v.amount <= budget;
     if special || !known {
         require!(v.tally[0] >= v.payee_floor, CoinsError::PayeeBar);
         require!(
@@ -1705,13 +1913,31 @@ fn settle_payee(
             CoinsError::PayeeBar
         );
         require!(now >= v.passed_at.saturating_add(PAYEE_TIMELOCK_SECS), CoinsError::PayeeTimelock);
+    } else {
+        require!(now >= v.passed_at.saturating_add(KNOWN_PAYEE_DELAY_SECS), CoinsError::PayeeTimelock);
     }
     if !special {
+        let grant = v.amount.saturating_mul(PAYEE_BUDGET_MULT);
         if !known {
+            let live = mine && now < approval.expires_at;
             approval.coin = v.coin;
             approval.owner = payee;
             approval.approved_at = now;
             approval.bump = bump;
+            approval.expires_at = now.saturating_add(PAYEE_APPROVAL_TTL_SECS);
+            if !live {
+                approval.fund_budget = 0;
+                approval.base_budget = 0;
+            }
+            if is_fund {
+                approval.fund_budget = grant;
+            } else {
+                approval.base_budget = grant;
+            }
+        } else if is_fund {
+            approval.fund_budget -= v.amount;
+        } else {
+            approval.base_budget -= v.amount;
         }
         approval.spends = approval.spends.saturating_add(1);
     }
@@ -1845,6 +2071,8 @@ pub struct CreateVote<'info> {
     /// The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04).
     #[account(seeds = [seeds::DBC_TOKEN_VAULT, base_mint.key().as_ref(), coin.pool.as_ref()], bump, seeds::program = dbc::ID)]
     pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// The coin's bound DAMM base vault (NF-7): required once bound, ignored before.
+    pub damm_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     /// Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for.
     #[account(mut)]
     pub fund: Option<Box<Account<'info, CreatorFund>>>,
@@ -1903,8 +2131,17 @@ pub struct Unlock<'info> {
 pub struct ExecuteVote<'info> {
     #[account(seeds = [seeds::CONFIG], bump = config.bump)]
     pub config: Account<'info, CoinsConfig>,
-    #[account(mut)]
+    #[account(seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    #[account(mut, has_one = coin @ CoinsError::WrongVote)]
     pub vote: Account<'info, Vote>,
+    #[account(address = coin.base_mint @ CoinsError::BadMint)]
+    pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    /// The coin's DBC pool base vault (unsold curve tokens).
+    #[account(seeds = [seeds::DBC_TOKEN_VAULT, base_mint.key().as_ref(), coin.pool.as_ref()], bump, seeds::program = dbc::ID)]
+    pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// The coin's bound DAMM base vault: required once bound.
+    pub damm_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
 }
 
 #[derive(Accounts)]
@@ -2074,13 +2311,72 @@ pub struct VoteMilestone<'info> {
 
 #[derive(Accounts)]
 pub struct VetoVote<'info> {
+    #[account(seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Box<Account<'info, CoinsConfig>>,
     #[account(seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
     pub coin: Box<Account<'info, Coin>>,
     #[account(mut, has_one = coin @ CoinsError::WrongVote)]
     pub vote: Box<Account<'info, Vote>>,
-    #[account(token::mint = coin.base_mint, token::authority = vetoer)]
+    #[account(mut, seeds = [seeds::VOTE_ESCROW, vote.key().as_ref()], bump = vote.escrow_bump)]
+    pub escrow: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(init_if_needed, payer = vetoer, space = 8 + VetoStake::INIT_SPACE,
+        seeds = [seeds::VETO, vote.key().as_ref(), vetoer.key().as_ref()], bump)]
+    pub stake: Box<Account<'info, VetoStake>>,
+    #[account(mut, token::mint = coin.base_mint, token::authority = vetoer)]
     pub vetoer_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = coin.base_mint @ CoinsError::BadMint)]
+    pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    /// The coin's DBC pool base vault (unsold curve tokens).
+    #[account(seeds = [seeds::DBC_TOKEN_VAULT, base_mint.key().as_ref(), coin.pool.as_ref()], bump, seeds::program = dbc::ID)]
+    pub base_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// The coin's bound DAMM base vault: required once bound.
+    pub damm_vault: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
+    #[account(mut)]
     pub vetoer: Signer<'info>,
+    #[account(address = TOKEN_2022_ID @ CoinsError::BadTokenProgram)]
+    pub base_token_program: Interface<'info, TokenInterface>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct ReleaseVeto<'info> {
+    pub vote: Box<Account<'info, Vote>>,
+    #[account(mut, seeds = [seeds::VOTE_ESCROW, vote.key().as_ref()], bump = vote.escrow_bump)]
+    pub escrow: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(mut, close = vetoer, has_one = vote @ CoinsError::BadLock, has_one = vetoer @ CoinsError::BadLock,
+        seeds = [seeds::VETO, vote.key().as_ref(), vetoer.key().as_ref()], bump = stake.bump)]
+    pub stake: Box<Account<'info, VetoStake>>,
+    #[account(mut, token::mint = base_mint, token::authority = vetoer)]
+    pub vetoer_token: Box<InterfaceAccount<'info, TokenAccount>>,
+    #[account(address = escrow.mint @ CoinsError::BadMint)]
+    pub base_mint: Box<InterfaceAccount<'info, Mint>>,
+    #[account(mut)]
+    pub vetoer: Signer<'info>,
+    #[account(address = TOKEN_2022_ID @ CoinsError::BadTokenProgram)]
+    pub base_token_program: Interface<'info, TokenInterface>,
+}
+
+#[derive(Accounts)]
+pub struct BindDammVault<'info> {
+    #[account(seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Box<Account<'info, CoinsConfig>>,
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    /// A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens).
+    #[account(token::mint = coin.base_mint, token::authority = damm_pool_authority)]
+    pub damm_vault: Box<InterfaceAccount<'info, TokenAccount>>,
+    /// CHECK: DAMM v2 pool authority PDA (owner of every DAMM pool vault).
+    #[account(seeds = [seeds::DAMM_POOL_AUTHORITY], bump, seeds::program = DAMM_V2_ID)]
+    pub damm_pool_authority: UncheckedAccount<'info>,
+    pub signer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct SyncHolderBase<'info> {
+    #[account(mut, seeds = [seeds::COIN, coin.base_mint.as_ref()], bump = coin.bump)]
+    pub coin: Box<Account<'info, Coin>>,
+    #[account(seeds = [seeds::HOLDER_BASE, coin.key().as_ref()], bump)]
+    pub holder_base: Box<InterfaceAccount<'info, TokenAccount>>,
 }
 
 #[derive(Accounts)]
