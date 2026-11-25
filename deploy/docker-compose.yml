@@ -163,6 +163,38 @@ services:
     mem_limit: 256m
     logging: *logging
 
+  # P4-01 (optional, profile "signer"): the attestation key in its OWN container. This is the same image as the gateway, but it holds NO API keys,
+  # has no route to the internet (internal + llm networks only) and serves only the re-derivable local headline model. Point the house runner at
+  # it (AI_ATTEST_URL below) and leave GATEWAY_ATTEST_KEY_FILE empty on ai-gateway, so a compromise of the container with the API keys does not
+  # reach the signing key, and the signing container has nothing to spend. Its decision log lives in its own volume (single writer, one replica).
+  #   docker compose --profile signer up -d attest-signer
+  attest-signer:
+    profiles: [signer]
+    build: ../services/ai-gateway
+    image: onair/ai-gateway:local
+    restart: unless-stopped
+    environment:
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_SIGNER:?set GATEWAY_TOKEN_SIGNER in .env}
+      GATEWAY_CALLER_TOKENS: house:${GATEWAY_TOKEN_ATTEST:?set GATEWAY_TOKEN_ATTEST in .env}:headline_chess
+      GATEWAY_ATTEST_KEY_FILE: /run/secrets/gateway/attest.key
+      GATEWAY_ATTEST_CACHE_PATH: /data/attest.jsonl
+      GATEWAY_HEADLINE_LOCAL_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      GATEWAY_HEADLINE_LOCAL_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
+      OLLAMA_URL: http://ollama:11434
+      GATEWAY_DATA_DIR: /data
+      PORT: "8787"
+    volumes:
+      - signer_data:/data
+      - ./keys/gateway:/run/secrets/gateway:ro
+    networks: [internal, llm]
+    deploy:
+      replicas: 1
+    depends_on:
+      ollama: { condition: service_started }
+    cpus: 0.25
+    mem_limit: 192m
+    logging: *logging
+
   agents:
     build: ../services/agents
     image: onair/agents:local
@@ -241,6 +273,9 @@ services:
       # P4-01: calls on LLM headline games on Real-mode streams need an independent check of the model's moves: off (Play streams only,
       # the default), rederivable (the gateway's pinned local model plays; anyone re-derives every move) or independent-key.
       HEADLINE_REAL_STREAMS: ${HEADLINE_REAL_STREAMS:-off}
+      # P4-01: set both to take attestations from the separate attest-signer service (profile "signer") instead of the gateway.
+      AI_ATTEST_URL: ${AI_ATTEST_URL:-}
+      AI_ATTEST_TOKEN: ${GATEWAY_TOKEN_ATTEST:-}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
       CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}
@@ -525,3 +560,4 @@ volumes:
   proof_data: {}
   relay_data: {}
   settler_data: {}
+  signer_data: {}

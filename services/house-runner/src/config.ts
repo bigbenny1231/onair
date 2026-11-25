@@ -9,6 +9,9 @@ export interface RunnerConfig {
   /** AI gateway base URL; empty = scripted coaches and engine-only chess. */
   aiGatewayUrl: string;
   aiGatewayToken: string;
+  /** P4-01: a separate attestation signer (AI_ATTEST_URL / AI_ATTEST_TOKEN): the key lives in a container that holds no API keys. Empty = the AI gateway signs. */
+  aiAttestUrl: string;
+  aiAttestToken: string;
   aiDeadlineMs: number;
   coachModel: string;
   headlineModels: [string, string];
@@ -96,6 +99,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     drandUrls: (env.DRAND_URLS ?? "https://api.drand.sh,https://drand.cloudflare.com,https://api2.drand.sh,https://api3.drand.sh").split(",").map((s) => s.trim()).filter(Boolean),
     aiGatewayUrl: env.AI_GATEWAY_URL ?? "",
     aiGatewayToken: env.AI_GATEWAY_TOKEN ?? "",
+    aiAttestUrl: env.AI_ATTEST_URL ?? "",
+    aiAttestToken: env.AI_ATTEST_TOKEN ?? "",
     aiDeadlineMs: Number(env.AI_DEADLINE_MS ?? 2000),
     coachModel: env.COACH_MODEL ?? "claude-haiku-5-5",
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],

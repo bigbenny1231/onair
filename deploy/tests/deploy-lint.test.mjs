@@ -117,7 +117,12 @@ test("P4-01 deploy wiring: the attestation key is a file in a read-only mount on
   assert.match(gw, /GATEWAY_ATTEST_KEY_FILE: \$\{GATEWAY_ATTEST_KEY_FILE:-\}/);
   assert.match(gw, /\.\/keys\/gateway:\/run\/secrets\/gateway:ro/);
   assert.match(gw, /replicas: 1/);
-  assert.equal(compose.split("./keys/gateway").length - 1, 1, "no other service mounts the gateway key directory");
+  const owners = [...compose.matchAll(/^  ([a-z-]+):\n(?:(?!^  [a-z-]+:\n)[\s\S])*?\.\/keys\/gateway:/gm)].map((m) => m[1]);
+  assert.deepEqual(owners.sort(), ["ai-gateway", "attest-signer"], "only the gateway and the optional signer mount the key directory");
+  const signer = compose.slice(compose.indexOf("  attest-signer:"), compose.indexOf("  agents:", compose.indexOf("  attest-signer:")));
+  assert.ok(!/ANTHROPIC|GEMINI/.test(signer.replace(/#.*$/gm, "")), "the signer holds no API keys");
+  assert.match(signer, /networks: \[internal, llm\]/, "the signer has no route to the internet");
+  assert.match(signer, /profiles: \[signer\]/);
   assert.ok(!/ATTEST_KEY(?!_FILE)[A-Z_]*: *[0-9a-f]{16,}/.test(compose), "no key material in compose");
   assert.match(compose, /HEADLINE_REAL_STREAMS: \$\{HEADLINE_REAL_STREAMS:-off\}/);
   assert.match(read("deploy/.gitignore"), /keys\/gateway\/\*/);

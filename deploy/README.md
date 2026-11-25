@@ -182,6 +182,12 @@ of that model for each move (`ollamaRederiver`) and requires the identical answe
 CPU architecture; a verifier on another build may see a mismatch, which is reported as a failure, never as a pass. The game then runs under the
 local model's own name (not under the Claude and Gemini names).
 
+Optional hardening: run the signing key in its own container. `docker compose --profile signer up -d attest-signer` starts the gateway image
+with no API keys, no route to the internet and only the re-derivable local model; set `AI_ATTEST_URL=http://attest-signer:8787`,
+`GATEWAY_TOKEN_SIGNER` and `GATEWAY_TOKEN_ATTEST` in `.env` and leave `GATEWAY_ATTEST_KEY_FILE` empty on `ai-gateway`. A compromise of the container
+that holds the API keys then does not reach the signing key, and the signer has nothing to spend. (The signer serves the local model only: the cloud
+models and their previews stay with the gateway.)
+
 The attestation key (needed for any attestation): `umask 077; mkdir -p keys/gateway; openssl rand -hex 32 > keys/gateway/attest.key;
 sudo chown 1000:1000 keys/gateway/attest.key; sudo chmod 600 keys/gateway/attest.key` and set `GATEWAY_ATTEST_KEY_FILE=/run/secrets/gateway/attest.key`.
 Only the gateway container mounts that directory (read-only) and the gateway refuses a key file that group or others can read. Run ONE gateway

@@ -21,9 +21,15 @@ export class AiGateway {
   private fetchImpl: FetchLike;
   readonly deadlineMs: number;
 
-  constructor(opts: { url: string; token?: string; deadlineMs?: number; fetchImpl?: FetchLike }) {
+  /** P4-01: where attestations come from (default: this gateway). A separate signer service keeps the attestation key out of the container that holds the API keys. */
+  readonly attestUrl: string;
+  private attestToken: string;
+
+  constructor(opts: { url: string; token?: string; deadlineMs?: number; fetchImpl?: FetchLike; attestUrl?: string; attestToken?: string }) {
     this.url = opts.url.replace(/\/+$/, "");
     this.token = opts.token ?? "";
+    this.attestUrl = (opts.attestUrl || opts.url).replace(/\/+$/, "");
+    this.attestToken = opts.attestUrl ? opts.attestToken ?? "" : opts.attestToken ?? this.token;
     this.deadlineMs = opts.deadlineMs ?? 2000;
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   }
@@ -53,7 +59,17 @@ export class AiGateway {
       if (this.token) headers.authorization = `Bearer ${this.token}`;
       const res = await this.fetchImpl(`${this.url}/v1/fingerprint`, { method: "GET", headers, signal: ctl.signal });
       if (!res.ok) return false;
-      const body = (await res.json()) as { hash?: unknown; attestKey?: unknown; headline?: { cloudModelIds?: unknown; local?: { model?: unknown; manifest?: unknown; modelId?: unknown; part?: unknown } | null }; attestLogHead?: { seq: number; h: string } | null };
+      const main = (await res.json()) as { hash?: unknown };
+      let attestBody: unknown = main;
+      if (this.attestUrl !== this.url) {
+        // A separate attestation signer: its own fingerprint carries the key, the headline model and the decision-log head.
+        const ah: Record<string, string> = {};
+        if (this.attestToken) ah.authorization = `Bearer ${this.attestToken}`;
+        const r2 = await this.fetchImpl(`${this.attestUrl}/v1/fingerprint`, { method: "GET", headers: ah, signal: ctl.signal });
+        if (!r2.ok) return false;
+        attestBody = await r2.json();
+      }
+      const body = { ...(attestBody as object), hash: main.hash } as { hash?: unknown; attestKey?: unknown; headline?: { cloudModelIds?: unknown; local?: { model?: unknown; manifest?: unknown; modelId?: unknown; part?: unknown } | null }; attestLogHead?: { seq: number; h: string } | null };
       if (typeof body.hash !== "string" || !/^[0-9a-f]{64}$/i.test(body.hash)) return false;
       const ids = body.headline?.cloudModelIds;
       this.headlineCloudIds = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
@@ -79,10 +95,10 @@ export class AiGateway {
     const timer = setTimeout(() => ctl.abort(new Error(`AI gateway deadline ${ms} ms`)), ms);
     try {
       const headers: Record<string, string> = { "content-type": "application/json" };
-      if (this.token) headers.authorization = `Bearer ${this.token}`;
+      if (this.attestToken) headers.authorization = `Bearer ${this.attestToken}`;
       // The gateway derives the legal moves from the FEN and applies its own committed deadline: only the position and the game go in.
       const { deadlineMs: _d, ...rest } = p;
-      const res = await this.fetchImpl(`${this.url}/v1/attest/headline_move`, { method: "POST", headers, body: JSON.stringify(rest), signal: ctl.signal });
+      const res = await this.fetchImpl(`${this.attestUrl}/v1/attest/headline_move`, { method: "POST", headers, body: JSON.stringify(rest), signal: ctl.signal });
       if (!res.ok) throw new Error(`AI gateway HTTP ${res.status}`);
       const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown; proof?: WitnessProof };
       if (!body.attestation || typeof body.key !== "string") throw new Error("AI gateway reply has no attestation");

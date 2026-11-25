@@ -134,3 +134,28 @@ describe("HEADLINE_REAL_STREAMS", () => {
     expect(() => loadConfig({ DATA_DIR: "x", HEADLINE_REAL_STREAMS: "yes" })).toThrow(/HEADLINE_REAL_STREAMS/);
   });
 });
+
+describe("P4-01 a separate attestation signer", () => {
+  it("reads the fingerprint hash from the gateway and the key, the headline model and the log head from the signer; asks the signer for moves", async () => {
+    const { AiGateway } = await import("../src/ai.ts");
+    const seen: string[] = [];
+    const fetchImpl = async (url: string, init: { headers?: Record<string, string>; body?: string }) => {
+      seen.push(`${url} ${init.headers?.authorization ?? ""}`);
+      if (url === "http://gw/v1/fingerprint") return { ok: true, status: 200, json: async () => ({ hash: "ab".repeat(32), attestKey: null }) };
+      if (url === "http://signer/v1/fingerprint") return { ok: true, status: 200, json: async () => ({ hash: "cd".repeat(32), attestKey: "ee".repeat(32), headline: { cloudModelIds: ["m"], local: null }, attestLogHead: { seq: 0, h: "0".repeat(64) } }) };
+      if (url === "http://signer/v1/attest/headline_move") return { ok: true, status: 200, json: async () => ({ attestation: { windowId: 1, ply: 2, positionHash: "00".repeat(32), illegal: 0, modelId: "m", move: "e2e4", sig: "00" }, key: "EE".repeat(32) }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    const g = new AiGateway({ url: "http://gw/", token: "main-token", fetchImpl: fetchImpl as never, attestUrl: "http://signer/", attestToken: "signer-token" });
+    expect(await g.loadFingerprint()).toBe(true);
+    expect(g.fingerprintHash).toBe("ab".repeat(32));
+    expect(g.attestKey).toBe("ee".repeat(32));
+    expect(g.headlineCloudIds).toEqual(["m"]);
+    const got = await g.attestMove({ configRoot: "00".repeat(32), windowId: 1, ply: 2, fen: "x", history: [] });
+    expect(got.key).toBe("ee".repeat(32));
+    expect(seen).toContain("http://gw/v1/fingerprint Bearer main-token");
+    expect(seen).toContain("http://signer/v1/fingerprint Bearer signer-token");
+    expect(seen).toContain("http://signer/v1/attest/headline_move Bearer signer-token");
+    expect(loadConfig({ DATA_DIR: "x", AI_ATTEST_URL: "http://attest-signer:8787", AI_ATTEST_TOKEN: "t" })).toMatchObject({ aiAttestUrl: "http://attest-signer:8787", aiAttestToken: "t" });
+  });
+});

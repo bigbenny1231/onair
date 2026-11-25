@@ -159,7 +159,7 @@ export class HouseRunner {
       (cfg.chainAdapter === "solana"
         ? new SolanaHouseChain(solanaHouseOptionsFromEnv(process.env, this.signer, cfg.dataDir, this.log))
         : new LoggingChainAdapter({ file: `${cfg.dataDir}/chain-calls.jsonl`, log: this.log }));
-    this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs }) : null;
+    this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs, ...(cfg.aiAttestUrl ? { attestUrl: cfg.aiAttestUrl, attestToken: cfg.aiAttestToken } : {}) }) : null;
     this.parts = configParts(cfg, this.beacon.chain, !!this.gateway);
     this.configRoot = houseConfigRoot(this.parts);
   }
