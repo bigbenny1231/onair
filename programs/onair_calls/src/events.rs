@@ -83,7 +83,7 @@ pub struct RideDisputePaid { pub call: Pubkey, pub ride: Pubkey, pub owner: Pubk
 #[event]
 pub struct AccountClosed { pub account: Pubkey, pub kind: u8, pub rent_to: Pubkey, pub dust: u64 }
 #[event]
-pub struct HouseVoidPenalized { pub call: Pubkey, pub requested: u64, pub slashed: u64, pub players_stake: u64 }
+pub struct HouseVoidPenalized { pub call: Pubkey, pub requested: u64, pub slashed: u64, pub players_stake: u64, pub seed_bonus: u64 }
 #[event]
 pub struct VoidPenaltyClaimed { pub call: Pubkey, pub owner: Pubkey, pub amount: u64, pub ride: bool }
 #[event]

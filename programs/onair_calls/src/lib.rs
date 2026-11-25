@@ -530,7 +530,7 @@ pub mod onair_calls {
 
         // House: the verdict must be Grade R on this call's drand round, from the window sealed at open.
         let house_err = match usable {
-            Some(v) if is_house => house_verdict_check(v, &a.call, window.as_ref()).err(),
+            Some(v) if is_house => house_verdict_check(v, &a.call, window.as_ref(), dispute_made_void(v)).err(),
             _ => None,
         };
 
@@ -590,10 +590,14 @@ pub mod onair_calls {
         // N2: a house call that voided for no reveal slashes the bond into the dispute pool right here, before its
         // exposure is released, so the penalty is always collectible and no separate (dodgeable) crank exists.
         if is_house && a.call.phase == phase::VOIDED && a.call.void_reason == void_reason::NO_REVEAL {
-            slash_house_withhold(
+            let bonus = slash_house_withhold(
                 call_key, &mut a.call, &a.stream, &a.core_config, &mut a.creator, &a.caller_auth, &a.core_program,
-                &a.core_vault_auth, &a.bond_vault, &a.dispute_pool, &a.token_program,
+                &a.core_vault_auth, &a.bond_vault, &a.dispute_pool, &a.token_program, &a.escrow,
             )?;
+            // R3-3: the seed block's compensation rides the seed repayment (booked as a vault gain)
+            if let Some((principal, returned)) = followups.repay {
+                followups.repay = Some((principal, math(returned.checked_add(bonus))?));
+            }
         }
         run_followups!(a, call_key, mode, followups);
         if !defer {
@@ -831,7 +835,7 @@ pub mod onair_calls {
         let slashed = before.saturating_sub(a.creator.bond[mode as usize]);
         a.call.void_penalty = slashed;
         a.call.void_penalty_set = true;
-        emit!(HouseVoidPenalized { call: a.call.key(), requested, slashed, players_stake: players });
+        emit!(HouseVoidPenalized { call: a.call.key(), requested, slashed, players_stake: players, seed_bonus: 0 });
         Ok(())
     }
 
@@ -985,8 +989,11 @@ pub mod onair_calls {
         let mut kind = 0u8;
         // N1: an overturned verdict's budget is only swept with its Dispute in hand (a cranker cannot omit it and strand the
         // remainder: the call would be marked swept and nothing would ever forfeit it).
+        // R3-2: also when the call settled AFTER the ruling, on the corrected outcome (the dispute blocked settle_call until
+        // then): no claim path applies (claims need call.outcome == original_outcome), so the whole budget is forfeited here
+        // instead of staying in the dispute pool forever.
         let overturned_verdict = matches!(&verdict, Some(v) if v.status == onair_proof::status::OVERTURNED
-            && a.call.outcome == v.original_outcome && v.outcome != v.original_outcome);
+            && v.outcome != v.original_outcome);
         if overturned_verdict {
             let d = a.dispute.as_ref().ok_or_else(|| error!(CallsError::DisputeRequired))?;
             require!(d.status == onair_proof::dispute_status::OVERTURNED, CallsError::DisputeRequired);
@@ -1170,13 +1177,16 @@ pub mod onair_calls {
             return err!(CallsError::Unauthorized);
         };
         let ride = ride_for(&a.call, &mut a.ride)?;
-        let f = apply_void(call_key, &mut a.call, ride, reason, now)?;
+        let mut f = apply_void(call_key, &mut a.call, ride, reason, now)?;
         // N2: a stale house void (the operator never revealed) slashes the bond inside the void, like settle_call's.
         if a.stream.is_house && reason == void_reason::STALE {
-            slash_house_withhold(
+            let bonus = slash_house_withhold(
                 call_key, &mut a.call, &a.stream, &a.core_config, &mut a.creator, &a.caller_auth, &a.core_program,
-                &a.core_vault_auth, &a.bond_vault, &a.dispute_pool, &a.token_program,
+                &a.core_vault_auth, &a.bond_vault, &a.dispute_pool, &a.token_program, &a.escrow,
             )?;
+            if let Some((principal, returned)) = f.repay {
+                f.repay = Some((principal, math(returned.checked_add(bonus))?));
+            }
         }
         run_followups!(a, call_key, mode, f);
         a.call.exposure = 0;
