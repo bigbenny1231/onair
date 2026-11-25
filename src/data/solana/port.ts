@@ -45,14 +45,13 @@ export interface DisputeView { address: string; verdict: string; subject?: strin
 /** onair_coins Vote (a holder vote on a Show Coin), `lock` is the owner's own tokens locked on it. */
 export interface CoinVoteView {
   address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
-  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean;
+  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint;
   lock?: { option: number; amount: bigint; unlocksAt: number };
 }
 /** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
 export interface CoinFundView {
   address: string; id: number; creator: string; titleHash: string; goal: bigint; raised: bigint; released: bigint; deadline: number;
-  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint;
-}
+  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint; /** the one open release vote on this fund (default pubkey when none) and the backers' weights (P3-01) */ pendingVote?: string; backerYes?: bigint; backerNo?: bigint; /** what the wallet voted on the next milestone: 1 + index of the milestone, and the choice */ votedMilestone?: { milestone: number; yes: boolean } }
 /** The owner's resolver account: what a staked resolver sees of its exit. */
 export interface ResolverSelfView { stake: bigint; exitRequestedAt: number }
 
@@ -70,7 +69,7 @@ export interface ChainPort {
    * LOCALLY from the account's own fields must all agree, and the mode must match: an indexer or catalog host never decides where money goes.
    * `house` additionally needs Stream.is_house (set by the program for the house creator). Absent: the check is skipped (fakes in tests).
    */
-  pinCatalogAddress?(kind: "stream" | "market" | "perp" | "coin", address: string, mode: Mode, opts?: { house?: boolean; /** markets and perps: the pinned stream address the entry must belong to */ stream?: string; /** coins: pinned streams whose on-chain coin (when set) must be this mint */ streams?: string[] }): Promise<boolean>;
+  pinCatalogAddress?(kind: "stream" | "market" | "perp" | "coin", address: string, mode: Mode, opts?: { house?: boolean; /** markets and perps: the pinned stream address the entry must belong to */ stream?: string; /** streams: the catalog slug; a stream created with a label must hash to it (Stream.label_hash, P1-16) */ label?: string; /** coins: the catalog ticker, which must be the one Coin.symbol holds (P3-07) */ sym?: string; /** coins: pinned streams whose on-chain coin (when set) must be this mint */ streams?: string[] }): Promise<boolean>;
   /**
    * Record the price a quote is showing, so the trade's floor is measured from what the user saw and not from the price after a front-run
    * (RT-E-8). Fire and forget; never throws; the first sight wins for a couple of minutes.
@@ -79,6 +78,8 @@ export interface ChainPort {
   /** What the next quick call's approval will do beyond its stake (session budget, key fee, signing cap), in words; undefined when it needs no note. */
   approvalNote?(i: { amount: bigint; mode: Mode }): Promise<string | undefined>;
   /** The house config root's on-chain commitment (kind CONFIG_ROOT, program-owned) for `rootHex` under `creator`; undefined when there is none. */
+  /** The drand lock rounds of up to `n` calls that came before call `index` on a stream, newest first (the Hilo pack seed is one of them). */
+  callRoundsBefore?(stream: string, index: number, n: number): Promise<number[]>;
   configCommit?(creator: string, rootHex: string): Promise<{ hash: string; committedAt: number } | undefined>;
 
   stream(address: string): Promise<StreamView | undefined>;
@@ -162,14 +163,24 @@ export interface ChainPort {
   /** Show Coin holder votes and creator funds (onair_coins), by the coin's base mint. */
   coinVotes?(i: { mint: string; owner?: string }): Promise<CoinVoteView[]>;
   coinFunds?(i: { mint: string; owner?: string }): Promise<CoinFundView[]>;
+  /** Coin.content_hash (hex) and Coin.symbol as the chain holds them (P3-07): what the metadata is compared with, and what a catalog entry is pinned to. */
+  coinContent?(i: { mint: string }): Promise<{ contentHash: string; symbol: string } | undefined>;
+  /** onair_coins' allowed vote lengths in seconds. */
+  coinVoteLimits?(): Promise<{ min: number; max: number } | undefined>;
   castCoinVote?(i: { mint: string; vote: string; option: 0 | 1; amount: bigint }): Promise<TxResult>;
   executeCoinVote?(i: { vote: string }): Promise<TxResult>;
   unlockCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
   /** A holder opens a Signal or SpawnMarket vote on a coin they hold at the proposer level. */
-  proposeCoinVote?(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number }): Promise<TxResult & { vote: string }>;
+  proposeCoinVote?(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number; /** release-milestone votes: the fund and the milestone index */ target?: string; param?: number }): Promise<TxResult & { vote: string }>;
   contributeToFund?(i: { mint: string; fund: string; amount: bigint; mode: Mode }): Promise<TxResult>;
   refundFund?(i: { mint: string; fund: string }): Promise<TxResult>;
   releaseFundMilestone?(i: { mint: string; fund: string; vote: string }): Promise<TxResult>;
+  /** A backer approves or rejects the fund's next milestone (vote_milestone; the coin creator's wallet cannot). */
+  voteFundMilestone?(i: { fund: string; approve: boolean }): Promise<TxResult>;
+  /** A holder with 1% of the circulating supply cancels a passed spend vote while its timelock runs. */
+  vetoCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
+  /** The partner's pool-creation fee into the holder fund (Real) or back to the creator (Play); permissionless. DAMM v2 position fees need the migrated pool's accounts and are not claimed from the app. */
+  claimCoinFees?(i: { mint: string; kind: "creation" }): Promise<TxResult>;
   /** The DBC pool's partner surplus / migration fee into the coin's holder fund (permissionless). */
   claimCoinPartner?(i: { mint: string; kind: "surplus" | "migration" }): Promise<TxResult>;
   /** Pay an executed HOLDER_BASE_SPEND / HOLDER_FUND_SPEND vote to its target (permissionless). */

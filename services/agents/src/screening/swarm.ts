@@ -296,7 +296,7 @@ export class ScreeningSwarm {
     try {
       const m = await this.fetchMeta(r.uri);
       const same = m.jsonSha256 === r.bound.metadataSha256 && (m.image?.sha256 ?? null) === r.bound.imageSha256;
-      return { status: same ? "unchanged" : "changed", metadataSha256: m.jsonSha256, imageSha256: m.image?.sha256 ?? null };
+      return { status: same ? "unchanged" : "changed", metadataSha256: m.jsonSha256, imageSha256: m.image?.sha256 ?? null, contentHash: contentHashHex({ metadataSha256: m.jsonSha256, imageSha256: m.image?.sha256 ?? null }) };
     } catch (e) {
       return { status: "unavailable", detail: (e instanceof Error ? e.message : String(e)).slice(0, 160) };
     }

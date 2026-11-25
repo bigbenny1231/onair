@@ -60,15 +60,22 @@ export function solanaHouse(d: HouseDeps): HouseService {
   const raw = new Map<string, { bundle: SimBundle; address: string; streamId: string }>();
   let engineP: Promise<import("../../../packages/house-sim/src/index.ts").UciClient | undefined> | undefined;
   /** One engine for the page, started on the first Engine Room verify; undefined when the browser cannot run it. */
-  const getEngine = () => (engineP ??= (d.engine ? d.engine() : (async () => {
-    try {
-      if (typeof Worker === "undefined") return undefined;
-      const sim = await import("../../../packages/house-sim/src/index.ts");
-      const c = new sim.UciClient(sim.workerTransport(d.engineUrl ?? "/stockfish/stockfish-19-lite-single.js"));
-      await Promise.race([c.init(), new Promise((_, rej) => setTimeout(() => rej(new Error("engine start timed out")), 20_000))]);
-      return c;
-    } catch { return undefined; }
-  })()).catch(() => undefined));
+  // A failed start is not remembered: the next verify tries again (a slow first load must not switch the replay check off for the whole session).
+  const getEngine = () => {
+    if (engineP) return engineP;
+    const p = (d.engine ? d.engine() : (async () => {
+      try {
+        if (typeof Worker === "undefined") return undefined;
+        const sim = await import("../../../packages/house-sim/src/index.ts");
+        const c = new sim.UciClient(sim.workerTransport(d.engineUrl ?? "/stockfish/stockfish-19-lite-single.js"));
+        await Promise.race([c.init(), new Promise((_, rej) => setTimeout(() => rej(new Error("engine start timed out")), 20_000))]);
+        return c;
+      } catch { return undefined; }
+    })()).catch(() => undefined);
+    engineP = p;
+    void p.then((c) => { if (!c && engineP === p) engineP = undefined; });
+    return p;
+  };
 
   return {
     subscribeTicks(streamId, cb) {
@@ -85,6 +92,7 @@ export function solanaHouse(d: HouseDeps): HouseService {
       if (!feed || !ch) return () => undefined;
       return feed.subscribeCoaches(ch, cb);
     },
+    trust(streamId) { const ch = CHANNEL_OF[streamId]; return feed && ch ? feed.trust(ch) : undefined; },
     online(streamId) { const ch = CHANNEL_OF[streamId]; return !!feed && !!ch && feed.live(); },
 
     async replay(callId) {
@@ -136,14 +144,28 @@ export function solanaHouse(d: HouseDeps): HouseService {
           call: { pubkey: new Uint8Array(getAddressEncoder().encode(toAddress(address))), secretHash: call.secretHash ?? "" },
           expectedConfigRoot: cfg.hash, configCommittedAtMs: cfg.committedAt * 1000, callOpenedAtMs: call.openedAt * 1000,
         });
+        // P4-02: a headline window's open anchor (sha256 of its signed open message and its bind checkpoint) is committed on chain right after open_call
+        // (a CONFIG_ROOT commitment whose subject is the anchor). The window must have been bound to that very commitment, and it must predate the lock.
+        let anchorNote: string | undefined;
+        if (r.openAnchor) {
+          const anchor = await d.port.configCommit?.(stream.creator, r.openAnchor).catch(() => undefined);
+          if (!anchor || anchor.hash.toLowerCase() !== r.openAnchor.toLowerCase()) anchorNote = "The window's open anchor is not committed on chain";
+          else if (anchor.committedAt > call.lockAt) anchorNote = "The window's open anchor was committed after the call locked";
+        }
+        // P4-03: the Hilo pack seed is the lock round of an earlier call on this stream, so the operator cannot choose it after seeing the pack
+        let seedNote: string | undefined;
+        if (r.packSeedRound !== null && r.packSeedRound !== undefined && d.port.callRoundsBefore) {
+          const rounds = await d.port.callRoundsBefore(call.stream, call.index, 80).catch(() => undefined);
+          if (rounds && !rounds.includes(r.packSeedRound)) seedNote = "The pack seed round is not the lock round of an earlier call on this stream";
+        }
         const failed = r.checks.find((c) => !c.ok);
         const outcomeOk = outcomeCode(r.outcome) === posted;
-        const ok = r.ok && r.pinned && rootOk && outcomeOk;
-        const detail = ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, matches this call's lock time, drand round, question and sealed secret, ${pins[0]}`
+        const ok = r.ok && r.pinned && rootOk && outcomeOk && !anchorNote && !seedNote;
+        const detail = anchorNote ?? seedNote ?? (ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, matches this call's lock time, drand round, question and sealed secret, ${pins[0]}`
           : failed ? `Check failed: ${failed.name}${failed.detail ? ` (${failed.detail})` : ""}`
           : r.ok && !r.pinned ? "The replay is not tied to this call's on-chain fields"
           : r.ok && !outcomeOk ? `The replay ends ${r.outcome}, but the verdict on chain is ${posted === 1 ? "YES" : posted === 2 ? "NO" : "VOID"}`
-          : pins[0]!;
+          : pins[0]!);
         return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const };
       }
 

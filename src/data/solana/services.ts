@@ -84,7 +84,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   async function pinCatalog(c: Catalog): Promise<Catalog> {
     if (!port.pinCatalogAddress) return c;
     const pin = port.pinCatalogAddress.bind(port);
-    type Opts = { house?: boolean; stream?: string; streams?: string[] };
+    type Opts = { house?: boolean; stream?: string; streams?: string[]; label?: string; sym?: string };
     const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", opts: (x: T, m: Mode) => Opts | null = () => ({})): Promise<T[]> =>
       Promise.all(items.map(async (x) => {
         const out = { ...x } as T;
@@ -96,7 +96,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return out;
       })).then((xs) => xs.filter((x) => x.play || x.real));
     // Streams first: the other kinds are then bound to the pinned stream address of the entry the app's own list puts them on (RT-E-3).
-    const streams = await keep(c.streams, "stream", (x) => ({ house: x.id in CHANNEL_OF }));
+    const streams = await keep(c.streams, "stream", (x) => ({ house: x.id in CHANNEL_OF, label: x.id }));
     const streamOf = (sid: string | undefined, m: Mode) => streams.find((s) => s.id === sid)?.[m];
     const onStream = (sid: string | undefined) => (_x: unknown, m: Mode): Opts | null => {
       const stream = streamOf(sid, m);
@@ -105,7 +105,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const [markets, perps, coins] = await Promise.all([
       keep(c.markets, "market", (x, m) => onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m)),
       keep(c.perps, "perp", (x, m) => onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m)),
-      keep(c.coins, "coin", (x, m) => ({ streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
+      keep(c.coins, "coin", (x, m) => ({ sym: x.sym, streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
     ]);
     return { ...c, streams, markets, perps, coins };
   }
@@ -447,6 +447,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   const FUND_STATUS_NAME = (f: { status: number; raised: bigint; goal: bigint }): ChainFundState["status"] =>
     f.status === FUND_STATUS.DONE ? "done" : f.status === FUND_STATUS.FAILED ? "failed" : f.raised >= f.goal ? "funded" : "raising";
+  /** onair_coins PAYEE_TIMELOCK_SECS (48 h) and the fund timers refund() reads. */
+  const PAYEE_TIMELOCK_MS = 48 * 3_600_000;
+  const FUND_STALL_MS = 30 * 86_400_000;
+  const FAIL_GRACE_MS = 10 * 86_400_000;
   const govCache = new Map<string, { at: number; votes: Vote[]; funds: NonNullable<Coin["fund"]>[] }>();
   const GOV_TTL = 15_000;
   async function refreshGov(sym: string, md: Mode, force = false) {
@@ -465,18 +469,33 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const left = Math.max(0, v.endsAt - t);
       return {
         id: v.address, q, options: ["Yes", "No"] as [string, string], split: yes + no > 0 ? Math.round((yes / (yes + no)) * 100) : 50,
-        endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
-        chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt, tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
+        endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
+        chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
+          ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
+            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: v.status === VOTE_STATUS.PASSED && !v.consumed && (v.vetoFloor ?? 0n) > 0n && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS } }
+            : {}), tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
       };
     }));
     const funds = await Promise.all(fs.map(async (f) => {
       const title = (await textOf(f.titleHash)) ?? `Challenge #${f.id}`;
       const status = FUND_STATUS_NAME(f);
       const failedByTime = f.status === FUND_STATUS.RAISING && t >= f.deadline && f.raised < f.goal;
+      // refund() also fails a funded fund: 10 days after a failed milestone vote with no release (FAIL_GRACE), or 30 days with no release at all (stall)
+      const funded = f.status === FUND_STATUS.RAISING && f.raised >= f.goal;
+      const failedByGrace = funded && f.failMarkedAt > 0 && t >= f.failMarkedAt + FAIL_GRACE_MS;
+      const stalled = funded && t >= f.lastReleaseAt + FUND_STALL_MS;
+      const closed = funded && t >= f.deadline;
+      const isCreator = !!owner && f.creator === owner;
+      const pending = !!f.pendingVote && f.pendingVote !== "11111111111111111111111111111111";
+      const next = pending ? vs.find((x) => x.address === f.pendingVote) : undefined;
+      const mineVote = f.votedMilestone && f.votedMilestone.milestone === f.nextMilestone ? (f.votedMilestone.yes ? "yes" as const : "no" as const) : undefined;
       const sole = (v: bigint) => toSolEq(md, v);
       return {
         title, raised: sole(f.raised), goal: sole(f.goal), backers: f.backers,
-        chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime) },
+        chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime || failedByGrace || stalled),
+          ...(isCreator && closed && f.nextMilestone < f.milestoneCount && !pending ? { canProposeRelease: true } : {}),
+          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, canRelease: next.status !== VOTE_STATUS.OPEN } } : {}),
+          ...(!!f.mine && !isCreator && closed ? { canBackerVote: true, ...(mineVote ? { backerVoted: mineVote } : {}) } : {}) },
       };
     }));
     govCache.set(key, { at: Date.now(), votes, funds });
@@ -495,8 +514,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
     try {
       const r = await fetch(`${d.textUrl.replace(/[/]+$/, "")}/studio/screening/${mint}?recheck=1`);
       if (!r.ok) return undefined;
-      const status = ((await r.json()) as { recheck?: { status?: string } }).recheck?.status;
-      const v = status === "changed" || status === "unchanged" || status === "unavailable" ? status : "unknown";
+      const body = (await r.json()) as { recheck?: { status?: string; contentHash?: string } };
+      const status = body.recheck?.status;
+      let v: "unchanged" | "changed" | "unavailable" | "unknown" = status === "changed" || status === "unchanged" || status === "unavailable" ? status : "unknown";
+      // P6-09: Coin.content_hash is what register_coin bound on chain; the bytes the host serves now must hash to it, not just to what the screener kept.
+      if (v === "unchanged" && body.recheck?.contentHash && port.coinContent) {
+        const onChain = await port.coinContent({ mint }).catch(() => undefined);
+        if (onChain && onChain.contentHash !== body.recheck.contentHash) v = "changed";
+      }
       rechecks.set(mint, { at: Date.now(), status: v });
       return v;
     } catch { return undefined; }
@@ -921,6 +946,80 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const tx = await port.refundFund({ mint, fund: fundId });
         await refreshGov(sym, md, true); afterTx();
         return { tx: tx.signature, refunded: f.chain.mine ?? 0 };
+      },
+      async proposeRelease({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.proposeCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = (await port.coinFunds!({ mint, owner: port.owner() })).find((x) => x.address === fundId);
+        if (!f) throw new Error("This challenge is not on chain");
+        const lim = await port.coinVoteLimits?.();
+        const want = 24 * 3600;
+        const secs = lim ? Math.min(Math.max(want, lim.min), lim.max) : want;
+        // the vote names its fund as the target and the milestone index as the param; its question is the fund's own title
+        const hash = f.titleHash.match(/../g)!.map((h) => parseInt(h, 16));
+        const r = await port.proposeCoinVote({ mint, action: VOTE_ACTION.RELEASE_MILESTONE, questionHash: Uint8Array.from(hash), durationSecs: secs, target: fundId, param: f.nextMilestone });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: r.signature, vote: r.vote };
+      },
+      async releaseMilestone({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.releaseFundMilestone) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        const rel = f.chain?.release;
+        if (!rel?.canRelease) throw new Error(rel?.open ? "The release vote is still open" : "No release vote to settle yet");
+        // an ended vote is executed first (anyone may), then the milestone settles with it
+        const v = govOf(sym, md)?.votes.find((x) => x.id === rel.vote);
+        if (v?.chain?.open && port.executeCoinVote) await port.executeCoinVote({ vote: rel.vote });
+        const tx = await port.releaseFundMilestone({ mint, fund: fundId, vote: rel.vote });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async backerVote({ sym, fundId, approve, mode: md }) {
+        await ready;
+        if (!coinMint(sym, md) || !port.voteFundMilestone) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canBackerVote) throw new Error("You can weigh in once the challenge is funded and closed, as a backer");
+        const tx = await port.voteFundMilestone({ fund: fundId, approve });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async vetoVote({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.vetoCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain?.spend?.canVeto) throw new Error("This vote cannot be vetoed now");
+        const tx = await port.vetoCoinVote({ mint, vote: voteId });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async payoutSpend({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.payCoinSpend || !port.coinVotes) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const raw = (await port.coinVotes({ mint, owner: port.owner() })).find((x) => x.address === voteId);
+        if (!raw) throw new Error("This vote is not on chain");
+        if (raw.status !== VOTE_STATUS.PASSED || raw.consumed) throw new Error("This vote has nothing to pay out");
+        const tx = await port.payCoinSpend({ mint, vote: voteId, kind: raw.action === VOTE_ACTION.HOLDER_BASE_SPEND ? "base" : "fund" });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async claimFees({ sym, kind, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const tx = kind === "creation" ? await port.claimCoinFees?.({ mint, kind }) : await port.claimCoinPartner?.({ mint, kind });
+        if (!tx) throw new Error(`$${sym} is not on chain in this mode`);
+        afterTx();
+        return { tx: tx.signature };
       },
       async funds(sym, md) { await ready; await refreshGov(sym, md, true).catch(() => undefined); return (govOf(sym, md)?.funds ?? []) as never; },
       async screening(sym, md) { await ready; const status = await recheckCoin(sym, md); return status ? { status } : undefined; },

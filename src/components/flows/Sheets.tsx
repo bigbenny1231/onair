@@ -38,7 +38,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
   const [tech, setTech] = useState(false);
   const [t, setT] = useState(0.72);
   const [replay, setReplay] = useState<"idle" | "running" | "ok" | "bad">("idle");
-  const [trust, setTrust] = useState<string>();
+  const [trust, setTrust] = useState<string | undefined>(() => api.house.trust?.(streamId)); // the live window's label while the call is open, the bundle's once it exists
   useEffect(() => { if (!onChain || s.kind !== "house" || !p?.callId) return; let live = true; void api.house.replay(p.callId).then((b) => live && setTrust(b?.trust), () => undefined); return () => { live = false; }; }, [p?.callId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [clip, setClip] = useState<"idle" | "running">("idle");
   if (!p) return <div className="space-y-4"><div className="skeleton h-8 w-2/3" /><div className="skeleton h-24" /><div className="skeleton h-56" /></div>;

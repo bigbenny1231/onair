@@ -92,6 +92,9 @@ export class HouseFeed {
   readonly questions = new Map<string, string>();
   readonly verdicts = new Emitter<VerdictSeen>();
   readonly byCall = new Map<string, VerdictSeen>();
+  /** The live window's trust label per channel, from the feed's phase events (P4-07). */
+  private readonly trusts = new Map<string, string>();
+  trust(channel: string): string | undefined { return this.trusts.get(channel); }
   hello?: { drandChain?: { hash: string; publicKey: string; genesis: number; period: number }; feedKey?: string; [k: string]: unknown };
 
   constructor(readonly url: string, private readonly Impl: WS = WebSocket, private readonly now: () => number = Date.now) {}
@@ -152,6 +155,8 @@ export class HouseFeed {
         return;
       }
       case "phase":
+        // P4-07: the window's trust label rides on its phase events (open / watch): "gateway-attested" or "operator-trusted"
+        if (typeof e.trust === "string" && e.channel) this.trusts.set(String(e.channel), e.trust);
         if (e.phase === "open") {
           this.learn((e.question as { text?: string } | undefined)?.text);
           if (e.channel === "botball" && !snapshot) { this.cards.set("botball", []); this.em(this.coachEm, "botball").emit([]); }
@@ -183,6 +188,7 @@ export class HouseFeed {
         return;
       }
       case "verdict": {
+        if (typeof e.trust === "string" && e.channel) this.trusts.set(String(e.channel), e.trust);
         this.learn((e.question as { text?: string } | undefined)?.text);
         const v: VerdictSeen = { channel: e.channel, windowId: Number(e.windowId), call: typeof e.call === "string" ? e.call : undefined, outcome: String(e.outcome), at: Number(e.at ?? this.now()) };
         if (v.call) this.byCall.set(v.call, v);

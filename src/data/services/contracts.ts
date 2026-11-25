@@ -106,6 +106,18 @@ export interface CoinService {
   backFund?(input: { sym: string; fundId: string; amount: number; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: a backer's refund of a failed or unfunded fund. */
   refundFund?(input: { sym: string; fundId: string; mode: Mode }): Promise<{ tx: string; refunded: number }>;
+  /** Solana mode: the coin creator proposes the holder vote that releases a fund's next milestone. */
+  proposeRelease?(input: { sym: string; fundId: string; mode: Mode }): Promise<{ tx: string; vote: string }>;
+  /** Solana mode: settle the fund's next milestone with its ended release vote (pays the creator, or starts the failure grace). */
+  releaseMilestone?(input: { sym: string; fundId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: a backer approves or rejects the fund's next milestone. */
+  backerVote?(input: { sym: string; fundId: string; approve: boolean; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: a holder with 1% of the supply cancels a passed spend vote during its timelock. */
+  vetoVote?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: pay a passed spend vote to its payee (permissionless once the payee timelock ran). */
+  payoutSpend?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: collect the coin's partner fees into its holder fund: the DBC surplus, the migration fee, or the pool-creation fee (permissionless). */
+  claimFees?(input: { sym: string; kind: "surplus" | "migration" | "creation"; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: every fund of a coin, newest first (the stream room lists them as challenges). */
   funds?(sym: string, mode: Mode): Promise<(NonNullable<Coin["fund"]> & { chain: NonNullable<NonNullable<Coin["fund"]>["chain"]> })[]>;
   buy(input: { sym: string; sol: number; mode: Mode }): Promise<Receipt>;
@@ -162,6 +174,8 @@ export interface StudioState {
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };
   coinLaunched?: string;
+  /** Solana mode: ticker of the connected creator's registered Show Coin (read from the chain), so the Show Coin tab shows the real coin. */
+  coinSym?: string;
   // ---- appended (wave 3: Studio on chain). Optional so older consumers keep working.
   /** "sample": mock data, nothing on chain. "chain": read from the cluster. */
   source?: "sample" | "chain";
@@ -285,6 +299,8 @@ export interface HouseService {
   subscribeCoaches(streamId: string, cb: (c: CoachCard[]) => void): Unsub;
   /** Solana mode: whether the live house feed is flowing for this channel. Without it there is nothing to show and calls on the channel are closed. Mock: always true. */
   online?(streamId: string): boolean;
+  /** Solana mode: what the live window's play depends on ("gateway-attested" or "operator-trusted"), from the feed's own events, so a call shows it while it is open. */
+  trust?(streamId: string): string | undefined;
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */

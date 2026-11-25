@@ -167,14 +167,15 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const md = mode.get();
     const [c, params, stream] = await Promise.all([port.creator(owner), port.coreParams(), port.stream(owner, md)]);
     if (!workerKeys) await workerConfig().catch(() => undefined);
-    if (!c) { set({ registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
+    const coinSym = (await port.coinOf(owner).catch(() => undefined))?.symbol;
+    if (!c) { set({ coinSym, registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
     const bond = toSolEq(md, c.bond[md]);
     const exposure = toSolEq(md, c.exposure[md]);
     const capBps = params?.exposureCapBps ?? 8000;
     const cooldownEndsAt = (c.lastExposureAt + (params?.bondCooldown ?? 0)) * 1000;
     const free = c.exposure[md] === 0n && c.disputesOpen === 0 && now() >= cooldownEndsAt;
     set({
-      registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
+      coinSym, registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
       withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(c.feedKey),
       ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeys ?? []).includes(c.feedKey) } : st.ingest,
     });

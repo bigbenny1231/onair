@@ -86,7 +86,7 @@ export interface PerkTier { tier: string; name: string; hold: number; desc: stri
 export interface Vote {
   id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean;
   /** Solana mode: the vote on chain (a holder's tokens are locked on a side until it ends). */
-  chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
+  chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; vetoed?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
 }
 export interface Coin {
   sym: string; name: string; creatorId: string; hue: string;
@@ -110,6 +110,12 @@ export interface ChainFundState {
   id: string; status: "raising" | "funded" | "done" | "failed"; deadline: number; released: number;
   /** What the wallet put in (SOL-equivalent), and what it can do now. */
   mine?: number; canBack: boolean; canRefund: boolean;
+  /** Creator side: the fund is funded and its deadline passed, so the creator may propose the release vote of the next milestone (P3-03). */
+  canProposeRelease?: boolean;
+  /** A holder vote to release the next milestone: still open (`open`), or ended and ready to settle on the fund (`canRelease`). */
+  release?: { vote: string; open: boolean; canRelease: boolean };
+  /** A backer (not the creator) may approve or reject the next milestone; `voted` is what this wallet chose (P3-01). */
+  canBackerVote?: boolean; backerVoted?: "yes" | "no";
 }
 export interface Vault { id: string; name: string; tagline: string; navChange30d: number; tvl: number; agents: number; quorum: [number, number]; risk: "Low" | "Medium" | "High"; drawdown: number; alloc: [string, number][]; series: number[]; log: [string, string][] }
 export interface VaultLogEntry { id: string; vault: string; agent: string; text: string; signed: [number, number]; tx: string; at: number }

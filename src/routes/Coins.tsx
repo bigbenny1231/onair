@@ -171,6 +171,7 @@ function VoteRow({ v, sym }: { v: Coin["votes"][number]; sym: string }) {
     catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
     setBusy(false);
   };
+  const act = async (f: () => Promise<unknown>, done: string) => { if (busy) return; setBusy(true); try { await f(); toast({ title: done, tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(false); };
   const settle = async () => {
     if (busy || !api.coins.settleVote) return;
     setBusy(true);
@@ -186,6 +187,9 @@ function VoteRow({ v, sym }: { v: Coin["votes"][number]; sym: string }) {
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         {(!chain || chain.open) && v.options.map((o, i) => <Button key={o} size="sm" variant={mine === i ? "primary" : "secondary"} disabled={busy || (!!chain && mine !== null && mine !== i)} onClick={() => void cast(i as 0 | 1, o)}>{mine === i && <Icon name="check" size={13} />}{o}</Button>)}
         {chain && (chain.canExecute || chain.mine?.canUnlock) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void settle()}>{chain.open ? "Settle vote" : "Unlock tokens"}</Button>}
+        {chain?.spend?.canPay && api.coins.payoutSpend && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.payoutSpend!({ sym, voteId: v.id, mode }), "Paid out")}>Pay out</Button>}
+        {chain?.spend?.canVeto && api.coins.vetoVote && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.vetoVote!({ sym, voteId: v.id, mode }), "Vote vetoed")}>Veto</Button>}
+        {chain?.spend?.canVeto && chain.spend.timelockEndsAt ? <span className="text-[12px] text-fg-3">veto window ends in {Math.max(1, Math.ceil((chain.spend.timelockEndsAt - Date.now()) / 3_600_000))} h</span> : null}
         {v.spawnsMarket && <Chip className="h-6"><Icon name="spark" size={11} />Spawns a market</Chip>}
       </div>
     </div>
@@ -202,6 +206,10 @@ function FundActions({ sym, fund }: { sym: string; fund: NonNullable<Coin["fund"
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {ch.canBack && api.coins.backFund && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.backFund!({ sym, fundId: ch.id, amount, mode }), `Backed with ${money(amount, mode)}`)}>Back it · {money(amount, mode)}</Button>}
+      {ch.canProposeRelease && api.coins.proposeRelease && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.proposeRelease!({ sym, fundId: ch.id, mode }), "Release vote opened")}>Propose release</Button>}
+      {ch.release?.open && <span className="text-[12px] text-fg-3">release vote open</span>}
+      {ch.release?.canRelease && api.coins.releaseMilestone && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.releaseMilestone!({ sym, fundId: ch.id, mode }), "Milestone settled")}>Release milestone</Button>}
+      {ch.canBackerVote && api.coins.backerVote && (["yes", "no"] as const).map((c) => <Button key={c} size="sm" variant={ch.backerVoted === c ? "primary" : "secondary"} disabled={busy} onClick={() => void run(() => api.coins.backerVote!({ sym, fundId: ch.id, approve: c === "yes", mode }), c === "yes" ? "Release approved" : "Release rejected")}>{ch.backerVoted === c && <Icon name="check" size={13} />}{c === "yes" ? "Approve release" : "Reject release"}</Button>)}
       {ch.canRefund && api.coins.refundFund && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.refundFund!({ sym, fundId: ch.id, mode }), "Refunded")}>Take my share back</Button>}
       {ch.mine ? <span className="num text-[12px] text-fg-3">you backed {money(mode === "play" ? ch.mine * 100 : ch.mine, mode)}</span> : null}
     </div>

@@ -78,10 +78,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return r.data;
   }
   const ids = () => pda.programIds();
-  async function pinStream(address: string, mode: Mode, house?: boolean): Promise<boolean> {
+  async function pinStream(address: string, mode: Mode, house?: boolean, label?: string): Promise<boolean> {
     const raw = await ownedRaw(address, ids().calls, callsClient.STREAM_DISCRIMINATOR); if (!raw) return false;
     const s = decode.stream(raw);
-    return (await pda.calls.stream(s.authority, s.id)) === address && mOf(s.mode) === mode && (!house || s.isHouse);
+    if (!((await pda.calls.stream(s.authority, s.id)) === address && mOf(s.mode) === mode && (!house || s.isHouse))) return false;
+    // P6-11: a stream created with a label binds its catalog slug: sha256(slug) must be Stream.label_hash (a stream with no label binds nothing)
+    if (label !== undefined && s.labelHash.some((b) => b !== 0)) {
+      const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(label)));
+      if (h.some((b, i) => b !== s.labelHash[i])) return false;
+    }
+    return true;
   }
   /**
    * R2 (RT-E-3): a pin also binds the account to the catalog ENTRY it is shown as. `stream` is the already pinned stream address the app's
@@ -104,11 +110,13 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
    * `streams` are the pinned catalog streams the app's own list says carry this coin: the stream's on-chain coin_mint (when it has one)
    * must be this mint, so a symbol cannot be pointed at another genuine coin. A stream with no coin on chain cannot contradict anything.
    */
-  async function pinCoin(mint: string, mode: Mode, opts?: { streams?: string[] }): Promise<boolean> {
+  async function pinCoin(mint: string, mode: Mode, opts?: { streams?: string[]; sym?: string }): Promise<boolean> {
     const coinPda = await pda.coins.coin(A(mint));
     if (!(await ownedRaw(coinPda, ids().coins, coinsClient.COIN_DISCRIMINATOR))) return false;
     const c = await safe(() => read.coin(coinPda));
     if (!c || c.baseMint !== mint || mOf(c.mode) !== mode) return false;
+    // P6-11: the catalog ticker is the one the chain holds for this coin (a coin registered before symbols were stored has none and binds nothing)
+    if (opts?.sym !== undefined && c.symbol && c.symbol.toUpperCase() !== opts.sym.toUpperCase()) return false;
     for (const sa of opts?.streams ?? []) {
       const raw = await ownedRaw(sa, ids().calls, callsClient.STREAM_DISCRIMINATOR);
       if (!raw) return false;
@@ -369,7 +377,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return `First call this session: one approval moves ${fmtAmt(m, deposit)} from your wallet into the app wallet (your quick-call budget, not just this stake), sends ${fmtAmt("real", SESSION_KEY_LAMPORTS)} to a one-time quick-call key for fees, and lets that key place calls up to ${fmtAmt(m, cap)} for ${Math.round(cfg.sessionTtlSecs / 3600)} h without more popups. Withdraw takes it all back.`;
     },
     async pinCatalogAddress(kind, address, m, opts) {
-      try { return kind === "stream" ? await pinStream(address, m, opts?.house) : kind === "market" ? await pinMarket(address, m, opts) : kind === "perp" ? await pinPerp(address, m, opts) : await pinCoin(address, m, opts); } catch { return false; }
+      try { return kind === "stream" ? await pinStream(address, m, opts?.house, opts?.label) : kind === "market" ? await pinMarket(address, m, opts) : kind === "perp" ? await pinPerp(address, m, opts) : await pinCoin(address, m, opts); } catch { return false; }
+    },
+    async callRoundsBefore(stream, index, n) {
+      const out: number[] = [];
+      for (let i = index - 1; i >= 0 && i >= index - n; i--) {
+        const c = await safe(async () => read.call(await pda.calls.call(A(stream), BigInt(i))));
+        if (c) out.push(Number(c.drandRound));
+      }
+      return out;
     },
     async configCommit(creator, rootHex) {
       const bytes = Uint8Array.from(rootHex.match(/../g)?.map((b) => parseInt(b, 16)) ?? []);
@@ -679,7 +695,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const out: CoinVoteView[] = [];
       for (const { address: a, data: v } of rows) {
         const lock = owner ? await safe(async () => read.voteLock(await pda.coins.lock(a, A(owner)))) : undefined;
-        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
+        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, passedAt: Number(v.passedAt) * 1000, vetoFloor: v.vetoFloor, ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
       }
       return out.sort((x, y) => y.id - x.id);
     },
@@ -689,15 +705,24 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const out: CoinFundView[] = [];
       for (const { address: a, data: f } of rows) {
         const c = owner ? await safe(async () => read.contribution(await pda.coins.contribution(a, A(owner)))) : undefined;
-        out.push({ address: a, id: Number(f.id), creator: f.creator, titleHash: hex(f.titleHash), goal: f.goal, raised: f.raised, released: f.released, deadline: Number(f.deadline) * 1000, status: f.status, backers: f.backers, milestoneCount: f.milestoneCount, nextMilestone: f.nextMilestone, lastReleaseAt: Number(f.lastReleaseAt) * 1000, failMarkedAt: Number(f.failMarkedAt) * 1000, ...(c && c.amount > 0n ? { mine: c.amount } : {}) });
+        out.push({ address: a, id: Number(f.id), creator: f.creator, titleHash: hex(f.titleHash), goal: f.goal, raised: f.raised, released: f.released, deadline: Number(f.deadline) * 1000, status: f.status, backers: f.backers, milestoneCount: f.milestoneCount, nextMilestone: f.nextMilestone, lastReleaseAt: Number(f.lastReleaseAt) * 1000, failMarkedAt: Number(f.failMarkedAt) * 1000, pendingVote: f.pendingVote, backerYes: f.backerYes, backerNo: f.backerNo, ...(c && c.votedMilestone > 0 ? { votedMilestone: { milestone: c.votedMilestone - 1, yes: c.votedYes } } : {}), ...(c && c.amount > 0n ? { mine: c.amount } : {}) });
       }
       return out.sort((x, y) => y.id - x.id);
+    },
+    async coinContent({ mint }) {
+      const c = await read.coin(await pda.coins.coin(A(mint)));
+      return c ? { contentHash: hex(c.contentHash), symbol: c.symbol } : undefined;
+    },
+    async coinVoteLimits() {
+      const c = await read.coinsConfig(await pda.coins.config());
+      return c ? { min: Number(c.minVoteSecs), max: Number(c.maxVoteSecs) } : undefined;
     },
     async castCoinVote({ mint, vote, option, amount }) { return send([await actions.coins.castVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote), option, amount })]); },
     async executeCoinVote({ vote }) { return send([await actions.coins.executeVoteIx(A(vote))]); },
     async unlockCoinVote({ mint, vote }) { return send([await actions.coins.unlockVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote) })]); },
-    async proposeCoinVote({ mint, action, questionHash, durationSecs }) {
-      const v = await actions.coins.createVoteIx(read, { proposer: signer(), coin: await pda.coins.coin(A(mint)), action, questionHash, durationSecs });
+    async proposeCoinVote({ mint, action, questionHash, durationSecs, target, param }) {
+      // a release-milestone vote names its fund as the target and the milestone index as the param (P3-03)
+      const v = await actions.coins.createVoteIx(read, { proposer: signer(), coin: await pda.coins.coin(A(mint)), action, questionHash, durationSecs, ...(target ? { target: A(target) } : {}), ...(param !== undefined ? { param: BigInt(param) } : {}) });
       return { ...(await send([v.ix])), vote: v.vote };
     },
     async contributeToFund({ mint, fund, amount, mode: m }) {
@@ -719,6 +744,19 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const f = await read.fund(A(fund));
       if (!c || !f) throw new Error("This fund is not on chain");
       return send([await actions.coins.releaseMilestoneIx(read, { fund: A(fund), vote: A(vote), creator: f.creator, quoteMint: c.quoteMint })]);
+    },
+    async voteFundMilestone({ fund, approve }) { return send([await actions.coins.voteMilestoneIx({ backer: signer(), fund: A(fund), approve })]); },
+    async vetoCoinVote({ mint, vote }) {
+      const c = await read.coin(await pda.coins.coin(A(mint)));
+      if (!c) throw new Error("This coin is not on chain");
+      return send([await actions.coins.vetoVoteIx({ vetoer: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote), vetoerToken: await pda.ata(signer().address, c.baseMint, TOKEN_2022_PROGRAM) })]);
+    },
+    async claimCoinFees({ mint, kind }) {
+      const coin = await pda.coins.coin(A(mint));
+      const c = await read.coin(coin);
+      if (!c) throw new Error("This coin is not on chain");
+      void kind;
+      return send([await actions.coins.claimPartnerPoolCreationFeeIx({ coin, creatorWallet: c.creator, dbcConfig: c.dbcConfig, pool: c.pool })]);
     },
     async claimCoinPartner({ mint, kind }) {
       const coin = await pda.coins.coin(A(mint));

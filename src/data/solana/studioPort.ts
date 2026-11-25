@@ -257,7 +257,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     async coinOf(authority) {
       const all = await list.coins();
       const mine = all.find((c) => c.data.creator === authority);
-      return mine ? { mint: mine.data.baseMint, coin: mine.address, mode: modeName(mine.data.mode as 0 | 1), quoteMint: mine.data.quoteMint } : undefined;
+      return mine ? { mint: mine.data.baseMint, symbol: mine.data.symbol || undefined, coin: mine.address, mode: modeName(mine.data.mode as 0 | 1), quoteMint: mine.data.quoteMint } : undefined;
     },
 
     async openCall({ stream, questionHash }) {

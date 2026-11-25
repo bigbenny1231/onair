@@ -553,7 +553,7 @@ describe("pack secrets (P6-05)", () => {
     const order: string[] = [];
     const real = a.port.signMessage;
     a.port.signMessage = async (m) => { order.push("sign"); return real(m); };
-    a.port.commitPack = vi.fn(async (i) => { order.push("commit"); expect(JSON.parse(storage.getItem(`onair.studio.pack.${a.port.owner()}`)!).sealed).toBeTruthy(); return tx(); });
+    a.port.commitPack = vi.fn(async () => { order.push("commit"); expect(JSON.parse(storage.getItem(`onair.studio.pack.${a.port.owner()}`)!).sealed).toBeTruthy(); return tx(); });
     await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
     expect(order.slice(0, 2)).toEqual(["sign", "commit"]); // the key signature comes first
     // a wallet that refuses the key signature: nothing is committed, nothing is kept
@@ -592,7 +592,7 @@ describe("pack secrets (P6-05)", () => {
     const b = mk(storage, new Map(), port);
     await b.shows.open(0);
     expect(b.port.openQuestion).toHaveBeenCalledOnce();
-    expect(Buffer.from(b.port.openQuestion.mock.calls[0]![0].salt).toString("hex")).toBe(salt);
+    expect(Buffer.from((b.port.openQuestion as unknown as { mock: { calls: { salt: Uint8Array }[][] } }).mock.calls[0]![0]!.salt).toString("hex")).toBe(salt);
   });
   it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
     const backups = new Map();

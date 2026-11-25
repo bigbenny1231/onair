@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
+import { api, coins, copy, useApiList, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
 import type { Side } from "@/data/types";
 import type { LaunchTemplate } from "@/data/services/contracts";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -434,9 +434,25 @@ function Launch() {
 
 /* ---------------- Show Coin ---------------- */
 function CoinStudio() {
-  const c = coins.find((x) => x.sym === C.coin) ?? coins[0];
-  const mode = useUI((s) => s.mode);
+  const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const st = useStudio();
+  const chain = st.source === "chain";
+  // Solana mode: the creator's own coin, read from the chain (its pool, holders, perks); never the sample coin.
+  const { items: list } = useApiList(`studio-coin:${mode}:${st.coinSym ?? ""}`, () => api.coins.list(), coins);
+  const c = chain ? list.find((x) => x.sym === st.coinSym) : (coins.find((x) => x.sym === C.coin) ?? coins[0]);
+  const [busy, setBusy] = useState(false);
+  const collect = async (kind: "creation" | "surplus" | "migration", done: string) => {
+    if (busy || !api.coins.claimFees || !c) return;
+    setBusy(true);
+    try { await api.coins.claimFees({ sym: c.sym, kind, mode }); toast({ title: done, tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  };
+  if (!c) return (
+    <div className="grid place-items-center rounded-[24px] border border-dashed border-line-2 py-16 text-center">
+      <Icon name="spark" size={28} className="text-fg-4" /><p className="mt-3 text-[15px] font-semibold">{chain && st.registered ? "No Show Coin yet" : "Connect and go live first"}</p>
+      <p className="mt-1 max-w-sm text-[13px] text-fg-3">{chain ? "Launch your Show Coin to see its curve, holders and fees here." : "Nothing to show yet."}</p>
+    </div>
+  );
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
       <div className="surface rounded-[24px] p-5 md:p-6">
@@ -448,6 +464,10 @@ function CoinStudio() {
         <h2 className="text-h3">Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">Holders unlock these automatically.</p>
         <div className="mt-4 space-y-2">{c.perks.map((p) => <div key={p.name} className="flex items-center gap-3 rounded-[14px] border border-line-1 p-3"><span className="num w-14 text-[12px] text-fg-3">{p.hold >= 1e6 ? `${p.hold / 1e6}M` : p.hold >= 1000 ? `${p.hold / 1000}K` : p.hold}</span><span className="flex-1 text-[13.5px] font-semibold"><span className="mr-2 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue }}>{p.tier}</span>{p.name}</span><Button size="sm" variant="ghost">Edit</Button></div>)}</div>
         <Button variant="secondary" className="mt-3 w-full"><Icon name="plus" size={15} />Add a perk</Button>
+        {chain && api.coins.claimFees && <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void collect("creation", "Pool-creation fee collected")}>Collect pool-creation fee</Button>
+          {c.supply >= c.maxSupply && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void collect("surplus", "Pool surplus collected").then(() => collect("migration", "Migration fee collected"))}>Collect migration fees</Button>}
+        </div>}
       </div>
     </div>
   );
