@@ -6,7 +6,7 @@
  */
 import { bytesToHex, concatBytes, equalBytes, hexToBytes, sha256, utf8ToBytes } from "./bytes.ts";
 import { ENGINE_VERSION, houseConfigRoot, openTimeoutFromParts, PHYSICS_VERSION, SIM_VERSION } from "./config.ts";
-import { attestedMoveProvider, attestKeyFromParts, fallbackNodesFromParts, GATEWAY_FINGERPRINT_PART, indexAttestations, verifyAttestationSig, type SignedAttestation } from "./attest.ts";
+import { attestedMoveProvider, attestKeyFromParts, type AttestCheck, fallbackNodesFromParts, GATEWAY_FINGERPRINT_PART, indexAttestations, verifyAttestationSig, type SignedAttestation } from "./attest.ts";
 import type { ReplayBundle } from "./bundle.ts";
 import { BotballSim, initPhysics } from "./botball/sim.ts";
 import { ChessSim, type ChessState } from "./chess/sim.ts";
@@ -30,7 +30,8 @@ import {
   type Outcome,
 } from "./feed.ts";
 import { verifyPackEntry, verifyReveal } from "./hilo/pack.ts";
-import { datasetRootHex, derivePack, HILO_DATASET_PART } from "./hilo/dataset.ts";
+import { datasetRootHex, derivePack, hiloPackId, HILO_DATASET_PART } from "./hilo/dataset.ts";
+import { HEADLINE_MODEL_PART, headlineModelIdsFromParts, parseHeadlineModelPart, type RederiveFn } from "./headline-model.ts";
 import { SAMPLE_FACT_SETS } from "./hilo/facts.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS, findQuestion, tableHash } from "./questions.ts";
 import { BEACON_MAX_DELAY_MS, CHECKPOINT_MS, checkpointOffsets, clockPartKey, OPEN_MS, parseClockPart, START_GRACE_MS, VERDICT_MS, WATCH_MS, startTickFor, tickAtMs, ticksFor, type ChannelName } from "./timing.ts";
@@ -70,8 +71,22 @@ export interface VerifyOptions {
    * after open_call (P4-02). verify() recomputes it from the bundle, so a re-signed open message or another bound world fails.
    */
   expectedOpenAnchor?: string;
-  /** Higher or Lower: the drand round the pack was seeded from, read from chain (the lock round, Call.drand_round, of the window before the pack) (P4-03). */
+  /**
+   * Higher or Lower: the drand round the pack was seeded from, read from chain (the lock round, Call.drand_round, of the window before the
+   * pack) (P4-03). REQUIRED for a Higher or Lower window to be `pinned`: without it the operator could seed from any published round.
+   */
   expectedPackSeedRound?: number;
+  /**
+   * P4-01 independence: the gateway attestation key (hex) from a source the operator does not control (a registry the independent signer
+   * publishes, a Squads-controlled account, the chain config). The key committed in the operator's config root must equal it.
+   * An attestation signed by the committed key is otherwise only "signed by the key the operator named".
+   */
+  expectedAttestKey?: string;
+  /**
+   * P4-01 independence: re-derives a move with the committed local model (see headline-model.ts: ollamaRederiver). When the config commits
+   * such a model, every attested ply must reproduce exactly.
+   */
+  rederiveMove?: RederiveFn;
   /** Block time (ms) of the config-root commit and of the call's open: the root must have been on chain first. */
   configCommittedAtMs?: number;
   callOpenedAtMs?: number;
@@ -106,10 +121,16 @@ export interface VerifyResult {
   /** True when lock_at, the drand round and the window commitment were all pinned to on-chain Call fields. */
   pinned: boolean;
   /**
-   * Who the window's play depends on: "deterministic" (pure replay), "gateway-attested" (LLM moves signed by the pinned gateway, each
-   * once) or "operator-trusted" (LLM moves the operator chose; not pinned).
+   * Who the window's play depends on: "deterministic" (pure replay), "gateway-attested" (LLM moves signed by the committed gateway key AND
+   * independently checked: re-derived by the committed local model, or the key equals `expectedAttestKey`) or "operator-trusted" (LLM
+   * moves the operator could have chosen, including moves signed by a key only the operator named; never pinned).
    */
   trust: "deterministic" | "gateway-attested" | "operator-trusted";
+  /**
+   * How the LLM moves were independently checked: "rederived" (the committed local model gave every attested move again), "expected-key"
+   * (the committed key equals opts.expectedAttestKey) or null (no LLM moves, or nothing independent: then trust is "operator-trusted").
+   */
+  attestCheck: AttestCheck;
   /** The open-anchor commitment recomputed from the bundle (hex), or null when the bundle has no bind checkpoint. */
   openAnchor: string | null;
   /** Higher or Lower: the drand round the pack was seeded from. */
@@ -179,6 +200,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
   let packSeedRound: number | null = null;
   let trust: VerifyResult["trust"] = "deterministic";
   let anchorOk = true;
+  let attestCheck: AttestCheck = null;
 
   try {
     check("bundle version", bundle.v === 1);
@@ -210,6 +232,8 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     }
     if (opts.expectedGatewayFingerprint !== undefined) check("config carries the pinned AI gateway fingerprint", (part(GATEWAY_FINGERPRINT_PART) ?? "").toLowerCase() === opts.expectedGatewayFingerprint.toLowerCase(), part(GATEWAY_FINGERPRINT_PART));
     const attestKey = attestKeyFromParts(bundle.configParts);
+    const localModel = parseHeadlineModelPart(part(HEADLINE_MODEL_PART));
+    const allowedIds = headlineModelIdsFromParts(bundle.configParts);
     // P4-11: the headline schedule is committed and applied inside the sim, so a boundary inside a window replays exactly.
     const schedule = parseHeadlineSchedule(part(HEADLINE_SCHEDULE_PART));
     const pairing: PairingFn | undefined = ch === "engine-room" ? makePairing(schedule, clock!) : undefined;
@@ -267,6 +291,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       check("pack seed round was published before this call locked", roundTimeMs(chain!, sd!.round) <= bundle.open.lockAtMs, `${roundTimeMs(chain!, sd!.round)} vs ${bundle.open.lockAtMs}`);
       if (opts.expectedPackSeedRound !== undefined) check("pack seed round is the one fixed on chain", sd!.round === opts.expectedPackSeedRound, `${sd!.round} vs ${opts.expectedPackSeedRound}`);
       packSeedRound = sd!.round;
+      check("pack id is derived from the seed round (hilo-<round>)", sd!.packId === hiloPackId(sd!.round), sd!.packId);
       check("pack seed describes a pack of a sane size", Number.isInteger(sd!.count) && sd!.count >= 1 && sd!.count <= MAX_PACK_COUNT && q.id >= 0 && q.id < sd!.count, `${sd!.count}`);
       let derived;
       try { derived = derivePack(SAMPLE_FACT_SETS, sd!); } catch (e) { throw new Fail(`pack seed derives a pack (${e instanceof Error ? e.message : String(e)})`); }
@@ -296,10 +321,17 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       check("attestation list is bounded", bundle.attestations.length <= MAX_ATTESTATIONS, `${bundle.attestations.length}`);
       try { attestMap = indexAttestations(bundle.attestations); } catch (e) { check("one attestation per ply", false, e instanceof Error ? e.message : String(e)); }
       check("attestations only come with a pinned gateway key in the config", ch === "engine-room" && !!attestKey);
+      check("config commits the model ids the gateway may attest with", bundle.attestations.length === 0 || !!allowedIds);
+      if (opts.expectedAttestKey !== undefined && bundle.attestations.length > 0) check("config's gateway attestation key is the independently pinned one", attestKey === opts.expectedAttestKey.toLowerCase(), attestKey ?? "none");
       for (const a of bundle.attestations) check(`attestation @${a.ply} signed by the pinned gateway key`, verifyAttestationSig(attestKey!, configRootBytes, a));
     }
     const fallbackNodes = fallbackNodesFromParts(bundle.configParts);
-    const mkAttested = (withInputs: boolean) => () => attestedMoveProvider({ attestations: attestMap, key: attestKey!, configRoot: configRootBytes, windowId: bundle.windowId, engine: opts.engine!, fallbackNodes, used: usedPlies, ...(withInputs ? { inputs: bundle.inputs, startTick: bundle.startTick } : {}) });
+    const rederivedPlies = new Set<number>();
+    const mkAttested = (withInputs: boolean) => () => attestedMoveProvider({
+      attestations: attestMap, key: attestKey!, configRoot: configRootBytes, windowId: bundle.windowId, engine: opts.engine!, fallbackNodes, used: usedPlies, allowedModelIds: allowedIds,
+      ...(opts.rederiveMove && localModel ? { rederive: { fn: opts.rederiveMove, model: localModel.model, manifest: localModel.manifest, done: rederivedPlies } } : {}),
+      ...(withInputs ? { inputs: bundle.inputs, startTick: bundle.startTick } : {}),
+    });
     const winMs = (t: number) => wallMsOfTick(clock!, t);
     const sched = (fromTick: number, toTick: number) => ch === "engine-room" && !!schedule && headlineOverlaps(schedule, winMs(fromTick), winMs(toTick));
     const llmWindow = ch === "engine-room" && (hasLlm(bundle.initial.channel === "engine-room" ? bundle.initial.state : undefined) || sched(bundle.startTick, bundle.startTick + ticksFor(ch, WATCH_MS)));
@@ -391,7 +423,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
         check("bind checkpoint signed by the feed key", verifySig(pk, bcMsg, bc.sig));
         check("bind checkpoint is at the bind tick", bc.tick === bind.tick && bc.tick <= bundle.open.openTick, `${bc.tick} vs ${bind.tick} / open ${bundle.open.openTick}`);
         check("bind checkpoint is the bound state's hash (the world is the public one)", bc.stateHash.toLowerCase() === bytesToHex(ev!.bindHash), `${bc.stateHash.slice(0, 16)} vs ${bytesToHex(ev!.bindHash).slice(0, 16)}`);
-        openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(bcMsg)));
+        openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(bcMsg), opts.call?.pubkey));
         if (opts.expectedOpenAnchor !== undefined) {
           anchorOk = openAnchor === opts.expectedOpenAnchor.toLowerCase();
           check("open message and bind checkpoint match the commitment posted on chain at open", anchorOk, `${openAnchor.slice(0, 16)} vs ${opts.expectedOpenAnchor.slice(0, 16)}`);
@@ -422,6 +454,12 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       const stray = bundle.attestations.filter((a) => !usedPlies.has(a.ply));
       check("every attestation matched a played LLM ply", stray.length === 0, stray.map((a) => a.ply).join(","));
     }
+    // P4-01: a signature by the committed key proves nothing against the operator who chose that key. Gateway-attested needs an independent check.
+    if (trust === "gateway-attested") {
+      if (localModel && opts.rederiveMove && rederivedPlies.size === usedPlies.size) attestCheck = "rederived";
+      else if (opts.expectedAttestKey !== undefined && attestKey === opts.expectedAttestKey.toLowerCase()) attestCheck = "expected-key";
+      if (!attestCheck) trust = "operator-trusted";
+    }
     const last = run.checkpoints[run.checkpoints.length - 1]!;
     finalStateHash = bytesToHex(last.stateHash);
     check("final state hash matches the verdict", finalStateHash === bundle.verdict.finalStateHash.toLowerCase());
@@ -447,12 +485,13 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     check("verdict signed by the feed key", verifySig(pk, verdictMsg, bundle.verdict.sig));
   } catch (e) {
     if (!(e instanceof Fail)) checks.push({ name: "replay ran", ok: false, detail: e instanceof Error ? e.message : String(e) });
-    return { ok: false, outcome, finalStateHash, checkpointRoot, checks, pinned: false, trust: trust === "gateway-attested" ? "operator-trusted" : trust, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
+    return { ok: false, outcome, finalStateHash, checkpointRoot, checks, pinned: false, trust: trust === "gateway-attested" ? "operator-trusted" : trust, attestCheck: null, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
   }
-  const pinned = pinnedBind && anchorOk && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
+  // A call-pinned window needs the chain's own open anchor (P4-02) and, for Higher or Lower, the chain's pack seed round (P4-03).
+  const pinned = pinnedBind && anchorOk && opts.expectedOpenAnchor !== undefined && (bundle.channel !== "hilo" || opts.expectedPackSeedRound !== undefined) && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
   // LLM moves nobody pinned (no attestation key in the committed config) can never be a pinned window.
   const finalTrust = trust === "operator-trusted" ? trust : trust;
-  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", trust: finalTrust, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
+  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", trust: finalTrust, attestCheck, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
 }
 
 /** The `timing` part must be the window shape verify() replays (OPEN, WATCH, VERDICT, CHECKPOINT); `openTimeoutMs` is read separately. */

@@ -40,7 +40,8 @@ describe("OFF-HOUSE-KEEPERS-2: start tick is a pure function of chain data and t
     const r = await verify(b, chainOpts(b, rootFor("botball", clockFor("botball", 600))));
     expect(failedNames(r)).toEqual([]);
     expect(r.ok).toBe(true);
-    expect(r.pinned).toBe(true);
+    expect(r.pinned).toBe(false); // P4-02: the open anchor is not read from chain yet
+    expect((await verify(b, { ...chainOpts(b, rootFor("botball", clockFor("botball", 600))), expectedOpenAnchor: r.openAnchor! })).pinned).toBe(true);
     // Without the chain fields it still verifies the bundle but says it is not pinned.
     const loose = await verify(b, { chains: [beacon.chain], expectedFeedKey: bytesToHex(signer.publicKey) });
     expect(loose.ok).toBe(true);

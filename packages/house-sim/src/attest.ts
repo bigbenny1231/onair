@@ -11,6 +11,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { ByteWriter, bytesToHex, hexToBytes, sha256, utf8ToBytes } from "./bytes.ts";
 import type { MoveProvider } from "./chess/sim.ts";
 import type { UciClient } from "./chess/uci.ts";
+import { headlineModelId, type RederiveFn } from "./headline-model.ts";
 
 export const TAG_ATTEST = "ONAIR/HOUSE/ATTEST/v1";
 /** The attested "move" of a decline: the gateway had no legal model move; the move is the engine fallback below. */
@@ -72,6 +73,9 @@ export async function engineFallbackMove(engine: UciClient, moves: string[], leg
   return res.best && legal.includes(res.best) ? res.best : legal[0]!;
 }
 
+/** Why a signature by the committed key is not, on its own, an independent check (shown in docs and results). */
+export type AttestCheck = "rederived" | "expected-key" | null;
+
 /** A pinned attestation key from the committed config parts, or null (no gateway attestation: LLM moves are operator-trusted). */
 export function attestKeyFromParts(parts: { key: string; value: string }[]): string | null {
   const p = parts.find((x) => x.key === ATTEST_KEY_PART);
@@ -109,6 +113,13 @@ export function attestedMoveProvider(p: {
   startTick?: number;
   /** Plies consumed, so the caller can reject attestations that matched no ply. */
   used?: Set<number>;
+  /** The model ids the committed config accepts (part `gateway.headline.model-ids`); null = not committed. */
+  allowedModelIds?: string[] | null;
+  /**
+   * Independent re-derivation (P4-01): the committed local model, asked by the verifier, must give the attested move. Plies that were
+   * re-derived are added to `rederived`.
+   */
+  rederive?: { fn: RederiveFn; model: string; manifest: string; done: Set<number> };
 }): MoveProvider {
   return async (color, sim) => {
     const ply = sim.state.tick;
@@ -118,12 +129,22 @@ export function attestedMoveProvider(p: {
     if (a.windowId !== p.windowId) throw new Error(`attestation for tick ${ply} is for window ${a.windowId}, not ${p.windowId}`);
     if (a.positionHash.toLowerCase() !== bytesToHex(positionHashOf(sim.fen()))) throw new Error(`attestation for tick ${ply} is for another position`);
     if (!a.modelId) throw new Error(`attestation for tick ${ply} names no model`);
+    if (p.allowedModelIds && !p.allowedModelIds.includes(a.modelId)) throw new Error(`attestation for tick ${ply} names model ${a.modelId}, which the committed config does not list`);
     const legal = sim.legalMoves();
     let uci: string;
     if (a.move === ATTEST_DECLINE) uci = await engineFallbackMove(p.engine, sim.state.moves, legal, p.fallbackNodes);
     else {
       if (!legal.includes(a.move)) throw new Error(`attested move ${a.move} is not legal at tick ${ply}`);
       uci = a.move;
+    }
+    if (p.rederive) {
+      const r = p.rederive;
+      if (a.modelId !== headlineModelId(r.model, r.manifest)) throw new Error(`attestation for tick ${ply} names model ${a.modelId}, not the committed local model`);
+      const got = await r.fn({ model: r.model, manifest: r.manifest, fen: sim.fen(), side: color === "w" ? "white" : "black", history: sim.state.moves, legal });
+      if (got === null) {
+        if (a.move !== ATTEST_DECLINE) throw new Error(`the committed model gives no legal move at tick ${ply}, but the gateway attested ${a.move}`);
+      } else if (a.move !== got) throw new Error(`the committed model answers ${got} at tick ${ply}, the gateway attested ${a.move}`);
+      r.done.add(ply);
     }
     if (p.inputs && p.startTick !== undefined) {
       const offset = ply - p.startTick;

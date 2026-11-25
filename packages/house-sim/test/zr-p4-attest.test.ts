@@ -8,7 +8,7 @@ import { encodeOpen, openAnchorCommitment, digest, encodeCheckpoint, encodeInput
 import { ATTEST_DECLINE, attestationMsg, encodeAttest, positionHashOf } from "../src/attest.ts";
 import { verify, type VerifyOptions } from "../src/verify.ts";
 import { houseConfigRoot } from "../src/config.ts";
-import { partsFor, attestParts, beacon, closeEngine, clockFor, engine, engineAttestedBundle, hiloBundle, LOCK_AT, PACK_SEED_ROUND, rootFor, seed, signer, botballBundle } from "./helpers.ts";
+import { ATTEST_KEY_HEX, partsFor, attestParts, beacon, closeEngine, clockFor, engine, engineAttestedBundle, hiloBundle, LOCK_AT, PACK_SEED_ROUND, rootFor, seed, signer, botballBundle } from "./helpers.ts";
 
 afterAll(() => closeEngine());
 
@@ -31,11 +31,23 @@ describe("P4-01 gateway-attested LLM headline moves", () => {
   it("an honest attested window verifies, is pinned and is labelled gateway-attested", async () => {
     const b = await engineAttestedBundle();
     expect(b.attestations!.length).toBeGreaterThan(8);
-    const r = await verify(b, pinOpts(b));
+    // a key only the operator named proves nothing against the operator: operator-trusted, not pinned
+    const solo = await verify(b, pinOpts(b));
+    expect(failed(solo)).toEqual([]);
+    expect(solo.trust).toBe("operator-trusted");
+    expect(solo.attestCheck).toBeNull();
+    expect(solo.pinned).toBe(false);
+    // the key from an independent source, and the chain's open anchor
+    const r = await verify(b, { ...pinOpts(b), expectedAttestKey: ATTEST_KEY_HEX, expectedOpenAnchor: solo.openAnchor! });
     expect(failed(r)).toEqual([]);
     expect(r.ok).toBe(true);
     expect(r.trust).toBe("gateway-attested");
+    expect(r.attestCheck).toBe("expected-key");
     expect(r.pinned).toBe(true);
+    // another key supplied independently: fails closed
+    const other = await verify(b, { ...pinOpts(b), expectedAttestKey: "00".repeat(32) });
+    expect(other.ok).toBe(false);
+    expect(failed(other)).toContain("config's gateway attestation key is the independently pinned one");
   }, 300_000);
 
   it("a tampered move, a foreign key, a second attestation for one ply or a missing one fails verify", async () => {
@@ -82,7 +94,7 @@ describe("P4-01 gateway-attested LLM headline moves", () => {
   it("a decline attests the deterministic engine fallback, which verify recomputes", async () => {
     const b = await engineAttestedBundle({ decline: true });
     expect(b.attestations!.some((x) => x.move === ATTEST_DECLINE)).toBe(true);
-    const r = await verify(b, pinOpts(b));
+    const r = await verify(b, { ...pinOpts(b), expectedAttestKey: ATTEST_KEY_HEX });
     expect(failed(r)).toEqual([]);
     expect(r.trust).toBe("gateway-attested");
     // the operator plays another move than the fallback after a decline: the signed input differs from what verify recomputes
@@ -141,7 +153,10 @@ describe("P4-03 Higher or Lower pack derived from the committed dataset and a dr
   const o = (b: ReplayBundle): VerifyOptions => ({ chains: [beacon.chain], expectedFeedKey: bytesToHex(signer.publicKey), expectedConfigRoot: bytesToHex(rootFor("hilo", clockFor("hilo", b.startTick))), expectedLockAtMs: LOCK_AT, expectedDrandRound: lockRound(beacon.chain, LOCK_AT), call: { pubkey: CALL, secretHash: commit(b.secret) } });
   it("verifies, recomputes the pack from the beacon and pins the seed round", async () => {
     const b = await hiloBundle();
-    const r = await verify(b, { ...o(b), expectedPackSeedRound: PACK_SEED_ROUND });
+    const loose = await verify(b, o(b));
+    expect(failed(loose)).toEqual([]);
+    expect(loose.pinned).toBe(false); // P4-03: pinned needs the chain's pack seed round
+    const r = await verify(b, { ...o(b), expectedPackSeedRound: PACK_SEED_ROUND, expectedOpenAnchor: loose.openAnchor! });
     expect(failed(r)).toEqual([]);
     expect(r.packSeedRound).toBe(PACK_SEED_ROUND);
     expect(r.pinned).toBe(true);

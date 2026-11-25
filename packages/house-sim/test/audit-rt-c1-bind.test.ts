@@ -32,7 +32,9 @@ describe("RT-C-1 the initial world is bound to the on-chain window commitment", 
     const a = await botballBundle({ windowId: 7, worldSeed: "world A" });
     const r = await verify(a, opts(a, a.secret));
     expect(failed(r)).toEqual([]);
-    expect(r.pinned).toBe(true);
+    // P4-02: without the chain's open anchor a call-pinned window is not pinned; with it, it is.
+    expect(r.pinned).toBe(false);
+    expect((await verify(a, { ...opts(a, a.secret), expectedOpenAnchor: r.openAnchor! })).pinned).toBe(true);
     const { bind: _b, ...nobind } = a;
     const r2 = await verify(nobind as ReplayBundle, opts(a, a.secret));
     expect(r2.ok).toBe(false);

@@ -2,7 +2,7 @@
  * P4-03 (OFF-HOUSE-KEEPERS-7): the operator no longer authors the Higher or Lower pack.
  *
  * The fact sets (the dataset) are public and their Merkle root is committed in the house config root (part `hilo.dataset`). A pack is a pure
- * function of (dataset root, a drand beacon signature published after the dataset was committed, the pack id): pairings, order and salts all
+ * function of (dataset root, a drand beacon signature published after the dataset was committed; the pack id is hilo-<round>): pairings, order and salts all
  * derive from it, so neither the operator nor anyone close to it can know or choose the questions before that round exists. The beacon is the
  * lock round of the channel's latest window, so it is also fixed on chain (Call.drand_round) and cannot be ground. verify() re-derives the pack.
  */
@@ -35,8 +35,12 @@ export function datasetRoot(sets: FactSet[]): Uint8Array {
 
 export const datasetRootHex = (sets: FactSet[]): string => bytesToHex(datasetRoot(sets));
 
-/** Pack = f(dataset, beacon signature, pack id): the same inputs give the same pack anywhere. */
+/** The pack id is a function of the seed round, never free text (a free packId could be ground until the first questions suit the operator). */
+export const hiloPackId = (round: number): string => `hilo-${round}`;
+
+/** Pack = f(dataset, beacon signature): the same inputs give the same pack anywhere. packId must be hilo-<round>. */
 export function derivePack(sets: FactSet[], seed: PackSeed, title = "Higher or Lower Live"): { pack: Pack; secrets: PackSecrets } {
+  if (seed.packId !== hiloPackId(seed.round)) throw new Error(`pack id must be ${hiloPackId(seed.round)}, derived from the seed round`);
   const sig = hexToBytes(seed.signature);
   if (sig.length !== 48) throw new Error("pack seed signature must be a 48-byte drand signature");
   const rootBytes = datasetRoot(sets);

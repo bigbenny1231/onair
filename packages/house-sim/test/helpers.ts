@@ -7,6 +7,7 @@ import { ENGINE_VERSION, PHYSICS_VERSION, SIM_VERSION, timingPartValue } from ".
 import { LocalTestBeacon } from "../src/drand-local.ts";
 import { lockRound, roundTimeMs } from "../src/drand.ts";
 import { bindSecret, signerFromSeed, windowEntropy } from "../src/feed.ts";
+import { HEADLINE_MODEL_IDS_PART, HEADLINE_MODEL_PART, headlineModelId, headlineModelPartValue } from "../src/headline-model.ts";
 import { ATTEST_DECLINE, ATTEST_KEY_PART, attestationMsg, engineFallbackMove, positionHashOf, type SignedAttestation } from "../src/attest.ts";
 import { hexToBytes } from "../src/bytes.ts";
 import { packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
@@ -155,7 +156,7 @@ export async function engineBundle(opts: { windowId?: number; warmTicks?: number
 
 export const PACK_SEED_ROUND = lockRound(beacon.chain, LOCK_AT) - 30;
 export function testPackSeed(): PackSeed {
-  return { round: PACK_SEED_ROUND, signature: beacon.sign(PACK_SEED_ROUND), packId: "test-pack-1", count: 40 };
+  return { round: PACK_SEED_ROUND, signature: beacon.sign(PACK_SEED_ROUND), packId: `hilo-${PACK_SEED_ROUND}`, count: 40 };
 }
 
 /** P4-03: a pack derived from the committed dataset and a drand beacon (no operator authorship). */
@@ -188,22 +189,29 @@ export async function hiloBundle(index = 3, windowId = 21, o: { gap?: number; op
 }
 
 export const gatewaySigner = signerFromSeed(seed("gateway attest key"));
-export const attestParts = (): ConfigPart[] => [{ key: ATTEST_KEY_PART, value: bytesToHex(gatewaySigner.publicKey) }];
+export const attestParts = (): ConfigPart[] => [{ key: ATTEST_KEY_PART, value: bytesToHex(gatewaySigner.publicKey) }, { key: HEADLINE_MODEL_IDS_PART, value: "claude-haiku-5-5" }];
+export const ATTEST_KEY_HEX = bytesToHex(gatewaySigner.publicKey);
 
 /**
  * P4-01: an Engine Room window with an LLM headline game (input players) whose every move (bind to end) is attested by the gateway key.
  * `tamper` lets a test change the attestation list before the bundle is assembled.
  */
-export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; tamper?: (a: SignedAttestation[]) => SignedAttestation[] } = {}): Promise<ReplayBundle> {
+export const LOCAL_MODEL = { model: "gemma4:e2b", manifest: "ab".repeat(32) };
+/** fen -> attested move of the last engineAttestedBundle, so a test can stand in for the verifier's own copy of the committed model. */
+export const attestedMoves = new Map<string, string>();
+export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; local?: boolean; modelId?: string; noModelIds?: boolean; tamper?: (a: SignedAttestation[]) => SignedAttestation[] } = {}): Promise<ReplayBundle> {
   const windowId = opts.windowId ?? 31;
   const warm = opts.warmTicks ?? 8;
   const e = engine();
-  const extra = opts.pinKey === false ? [] : attestParts();
+  const modelId = opts.modelId ?? (opts.local ? headlineModelId(LOCAL_MODEL.model, LOCAL_MODEL.manifest) : "claude-haiku-5-5");
+  const extra = opts.pinKey === false ? [] : opts.local ? [{ key: ATTEST_KEY_PART, value: ATTEST_KEY_HEX }, { key: HEADLINE_MODEL_IDS_PART, value: modelId }, { key: HEADLINE_MODEL_PART, value: headlineModelPartValue(LOCAL_MODEL.model, LOCAL_MODEL.manifest) }] : opts.noModelIds ? attestParts().slice(0, 1) : attestParts();
+  attestedMoves.clear();
   const clock = clockFor("engine-room", warm);
   const configRoot = houseConfigRoot(partsFor("engine-room", clock, extra));
   const atts: SignedAttestation[] = [];
   const attest = (ply: number, fen: string, uci: string): void => {
-    const a = { windowId, ply, positionHash: bytesToHex(positionHashOf(fen)), illegal: 1, modelId: "claude-haiku-5-5", move: uci };
+    const a = { windowId, ply, positionHash: bytesToHex(positionHashOf(fen)), illegal: 1, modelId, move: uci };
+    attestedMoves.set(fen, uci);
     atts.push({ ...a, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, a))) });
   };
   const sim = await ChessSim.create(e, { seed: seed("engine attested warm"), players: [{ kind: "input", name: "Claude Haiku 5.5" }, { kind: "input", name: "Gemini Flash-Lite" }] });

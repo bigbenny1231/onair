@@ -139,8 +139,9 @@ export function bindSecret(p: { channel: ChannelName; windowId: number; configRo
  * open message (so it cannot be re-signed with another lock, question or openTick) and the public checkpoint the bound world hangs off.
  * On chain: onair_proof commit_questions(kind CONFIG_ROOT, subject = base58(this hash), hash = this hash) under the house creator.
  */
-export function openAnchorCommitment(openMsg: Uint8Array, bindCheckpointDigest: Uint8Array): Uint8Array {
-  return sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest);
+export function openAnchorCommitment(openMsg: Uint8Array, bindCheckpointDigest: Uint8Array, call?: Uint8Array): Uint8Array {
+  // With the call's address (32 bytes) the commitment cannot be reused for another call (P4-02); without it the legacy preimage.
+  return call ? sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest, call) : sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest);
 }
 
 /** Window entropy = sha256(drand round signature || window secret). */
