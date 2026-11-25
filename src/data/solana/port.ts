@@ -124,7 +124,8 @@ export interface ChainPort {
   coinBuy(i: { mint: string; amount: bigint; mode: Mode }): Promise<TxResult & { tokens: bigint }>;
   coinSell(i: { mint: string; tokens: bigint; mode: Mode }): Promise<TxResult & { out: bigint }>;
   vaultDeposit(i: { kind: number; amount: bigint; mode: Mode }): Promise<TxResult>;
-  stakeResolver(): Promise<TxResult>;
+  /** Stake into the mode's resolver pool: PTS for Play, wSOL for Real (P1-01). */
+  stakeResolver(mode?: Mode): Promise<TxResult>;
   openDispute(i: { subject: string; claimedOutcome: number }): Promise<TxResult>;
   vote(i: { subject: string; uphold: boolean }): Promise<TxResult>;
   postBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
@@ -138,7 +139,7 @@ export interface ChainPort {
   /** True when the next quick action will not open a wallet popup (burner, or a live session key). */
   canSignSilently(): boolean;
   /** onair_core / onair_proof parameters the UI quotes from the chain. */
-  proofConfig(): Promise<{ resolverStake: bigint; disputeUnit: Record<Mode, bigint> } | undefined>;
+  proofConfig(): Promise<{ resolverStake: bigint; /** wSOL a Real-mode resolver stakes (P1-01) */ realResolverStake?: bigint; disputeUnit: Record<Mode, bigint> } | undefined>;
   profile(owner: string): Promise<{ rep: number; tier: number } | undefined>;
   /** After an overturned verdict: a wronged call position / ride rider takes its share of the dispute pool into the Wallet. */
   claimDisputePayout(i: { call: string; owner: string }): Promise<TxResult>;
@@ -157,9 +158,11 @@ export interface ChainPort {
   /** Disputes (by the Dispute account's address) where a ruling parked money for `owner`, with the verdict to claim it on. */
   refundsDue?(owner: string): Promise<{ dispute: string; verdict: string; amount: bigint; mode: Mode }[]>;
   /** Resolver exit: request_unstake_resolver, then unstake_resolver once the delay is over. */
-  resolverSelf?(owner: string): Promise<ResolverSelfView | undefined>;
-  requestUnstakeResolver?(): Promise<TxResult>;
-  unstakeResolver?(): Promise<TxResult>;
+  resolverSelf?(owner: string, mode?: Mode): Promise<ResolverSelfView | undefined>;
+  requestUnstakeResolver?(mode?: Mode): Promise<TxResult>;
+  unstakeResolver?(mode?: Mode): Promise<TxResult>;
+  /** Take back an announced exit: the resolver stays staked and drawable (cancel_unstake_resolver, P1-07). */
+  cancelUnstakeResolver?(mode?: Mode): Promise<TxResult>;
   /** Show Coin holder votes and creator funds (onair_coins), by the coin's base mint. */
   coinVotes?(i: { mint: string; owner?: string }): Promise<CoinVoteView[]>;
   coinFunds?(i: { mint: string; owner?: string }): Promise<CoinFundView[]>;

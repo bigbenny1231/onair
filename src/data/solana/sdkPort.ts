@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -480,7 +480,20 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     async claim({ call, owner }) {
       const payer = wallet.liveSession(nowSecs(), 0n)?.key ?? signer();
-      return send([await actions.calls.claimIx(read, { call: A(call), owner: A(owner) })], payer);
+      const done = await send([await actions.calls.claimIx(read, { call: A(call), owner: A(owner) })], payer);
+      // P1-04: a house call that voided because the house never revealed (or went stale) slashed its bond: the share of that penalty is paid on top of the
+      // refund (penalize_house_void sets it once, claim_void_penalty pays this position's share; both are permissionless and go in the same transaction).
+      const c = await safe(async () => read.call(A(call)));
+      if (c && c.phase === CALL_PHASE.VOIDED && (c.voidReason === 1 || c.voidReason === 5)) {
+        const st = await safe(async () => read.stream(c.stream));
+        const pos = await safe(async () => read.position(await pda.calls.position(A(call), A(owner))));
+        if (st?.isHouse && pos && !pos.voidPenaltyClaimed) {
+          // a second transaction, best effort: a share of zero (nothing to claim) must never undo the refund that was just paid
+          const extra = [...(c.voidPenaltySet ? [] : [await actions.calls.penalizeHouseVoidIx(read, A(call))]), await actions.calls.claimVoidPenaltyIx(read, { call: A(call), owner: A(owner) })];
+          await send(extra, payer).catch(() => undefined);
+        }
+      }
+      return done;
     },
     async joinRide({ ride, amount, mode: m }) {
       const owner = signer();
@@ -594,7 +607,15 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const pre = m === "real" ? await wrapSolIxs(owner, amount) : [];
       return send([...pre, await admin.vaultDepositIx({ owner, kind, mode: code(m), amount })]);
     },
-    async stakeResolver() { return send([await actions.proof.stakeResolverIx(signer())]); },
+    async stakeResolver(m = "play") {
+      const s = signer();
+      if (m !== "real") return send([await actions.proof.stakeResolverIx(s)]);
+      // the Real pool takes wrapped SOL: top the wSOL account up to the stake first, like every other Real spend
+      const cfg = await safe(async () => read.proofConfig(await pda.proof.config()));
+      const need = cfg?.realResolverStake ?? 500_000_000n;
+      const have = await tokenBal(s.address, await modeMint(MODE.REAL));
+      return send([...(await wrapSolIxs(s, need > have ? need - have : 0n)), await actions.proof.stakeResolverRealIx(s)]);
+    },
     async openDispute({ subject, claimedOutcome }) {
       const k = await proofKeys(subject); if (!k) throw new Error("No verdict for this yet");
       const v = await read.verdict(k.verdict);
@@ -654,7 +675,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     canSignSilently: () => wallet.kind === "burner" || !!wallet.liveSession(nowSecs(), 0n),
     async proofConfig() {
       const c = await safe(async () => read.proofConfig(await pda.proof.config()));
-      return c ? { resolverStake: c.resolverStake, disputeUnit: { play: c.disputeUnit[0] ?? 0n, real: c.disputeUnit[1] ?? 0n } } : undefined;
+      return c ? { resolverStake: c.resolverStake, realResolverStake: c.realResolverStake, disputeUnit: { play: c.disputeUnit[0] ?? 0n, real: c.disputeUnit[1] ?? 0n } } : undefined;
     },
     async profile(owner) { const p = await read.profile(await pda.core.profile(A(owner))); return p ? { rep: Number(p.rep), tier: Number(p.tier) } : undefined; },
     async claimDisputePayout({ call, owner }) { return send([await actions.calls.claimDisputePayoutIx(read, { call: A(call), owner: A(owner) })], wallet.liveSession(nowSecs(), 0n)?.key ?? signer()); },
@@ -683,12 +704,13 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     async refundsDue(owner) {
       return (await list.disputes()).filter(({ data: x }) => x.disputer === owner && x.refundOwed > 0n).map(({ address, data: x }) => ({ dispute: address, verdict: x.verdict, amount: x.refundOwed, mode: mOf(x.mode) }));
     },
-    async resolverSelf(owner) {
-      const r = await read.resolver(await pda.proof.resolver(A(owner)));
+    async resolverSelf(owner, m = "play") {
+      const r = await read.resolver(await pda.proof.resolverOf(code(m), A(owner)));
       return r ? { stake: r.stake, exitRequestedAt: Number(r.exitRequestedAt) } : undefined;
     },
-    async requestUnstakeResolver() { return send([await actions.proof.requestUnstakeResolverIx(signer())]); },
-    async unstakeResolver() { return send([await actions.proof.unstakeResolverIx(signer())]); },
+    async requestUnstakeResolver(m = "play") { return send([await actions.proof.requestUnstakeResolverIx(signer(), code(m))]); },
+    async unstakeResolver(m = "play") { return send([await actions.proof.unstakeResolverIx(signer(), code(m)), ...(m === "real" ? await unwrapSolIxs(signer()) : [])]); },
+    async cancelUnstakeResolver(m = "play") { return send([await actions.proof.cancelUnstakeResolverIx(signer(), code(m))]); },
     async coinVotes({ mint, owner }) {
       const coin = await pda.coins.coin(A(mint));
       const rows = await list.votesOf(coin);

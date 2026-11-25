@@ -651,9 +651,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
     fresh.reverse().forEach((e) => vlogHub.emit(e));
   }
   const resHub = new Hub<void>();
-  let proofStake = 10_000, yourTier: "Bronze" | "Silver" | "Gold" = "Bronze";
+  let proofStake = 10_000, realProofStake = 0.5, yourTier: "Bronze" | "Silver" | "Gold" = "Bronze";
   async function refreshProofParams() {
-    const c = await port.proofConfig(); if (c) { proofStake = ui("play", c.resolverStake); resHub.emit(); }
+    const c = await port.proofConfig(); if (c) { proofStake = ui("play", c.resolverStake); if (c.realResolverStake !== undefined) realProofStake = ui("real", c.realResolverStake); resHub.emit(); }
     const o = port.owner(); const pr = o ? await port.profile(o) : undefined;
     if (pr) { yourTier = pr.tier >= 3 ? "Gold" : pr.tier === 2 ? "Silver" : "Bronze"; resHub.emit(); }
   }
@@ -1175,15 +1175,16 @@ export function createSolanaServices(d: SolanaDeps): Services {
       disputes: async () => withRefunds(await disputesRaw()),
       subscribe: (cb) => resHub.on(cb),
       // onair_proof: the stake is ProofConfig.resolver_stake in PTS in both modes, and the tier comes from the profile's rep.
-      requirements: () => ({ stake: proofStake, tier: "Silver", yourTier: yourTier }),
-      async join() { await ensureOwner(); const tx = await port.stakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      requirements: (md) => ({ stake: md === "real" ? realProofStake : proofStake, tier: "Silver", yourTier: yourTier }),
+      async join({ mode: md }) { await ensureOwner(); const tx = await port.stakeResolver(md); resHub.emit(); afterTx(); return { tx: tx.signature }; },
       async self() {
         const owner = port.owner(); if (!owner || !port.resolverSelf) return undefined;
-        const r = await port.resolverSelf(owner); if (!r) return undefined;
-        return { stake: ui("play", r.stake), ...(r.exitRequestedAt ? { exitRequestedAt: r.exitRequestedAt * 1000, exitReadyAt: (r.exitRequestedAt + RESOLVER_EXIT_DELAY_SECS) * 1000 } : {}) };
+        const md = mode.get(); const r = await port.resolverSelf(owner, md); if (!r) return undefined;
+        return { stake: ui(md, r.stake), ...(r.exitRequestedAt ? { exitRequestedAt: r.exitRequestedAt * 1000, exitReadyAt: (r.exitRequestedAt + RESOLVER_EXIT_DELAY_SECS) * 1000 } : {}) };
       },
-      async requestExit() { await ensureOwner(); if (!port.requestUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.requestUnstakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
-      async unstake() { await ensureOwner(); if (!port.unstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.unstakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async requestExit() { await ensureOwner(); if (!port.requestUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.requestUnstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async unstake() { await ensureOwner(); if (!port.unstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.unstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async cancelExit() { await ensureOwner(); if (!port.cancelUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.cancelUnstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
       async claimRefund({ disputeId }) {
         await ensureOwner();
         if (!port.claimDisputeRefund) throw new Error("Dispute refunds are not available here");

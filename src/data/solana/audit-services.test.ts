@@ -56,9 +56,10 @@ describe("OFFSDK-9: Show Coin quote", () => {
 });
 
 describe("OFFSDK-12: resolver requirements", () => {
-  it("Real mode shows the program's 10,000 PTS stake, not 100", () => {
+  it("Play shows the program's 10,000 PTS stake, not 100; Real shows its own wrapped-SOL stake (P1-01)", () => {
     const { api } = build();
-    expect(api.resolvers.requirements("real").stake).toBe(10_000);
+    expect(api.resolvers.requirements("play").stake).toBe(10_000);
+    expect(api.resolvers.requirements("real").stake).toBe(0.5);
   });
 });
 

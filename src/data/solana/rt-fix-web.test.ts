@@ -144,7 +144,7 @@ describe("RT-E-3: catalog addresses are pinned to program-owned accounts before 
     const off = api.streams.subscribeCall("botball", (x) => { last = x; });
     await flush(); off();
     expect(last?.question).toBe(text);
-    expect(port.pinCatalogAddress).toHaveBeenCalledWith("stream", "SBot", "play", { house: true });
+    expect(port.pinCatalogAddress).toHaveBeenCalledWith("stream", "SBot", "play", { house: true, label: "botball" });
   });
 });
 
@@ -158,7 +158,8 @@ describe("RT-E-4 / RT-E-5: house verify is pinned to the call, the config commit
     const port = {
       call: async () => call, stream: async () => ({ creator: "C", isHouse: true }), feedKey: async () => getAddressDecoder().decode(signer.publicKey),
       verdict: async () => ({ evidenceRoot: bundle.verdict.checkpointRoot, outcome: over.verdictOutcome ?? outcome }),
-      configCommit: async () => (over.commit === null ? undefined : over.commit ?? { hash: bundle.configRoot, committedAt: 1_700_000_000 }),
+      // the config root's commitment (may be missing or late); any other root asked for is a window's open anchor (P4-02), committed before the lock
+      configCommit: async (_c: string, root: string) => (over.commit === null ? undefined : root === bundle.configRoot ? over.commit ?? { hash: bundle.configRoot, committedAt: 1_700_000_000 } : { hash: root, committedAt: 1_699_999_000 }),
     } as unknown as ChainPort;
     const house = solanaHouse({
       feed: { hello: { drandChain: beacon.chain }, live: () => true } as never, relayUrl: "http://relay", port, indexer: {} as never, cluster: over.cluster ?? "localnet", trustRelayDrand: over.trust ?? true,

@@ -35,10 +35,10 @@ describe("catalog entries are pinned to the entry they are shown as", () => {
     const api = createSolanaServices({ port, indexer: noIx, catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://w", now: () => (T0 + 2) * 1000, pollMs: 60_000, mode: { get: () => "play" as Mode, subscribe: () => () => undefined } });
     await api.markets.list("botball"); await flush();
     const find = (kind: string, a: string) => calls.find((c) => c[0] === kind && c[1] === a);
-    expect(find("stream", "SBot")?.[3]).toEqual({ house: true });
+    expect(find("stream", "SBot")?.[3]).toEqual({ house: true, label: "botball" });
     expect(find("market", "MGood")?.[3]).toEqual({ stream: "SBot", house: true });
     expect(find("perp", "PGood")?.[3]).toEqual({ stream: "SBot", house: true });
-    expect(find("coin", "MintBots")?.[3]).toEqual({ streams: ["SBot"] });
+    expect(find("coin", "MintBots")?.[3]).toEqual({ sym: "BOTS", streams: ["SBot"] });
     // an entry the app's own list does not place on a pinned stream is never shown or pinned for use
     expect(calls.filter((c) => c[0] === "market" && c[1] === "MGood")).toHaveLength(1);
   });

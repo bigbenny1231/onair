@@ -115,8 +115,9 @@ function JoinCard({ joined }: { joined: boolean }) {
   const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const w = useWallet();
   const req = api.resolvers.requirements(mode);
-  // On chain the stake is paid in points in both modes (ProofConfig.resolver_stake, PTS).
-  const stakeBalance = onChain ? w.balance.play : w.balance[mode];
+  // On chain the Play pool takes points (ProofConfig.resolver_stake) and the Real pool wrapped SOL (real_resolver_stake).
+  const pts = onChain && mode === "play";
+  const stakeBalance = w.balance[mode];
   const [st, setSt] = useState<"idle" | "pending" | "done">("idle");
   return (
     <div className="surface h-fit rounded-[22px] p-5">
@@ -124,8 +125,8 @@ function JoinCard({ joined }: { joined: boolean }) {
       <p className="mt-1.5 text-[13px] leading-relaxed text-fg-3">Stake to sit on panels. Vote with the evidence and you share the dispute bonds; vote against it and your stake is slashed.</p>
       <div className="mt-4 space-y-2 rounded-[14px] bg-white/[.025] p-3.5 text-[13px]">
         <div className="flex justify-between"><span className="text-fg-3">Reputation needed</span><span className="font-semibold">{req.tier} <span className={req.yourTier === "Bronze" ? "text-no" : "text-yes"}>· you're {req.yourTier}</span></span></div>
-        <div className="flex justify-between"><span className="text-fg-3">Stake</span><span className="num font-semibold">{onChain ? `${fmt(req.stake)} pts` : money(req.stake, mode)}</span></div>
-        <div className="flex justify-between"><span className="text-fg-3">Balance</span><span className="num font-semibold">{money(stakeBalance, onChain ? "play" : mode)}</span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Stake</span><span className="num font-semibold">{pts ? `${fmt(req.stake)} pts` : money(req.stake, mode)}</span></div>
+        <div className="flex justify-between"><span className="text-fg-3">Balance</span><span className="num font-semibold">{money(stakeBalance, mode)}</span></div>
       </div>
       <Micro className="mt-4">Panels</Micro>
       <p className="mt-1.5 text-[12.5px] text-fg-3">Eleven resolvers per dispute, drawn by stake and reputation. House resolvers never sit on a house stream's panel.</p>
@@ -149,6 +150,7 @@ function ExitControls() {
     <div className="mt-3">
       <p className="text-[12.5px] text-fg-3">{left > 0 ? `Exit announced. You can take your stake back in ${Math.ceil(left / 3_600_000)} h; you can still be drawn until then.` : "Exit announced. Your stake is ready to take back."}</p>
       <Button className="mt-2 w-full" variant="secondary" disabled={busy || left > 0} onClick={() => void run(() => api.resolvers.unstake!(), "Stake returned")}>Take my stake back</Button>
+      {api.resolvers.cancelExit && <Button className="mt-2 w-full" variant="secondary" disabled={busy} onClick={() => void run(() => api.resolvers.cancelExit!(), "Exit cancelled")}>Cancel exit</Button>}
     </div>
   ) : (
     <div className="mt-3"><Button className="w-full" variant="secondary" disabled={busy} onClick={() => void run(() => api.resolvers.requestExit!(), "Exit announced")}>Leave the registry</Button></div>

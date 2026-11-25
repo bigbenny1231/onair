@@ -152,7 +152,7 @@ export interface ResolverService {
   list(): Promise<Resolver[]>;
   disputes(): Promise<Dispute[]>;
   subscribe(cb: () => void): Unsub;
-  /** Joining takes Silver rep and a stake. The stake is paid in points (PTS) in both modes (10,000 by default, read from the chain on solana). */
+  /** Joining takes Silver rep and a stake. On solana the stake is paid in points (PTS) in Play (10,000 by default) and in wrapped SOL in Real (0.5 SOL by default), both read from the chain; each mode has its own resolver pool. */
   requirements(mode: Mode): { stake: number; tier: "Silver"; yourTier: "Bronze" | "Silver" | "Gold" };
   join(input: { stake: number; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: the wallet's own resolver stake and where its exit stands (undefined when it is not staked). `exitReadyAt` is unix ms. */
@@ -160,6 +160,8 @@ export interface ResolverService {
   /** Solana mode: announce an exit (the stake stays drawable for the exit delay), then take the stake back with `unstake`. */
   requestExit?(): Promise<{ tx: string }>;
   unstake?(): Promise<{ tx: string }>;
+  /** Solana mode: take an announced exit back (the stake stays in the registry and drawable). */
+  cancelExit?(): Promise<{ tx: string }>;
   /** Solana mode: pull the bond or reward a ruling parked in the escrow for this wallet (claim_dispute_refund). */
   claimRefund?(input: { disputeId: string }): Promise<{ tx: string }>;
   /** Bond is 10% of the pot, at least 0.05 and at most 0.5 SOL-equivalent (5 to 50 dispute units: 0.01 SOL in Real, 1 point in Play). */
