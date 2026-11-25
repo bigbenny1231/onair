@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { loadConfig, DEFAULT_ROUTES_PATH, type Env } from "./config.js";
 import { readFileSync, statSync } from "node:fs";
 import { Attestor, parseSeed } from "./attest.js";
+import { AttestLogError } from "./attestlog.js";
 import { Gateway } from "./gateway.js";
 import { LocalHeadline } from "./headline-local.js";
 import { Ledger } from "./ledger.js";
@@ -63,6 +64,7 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
   // P4-01: the attestation key (an Ed25519 seed in a mounted file, never an env value) is loaded only for a real, non-dry-run gateway.
   let gateway!: Gateway;
   let attestor: Attestor | undefined;
+  let attestLogAlert: string | undefined;
   const attestKeyFile = env.GATEWAY_ATTEST_KEY_FILE?.trim();
   if (attestKeyFile && !dryRun) {
     // The key is a secret file only this container reads: refuse a file other users can read (set GATEWAY_ATTEST_KEY_MODE_CHECK=off only
@@ -74,21 +76,31 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
     const localModel = env.GATEWAY_HEADLINE_LOCAL_MODEL?.trim();
     const localManifest = env.GATEWAY_HEADLINE_LOCAL_MANIFEST?.trim();
     const local = localModel && localManifest ? new LocalHeadline({ baseUrl: env.OLLAMA_URL ?? "http://ollama:11434", model: localModel, manifest: localManifest }) : null;
-    attestor = new Attestor(
-      parseSeed(readFileSync(attestKeyFile, "utf8")),
-      (input, requestId) => gateway.run("headline_chess", input, { requestId, caller: "attest", decision: true }),
-      (alias) => (alias ? config.models[alias]?.id ?? alias : "none"),
-      env.GATEWAY_ATTEST_CACHE_PATH ?? (ledgerPath === "none" ? null : resolve(dataDir, "attest.jsonl")),
-      undefined,
-      local,
-    );
+    try {
+      attestor = new Attestor(
+        parseSeed(readFileSync(attestKeyFile, "utf8")),
+        (input, requestId) => gateway.run("headline_chess", input, { requestId, caller: "attest", decision: true }),
+        (alias) => (alias ? config.models[alias]?.id ?? alias : "none"),
+        env.GATEWAY_ATTEST_CACHE_PATH ?? (ledgerPath === "none" ? null : resolve(dataDir, "attest.jsonl")),
+        undefined,
+        local,
+      );
+    } catch (e) {
+      // A damaged, restored or half-synced attestation log must not take down coach picks, chat moderation, verdicts and question checks for the
+      // sake of one optional feature: attestation stays OFF (no headline move is signed, Real headline calls stay closed) and the gateway serves
+      // everything else. Attestation comes back only when an operator has repaired the log (or set it aside) and restarted the gateway.
+      if (!(e instanceof AttestLogError)) throw e;
+      attestLogAlert = e.message;
+      log.log("error", "ALERT: the attestation log failed its checks, so attestation is OFF (every other job keeps running); repair or archive the log and restart to re-enable it", { error: e.message });
+    }
   }
   gateway = new Gateway({ config, ledger, providers, logger: log, dryRun, ...(attestor ? { attestor } : {}) });
   const missing = [
     !dryRun && !anthropicKey ? "ANTHROPIC_API_KEY (Claude jobs will use their cap policy)" : null,
     !dryRun && !geminiKey ? "GEMINI_API_KEY (second vision model off: grade M goes to the panel)" : null,
     !config.models["gemini-vision"]?.id ? "GEMINI_VISION_MODEL" : null,
-    !attestor ? "GATEWAY_ATTEST_KEY_FILE (headline moves are not attested: Real-mode streams open no calls on LLM headline games)" : null,
+    attestLogAlert ? `attestation log (${attestLogAlert}): attestation is OFF until an operator repairs it and restarts` : null,
+    !attestor && !attestLogAlert ? "GATEWAY_ATTEST_KEY_FILE (headline moves are not attested: Real-mode streams open no calls on LLM headline games)" : null,
   ].filter(Boolean);
-  return { gateway, token, logger: log, dryRun, missing, attestor, release: () => { ledger.releaseLease(); attestor?.release(); } };
+  return { gateway, token, logger: log, dryRun, missing, attestor, attestLogAlert, release: () => { ledger.releaseLease(); attestor?.release(); } };
 }
