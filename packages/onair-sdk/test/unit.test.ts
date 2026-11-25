@@ -164,15 +164,22 @@ describe("wave 1f clients", () => {
     expect(await admin.realOpenAccounts(0)).toEqual([]);
   });
 
-  it("counts staked and drawable resolvers like the programs do", async () => {
+  it("counts staked and drawable resolvers like the programs do (Real opens read the Real pool and its stake)", async () => {
     const registry = await pda.proof.registry();
+    const real = await pda.proof.registryReal();
     const list = await entries(7);
     list[6]!.weight = 0n;
-    const read = fakeReader({ [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
-    expect(await realOpenReady(read)).toEqual({ ok: true, staked: 6, needed: REAL_MIN_RESOLVERS });
-    expect(await realOpenReady(fakeReader({ [registry]: { entries: await entries(5) } }))).toMatchObject({ ok: false, staked: 5 });
-    // creator authority, feed key and the disputer are barred from the snapshot
+    const read = fakeReader({ [registry]: { entries: list }, [real]: { entries: list, totalStake: 5_000_000_000n }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
+    expect(await realOpenReady(read)).toMatchObject({ ok: true, staked: 6, needed: REAL_MIN_RESOLVERS, stake: 5_000_000_000n });
+    expect(await realOpenReady(fakeReader({ [real]: { entries: await entries(5), totalStake: 5_000_000_000n } }))).toMatchObject({ ok: false, staked: 5 });
+    // six resolvers is not enough when the wSOL behind them does not cover the 5 SOL per-call pot cap (RealStakeTooLow on chain)
+    expect(await realOpenReady(fakeReader({ [real]: { entries: list, totalStake: 3_000_000_000n } }))).toMatchObject({ ok: false, staked: 6, stake: 3_000_000_000n, stakeNeeded: 5_000_000_000n });
+    // the Play registry does not count for a Real open
+    expect(await realOpenReady(fakeReader({ [registry]: { entries: list } }))).toMatchObject({ ok: false, staked: 0 });
+    // creator authority, feed key and the disputer are barred from the snapshot; the verdict's mode picks the pool
     expect(await drawableResolvers(read, { creator: B, disputer: list[2]!.wallet })).toBe(3);
+    expect(await drawableResolvers(read, { creator: B, disputer: list[2]!.wallet, mode: 1 })).toBe(3);
+    expect(await drawableResolvers(fakeReader({ [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } }), { creator: B, disputer: list[2]!.wallet, mode: 1 })).toBe(0);
     expect(MIN_PANEL).toBe(3);
   });
 
