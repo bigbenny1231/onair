@@ -422,6 +422,8 @@ services:
       RELAY_ARCHIVE_MAX_WINDOWS: ${RELAY_ARCHIVE_MAX_WINDOWS:-120}
       RELAY_ARCHIVE_MAX_BYTES: ${RELAY_ARCHIVE_MAX_BYTES:-67108864}
       RELAY_ARCHIVE_RETENTION_MS: ${RELAY_ARCHIVE_RETENTION_MS:-7200000}
+      # Kept on the relay_data volume so a restart does not lose the signed events a disputer may need.
+      RELAY_ARCHIVE_FILE: /data/house-archive.json
       # "logging" (show every line, log it) or "gateway" (chat_moderation job on the local guard model).
       RELAY_MODERATION: ${RELAY_MODERATION:-gateway}
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
