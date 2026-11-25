@@ -591,13 +591,25 @@ export function createSolanaServices(d: SolanaDeps): Services {
    */
   const followSession: { owner?: string; token?: string; exp?: number } = {};
   const followSessionListeners = new Set<() => void>();
+  let followSyncTried: string | undefined;
   const setFollowSession = (owner: string, v: unknown) => {
     const x = v as { token?: unknown; expiresAt?: unknown } | undefined;
     if (!x || typeof x.token !== "string" || typeof x.expiresAt !== "number") return;
     Object.assign(followSession, { owner, token: x.token, exp: x.expiresAt * 1000 });
+    storeSession();
     for (const l of followSessionListeners) l();
   };
-  const liveFollowToken = (owner: string): string | undefined => (followSession.owner === owner && followSession.token && (followSession.exp ?? 0) > now() + 30_000 ? followSession.token : undefined);
+  /** The token survives a reload of the tab (sessionStorage, gone when the tab closes; it only reads this wallet's own follow list and lasts a couple of hours), so a returning extension-wallet user is not asked again. */
+  const FOLLOW_SESSION_KEY = "onair.follows.session";
+  const loadStoredSession = () => {
+    if (followSession.token) return;
+    try {
+      const v = JSON.parse(globalThis.sessionStorage?.getItem(FOLLOW_SESSION_KEY) ?? "null") as { owner?: string; token?: string; exp?: number } | null;
+      if (v && typeof v.owner === "string" && typeof v.token === "string" && /^[A-Za-z0-9]{32,128}$/.test(v.token) && typeof v.exp === "number") Object.assign(followSession, v);
+    } catch { /* storage blocked or damaged: the session just starts again */ }
+  };
+  const storeSession = () => { try { if (followSession.token) globalThis.sessionStorage?.setItem(FOLLOW_SESSION_KEY, JSON.stringify(followSession)); else globalThis.sessionStorage?.removeItem(FOLLOW_SESSION_KEY); } catch { /* ignore */ } };
+  const liveFollowToken = (owner: string): string | undefined => { loadStoredSession(); return followSession.owner === owner && followSession.token && (followSession.exp ?? 0) > now() + 30_000 ? followSession.token : undefined; };
   const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   const nonce = () => hex(crypto.getRandomValues(new Uint8Array(12)));
   async function signFollowMsg(owner: string, body: Record<string, unknown>): Promise<{ message: string; signature: string }> {
@@ -637,7 +649,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const token = liveFollowToken(owner) ?? (await startFollowSession(owner, true));
       if (!token) break;
       const rows = await indexer.followsMe(token);
-      if (rows === "unauthorized") { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); continue; }
+      if (rows === "unauthorized") { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); storeSession(); continue; }
       if (rows) { const ids = rows.map((f) => streamIdOf(f.stream)).filter((x): x is string => !!x); writeFollowCache(owner, ids); return ids; }
       break;
     }
@@ -1359,7 +1371,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
         setWallet({ eligible: true });
         return true;
       },
-      connect: async () => { const a = await ensureOwner(); await refreshWallet(); return a; },
+      connect: async () => {
+        const was = port.owner();
+        const a = await ensureOwner(); await refreshWallet();
+        // The user just clicked Connect: the one moment a wallet that would pop up may be asked to start the follows session (live pings and a follow list from another
+        // device need it; a page load never asks). Once per page and wallet; a refusal is final for this page, a returning tab reuses its stored token instead.
+        if (!was && !port.canSignSilently() && followSyncTried !== a) { followSyncTried = a; void startFollowSession(a, false).catch(() => undefined); }
+        return a;
+      },
       async withdraw({ mode: md }) {
         await ensureOwner();
         const tx = await port.withdraw({ mode: md });

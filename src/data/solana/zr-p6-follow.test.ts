@@ -16,11 +16,15 @@ function build(o: { silent?: boolean; sessionExpired?: { v: boolean }; store?: M
   const sent: { url: string; init?: RequestInit }[] = [];
   const signs: string[] = [];
   const store = o.store ?? new Map<string, string>();
+  const sess = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", { getItem: (k: string) => sess.get(k) ?? null, setItem: (k: string, v: string) => void sess.set(k, v), removeItem: (k: string) => void sess.delete(k) });
   vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
   let issued = 0;
   const ix = new Indexer("http://ix.test", async (url, init) => {
     sent.push({ url, init });
     const session = () => ({ token: `tok${++issued}`.padEnd(64, "0"), expiresAt: T0 + 3600 });
+    if (url.includes("/leaderboard")) return { ok: true, status: 200, json: async () => [] };
+    if (url.includes("/v1/wallets/") || url.includes("/v1/wallet/")) return { ok: false, status: 404, json: async () => ({}) };
     if (url.endsWith("/v1/follows/session")) return { ok: true, status: 200, json: async () => session() };
     if (url.endsWith("/v1/follows/me")) {
       const auth = String((init?.headers as Record<string, string> | undefined)?.authorization ?? "");
@@ -35,8 +39,37 @@ function build(o: { silent?: boolean; sessionExpired?: { v: boolean }; store?: M
     signMessage: async (m: Uint8Array) => { signs.push(new TextDecoder().decode(m)); return new Uint8Array(64).fill(1); },
   } as unknown as ChainPort;
   const api = createSolanaServices({ port, indexer: ix, catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://w", now: () => (T0 + 2) * 1000, pollMs: 60_000, mode: { get: () => "play" as Mode, subscribe: () => () => {} } });
-  return { api, sent, signs, store };
+  return { api, sent, signs, store, sess, port: port as unknown as { owner: () => string | undefined } };
 }
+
+describe("fin-off2: follows work for an extension wallet without a prompt on page load", () => {
+  it("an explicit Connect click starts the session (one signature), which opens live pings and the cross-device list; a reload of the tab reuses the stored token and signs nothing", async () => {
+    const a = build({ silent: false });
+    (a.port as { owner: () => string | undefined }).owner = () => undefined; // not connected yet
+    let connected = false;
+    (a.port as any).owner = () => (connected ? OWNER : undefined);
+    (a.port as any).connect = async () => { connected = true; return OWNER; };
+    await a.api.wallet.connect!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(a.signs).toHaveLength(1);
+    expect(JSON.parse(a.signs[0]!)).toMatchObject({ domain: "onair-follows-session-v1", wallet: OWNER });
+    expect(await a.api.streams.follows!()).toEqual(["botball"]); // the list from the indexer (another device's follows), not just this device's copy
+    expect(a.signs).toHaveLength(1);
+    // connecting again does not ask again
+    await a.api.wallet.connect!();
+    expect(a.signs).toHaveLength(1);
+    // the tab reloads: a new app instance in the same tab reads the stored token and never prompts
+    const b = build({ silent: false });
+    for (const [k, v] of a.sess) b.sess.set(k, v);
+    expect(await b.api.streams.follows!()).toEqual(["botball"]);
+    expect(b.signs).toHaveLength(0);
+  });
+  it("a page load alone (already connected, no click) never asks a wallet that would pop up", async () => {
+    const a = build({ silent: false });
+    await a.api.streams.follows!();
+    expect(a.signs).toHaveLength(0);
+  });
+});
 
 describe("follows", () => {
   it("follow posts a signed onair-follow-v1 message, unfollow sends DELETE, and the list maps back to app ids", async () => {
