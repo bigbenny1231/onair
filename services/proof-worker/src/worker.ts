@@ -371,7 +371,7 @@ export class ProofWorker {
     const keep = new Set<string>();
     const callKeep = this.o.callFrameRetentionMs ?? 30 * 3_600_000;
     for (const rec of this.o.calls.all()) {
-      if (callKeep > 0 && rec.status === "posted" && this.now() > rec.watchEndsAt + callKeep) continue; // past the retention: the frames may go
+      if (callKeep > 0 && (rec.status === "posted" || rec.status === "no_frames" || rec.status === "failed") && this.now() > rec.watchEndsAt + callKeep) continue; // past the retention: the frames may go
       for (const f of rec.frames) keep.add(f.hash);
     }
     for (const st of this.streams.values()) for (const f of st.recent) if (f.ts >= this.now() - RECENT_MS) keep.add(f.hash); // a stopped stream does not pin its last frames for ever
