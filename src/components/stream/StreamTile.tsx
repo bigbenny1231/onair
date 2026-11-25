@@ -39,7 +39,7 @@ export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "m
       <div className="mt-3 flex gap-3">
         <CreatorMark name={c.name} hue={c.hue} size={36} live verified={c.verified} />
         <div className="min-w-0">
-          <div className="truncate text-[15px] font-semibold leading-tight tracking-[-0.01em] text-fg-1">{s.title}</div>
+          <div className="line-clamp-2 text-[15px] font-semibold leading-tight tracking-[-0.01em] text-fg-1">{s.title}</div>
           <div className="mt-0.5 truncate text-[13px] text-fg-3">{c.name} · {s.category}{s.coin ? <> · <span className="num text-fg-2">${s.coin}</span></> : null} · {s.markets} markets</div>
         </div>
       </div>

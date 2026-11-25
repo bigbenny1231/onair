@@ -77,22 +77,24 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
         <OnAirBug viewers={s.viewers} />
         <Link to="/" className="rounded-full bg-black/40 px-3 py-1.5 text-[12px] font-semibold text-white/80 backdrop-blur-md">onair</Link>
       </div>
-      {/* right action rail */}
-      <div className="absolute bottom-[calc(330px+var(--safe-b))] right-3 top-[calc(64px+var(--safe-t))] flex flex-col items-center justify-end gap-[clamp(6px,1.5vh,20px)]">
-        <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
-        <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
-        <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
-        {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
-        <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }} />
-      </div>
-      {/* bottom: title + call */}
-      <div className="absolute inset-x-0 bottom-0 px-4 pb-[calc(96px+var(--safe-b))]">
-        <Link to={`/live/${s.id}`} className="block pr-20">
-          <div className="text-[13px] font-semibold text-white/75">@{c.handle} · {s.category}</div>
-          <div className="mt-1 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-white">{s.title}</div>
-        </Link>
+      {/* bottom: title with the action rail beside it, then the call. One column, so they can't overlap. */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 top-[calc(64px+var(--safe-t))] flex flex-col justify-end px-4 pb-[calc(96px+var(--safe-b))]">
+        <div className="flex items-end gap-3">
+          <Link to={`/live/${s.id}`} className="pointer-events-auto block min-w-0 flex-1">
+            <div className="text-[13px] font-semibold text-white/75">@{c.handle} · {s.category}</div>
+            <div className="mt-1 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-white">{s.title}</div>
+          </Link>
+          {/* right action rail */}
+          <div className="pointer-events-auto -mr-1 flex shrink-0 flex-col items-center gap-[clamp(6px,1.5vh,20px)]">
+            <Link to={`/live/${s.id}`} className="relative" aria-label={`Open ${c.name}`}><CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} /></Link>
+            <RailBtn icon={<Icon name="proof" size={22} />} label="Proof" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} />
+            <RailBtn icon={<Icon name="chat" size={22} />} label={compact(Math.round(s.viewers / 40))} onClick={() => toast({ title: "Chat opens in the room", tone: "neutral" })} to={`/live/${s.id}`} />
+            {s.coin && <RailBtn icon={<Coin sym={s.coin} size={30} />} label={`$${s.coin}`} onClick={() => open({ k: "coin", sym: s.coin!, streamId: s.id })} />}
+            <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }} />
+          </div>
+        </div>
         {call && (
-          <motion.div initial={{ y: 20, opacity: 0 }} animate={active ? { y: 0, opacity: 1 } : {}} transition={{ ...spring.smooth, delay: 0.15 }} className="mt-3 rounded-[22px] bg-black/50 p-3.5 ring-1 ring-white/10 backdrop-blur-2xl">
+          <motion.div initial={{ y: 20, opacity: 0 }} animate={active ? { y: 0, opacity: 1 } : {}} transition={{ ...spring.smooth, delay: 0.15 }} className="pointer-events-auto mt-3 rounded-[22px] bg-black/50 p-3.5 ring-1 ring-white/10 backdrop-blur-2xl">
             <div className="flex items-center gap-3">
               <CountdownRing call={call} size={46} stroke={3.5} />
               <div className="min-w-0 flex-1 text-[15.5px] font-semibold leading-snug text-white">{call.question}</div>

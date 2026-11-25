@@ -231,7 +231,7 @@ export function CoinEntry({ sym, streamId, className }: { sym: string; streamId?
             <span className="num text-[15.5px] font-semibold tracking-[-0.01em]">${sym}</span>
             <span className="rounded-full px-1.5 py-px text-[10px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue, background: tint(c.hue, 14) }}>Show Coin</span>
           </div>
-          <div className="mt-0.5 truncate text-[12.5px] text-fg-2">Back {cr.name.split(" ")[0]} · {c.pitch}</div>
+          <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-fg-2">Back {cr.name.split(" ")[0]} · {c.pitch}</div>
           <div className="mt-1.5 flex items-center gap-2 text-[11.5px] text-fg-3">
             <LevelPips idx={lvl.idx} hue={c.hue} size="sm" />
             <span className="truncate">{lvl.idx >= 0 ? <><b className="font-semibold" style={{ color: c.hue }}>{lvl.cur!.tier}</b>{lvl.next ? <> · {money(nextCost, mode)} to {lvl.next.tier}</> : " · top level"}</> : <>Not a holder · <b className="font-semibold text-fg-2">Fan from {money(nextCost, mode)}</b></>}</span>

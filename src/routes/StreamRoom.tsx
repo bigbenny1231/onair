@@ -294,7 +294,7 @@ function PinnedVote({ sym, q, unlocked, streamId, onOpen }: { sym: string; q: st
       <Icon name="vote" size={16} className="shrink-0 text-fg-2" />
       <button onClick={onOpen} className="min-w-0 flex-1 text-left">
         <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[.1em] text-fg-3">Holder vote<span className="num normal-case tracking-normal text-fg-2">· {mmss(left)}</span></div>
-        <div className="truncate text-[13px] font-semibold">{q}</div>
+        <div className="line-clamp-2 text-[13px] font-semibold leading-snug">{q}</div>
       </button>
       {unlocked ? <Button size="sm" variant="secondary" onClick={onOpen}>Vote</Button> : <UnlockButton sym={sym} streamId={streamId} level={1} size="sm" short />}
     </div>

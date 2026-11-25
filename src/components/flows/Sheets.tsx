@@ -255,7 +255,7 @@ function ModeVisual() {
         <div className="mt-4 space-y-2">{cards.map((x) => (
           <motion.div key={x.k} animate={{ opacity: m === x.k ? 1 : 0.4, scale: m === x.k ? 1 : 0.97 }} transition={spring.smooth} className="flex items-center gap-3 rounded-[14px] bg-black/40 p-3 ring-1" style={{ ["--tw-ring-color" as string]: m === x.k ? x.c : "rgba(255,255,255,.08)" }}>
             <span className="h-2.5 w-2.5 rounded-full" style={{ background: x.c }} />
-            <div className="min-w-0 flex-1"><div className="text-[13.5px] font-semibold">{x.t}</div><div className="truncate text-[11.5px] text-fg-3">{x.s}</div></div>
+            <div className="min-w-0 flex-1"><div className="text-[13.5px] font-semibold">{x.t}</div><div className="line-clamp-2 text-[11.5px] leading-snug text-fg-3">{x.s}</div></div>
             <span className="num text-[13px] font-semibold" style={{ color: x.c }}>{x.v}</span>
           </motion.div>))}
         </div>

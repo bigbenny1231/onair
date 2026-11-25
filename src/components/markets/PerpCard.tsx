@@ -23,7 +23,7 @@ export function PerpCard({ p }: { p: Perp }) {
             <motion.span layoutId={`perp-mark-${p.sym}`} className="text-[30px] font-semibold leading-none tracking-[-0.04em]"><Ticker value={mark} format={(v) => `${v.toFixed(1)}¢`} flash /></motion.span>
             <div className="w-24"><Sparkline data={p.series.slice(-120).map((x) => x.value)} color={up ? "#23e5a1" : "#ff3f6b"} height={34} /></div>
           </div>
-          <div className="mt-2.5 truncate text-[13px] text-fg-2">{p.title}</div>
+          <div className="mt-2.5 line-clamp-2 text-[13px] leading-snug text-fg-2">{p.title}</div>
         </div>
       </Glow>
     </Link>

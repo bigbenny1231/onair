@@ -19,7 +19,7 @@ export function CallCard({ s }: { s: Stream }) {
   const yes = yesShare(call);
   const isOpen = call.status === "open";
   return (
-    <Glow className="flex h-[296px] w-[300px] shrink-0 flex-col overflow-hidden rounded-[22px] md:w-[320px]">
+    <Glow className="flex min-h-[296px] w-[300px] shrink-0 flex-col overflow-hidden rounded-[22px] md:w-[320px]">
       <Link to={`/live/${s.id}`} className="group relative z-[2] block h-[118px] shrink-0 overflow-hidden focus-visible:outline-none" aria-label={`Open ${s.title}`}>
         <img src={s.poster} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.05]" />
         <div className="absolute inset-0 bg-gradient-to-t from-ink-1 via-ink-1/30 to-transparent" />
