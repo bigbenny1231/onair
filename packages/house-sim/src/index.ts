@@ -28,3 +28,4 @@ export * from "./attest.ts";
 export * from "./headline-model.ts";
 export { SAMPLE_FACT_SETS, US_CITIES, MOUNTAINS, RIVERS } from "./hilo/facts.ts";
 export { LocalTestBeacon } from "./drand-local.ts";
+export * from "./archive.ts";

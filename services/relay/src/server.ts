@@ -6,7 +6,7 @@
  *   /chat                  room chat (hello with nonce, auth, join, msg; server msg / call / bridge / system lines)
  *   /bridge?feedKey&sessionId   Onair Bridge feeds (BRIDGE_FEED.md relay protocol)
  *   /settlers?token        accepted Bridge settles for whoever settles them on chain
- * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /house/archive/<channel>/<windowId>.json, /bridges/<feedKey>, /settles/<subject>/leaves
+ * HTTP (GET): /health, /status, /presence, /house/verdicts, /house/bundle/<call>, /house/archive/<channel>/<windowId>.json, /house/archive/digest[?day=YYYY-MM-DD], /house/archive/proof/<channel>/<windowId>.json, /bridges/<feedKey>, /settles/<subject>/leaves
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -104,6 +104,19 @@ export function createRelayServer(d: ServerDeps): Server {
       return r ? send(200, r) : send(404, { error: "no evidence stored for this subject" });
     }
     // P5-08: the signed phase / checkpoint events of a window, kept for disputers (served for the retention after the verdict).
+    // Daily digest of the archive (archive-digest.ts): the days with a digest, one day's leaves and root, and a window's inclusion proof. Posted on chain by the house runner.
+    if (url.pathname === "/house/archive/digest") {
+      const day = url.searchParams.get("day");
+      if (!day) return send(200, { v: 1, days: d.house.digests.days().map((x) => { const g = d.house.digests.digest(x)!; return { day: x, count: g.count, root: g.root, complete: g.complete }; }) });
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return send(400, { error: "day must be YYYY-MM-DD" });
+      const g = d.house.digests.digest(day);
+      return g ? send(200, g) : send(404, { error: "no sealed window on this day" });
+    }
+    const ap = /^\/house\/archive\/proof\/([a-z-]{1,16})\/(\d{1,15})\.json$/.exec(url.pathname);
+    if (ap) {
+      const p = d.house.digests.proof(ap[1]!, Number(ap[2]));
+      return p ? send(200, { v: 1, channel: ap[1], windowId: Number(ap[2]), ...p }) : send(404, { error: "window not sealed (or past the digest ledger's 60 days)" });
+    }
     const ar = /^\/house\/archive\/([a-z-]{1,16})\/(\d{1,15})\.json$/.exec(url.pathname);
     if (ar) {
       if (!(CHANNELS as readonly string[]).includes(ar[1]!)) return send(404, { error: "unknown channel" });

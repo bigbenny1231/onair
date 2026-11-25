@@ -270,6 +270,8 @@ services:
     image: onair/house-runner:local
     restart: unless-stopped
     environment:
+      # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
+      ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
       # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
       AI_GATEWAY_URL: http://ai-gateway:8787

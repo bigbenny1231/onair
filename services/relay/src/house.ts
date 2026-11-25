@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSyn
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
+import { DigestLedger, windowLeaf } from "./archive-digest.ts";
 
 export const CHANNELS = ["botball", "engine-room", "hilo"] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -54,7 +55,7 @@ export interface WindowArchive {
   lastAt: number;
 }
 
-interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number }
+interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number; /** leaf of the sealed window (archive-digest.ts); no event is recorded after it */ sealed?: string }
 
 export interface VerdictRef { channel: Channel; windowId: number; call: string; outcome: string; at: number }
 
@@ -75,6 +76,8 @@ export interface HouseOptions {
      * `<archivePath>.d/` (`<channel>-<windowId>.json`, written atomically, only the windows that changed) plus `tail.json`. Unset: memory only, lost on restart.
      */
     archivePath?: string;
+    /** A window is sealed this long after its verdict: later events are not recorded and its leaf joins the day's digest (default 30000 ms). */
+    archiveSealMs?: number;
     /** How long after a change the changed windows are written (default 5000 ms; a stop writes at once). */
     archiveSaveMs?: number;
     now?: () => number;
@@ -99,9 +102,30 @@ export class HouseHub {
 
   private readonly o: HouseOptions;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The per-day ledger of sealed windows (archive-digest.ts): what the daily on-chain digest is computed from. */
+  readonly digests: DigestLedger;
   constructor(o: HouseOptions) {
     this.o = o;
+    this.digests = new DigestLedger(o.archivePath ? `${o.archivePath}.digests.jsonl` : undefined, () => this.nowMs());
     this.loadArchive();
+    // a window whose seal time passed while the relay was down is sealed now
+    for (const [k, a] of this.archive) if (a.settled && !a.sealed) this.sealLater(k, 0);
+  }
+
+  private sealTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private sealLater(key: string, ms: number): void {
+    if (this.sealTimers.has(key)) return;
+    const t = setTimeout(() => { this.sealTimers.delete(key); this.seal(key); }, ms);
+    t.unref?.();
+    this.sealTimers.set(key, t);
+  }
+  /** Seals a settled window: its leaf is fixed, recorded in the day's ledger, and nothing more is added to it. */
+  seal(key: string): void {
+    const a = this.archive.get(key);
+    if (!a || a.sealed || !a.settled) return;
+    a.sealed = windowLeaf(a);
+    this.digests.add(a.channel, a.windowId, a.sealed, this.nowMs());
+    this.scheduleSave(key);
   }
 
   private get archiveDir(): string | undefined { return this.o.archivePath ? `${this.o.archivePath}.d` : undefined; }
@@ -200,6 +224,8 @@ export class HouseHub {
     this.stopped = true;
     this.ws?.terminate();
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    for (const t of this.sealTimers.values()) clearTimeout(t);
+    this.sealTimers.clear();
     this.saveArchive();
   }
 
@@ -323,6 +349,7 @@ export class HouseHub {
       this.archive.set(key, a);
       this.archiveBytes += a.bytes;
     }
+    if (a.sealed) return; // sealed: its digest leaf is fixed
     a.lastAt = t;
     if (a.events.length >= (this.o.archiveMaxEventsPerWindow ?? 600) || a.bytes + text.length > (this.o.archiveMaxBytesPerWindow ?? 1_000_000)) {
       // The verdict is always kept (it is one event and settles the window); anything else past the caps is dropped.
@@ -338,6 +365,7 @@ export class HouseHub {
     if (e.type === "verdict" && !a.settled) {
       a.settled = true;
       a.settledAt = t;
+      this.sealLater(key, this.o.archiveSealMs ?? 30_000);
     }
     this.gcArchive();
     this.scheduleSave(key);

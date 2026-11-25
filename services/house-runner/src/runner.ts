@@ -44,6 +44,7 @@ import {
 } from "@onair/house-sim";
 import { nodeStockfishTransport } from "@onair/house-sim/node";
 import { AiCoach, AiGateway } from "./ai.ts";
+import { ArchiveDigestPoster } from "./archive-digest.ts";
 import { AttestWitness } from "./attest-witness.ts";
 import type { FeedEvent, HouseChannel } from "./channel.ts";
 import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
@@ -130,6 +131,8 @@ export class HouseRunner {
   private engine: UciClient | null = null;
   private ownsEngine = false;
   private timers: NodeJS.Timeout[] = [];
+  /** Posts the relay's daily archive digest on chain (solana adapter with ARCHIVE_DIGEST_RELAY_URL set). */
+  readonly digest?: ArchiveDigestPoster;
   private busy = new Set<string>();
   private listeners: ((e: FeedEvent) => void)[] = [];
   private overrides: RunnerOverrides;
@@ -159,6 +162,10 @@ export class HouseRunner {
       (cfg.chainAdapter === "solana"
         ? new SolanaHouseChain(solanaHouseOptionsFromEnv(process.env, this.signer, cfg.dataDir, this.log))
         : new LoggingChainAdapter({ file: `${cfg.dataDir}/chain-calls.jsonl`, log: this.log }));
+    if (cfg.archiveDigestRelayUrl && this.chain instanceof SolanaHouseChain) {
+      const chain = this.chain;
+      (this as { digest?: ArchiveDigestPoster }).digest = new ArchiveDigestPoster({ relayUrl: cfg.archiveDigestRelayUrl, postMemo: (t) => chain.postMemo(t), stateFile: `${cfg.dataDir}/archive-digest.json`, log: this.log });
+    }
     this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs, ...(cfg.aiAttestUrl ? { attestUrl: cfg.aiAttestUrl, attestToken: cfg.aiAttestToken } : {}) }) : null;
     this.parts = configParts(cfg, this.beacon.chain, !!this.gateway);
     this.configRoot = houseConfigRoot(this.parts);
@@ -198,6 +205,7 @@ export class HouseRunner {
       trust: Object.fromEntries(this.channels.map((c) => [c.name, (c.status() as { trust: unknown }).trust])),
       gateway: { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null },
       ...(this.chain instanceof SolanaHouseChain && this.chain.bond.length ? { bond: this.chain.bond } : {}),
+      ...(this.digest ? { archiveDigest: this.digest.status() } : {}),
     };
   }
 
@@ -273,6 +281,13 @@ export class HouseRunner {
 
   /** Real-time loop: one independent async loop per channel, plus the heartbeat for the watchdog. */
   run(onFatal: (e: Error) => void): void {
+    if (this.digest) {
+      // once a UTC day has ended its archive digest is final: look every 10 minutes (a failed post is retried next time)
+      const digest = this.digest;
+      const look = () => void digest.tick().catch((e: Error) => this.log(`archive digest: ${e.message}`));
+      this.timers.push(setInterval(look, 600_000));
+      setTimeout(look, 30_000).unref();
+    }
     for (const c of this.channels) {
       const every = c.name === "botball" ? 5 : 50;
       this.timers.push(

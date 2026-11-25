@@ -54,6 +54,11 @@ export interface RunnerConfig {
   heartbeatFile: string;
   /** "logging" (default, JSON lines in DATA_DIR) or "solana" (onair_calls + onair_proof over SOLANA_RPC_URL). */
   chainAdapter: "logging" | "solana";
+  /**
+   * ARCHIVE_DIGEST_RELAY_URL: the relay's base URL (internal). With the solana chain adapter set, the runner posts the relay's daily house-archive digest on chain
+   * as an SPL Memo (archive-digest.ts). Empty = no digest posts.
+   */
+  archiveDigestRelayUrl: string;
   /** "system" (default) or "chain": follow the local validator's clock (dev only; see ChainClock). */
   clock: "system" | "chain";
 }
@@ -115,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     publicBaseUrl: env.PUBLIC_BASE_URL ?? `http://localhost:${port}`,
     heartbeatFile: env.HEARTBEAT_FILE ?? `${dataDir}/heartbeat`,
     chainAdapter: env.CHAIN_ADAPTER === "solana" ? "solana" : "logging",
+    archiveDigestRelayUrl: env.ARCHIVE_DIGEST_RELAY_URL ?? "",
     clock: env.HOUSE_CLOCK === "chain" ? "chain" : "system",
   };
 }
