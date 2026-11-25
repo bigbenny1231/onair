@@ -19,6 +19,8 @@ import {
   getHiddenPrefixEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU64Decoder,
+  getU64Encoder,
   type Address,
   type FixedSizeCodec,
   type FixedSizeDecoder,
@@ -36,11 +38,18 @@ export function getPerpMarketDelistedEventDiscriminatorBytes(): ReadonlyUint8Arr
   );
 }
 
-export type PerpMarketDelistedEvent = { perp: Address; marketLink: Address };
+export type PerpMarketDelistedEvent = {
+  perp: Address;
+  marketLink: Address;
+  /** ZR5 (M1): stray tokens somebody sent to the escrow to block this, swept to the admin's `dust_to` before the escrow closed. */
+  swept: bigint;
+};
 
 export type PerpMarketDelistedEventArgs = {
   perp: Address | HasAddress;
   marketLink: Address | HasAddress;
+  /** ZR5 (M1): stray tokens somebody sent to the escrow to block this, swept to the admin's `dust_to` before the escrow closed. */
+  swept: number | bigint;
 };
 
 /** Gets the encoder for {@link PerpMarketDelistedEventArgs} event data. */
@@ -49,6 +58,7 @@ export function getPerpMarketDelistedEventEncoder(): FixedSizeEncoder<PerpMarket
     getStructEncoder([
       ["perp", getAddressEncoder()],
       ["marketLink", getAddressEncoder()],
+      ["swept", getU64Encoder()],
     ]),
     [getConstantEncoder(PERP_MARKET_DELISTED_EVENT_DISCRIMINATOR)],
   );
@@ -60,6 +70,7 @@ export function getPerpMarketDelistedEventDecoder(): FixedSizeDecoder<PerpMarket
     getStructDecoder([
       ["perp", getAddressDecoder()],
       ["marketLink", getAddressDecoder()],
+      ["swept", getU64Decoder()],
     ]),
     [getConstantDecoder(PERP_MARKET_DELISTED_EVENT_DISCRIMINATOR)],
   );

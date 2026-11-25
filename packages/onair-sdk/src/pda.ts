@@ -152,6 +152,8 @@ export const tokenMetadata = (mint: Address) => pda(ids.tokenMetadata, ["metadat
 export const perps = {
   market: (marketLink: Address) => pda(ids.perps, ["perp", marketLink]),
   escrow: (perpMarket: Address) => pda(ids.perps, ["escrow", perpMarket]),
+  /** ZR5 (L1): the relist-lock marker `delist_market` leaves for a market (empty = a creator may list it). */
+  delistMarker: (marketLink: Address) => pda(ids.perps, ["delisted", marketLink]),
   position: (perpMarket: Address, owner: Address, id: bigint | number) => pda(ids.perps, ["position", perpMarket, owner, { u64: id }]),
   granteeAuth: () => granteeAuth(ids.perps),
 };

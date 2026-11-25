@@ -62,6 +62,8 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   DammPoolNotMigrated: "That DAMM v2 pool is not one Meteora's migration created for this coin, so its vault cannot be bound.",
   DammVaultBound: "This coin's DAMM vault is already bound to another vault.",
   PerpInUse: "Only a perp nobody has traded can be delisted.",
+  RelistLocked: "This market was delisted by Onair, so only Onair can list it again.",
+  BadSweepAccount: "The delist sweep account must be a token account of the market's mint.",
   NotDammMigration: "This coin did not graduate to a Meteora DAMM v2 pool, so there is no pool vault to bind.",
   ClusterTagLive: "This cluster already has its network tag. It can never be replaced; leave the tag empty to keep it.",
   SpendCap: "The holder fund's weekly spend limit is used up.",

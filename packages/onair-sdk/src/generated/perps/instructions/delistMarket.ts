@@ -34,13 +34,14 @@ import {
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
+  getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findGranteeAuthPda } from "../pdas";
+import { findDelistMarkerPda, findGranteeAuthPda } from "../pdas";
 import { ONAIR_PERPS_PROGRAM_ADDRESS } from "../programs";
 
 export const DELIST_MARKET_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -64,6 +65,10 @@ export type DelistMarketInstruction<
   TAccountRentTo extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountDustTo extends string | AccountMeta<string> = string,
+  TAccountDelistMarker extends string | AccountMeta<string> = string,
+  TAccountSystemProgram extends string | AccountMeta<string> =
+    "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -94,6 +99,15 @@ export type DelistMarketInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountDustTo extends string
+        ? WritableAccount<TAccountDustTo>
+        : TAccountDustTo,
+      TAccountDelistMarker extends string
+        ? WritableAccount<TAccountDelistMarker>
+        : TAccountDelistMarker,
+      TAccountSystemProgram extends string
+        ? ReadonlyAccount<TAccountSystemProgram>
+        : TAccountSystemProgram,
       ...TRemainingAccounts,
     ]
   >;
@@ -135,6 +149,11 @@ export type DelistMarketAsyncInput<
   TAccountRentTo extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDustTo extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
@@ -144,6 +163,10 @@ export type DelistMarketAsyncInput<
   granteeAuth?: TAccountGranteeAuth;
   rentTo: TAccountRentTo;
   tokenProgram?: TAccountTokenProgram;
+  /** ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow. */
+  dustTo: TAccountDustTo;
+  delistMarker?: TAccountDelistMarker;
+  systemProgram?: TAccountSystemProgram;
 };
 
 export async function getDelistMarketInstructionAsync<
@@ -155,6 +178,9 @@ export async function getDelistMarketInstructionAsync<
   TAccountGranteeAuth extends InstructionAccountInput,
   TAccountRentTo extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDustTo extends InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: DelistMarketAsyncInput<
@@ -165,7 +191,10 @@ export async function getDelistMarketInstructionAsync<
     TAccountEscrow,
     TAccountGranteeAuth,
     TAccountRentTo,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDustTo,
+    TAccountDelistMarker,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -204,6 +233,18 @@ export async function getDelistMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDustTo,
+      InstructionAccountInputAddress<TAccountDustTo>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >
 > {
@@ -248,6 +289,17 @@ export async function getDelistMarketInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    dustTo: { value: input.dustTo ?? null, isSigner: false, isWritable: true },
+    delistMarker: {
+      value: input.delistMarker ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -271,6 +323,21 @@ export async function getDelistMarketInstructionAsync<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.delistMarker.value) {
+    accounts.delistMarker.value = await findDelistMarkerPda(
+      {
+        marketLink: getAddressFromResolvedInstructionAccount(
+          "marketLink",
+          accounts.marketLink.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -282,6 +349,9 @@ export async function getDelistMarketInstructionAsync<
       getAccountMeta("granteeAuth", accounts.granteeAuth),
       getAccountMeta("rentTo", accounts.rentTo),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("dustTo", accounts.dustTo),
+      getAccountMeta("delistMarker", accounts.delistMarker),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getDelistMarketInstructionDataEncoder().encode({}),
     programAddress,
@@ -318,6 +388,18 @@ export async function getDelistMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDustTo,
+      InstructionAccountInputAddress<TAccountDustTo>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -332,6 +414,11 @@ export type DelistMarketInput<
   TAccountRentTo extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountDustTo extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
@@ -341,6 +428,10 @@ export type DelistMarketInput<
   granteeAuth: TAccountGranteeAuth;
   rentTo: TAccountRentTo;
   tokenProgram?: TAccountTokenProgram;
+  /** ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow. */
+  dustTo: TAccountDustTo;
+  delistMarker: TAccountDelistMarker;
+  systemProgram?: TAccountSystemProgram;
 };
 
 export function getDelistMarketInstruction<
@@ -352,6 +443,9 @@ export function getDelistMarketInstruction<
   TAccountGranteeAuth extends InstructionAccountInput,
   TAccountRentTo extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDustTo extends InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: DelistMarketInput<
@@ -362,7 +456,10 @@ export function getDelistMarketInstruction<
     TAccountEscrow,
     TAccountGranteeAuth,
     TAccountRentTo,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDustTo,
+    TAccountDelistMarker,
+    TAccountSystemProgram
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -400,6 +497,18 @@ export function getDelistMarketInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDustTo,
+    InstructionAccountInputAddress<TAccountDustTo>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDelistMarker,
+    InstructionAccountInputAddress<TAccountDelistMarker>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
   >
 > {
   // Program address.
@@ -443,6 +552,17 @@ export function getDelistMarketInstruction<
       isSigner: false,
       isWritable: false,
     },
+    dustTo: { value: input.dustTo ?? null, isSigner: false, isWritable: true },
+    delistMarker: {
+      value: input.delistMarker ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -453,6 +573,10 @@ export function getDelistMarketInstruction<
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
+  }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
 
   return Object.freeze({
@@ -465,6 +589,9 @@ export function getDelistMarketInstruction<
       getAccountMeta("granteeAuth", accounts.granteeAuth),
       getAccountMeta("rentTo", accounts.rentTo),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("dustTo", accounts.dustTo),
+      getAccountMeta("delistMarker", accounts.delistMarker),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getDelistMarketInstructionDataEncoder().encode({}),
     programAddress,
@@ -501,6 +628,18 @@ export function getDelistMarketInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDustTo,
+      InstructionAccountInputAddress<TAccountDustTo>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
     >
   >);
 }
@@ -519,6 +658,10 @@ export type ParsedDelistMarketInstruction<
     granteeAuth: TAccountMetas[5];
     rentTo: TAccountMetas[6];
     tokenProgram: TAccountMetas[7];
+    /** ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow. */
+    dustTo: TAccountMetas[8];
+    delistMarker: TAccountMetas[9];
+    systemProgram: TAccountMetas[10];
   };
   data: DelistMarketInstructionData;
 };
@@ -531,12 +674,12 @@ export function parseDelistMarketInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedDelistMarketInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 8) {
+  if (instruction.accounts.length < 11) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 8,
+        expectedAccountMetas: 11,
       },
     );
   }
@@ -557,6 +700,9 @@ export function parseDelistMarketInstruction<
       granteeAuth: getNextAccount(),
       rentTo: getNextAccount(),
       tokenProgram: getNextAccount(),
+      dustTo: getNextAccount(),
+      delistMarker: getNextAccount(),
+      systemProgram: getNextAccount(),
     },
     data: getDelistMarketInstructionDataDecoder().decode(instruction.data),
   };

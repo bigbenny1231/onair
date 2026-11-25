@@ -831,6 +831,7 @@ impl Env {
                 token_program: spl_token(),
                 pm_market: m.pm_market,
                 oracle_lp: m.lp_position,
+                delist_marker: pda(&[onair_perps::seeds::DELISTED, m.link.as_ref()], &onair_perps::ID),
             }
             .to_account_metas(None),
             data: onair_perps::instruction::CreateMarket {

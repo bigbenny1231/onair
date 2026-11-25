@@ -467,9 +467,17 @@ describe("wave 1h clients", () => {
 });
 
 describe("R4 interface additions", () => {
-  it("has builders and decoders for bind_damm_vault_from_pool, delist_market, MarketLink.is_house and Vote.last_vetoer", () => {
+  it("has builders and decoders for bind_damm_vault_from_pool, delist_market, MarketLink.is_house and Vote.last_vetoer", async () => {
     expect(typeof coinsClient.getBindDammVaultFromPoolInstruction).toBe("function");
     expect(typeof perpsClient.getDelistMarketInstruction).toBe("function");
+    // ZR5: delist takes the dust sweep account and the relist-lock marker; create_market takes the marker too
+    const zlink = address("SysvarRent111111111111111111111111111111111");
+    const signer = createNoopSigner(address("SysvarC1ock11111111111111111111111111111111"));
+    const dm = await pda.perps.delistMarker(zlink);
+    expect(dm).toBe((await perpsClient.findDelistMarkerPda({ marketLink: zlink }, { programAddress: PROGRAM_IDS.perps }))[0]);
+    const ixd = await admin.delistPerpMarketIx({ admin: signer, marketLink: zlink, marketCreator: zlink });
+    expect(ixd.accounts!.some((a) => a.address === dm)).toBe(true);
+    expect(ixd.accounts!.length).toBe(11);
     const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
     link[link.length - 1] = 1;
     expect(marketsClient.getMarketLinkDecoder().decode(link).isHouse).toBe(true);

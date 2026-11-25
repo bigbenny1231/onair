@@ -44,6 +44,17 @@ fn perp_as(env: &Env, k: &MarketKeys, who: &Pubkey, kind: u8, is_house: bool, bo
     (ix, keys)
 }
 fn delist_ix(env: &Env, k: &PerpKeys, rent_to: &Pubkey) -> Instruction {
+    delist_to_ix(env, k, rent_to, &sink_key())
+}
+/// The admin's token account that takes stray escrow tokens (ZR5 M1); a test creates it with `make_sink`.
+fn sink_key() -> Pubkey {
+    Pubkey::new_from_array([9u8; 32])
+}
+fn make_sink(env: &mut Env) {
+    let (mint, admin) = (env.pts_mint, env.admin.pubkey());
+    env.set_token(sink_key(), &mint, &admin, 0);
+}
+fn delist_to_ix(env: &Env, k: &PerpKeys, rent_to: &Pubkey, dust_to: &Pubkey) -> Instruction {
     Instruction {
         program_id: onair_perps::ID,
         accounts: onair_perps::accounts::DelistPerpMarket {
@@ -55,6 +66,9 @@ fn delist_ix(env: &Env, k: &PerpKeys, rent_to: &Pubkey) -> Instruction {
             grantee_auth: grantee(&onair_perps::ID),
             rent_to: *rent_to,
             token_program: spl_token(),
+            dust_to: *dust_to,
+            delist_marker: pda(&[onair_perps::seeds::DELISTED, k.m.link.as_ref()], &onair_perps::ID),
+            system_program: system(),
         }
         .to_account_metas(None),
         data: onair_perps::instruction::DelistMarket {}.data(),
@@ -124,6 +138,7 @@ fn nf_f_creator_perp_symbol_is_the_markets_name() {
 #[test]
 fn nf_f_admin_replaces_a_squatted_listing_but_not_a_traded_one() {
     let mut env = Env::new();
+    make_sink(&mut env);
     let c = plain_creator(&mut env, 1_000_000 * UNIT);
     let k = creator_market(&mut env, &c, 52_211, 5_000 * UNIT);
     let (mut ix, keys) = perp_as(&env, &k, &c.pubkey(), onair_perps::kind::MOMENT, false, DEFAULT_BORROW);

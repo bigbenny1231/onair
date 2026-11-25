@@ -5669,6 +5669,14 @@
               "P1-13: when the call was delegated to the ER (0 = not delegated)."
             ],
             "type": "i64"
+          },
+          {
+            "name": "retained_forfeit",
+            "docs": [
+              "ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is",
+              "owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded."
+            ],
+            "type": "u64"
           }
         ]
       }

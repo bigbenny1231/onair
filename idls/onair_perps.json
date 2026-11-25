@@ -624,6 +624,33 @@
               ]
             }
           }
+        },
+        {
+          "name": "delist_marker",
+          "docs": [
+            "ignores it). Only the PDA address is checked here."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  105,
+                  115,
+                  116,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market_link"
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -641,9 +668,11 @@
       "name": "delist_market",
       "docs": [
         "R4 (NF-F): the Onair admin delists a perp nobody has traded (so a creator's squatted listing, with its own cut or",
-        "terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, nothing",
-        "in the escrow, not settled. The perp and its escrow close and the rent goes to the market's creator wallet; the",
-        "market can then be listed again."
+        "terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, no",
+        "reserve, fees or open interest, not settled. ZR5 (M1): tokens a squatter sent to the escrow to block this are no",
+        "position state, so whatever sits in the escrow is swept to the admin's `dust_to` token account (same mint) before the",
+        "escrow closes. The perp and its escrow close and the rent goes to the market's creator wallet. ZR5 (L1): a marker",
+        "(`[DELISTED, market_link]`) is left so only the admin can list the market again."
       ],
       "discriminator": [
         159,
@@ -759,6 +788,42 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "dust_to",
+          "docs": [
+            "ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow."
+          ],
+          "writable": true
+        },
+        {
+          "name": "delist_marker",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  108,
+                  105,
+                  115,
+                  116,
+                  101,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market_link"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -2134,6 +2199,16 @@
       "code": 6037,
       "name": "PerpInUse",
       "msg": "only a perp nobody has traded can be delisted"
+    },
+    {
+      "code": 6038,
+      "name": "RelistLocked",
+      "msg": "this market was delisted by the Onair admin: only the admin may list it again"
+    },
+    {
+      "code": 6039,
+      "name": "BadSweepAccount",
+      "msg": "the dust sweep account must be a token account of the escrow's mint, not the escrow itself"
     }
   ],
   "types": [
@@ -3055,6 +3130,13 @@
           {
             "name": "market_link",
             "type": "pubkey"
+          },
+          {
+            "name": "swept",
+            "docs": [
+              "ZR5 (M1): stray tokens somebody sent to the escrow to block this, swept to the admin's `dust_to` before the escrow closed."
+            ],
+            "type": "u64"
           }
         ]
       }

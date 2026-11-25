@@ -641,7 +641,9 @@ pub fn remainder_pending(verdict: &Option<onair_proof::Verdict>, call: &Call, is
     // R3-2: an overturned verdict's budget is pending whether the call settled on the original outcome (claimable by the
     // wronged side) or on the corrected one after the ruling (nobody to pay: the whole budget is forfeited).
     let overturn = matches!(verdict, Some(v) if v.status == onair_proof::status::OVERTURNED && v.outcome != v.original_outcome);
-    let penalty = is_house && is_withhold_void(call) && (!call.void_penalty_set || call.void_penalty > call.void_penalty_paid);
+    let penalty = is_house
+        && is_withhold_void(call)
+        && (!call.void_penalty_set || call.void_penalty > call.void_penalty_paid || call.retained_forfeit > 0);
     Ok(overturn || penalty)
 }
 
@@ -796,6 +798,7 @@ pub fn slash_house_withhold<'info>(
     }
     call.void_penalty = players_slashed;
     call.void_penalty_set = true;
+    call.retained_forfeit = retained;
     emit!(HouseVoidPenalized { call: call_key, requested: players_part, slashed: players_slashed, players_stake: players, seed_bonus: bonus + retained });
     Ok(bonus)
 }

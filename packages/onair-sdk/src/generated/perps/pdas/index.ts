@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./delistMarker";
 export * from "./escrow";
 export * from "./granteeAuth";
 export * from "./perpMarket";

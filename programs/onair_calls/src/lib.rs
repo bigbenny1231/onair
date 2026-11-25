@@ -1010,6 +1010,8 @@ pub mod onair_calls {
         if a.stream.is_house && is_withhold_void(&a.call) {
             require!(a.call.void_penalty_set, CallsError::NoPenalty);
             amount = amount.saturating_add(a.call.void_penalty.saturating_sub(a.call.void_penalty_paid));
+            // ZR5 (NF-D): the unseeded call's retained seed bonus sits in the dispute pool owed to nobody: forfeit it too
+            amount = amount.saturating_add(a.call.retained_forfeit);
             kind = 2;
         }
         a.call.remainder_swept = true;

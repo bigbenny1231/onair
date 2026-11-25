@@ -301,6 +301,9 @@ pub struct Call {
     pub remainder_swept: bool,
     /// P1-13: when the call was delegated to the ER (0 = not delegated).
     pub delegated_at: i64,
+    /// ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+    /// owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+    pub retained_forfeit: u64,
 }
 
 impl Call {

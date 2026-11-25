@@ -26,6 +26,9 @@ pub mod seeds {
     pub const MARKET: &[u8] = b"perp";
     pub const ESCROW: &[u8] = b"escrow";
     pub const POSITION: &[u8] = b"position";
+    /// ZR5 (L1): `[DELISTED, market_link]`, a 1-byte marker the admin's `delist_market` leaves behind: from then on only the
+    /// Onair admin may list that market again (a creator that was delisted cannot re-squat the slot first).
+    pub const DELISTED: &[u8] = b"delisted";
 }
 
 pub mod kind {
@@ -479,6 +482,8 @@ pub struct CreatePerpArgs {
 pub struct PerpMarketDelisted {
     pub perp: Pubkey,
     pub market_link: Pubkey,
+    /// ZR5 (M1): stray tokens somebody sent to the escrow to block this, swept to the admin's `dust_to` before the escrow closed.
+    pub swept: u64,
 }
 #[event]
 pub struct PerpMarketCreated {
@@ -625,6 +630,10 @@ pub enum PerpsError {
     MarketNotOpen,
     #[msg("only a perp nobody has traded can be delisted")]
     PerpInUse,
+    #[msg("this market was delisted by the Onair admin: only the admin may list it again")]
+    RelistLocked,
+    #[msg("the dust sweep account must be a token account of the escrow's mint, not the escrow itself")]
+    BadSweepAccount,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -791,6 +800,8 @@ pub mod onair_perps {
         if ctx.accounts.admin.key() != ctx.accounts.core_config.admin {
             let link = &ctx.accounts.market_link;
             require!(link.creator_deposits > 0 && link.lp_deposited > 0, PerpsError::CreatorNotFunded);
+            // ZR5 (L1): after an admin delist the slot is admin-only (the marker is a program-owned account the delist created)
+            require!(ctx.accounts.delist_marker.data_is_empty(), PerpsError::RelistLocked);
             require!(link.status == onair_markets::status::OPEN, PerpsError::MarketNotOpen);
             require!(!args.is_house && args.borrow_bps_hour == pm::DEFAULT_BORROW_BPS_PER_HOUR, PerpsError::CreatorPerpTerms);
             args.keeper = link.creator;
@@ -883,9 +894,11 @@ pub mod onair_perps {
     }
 
     /// R4 (NF-F): the Onair admin delists a perp nobody has traded (so a creator's squatted listing, with its own cut or
-    /// terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, nothing
-    /// in the escrow, not settled. The perp and its escrow close and the rent goes to the market's creator wallet; the
-    /// market can then be listed again.
+    /// terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, no
+    /// reserve, fees or open interest, not settled. ZR5 (M1): tokens a squatter sent to the escrow to block this are no
+    /// position state, so whatever sits in the escrow is swept to the admin's `dust_to` token account (same mint) before the
+    /// escrow closes. The perp and its escrow close and the rent goes to the market's creator wallet. ZR5 (L1): a marker
+    /// (`[DELISTED, market_link]`) is left so only the admin can list the market again.
     pub fn delist_market(ctx: Context<DelistPerpMarket>) -> Result<()> {
         {
             let m = ctx.accounts.perp_market.load()?;
@@ -901,8 +914,26 @@ pub mod onair_perps {
                 PerpsError::PerpInUse
             );
         }
-        require!(ctx.accounts.escrow.amount == 0, PerpsError::PerpInUse);
+        require!(
+            ctx.accounts.dust_to.mint == ctx.accounts.escrow.mint && ctx.accounts.dust_to.key() != ctx.accounts.escrow.key(),
+            PerpsError::BadSweepAccount
+        );
         let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
+        let swept = ctx.accounts.escrow.amount;
+        if swept > 0 {
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.escrow.to_account_info(),
+                        to: ctx.accounts.dust_to.to_account_info(),
+                        authority: ctx.accounts.grantee_auth.to_account_info(),
+                    },
+                    signer,
+                ),
+                swept,
+            )?;
+        }
         token::close_account(CpiContext::new_with_signer(
             ctx.accounts.token_program.key(),
             token::CloseAccount {
@@ -912,7 +943,39 @@ pub mod onair_perps {
             },
             signer,
         ))?;
-        emit!(PerpMarketDelisted { perp: ctx.accounts.perp_market.key(), market_link: ctx.accounts.market_link.key() });
+        // the relist lock (L1): create the 1-byte marker unless a previous delist already did
+        let marker = ctx.accounts.delist_marker.to_account_info();
+        if marker.data_is_empty() {
+            let link_key = ctx.accounts.market_link.key();
+            let mseeds: &[&[&[u8]]] = &[&[seeds::DELISTED, link_key.as_ref(), &[ctx.bumps.delist_marker]]];
+            let need = Rent::get()?.minimum_balance(1).saturating_sub(marker.lamports());
+            if need > 0 {
+                anchor_lang::system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.key(),
+                        anchor_lang::system_program::Transfer { from: ctx.accounts.admin.to_account_info(), to: marker.clone() },
+                    ),
+                    need,
+                )?;
+            }
+            anchor_lang::system_program::allocate(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.key(),
+                    anchor_lang::system_program::Allocate { account_to_allocate: marker.clone() },
+                    mseeds,
+                ),
+                1,
+            )?;
+            anchor_lang::system_program::assign(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.key(),
+                    anchor_lang::system_program::Assign { account_to_assign: marker.clone() },
+                    mseeds,
+                ),
+                &crate::ID,
+            )?;
+        }
+        emit!(PerpMarketDelisted { perp: ctx.accounts.perp_market.key(), market_link: ctx.accounts.market_link.key(), swept });
         Ok(())
     }
 
@@ -1240,6 +1303,10 @@ pub struct CreatePerpMarket<'info> {
     /// the depth only (RT-B-3).
     #[account(seeds = [b"lp", pm_market.key().as_ref(), market_link.authority.as_ref()], bump, seeds::program = onair_markets::pm_amm::ID)]
     pub oracle_lp: UncheckedAccount<'info>,
+    /// CHECK: ZR5 (L1) the relist lock marker `[DELISTED, market_link]`: it must be empty for a creator listing (the admin
+    /// ignores it). Only the PDA address is checked here.
+    #[account(seeds = [seeds::DELISTED, market_link.key().as_ref()], bump)]
+    pub delist_marker: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1260,6 +1327,13 @@ pub struct DelistPerpMarket<'info> {
     #[account(mut, address = market_link.creator @ PerpsError::WrongLink)]
     pub rent_to: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
+    /// ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow.
+    #[account(mut)]
+    pub dust_to: Box<Account<'info, TokenAccount>>,
+    /// CHECK: ZR5 (L1) the relist lock marker `[DELISTED, market_link]`, created here.
+    #[account(mut, seeds = [seeds::DELISTED, market_link.key().as_ref()], bump)]
+    pub delist_marker: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

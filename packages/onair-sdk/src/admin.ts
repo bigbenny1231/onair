@@ -242,21 +242,25 @@ export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLi
   const perpMarket = await pda.perps.market(i.marketLink);
   const ix = perpsIx.getCreateMarketInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), perpMarket, marketLink: i.marketLink, mint: await modeMint(i.mode), escrow: await pda.perps.escrow(perpMarket),
-    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM, pmMarket: i.pmMarket, oracleLp: await pda.pmAmm.lp(i.pmMarket, i.marketAuthority),
+    tempoVault: await pda.vaults.vault(VAULT_KIND.TEMPO, i.mode), granteeAuth: await pda.perps.granteeAuth(), tokenProgram: TOKEN_PROGRAM, pmMarket: i.pmMarket, oracleLp: await pda.pmAmm.lp(i.pmMarket, i.marketAuthority), delistMarker: await pda.perps.delistMarker(i.marketLink),
     sym: symBytes(i.sym), kind: i.kind, mode: i.mode, cutTs: i.cutTs, keeper: i.keeper, isHouse: i.isHouse, borrowBpsHour: i.borrowBpsHour,
   }, { programAddress: ids().perps });
   return { ix, perpMarket };
 }
 
 /**
- * R4 (NF-F): the Onair admin delists a perp nobody has traded (never opened, no collateral, nothing in the escrow, not settled), so a squatted
- * creator listing can be replaced. The perp and its escrow close; the rent goes to `marketCreator` (the MarketLink's creator wallet).
+ * R4 (NF-F): the Onair admin delists a perp nobody has traded (never opened, no collateral, reserve, fees or open interest, not settled), so
+ * a squatted creator listing can be replaced. The perp and its escrow close; the rent goes to `marketCreator` (the MarketLink's creator
+ * wallet). ZR5 (M1): any tokens somebody sent to the escrow are swept to `dustTo` first (default: the admin's token account of the market's
+ * mint; it must exist, so create the admin's wSOL account first for a Real-mode market). ZR5 (L1): the delist leaves a marker, so only the
+ * admin can list that market again (send the admin's `createPerpMarketIx` next).
  */
-export async function delistPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; marketCreator: Address }): Promise<Instruction> {
+export async function delistPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; marketCreator: Address; mode?: ModeCode; dustTo?: Address }): Promise<Instruction> {
   const perpMarket = await pda.perps.market(i.marketLink);
+  const dustTo = i.dustTo ?? (await pda.ata(i.admin.address, await modeMint(i.mode ?? 0)));
   return perpsIx.getDelistMarketInstruction({
     admin: i.admin, coreConfig: await pda.core.config(), perpMarket, marketLink: i.marketLink, escrow: await pda.perps.escrow(perpMarket),
-    granteeAuth: await pda.perps.granteeAuth(), rentTo: i.marketCreator, tokenProgram: TOKEN_PROGRAM,
+    granteeAuth: await pda.perps.granteeAuth(), rentTo: i.marketCreator, tokenProgram: TOKEN_PROGRAM, dustTo, delistMarker: await pda.perps.delistMarker(i.marketLink),
   }, { programAddress: ids().perps });
 }
 

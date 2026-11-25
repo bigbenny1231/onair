@@ -84,7 +84,12 @@ import {
   type SettleCutAsyncInput,
   type SettleOutcomeAsyncInput,
 } from "../instructions";
-import { findEscrowPda, findGranteeAuthPda, findPerpMarketPda } from "../pdas";
+import {
+  findDelistMarkerPda,
+  findEscrowPda,
+  findGranteeAuthPda,
+  findPerpMarketPda,
+} from "../pdas";
 
 export const ONAIR_PERPS_PROGRAM_ADDRESS =
   "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC" as Address<"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC">;
@@ -544,6 +549,7 @@ export type OnairPerpsPluginPdas = {
   granteeAuth: typeof findGranteeAuthPda;
   perpMarket: typeof findPerpMarketPda;
   escrow: typeof findEscrowPda;
+  delistMarker: typeof findDelistMarkerPda;
 };
 
 export type OnairPerpsPluginRequirements = ClientWithRpc<
@@ -659,6 +665,11 @@ export function onairPerpsProgram(
             }),
           escrow: (seeds, pdaConfig) =>
             findEscrowPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          delistMarker: (seeds, pdaConfig) =>
+            findDelistMarkerPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

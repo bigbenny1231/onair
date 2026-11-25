@@ -133,6 +133,11 @@ export type Call = {
   remainderSwept: boolean;
   /** P1-13: when the call was delegated to the ER (0 = not delegated). */
   delegatedAt: bigint;
+  /**
+   * ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+   * owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+   */
+  retainedForfeit: bigint;
 };
 
 export type CallArgs = {
@@ -210,6 +215,11 @@ export type CallArgs = {
   remainderSwept: boolean;
   /** P1-13: when the call was delegated to the ER (0 = not delegated). */
   delegatedAt: number | bigint;
+  /**
+   * ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+   * owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+   */
+  retainedForfeit: number | bigint;
 };
 
 /** Gets the encoder for {@link CallArgs} account data. */
@@ -256,6 +266,7 @@ export function getCallEncoder(): FixedSizeEncoder<CallArgs> {
       ["seedDisputeClaimed", getBooleanEncoder()],
       ["remainderSwept", getBooleanEncoder()],
       ["delegatedAt", getI64Encoder()],
+      ["retainedForfeit", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CALL_DISCRIMINATOR }),
   );
@@ -304,6 +315,7 @@ export function getCallDecoder(): FixedSizeDecoder<Call> {
     ["seedDisputeClaimed", getBooleanDecoder()],
     ["remainderSwept", getBooleanDecoder()],
     ["delegatedAt", getI64Decoder()],
+    ["retainedForfeit", getU64Decoder()],
   ]);
 }
 
@@ -382,5 +394,5 @@ export async function fetchAllMaybeCall(
 }
 
 export function getCallSize(): number {
-  return 369;
+  return 377;
 }

@@ -91,6 +91,10 @@ export const ONAIR_PERPS_ERROR__CREATOR_PERP_TERMS = 0x1793; // 6035
 export const ONAIR_PERPS_ERROR__MARKET_NOT_OPEN = 0x1794; // 6036
 /** PerpInUse: only a perp nobody has traded can be delisted */
 export const ONAIR_PERPS_ERROR__PERP_IN_USE = 0x1795; // 6037
+/** RelistLocked: this market was delisted by the Onair admin: only the admin may list it again */
+export const ONAIR_PERPS_ERROR__RELIST_LOCKED = 0x1796; // 6038
+/** BadSweepAccount: the dust sweep account must be a token account of the escrow's mint, not the escrow itself */
+export const ONAIR_PERPS_ERROR__BAD_SWEEP_ACCOUNT = 0x1797; // 6039
 
 export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__ALREADY_SETTLED
@@ -99,6 +103,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__BAD_LEVERAGE
   | typeof ONAIR_PERPS_ERROR__BAD_MODE
   | typeof ONAIR_PERPS_ERROR__BAD_SIDE
+  | typeof ONAIR_PERPS_ERROR__BAD_SWEEP_ACCOUNT
   | typeof ONAIR_PERPS_ERROR__BEFORE_CUT
   | typeof ONAIR_PERPS_ERROR__CLOSE_ONLY
   | typeof ONAIR_PERPS_ERROR__CREATOR_NOT_FUNDED
@@ -122,6 +127,7 @@ export type OnairPerpsError =
   | typeof ONAIR_PERPS_ERROR__PAST_CUT
   | typeof ONAIR_PERPS_ERROR__PAUSED
   | typeof ONAIR_PERPS_ERROR__PERP_IN_USE
+  | typeof ONAIR_PERPS_ERROR__RELIST_LOCKED
   | typeof ONAIR_PERPS_ERROR__SLIPPAGE
   | typeof ONAIR_PERPS_ERROR__STALE_MARK
   | typeof ONAIR_PERPS_ERROR__VERDICT_NOT_READY
@@ -141,6 +147,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__BAD_LEVERAGE]: `leverage out of range for this market`,
     [ONAIR_PERPS_ERROR__BAD_MODE]: `unknown mode`,
     [ONAIR_PERPS_ERROR__BAD_SIDE]: `unknown side`,
+    [ONAIR_PERPS_ERROR__BAD_SWEEP_ACCOUNT]: `the dust sweep account must be a token account of the escrow's mint, not the escrow itself`,
     [ONAIR_PERPS_ERROR__BEFORE_CUT]: `not past the cut yet`,
     [ONAIR_PERPS_ERROR__CLOSE_ONLY]: `trades are close-only right now`,
     [ONAIR_PERPS_ERROR__CREATOR_NOT_FUNDED]: `a creator may list a perp only on a market it funded itself (the Onair admin lists the others)`,
@@ -164,6 +171,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PERPS_ERROR__PAST_CUT]: `market past its cut; use settle_cut`,
     [ONAIR_PERPS_ERROR__PAUSED]: `Onair is paused`,
     [ONAIR_PERPS_ERROR__PERP_IN_USE]: `only a perp nobody has traded can be delisted`,
+    [ONAIR_PERPS_ERROR__RELIST_LOCKED]: `this market was delisted by the Onair admin: only the admin may list it again`,
     [ONAIR_PERPS_ERROR__SLIPPAGE]: `mark moved past your limit`,
     [ONAIR_PERPS_ERROR__STALE_MARK]: `mark is stale; poke it first`,
     [ONAIR_PERPS_ERROR__VERDICT_NOT_READY]: `verdict is not usable yet`,
