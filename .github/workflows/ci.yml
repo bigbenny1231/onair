@@ -21,6 +21,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: "**/package-lock.json"
+      - name: ffmpeg for the proof-worker media tests (RTMP ingest, frame grabs)
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg && ffmpeg -version | head -1
       - name: Install every package (dependency order)
         run: scripts/dev/install-all.sh
       - name: Shared chain code matches idls/*.json
