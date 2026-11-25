@@ -1,0 +1,129 @@
+/** Integration round: refund stall and grace paths, release votes, backer votes, spend payout and veto, content-hash recheck, Real resolver pool. */
+import { describe, expect, it, vi } from "vitest";
+import { FUND_STATUS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
+import { services as mock } from "../mock";
+import type { Mode } from "../types";
+import { Indexer, type Catalog } from "./indexer";
+import type { ChainPort, CoinFundView, CoinVoteView, TxResult } from "./port";
+import { createSolanaServices } from "./services";
+
+const T0 = 1_800_000_000;
+const DAY = 86_400;
+const tx = (): TxResult => ({ signature: `sig${Math.random().toString(36).slice(2, 10)}`, events: [] });
+const catalog: Catalog = { streams: [{ id: "botball", play: "SBot", real: "SBotR" }], markets: [], perps: [], coins: [{ sym: "NOVA", play: "MintNova", real: "MintNovaR" }], vaults: [] };
+const OWNER = "Owner1111111111111111111111111111111111111";
+const NONE = "11111111111111111111111111111111";
+
+async function setup(o: { votes?: CoinVoteView[]; funds?: CoinFundView[]; mode?: Mode; owner?: string } = {}) {
+  const owner = o.owner ?? OWNER;
+  const port = {
+    owner: () => owner, onOwner: () => () => {}, connect: async () => owner, nowSecs: () => T0,
+    stream: async () => undefined, balances: async () => ({ play: 0n, real: 0n }), appBalances: async () => ({ play: 0n, real: 0n }), eligible: async () => true,
+    tokenBalance: vi.fn(async () => 500_000_000n), coinPool: async () => undefined, resolvers: async () => [], disputes: async () => [], profile: async () => undefined,
+    proofConfig: async () => ({ resolverStake: 10_000_000_000n, realResolverStake: 500_000_000n, disputeUnit: { play: 1n, real: 1n } }),
+    onAccount: () => () => {}, canSignSilently: () => true, endSession: async () => undefined, withdraw: async () => ({ ...tx(), amount: 0n }),
+    coinVotes: vi.fn(async () => o.votes ?? []), coinFunds: vi.fn(async () => o.funds ?? []), coinVoteLimits: async () => ({ min: 60, max: 7 * DAY }),
+    castCoinVote: vi.fn(async () => tx()), executeCoinVote: vi.fn(async () => tx()), unlockCoinVote: vi.fn(async () => tx()),
+    contributeToFund: vi.fn(async () => tx()), refundFund: vi.fn(async () => tx()), proposeCoinVote: vi.fn(async () => ({ ...tx(), vote: "RelVote" })),
+    releaseFundMilestone: vi.fn(async () => tx()), voteFundMilestone: vi.fn(async () => tx()), vetoCoinVote: vi.fn(async () => tx()), payCoinSpend: vi.fn(async () => tx()),
+    claimCoinFees: vi.fn(async () => tx()), claimCoinPartner: vi.fn(async () => tx()), coinContent: vi.fn(async () => ({ contentHash: "aa".repeat(32), symbol: "NOVA" })),
+    stakeResolver: vi.fn(async () => tx()), resolverSelf: vi.fn(async () => ({ stake: 500_000_000n, exitRequestedAt: 0 })),
+    requestUnstakeResolver: vi.fn(async () => tx()), unstakeResolver: vi.fn(async () => tx()), cancelUnstakeResolver: vi.fn(async () => tx()),
+  } as unknown as ChainPort & Record<string, ReturnType<typeof vi.fn>>;
+  const fetchText = vi.fn(async () => new Response("{}", { status: 404 }));
+  vi.stubGlobal("fetch", fetchText);
+  const md = o.mode ?? "play";
+  const api = createSolanaServices({ port, indexer: new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", textUrl: "http://agents.test", now: () => (T0 + 2) * 1000, pollMs: 60_000, mode: { get: () => md, subscribe: () => () => {} } });
+  return { port: port as never as Record<string, ReturnType<typeof vi.fn>>, api, fetchText };
+}
+const flush = () => new Promise((r) => setTimeout(r, 40));
+const fund = (over: Partial<CoinFundView> = {}): CoinFundView => ({ address: "Fund1", id: 0, creator: "Cr", titleHash: "00".repeat(32), goal: 2_500_000_000n, raised: 3_000_000_000n, released: 0n, deadline: (T0 - 40 * DAY) * 1000, status: FUND_STATUS.RAISING, backers: 4, milestoneCount: 1, nextMilestone: 0, lastReleaseAt: (T0 - 40 * DAY) * 1000, failMarkedAt: 0, pendingVote: NONE, mine: 300_000_000n, ...over } as CoinFundView);
+const vote = (over: Partial<CoinVoteView> = {}): CoinVoteView => ({ address: "V1", id: 1, action: VOTE_ACTION.HOLDER_FUND_SPEND, questionHash: "00".repeat(32), target: "T", amount: 5n, param: 0, endsAt: (T0 - 3 * DAY) * 1000, status: VOTE_STATUS.PASSED, tally: [9n, 1n], voters: 3, consumed: false, passedAt: (T0 - 3600) * 1000, vetoFloor: 100n, ...over });
+
+describe("a funded challenge's refund paths (refund() stall and fail grace)", () => {
+  it("a funded fund with no release for 30 days can be refunded; a failed milestone vote does it after 10 days", async () => {
+    const stalled = await setup({ funds: [fund({ lastReleaseAt: (T0 - 31 * DAY) * 1000 })] });
+    expect((await stalled.api.coins.funds!("NOVA", "play"))[0]!.chain).toMatchObject({ canRefund: true });
+    const fresh = await setup({ funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000 })] });
+    expect((await fresh.api.coins.funds!("NOVA", "play"))[0]!.chain).toMatchObject({ canRefund: false });
+    const grace = await setup({ funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000, failMarkedAt: (T0 - 11 * DAY) * 1000 })] });
+    expect((await grace.api.coins.funds!("NOVA", "play"))[0]!.chain).toMatchObject({ canRefund: true });
+    const early = await setup({ funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000, failMarkedAt: (T0 - 2 * DAY) * 1000 })] });
+    expect((await early.api.coins.funds!("NOVA", "play"))[0]!.chain).toMatchObject({ canRefund: false });
+  });
+});
+
+describe("milestone release from the app", () => {
+  it("the creator proposes the release vote (target fund, param the next milestone), then settles it once it ended", async () => {
+    const { api, port } = await setup({ owner: "Cr", funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000, mine: undefined })] });
+    const c = (await api.coins.funds!("NOVA", "play"))[0]!;
+    expect(c.chain).toMatchObject({ canProposeRelease: true });
+    await api.coins.proposeRelease!({ sym: "NOVA", fundId: "Fund1", mode: "play" });
+    expect(port.proposeCoinVote).toHaveBeenCalledWith(expect.objectContaining({ mint: "MintNova", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", param: 0, durationSecs: DAY }));
+    // the vote ended: the fund names it as its pending vote
+    port.coinVotes.mockImplementation(async () => [vote({ address: "RelVote", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", status: VOTE_STATUS.OPEN })]);
+    port.coinFunds.mockImplementation(async () => [fund({ pendingVote: "RelVote", lastReleaseAt: (T0 - 5 * DAY) * 1000, mine: undefined, creator: "Cr" })]);
+    const after = (await api.coins.funds!("NOVA", "play"))[0]!;
+    expect(after.chain).toMatchObject({ release: { vote: "RelVote", canRelease: false, open: true } });
+    expect(after.chain?.canProposeRelease).toBeUndefined();
+    port.coinVotes.mockImplementation(async () => [vote({ address: "RelVote", action: VOTE_ACTION.RELEASE_MILESTONE, target: "Fund1", status: VOTE_STATUS.PASSED })]);
+    await api.coins.funds!("NOVA", "play");
+    await api.coins.releaseMilestone!({ sym: "NOVA", fundId: "Fund1", mode: "play" });
+    expect(port.releaseFundMilestone).toHaveBeenCalledWith({ mint: "MintNova", fund: "Fund1", vote: "RelVote" });
+  });
+  it("a backer (not the creator) approves or rejects; the creator's own wallet is never offered it", async () => {
+    const { api, port } = await setup({ funds: [fund({ lastReleaseAt: (T0 - 5 * DAY) * 1000 })] });
+    expect((await api.coins.funds!("NOVA", "play"))[0]!.chain).toMatchObject({ canBackerVote: true });
+    await api.coins.backerVote!({ sym: "NOVA", fundId: "Fund1", approve: true, mode: "play" });
+    expect(port.voteFundMilestone).toHaveBeenCalledWith({ fund: "Fund1", approve: true });
+    const creator = await setup({ owner: "Cr", funds: [fund({ creator: "Cr" })] });
+    expect((await creator.api.coins.funds!("NOVA", "play"))[0]!.chain?.canBackerVote).toBeUndefined();
+  });
+});
+
+describe("spend votes: pay out and veto", () => {
+  it("a passed spend vote can be paid, and vetoed while its 48 h timelock runs", async () => {
+    const { api, port } = await setup({ votes: [vote()] });
+    await api.coins.list(); await flush(); await api.coins.funds!("NOVA", "play");
+    const v = (await api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!;
+    expect(v.chain?.spend).toMatchObject({ canPay: true, canVeto: true });
+    await api.coins.vetoVote!({ sym: "NOVA", voteId: "V1", mode: "play" });
+    expect(port.vetoCoinVote).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1" });
+    await api.coins.payoutSpend!({ sym: "NOVA", voteId: "V1", mode: "play" });
+    expect(port.payCoinSpend).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1", kind: "fund" });
+  });
+  it("after the timelock nobody can veto; a vetoed vote reads vetoed and pays nothing", async () => {
+    const late = await setup({ votes: [vote({ passedAt: (T0 - 3 * DAY) * 1000 })] });
+    await late.api.coins.list(); await flush(); await late.api.coins.funds!("NOVA", "play");
+    expect((await late.api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!.chain?.spend).toMatchObject({ canPay: true, canVeto: false });
+    const vetoed = await setup({ votes: [vote({ status: VOTE_STATUS.VETOED })] });
+    await vetoed.api.coins.list(); await flush(); await vetoed.api.coins.funds!("NOVA", "play");
+    const v = (await vetoed.api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!;
+    expect(v.endsIn).toBe("vetoed"); expect(v.chain?.spend).toMatchObject({ canPay: false, vetoed: true });
+    await expect(vetoed.api.coins.payoutSpend!({ sym: "NOVA", voteId: "V1", mode: "play" })).rejects.toThrow(/nothing to pay/);
+  });
+});
+
+describe("content hash recheck (P6-09)", () => {
+  it("an unchanged recheck whose bytes no longer hash to Coin.content_hash reads changed", async () => {
+    const { api, fetchText } = await setup();
+    fetchText.mockImplementation(async () => new Response(JSON.stringify({ recheck: { status: "unchanged", contentHash: "bb".repeat(32) } })));
+    expect(await api.coins.screening!("NOVA", "play")).toEqual({ status: "changed" });
+    const same = await setup();
+    same.fetchText.mockImplementation(async () => new Response(JSON.stringify({ recheck: { status: "unchanged", contentHash: "aa".repeat(32) } })));
+    expect(await same.api.coins.screening!("NOVA", "play")).toEqual({ status: "unchanged" });
+  });
+});
+
+describe("resolver pools (P1-01) and exit", () => {
+  it("Real stakes wrapped SOL into the Real pool and shows its own stake; exit and cancel follow the mode", async () => {
+    const { api, port } = await setup({ mode: "real" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.resolvers.requirements("real").stake).toBe(0.5);
+    await api.resolvers.join({ stake: 0.5, mode: "real" });
+    expect(port.stakeResolver).toHaveBeenCalledWith("real");
+    expect(await api.resolvers.self!()).toEqual({ stake: 0.5 });
+    await api.resolvers.requestExit!(); expect(port.requestUnstakeResolver).toHaveBeenCalledWith("real");
+    await api.resolvers.cancelExit!(); expect(port.cancelUnstakeResolver).toHaveBeenCalledWith("real");
+  });
+});
