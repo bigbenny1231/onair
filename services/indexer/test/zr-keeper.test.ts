@@ -242,6 +242,23 @@ describe("P5-02 OnairClient.send rebroadcast", () => {
   });
 });
 
+describe("NF-8 sync_holder_base crank", () => {
+  it("books base tokens that reached holder_base outside the claim paths, and leaves a coin with nothing to book alone", async () => {
+    const c = new Mock();
+    const held = new Map<string, bigint>();
+    (c as any).tokenBalance = async () => held.get("cur") ?? 0n;
+    c.lists.Coin = [{ address: (await generateKeyPairSigner()).address, data: { holder_base_in: 100n, holder_base_out: 40n } }];
+    const keeper = new Keeper({ client: c, signer: await generateKeyPairSigner(), now: async () => NOW, closeEveryPasses: 1 });
+    held.set("cur", 60n); // exactly what is accounted: in 100 - out 40
+    expect(await keeper.closeouts(NOW)).toEqual([]);
+    held.set("cur", 75n); // 15 arrived by direct transfer, but the coin was examined: wait for the recheck
+    expect(await keeper.closeouts(NOW)).toEqual([]);
+    const acts = await keeper.closeouts(NOW + 3601);
+    expect(acts.map((a) => [a.action, a.ok])).toEqual([["sync_holder_base", true]]);
+    expect(c.sent.at(-1)!.names).toEqual(["sync_holder_base"]);
+  });
+});
+
 describe("P5-02 a still-processed first signature at expiry", () => {
   const ix = { programAddress: SYSTEM_PROGRAM, accounts: [], data: Uint8Array.of(1) } as unknown as Instruction;
   const mk = (after: "confirmed" | "processed" | null) => {

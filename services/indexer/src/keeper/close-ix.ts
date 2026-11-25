@@ -7,6 +7,7 @@
  * P1-11: sweep_dispute_remainder, penalize_house_void, claim_seed_dispute, close_verdict / close_panel / close_dispute.
  * (P2-06 needs no close_void_window crank: voided markets pay out through the refund path alone.)
  */
+import { pubkeyBytes } from "../chain/idl-codec.ts";
 import { AccountRole, type Instruction } from "@solana/kit";
 import { TOKEN_PROGRAM, type OnairClient } from "../chain/onair-client.ts";
 
@@ -30,6 +31,12 @@ export class CloseIx {
     return this.client.ix("onair_calls", "sweep_dispute_remainder", {}, {
       stream: o.stream, call: o.call, verdict, dispute: (await this.client.existsOwned("onair_proof", dispute)) ? dispute : null,
     });
+  }
+
+  /** onair_coins sync_holder_base (permissionless): books base tokens that reached the coin's holder_base outside the claim paths into holder_base_in (NF-8). */
+  async syncHolderBase(coin: string): Promise<Instruction> {
+    const holderBase = await this.client.pda("onair_coins", ["holder_base", pubkeyBytes(coin)]);
+    return this.client.ix("onair_coins", "sync_holder_base", {}, { coin, holder_base: holderBase });
   }
 
   /** Permissionless: a house call that voided because the house never revealed slashes 10% of the players' stake off its bond. */

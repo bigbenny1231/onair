@@ -14,7 +14,7 @@ const catalog: Catalog = { streams: [{ id: "botball", play: "SBot", real: "SBotR
 const OWNER = "Owner1111111111111111111111111111111111111";
 const NONE = "11111111111111111111111111111111";
 
-async function setup(o: { votes?: CoinVoteView[]; funds?: CoinFundView[]; mode?: Mode; owner?: string } = {}) {
+async function setup(o: { held?: bigint; votes?: CoinVoteView[]; funds?: CoinFundView[]; mode?: Mode; owner?: string } = {}) {
   const owner = o.owner ?? OWNER;
   const port = {
     owner: () => owner, onOwner: () => () => {}, connect: async () => owner, nowSecs: () => T0,
@@ -25,7 +25,7 @@ async function setup(o: { votes?: CoinVoteView[]; funds?: CoinFundView[]; mode?:
     coinVotes: vi.fn(async () => o.votes ?? []), coinFunds: vi.fn(async () => o.funds ?? []), coinVoteLimits: async () => ({ min: 60, max: 7 * DAY }),
     castCoinVote: vi.fn(async () => tx()), executeCoinVote: vi.fn(async () => tx()), unlockCoinVote: vi.fn(async () => tx()),
     contributeToFund: vi.fn(async () => tx()), refundFund: vi.fn(async () => tx()), proposeCoinVote: vi.fn(async () => ({ ...tx(), vote: "RelVote" })),
-    releaseFundMilestone: vi.fn(async () => tx()), voteFundMilestone: vi.fn(async () => tx()), vetoCoinVote: vi.fn(async () => tx()), payCoinSpend: vi.fn(async () => tx()),
+    releaseFundMilestone: vi.fn(async () => tx()), voteFundMilestone: vi.fn(async () => tx()), vetoCoinVote: vi.fn(async () => tx()), releaseCoinVeto: vi.fn(async () => tx()), coinBaseBalance: vi.fn(async () => o.held ?? 500n), payCoinSpend: vi.fn(async () => tx()),
     claimCoinFees: vi.fn(async () => tx()), claimCoinPartner: vi.fn(async () => tx()), coinContent: vi.fn(async () => ({ contentHash: "aa".repeat(32), symbol: "NOVA" })),
     stakeResolver: vi.fn(async () => tx()), resolverSelf: vi.fn(async () => ({ stake: 500_000_000n, exitRequestedAt: 0 })),
     requestUnstakeResolver: vi.fn(async () => tx()), unstakeResolver: vi.fn(async () => tx()), cancelUnstakeResolver: vi.fn(async () => tx()),
@@ -81,6 +81,32 @@ describe("milestone release from the app", () => {
   });
 });
 
+describe("veto stake sizing and release", () => {
+  it("stakes what it takes to cancel (more than the floor when the yes tally is large), never more than the wallet holds, and refuses below the floor", async () => {
+    const big = await setup({ votes: [vote({ vetoNeeded: 300n })] });
+    await big.api.coins.list(); await flush(); await big.api.coins.funds!("NOVA", "play");
+    await big.api.coins.vetoVote!({ sym: "NOVA", voteId: "V1", mode: "play" });
+    expect(big.port.vetoCoinVote).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1", amount: 300n });
+    const capped = await setup({ votes: [vote({ vetoNeeded: 300n })], held: 150n });
+    await capped.api.coins.list(); await flush(); await capped.api.coins.funds!("NOVA", "play");
+    await capped.api.coins.vetoVote!({ sym: "NOVA", voteId: "V1", mode: "play" });
+    expect(capped.port.vetoCoinVote).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1", amount: 150n });
+    const poor = await setup({ votes: [vote()], held: 99n });
+    await poor.api.coins.list(); await flush(); await poor.api.coins.funds!("NOVA", "play");
+    await expect(poor.api.coins.vetoVote!({ sym: "NOVA", voteId: "V1", mode: "play" })).rejects.toThrow(/at least 1%/);
+  });
+  it("the wallet's own stake can be taken back only after its lock ran out", async () => {
+    const locked = await setup({ votes: [vote({ vetoStake: { amount: 100n, unlocksAt: (T0 + DAY) * 1000 } })] });
+    await locked.api.coins.list(); await flush(); await locked.api.coins.funds!("NOVA", "play");
+    expect((await locked.api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!.chain?.spend).toMatchObject({ vetoStaked: true, canReleaseVeto: false });
+    await expect(locked.api.coins.releaseVeto!({ sym: "NOVA", voteId: "V1", mode: "play" })).rejects.toThrow(/locked/);
+    const open = await setup({ votes: [vote({ vetoStake: { amount: 100n, unlocksAt: (T0 - 1) * 1000 } })] });
+    await open.api.coins.list(); await flush(); await open.api.coins.funds!("NOVA", "play");
+    await open.api.coins.releaseVeto!({ sym: "NOVA", voteId: "V1", mode: "play" });
+    expect(open.port.releaseCoinVeto).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1" });
+  });
+});
+
 describe("spend votes: pay out and veto", () => {
   it("a passed spend vote can be paid, and vetoed while its 48 h timelock runs", async () => {
     const { api, port } = await setup({ votes: [vote()] });
@@ -88,7 +114,8 @@ describe("spend votes: pay out and veto", () => {
     const v = (await api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!;
     expect(v.chain?.spend).toMatchObject({ canPay: true, canVeto: true });
     await api.coins.vetoVote!({ sym: "NOVA", voteId: "V1", mode: "play" });
-    expect(port.vetoCoinVote).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1" });
+    // the stake is the 1% floor (100) at least
+    expect(port.vetoCoinVote).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1", amount: 100n });
     await api.coins.payoutSpend!({ sym: "NOVA", voteId: "V1", mode: "play" });
     expect(port.payCoinSpend).toHaveBeenCalledWith({ mint: "MintNova", vote: "V1", kind: "fund" });
   });

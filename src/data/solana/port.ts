@@ -45,7 +45,7 @@ export interface DisputeView { address: string; verdict: string; subject?: strin
 /** onair_coins Vote (a holder vote on a Show Coin), `lock` is the owner's own tokens locked on it. */
 export interface CoinVoteView {
   address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
-  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint;
+  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint; /** the owner's own veto stake on this vote (tokens held in its escrow until unlocksAt) */ vetoStake?: { amount: bigint; unlocksAt: number }; /** circulating-supply-based yes tally the veto has to beat: stake x 2 above it cancels the spend */ vetoNeeded?: bigint;
   lock?: { option: number; amount: bigint; unlocksAt: number };
 }
 /** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
@@ -171,7 +171,7 @@ export interface ChainPort {
   /** onair_coins' allowed vote lengths in seconds. */
   coinVoteLimits?(): Promise<{ min: number; max: number } | undefined>;
   castCoinVote?(i: { mint: string; vote: string; option: 0 | 1; amount: bigint }): Promise<TxResult>;
-  executeCoinVote?(i: { vote: string }): Promise<TxResult>;
+  executeCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
   unlockCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
   /** A holder opens a Signal or SpawnMarket vote on a coin they hold at the proposer level. */
   proposeCoinVote?(i: { mint: string; action: number; questionHash: Uint8Array; durationSecs: number; /** release-milestone votes: the fund and the milestone index */ target?: string; param?: number }): Promise<TxResult & { vote: string }>;
@@ -181,7 +181,11 @@ export interface ChainPort {
   /** A backer approves or rejects the fund's next milestone (vote_milestone; the coin creator's wallet cannot). */
   voteFundMilestone?(i: { fund: string; approve: boolean }): Promise<TxResult>;
   /** A holder with 1% of the circulating supply cancels a passed spend vote while its timelock runs. */
-  vetoCoinVote?(i: { mint: string; vote: string }): Promise<TxResult>;
+  /** NF-2: stakes `amount` base tokens against a passed spend vote (at least its veto floor); the tokens come back with releaseCoinVeto once the lock ran out. */
+  vetoCoinVote?(i: { mint: string; vote: string; amount: bigint }): Promise<TxResult>;
+  releaseCoinVeto?(i: { mint: string; vote: string }): Promise<TxResult>;
+  /** Base tokens (raw units) the wallet holds of this coin. */
+  coinBaseBalance?(i: { mint: string; owner: string }): Promise<bigint>;
   /** The partner's pool-creation fee into the holder fund (Real) or back to the creator (Play); permissionless. DAMM v2 position fees need the migrated pool's accounts and are not claimed from the app. */
   claimCoinFees?(i: { mint: string; kind: "creation" }): Promise<TxResult>;
   /** The DBC pool's partner surplus / migration fee into the coin's holder fund (permissionless). */

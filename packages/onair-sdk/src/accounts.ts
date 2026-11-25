@@ -91,6 +91,7 @@ export function reader(rpc: RpcT) {
     screening: (a: Address) => one(rpc, a, O.getScreeningDecoder()),
     vote: (a: Address) => one(rpc, a, O.getVoteDecoder()),
     voteLock: (a: Address) => one(rpc, a, O.getVoteLockDecoder()),
+    vetoStake: (a: Address) => one(rpc, a, O.getVetoStakeDecoder()),
     fund: (a: Address) => one(rpc, a, O.getCreatorFundDecoder()),
     contribution: (a: Address) => one(rpc, a, O.getContributionDecoder()),
     commitment: (a: Address) => one(rpc, a, P.getCommitmentDecoder()),

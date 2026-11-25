@@ -478,7 +478,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
         chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
           ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
-            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: v.status === VOTE_STATUS.PASSED && !v.consumed && (v.vetoFloor ?? 0n) > 0n && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS } }
+            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: v.status === VOTE_STATUS.PASSED && !v.consumed && (v.vetoFloor ?? 0n) > 0n && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
             : {}), tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
       };
     }));
@@ -926,7 +926,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
         if (!v?.chain) throw new Error("This vote is not on chain");
         // an ended vote is settled first (anyone may), then the wallet's own lock is released
-        const tx = v.chain.open ? await port.executeCoinVote({ vote: voteId }) : v.chain.mine?.canUnlock ? await port.unlockCoinVote({ mint, vote: voteId }) : undefined;
+        const tx = v.chain.open ? await port.executeCoinVote({ mint, vote: voteId }) : v.chain.mine?.canUnlock ? await port.unlockCoinVote({ mint, vote: voteId }) : undefined;
         if (!tx) throw new Error("Nothing to settle on this vote yet");
         await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
         return { tx: tx.signature };
@@ -979,7 +979,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!rel?.canRelease) throw new Error(rel?.open ? "The release vote is still open" : "No release vote to settle yet");
         // an ended vote is executed first (anyone may), then the milestone settles with it
         const v = govOf(sym, md)?.votes.find((x) => x.id === rel.vote);
-        if (v?.chain?.open && port.executeCoinVote) await port.executeCoinVote({ vote: rel.vote });
+        if (v?.chain?.open && port.executeCoinVote) await port.executeCoinVote({ mint, vote: rel.vote });
         const tx = await port.releaseFundMilestone({ mint, fund: fundId, vote: rel.vote });
         await refreshGov(sym, md, true); afterTx();
         return { tx: tx.signature };
@@ -1001,7 +1001,29 @@ export function createSolanaServices(d: SolanaDeps): Services {
         await ensureOwner();
         const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
         if (!v?.chain?.spend?.canVeto) throw new Error("This vote cannot be vetoed now");
-        const tx = await port.vetoCoinVote({ mint, vote: voteId });
+        // The stake: enough to cancel the spend (twice the staked weight above the yes tally) and never below the 1% floor, within what the wallet holds.
+        const me = port.owner() ?? "";
+        const raw = (await port.coinVotes!({ mint, owner: me })).find((x) => x.address === voteId);
+        if (!raw) throw new Error("This vote is not on chain");
+        const have = (await port.coinBaseBalance?.({ mint, owner: me })) ?? 0n;
+        const floor = raw.vetoFloor ?? 0n;
+        const already = raw.vetoStake?.amount ?? 0n;
+        const needed = (raw.vetoNeeded ?? 0n) > already ? (raw.vetoNeeded ?? 0n) - already : 0n;
+        const want = needed > floor ? needed : floor;
+        const amount = want > have ? have : want;
+        if (amount < floor || amount === 0n) throw new Error("A veto needs at least 1% of the coin's circulating supply in your wallet");
+        const tx = await port.vetoCoinVote({ mint, vote: voteId, amount });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async releaseVeto({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.releaseCoinVeto) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain?.spend?.canReleaseVeto) throw new Error("Your veto stake is still locked");
+        const tx = await port.releaseCoinVeto({ mint, vote: voteId });
         await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
         return { tx: tx.signature };
       },

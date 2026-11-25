@@ -188,7 +188,8 @@ function VoteRow({ v, sym }: { v: Coin["votes"][number]; sym: string }) {
         {(!chain || chain.open) && v.options.map((o, i) => <Button key={o} size="sm" variant={mine === i ? "primary" : "secondary"} disabled={busy || (!!chain && mine !== null && mine !== i)} onClick={() => void cast(i as 0 | 1, o)}>{mine === i && <Icon name="check" size={13} />}{o}</Button>)}
         {chain && (chain.canExecute || chain.mine?.canUnlock) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void settle()}>{chain.open ? "Settle vote" : "Unlock tokens"}</Button>}
         {chain?.spend?.canPay && api.coins.payoutSpend && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.payoutSpend!({ sym, voteId: v.id, mode }), "Paid out")}>Pay out</Button>}
-        {chain?.spend?.canVeto && api.coins.vetoVote && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.vetoVote!({ sym, voteId: v.id, mode }), "Vote vetoed")}>Veto</Button>}
+        {chain?.spend?.canVeto && api.coins.vetoVote && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.vetoVote!({ sym, voteId: v.id, mode }), "Veto staked")}>{chain.spend.vetoStaked ? "Add to veto" : "Veto"}</Button>}
+        {chain?.spend?.vetoStaked && api.coins.releaseVeto && <Button size="sm" variant="secondary" disabled={busy || !chain.spend.canReleaseVeto} onClick={() => void act(() => api.coins.releaseVeto!({ sym, voteId: v.id, mode }), "Veto stake returned")}>{chain.spend.canReleaseVeto ? "Release veto stake" : "Veto stake locked"}</Button>}
         {chain?.spend?.canVeto && chain.spend.timelockEndsAt ? <span className="text-[12px] text-fg-3">veto window ends in {Math.max(1, Math.ceil((chain.spend.timelockEndsAt - Date.now()) / 3_600_000))} h</span> : null}
         {v.spawnsMarket && <Chip className="h-6"><Icon name="spark" size={11} />Spawns a market</Chip>}
       </div>

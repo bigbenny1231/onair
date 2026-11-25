@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -719,7 +719,8 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const out: CoinVoteView[] = [];
       for (const { address: a, data: v } of rows) {
         const lock = owner ? await safe(async () => read.voteLock(await pda.coins.lock(a, A(owner)))) : undefined;
-        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, passedAt: Number(v.passedAt) * 1000, vetoFloor: v.vetoFloor, ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
+        const vs = owner && (v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND) ? await safe(async () => read.vetoStake(await pda.coins.vetoStake(a, A(owner)))) : undefined;
+        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, passedAt: Number(v.passedAt) * 1000, vetoFloor: v.vetoFloor, ...(vs && vs.amount > 0n ? { vetoStake: { amount: vs.amount, unlocksAt: Number(vs.unlocksAt) * 1000 } } : {}), vetoNeeded: v.tally[0]! / 2n + 1n, ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
       }
       return out.sort((x, y) => y.id - x.id);
     },
@@ -742,7 +743,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return c ? { min: Number(c.minVoteSecs), max: Number(c.maxVoteSecs) } : undefined;
     },
     async castCoinVote({ mint, vote, option, amount }) { return send([await actions.coins.castVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote), option, amount })]); },
-    async executeCoinVote({ vote }) { return send([await actions.coins.executeVoteIx(A(vote))]); },
+    async executeCoinVote({ mint, vote }) { return send([await actions.coins.executeVoteIx(read, { coin: await pda.coins.coin(A(mint)), vote: A(vote) })]); },
     async unlockCoinVote({ mint, vote }) { return send([await actions.coins.unlockVoteIx(read, { voter: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote) })]); },
     async proposeCoinVote({ mint, action, questionHash, durationSecs, target, param }) {
       // a release-milestone vote names its fund as the target and the milestone index as the param (P3-03)
@@ -770,11 +771,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       return send([await actions.coins.releaseMilestoneIx(read, { fund: A(fund), vote: A(vote), creator: f.creator, quoteMint: c.quoteMint })]);
     },
     async voteFundMilestone({ fund, approve }) { return send([await actions.coins.voteMilestoneIx({ backer: signer(), fund: A(fund), approve })]); },
-    async vetoCoinVote({ mint, vote }) {
-      const c = await read.coin(await pda.coins.coin(A(mint)));
-      if (!c) throw new Error("This coin is not on chain");
-      return send([await actions.coins.vetoVoteIx({ vetoer: signer(), coin: await pda.coins.coin(A(mint)), vote: A(vote), vetoerToken: await pda.ata(signer().address, c.baseMint, TOKEN_2022_PROGRAM) })]);
+    async vetoCoinVote({ mint, vote, amount }) {
+      const coin = await pda.coins.coin(A(mint));
+      if (!(await read.coin(coin))) throw new Error("This coin is not on chain");
+      return send([await actions.coins.vetoVoteIx(read, { vetoer: signer(), coin, vote: A(vote), amount })]);
     },
+    async releaseCoinVeto({ mint, vote }) {
+      const coin = await pda.coins.coin(A(mint));
+      return send([await actions.coins.releaseVetoIx(read, { vetoer: signer(), coin, vote: A(vote) })]);
+    },
+    async coinBaseBalance({ mint, owner }) { return tokenBal(owner, mint); },
     async claimCoinFees({ mint, kind }) {
       const coin = await pda.coins.coin(A(mint));
       const c = await read.coin(coin);

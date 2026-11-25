@@ -79,7 +79,7 @@ describe("holder votes on chain", () => {
     await api.coins.list(); await flush();
     expect((await api.coins.list()).find((x) => x.sym === "NOVA")!.votes[0]!.chain).toMatchObject({ canExecute: true, mine: { option: 0, canUnlock: true } });
     await api.coins.settleVote!({ sym: "NOVA", voteId: "V2", mode: "play" });
-    expect(port.executeCoinVote).toHaveBeenCalledWith({ vote: "V2" });
+    expect(port.executeCoinVote).toHaveBeenCalledWith({ mint: expect.any(String), vote: "V2" });
     port.coinVotes.mockImplementation(async () => [{ ...ended, status: VOTE_STATUS.PASSED }]);
     await api.coins.funds!("NOVA", "play"); await flush();
     await (api.coins as unknown as { list(): Promise<unknown> }).list(); await flush();

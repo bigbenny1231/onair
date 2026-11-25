@@ -210,6 +210,11 @@ export class OnairClient {
   }
 
   /** Associated token account of (owner, mint) under a token program. */
+  /** The amount in a token account (raw units), 0n when it does not exist. */
+  async tokenBalance(account: string): Promise<bigint> {
+    try { return BigInt((await this.rpc.getTokenAccountBalance(address(account), { commitment: this.commitment }).send()).value.amount); } catch { return 0n; }
+  }
+
   async ata(owner: string, mint: string, tokenProgram: string = TOKEN_PROGRAM): Promise<Address> {
     return this.pda(ASSOCIATED_TOKEN_PROGRAM, [pubkeyBytes(owner), pubkeyBytes(tokenProgram), pubkeyBytes(mint)]);
   }

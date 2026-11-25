@@ -522,6 +522,39 @@ export class Keeper {
     out.push(...(await this.closeCalls(now, budget)));
     out.push(...(await this.closeRides(now, budget)));
     out.push(...(await this.closeProof(now, budget)));
+    out.push(...(await this.syncHolderBases(now, budget)));
+    return out;
+  }
+
+  private coinCursor = "";
+
+  /**
+   * NF-8: base tokens that reach a coin's holder_base outside the claim paths (a direct transfer, DBC leftovers) are not counted in
+   * holder_base_in, so the 25% spend cap would not see them. sync_holder_base is permissionless: a few coins per pass, round robin, and a
+   * coin examined with nothing to book is not read again for CLOSE_RECHECK_SECS.
+   */
+  private async syncHolderBases(now: number, budget: { left: number }): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    let addrs: string[];
+    try { addrs = [...new Set(await this.client.addresses("onair_coins", "Coin"))].sort(); } catch { return out; }
+    const due = addrs.filter((a) => (this.closeDue.get(`coin:${a}`) ?? 0) <= now);
+    const start = due.findIndex((a) => a > this.coinCursor);
+    const pick = (start < 0 ? due : [...due.slice(start), ...due.slice(0, start)]).slice(0, this.opt.closeScan);
+    if (pick.length) this.coinCursor = pick[pick.length - 1]!;
+    for (const coin of pick) {
+      if (budget.left <= 0) break;
+      try {
+        const c = await this.client.account<{ holder_base_in: bigint; holder_base_out: bigint }>("onair_coins", coin, "Coin");
+        const held = await this.client.tokenBalance(await this.client.pda("onair_coins", ["holder_base", pubkeyBytes(coin)]));
+        const accounted = BigInt(c?.holder_base_in ?? 0) > BigInt(c?.holder_base_out ?? 0) ? BigInt(c!.holder_base_in) - BigInt(c!.holder_base_out) : 0n;
+        if (!c || held <= accounted) { this.closeDue.set(`coin:${coin}`, now + CLOSE_RECHECK_SECS); continue; }
+        budget.left--;
+        out.push(await this.act("sync_holder_base", coin, async () => [await this.closeIx.syncHolderBase(coin)], 100_000));
+      } catch (e) {
+        this.closeDue.set(`coin:${coin}`, now + CLOSE_RECHECK_SECS);
+        this.log("keeper close skipped", { coin, error: (e as Error).message });
+      }
+    }
     return out;
   }
 
@@ -586,7 +619,7 @@ export class Keeper {
     for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) addrs.push(...(await this.client.addresses("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])));
     const live = new Set(addrs);
     addrs.splice(0, addrs.length, ...[...live].sort());
-    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !live.has(k)) this.closeDue.delete(k);
+    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !k.startsWith("coin:") && !live.has(k)) this.closeDue.delete(k);
     if (!addrs.length) return out;
     const due = addrs.filter((a) => (this.closeDue.get(a) ?? 0) <= now);
     const start = due.findIndex((a) => a > this.callCursor);

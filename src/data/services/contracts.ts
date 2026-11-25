@@ -114,6 +114,8 @@ export interface CoinService {
   backerVote?(input: { sym: string; fundId: string; approve: boolean; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: a holder with 1% of the supply cancels a passed spend vote during its timelock. */
   vetoVote?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
+  /** Solana mode: take the tokens staked against a spend vote back once the veto lock ran out. */
+  releaseVeto?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: pay a passed spend vote to its payee (permissionless once the payee timelock ran). */
   payoutSpend?(input: { sym: string; voteId: string; mode: Mode }): Promise<{ tx: string }>;
   /** Solana mode: collect the coin's partner fees into its holder fund: the DBC surplus, the migration fee, or the pool-creation fee (permissionless). */
