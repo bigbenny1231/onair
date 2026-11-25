@@ -109,3 +109,25 @@ describe("P6-18 bridge.lock", () => {
     acquireBridgeLock(dir, 5).release();
   });
 });
+
+describe("final round: a Bridge with a remote relay and no RPC is refused (it would sign a zero cluster tag)", () => {
+  it("clusterTagProblem: remote relay without an RPC refused; with an RPC, with no relay, or with a loopback relay fine", async () => {
+    const { clusterTagProblem } = await import("../src/app.ts");
+    expect(clusterTagProblem({ relayUrl: "wss://relay.onair.example/bridge", rpcUrl: "" })).toMatch(/ONAIR_RPC_URL/);
+    expect(clusterTagProblem({ relayUrl: "wss://relay.onair.example/bridge", rpcUrl: "https://api.devnet.solana.com" })).toBeNull();
+    expect(clusterTagProblem({ relayUrl: "", rpcUrl: "" })).toBeNull();
+    expect(clusterTagProblem({ relayUrl: "ws://127.0.0.1:8795/bridge", rpcUrl: "" })).toBeNull();
+    expect(clusterTagProblem({ relayUrl: "ws://localhost:8795/bridge", rpcUrl: "" })).toBeNull();
+    expect(clusterTagProblem({ relayUrl: "ws://[::1]:8795/bridge", rpcUrl: "" })).toBeNull();
+    expect(clusterTagProblem({ relayUrl: "not a url", rpcUrl: "" })).toMatch(/not a valid URL/);
+  });
+  it("startApp throws before it takes the data folder's lock", async () => {
+    const { startApp } = await import("../src/app.ts");
+    const { loadConfig } = await import("../src/config.ts");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "bridge-"));
+    await expect(startApp({ dir, config: { ...loadConfig(dir, {}), relayUrl: "wss://relay.remote.example/bridge", rpcUrl: "" }, secrets: {} as never, log: () => {} })).rejects.toThrow(/ONAIR_RPC_URL/);
+  });
+});

@@ -68,3 +68,9 @@ npm run bridge -- verify ~/.onair-bridge/sessions/<file>.jsonl --replay
 `npm test` runs everything against recorded fixtures (no tokens, no game). `npm run vectors` rewrites the
 settle vectors that `cargo test -p onair-litesvm-tests --test bridge_feed` checks on chain. The wire format is in
 `docs/build/BRIDGE_FEED.md`.
+
+## RPC with a remote relay
+
+A Bridge that talks to a relay that is not on this machine must have `ONAIR_RPC_URL` set: the settle message is bound to the proof config's cluster tag, which the
+Bridge reads from chain. Without an RPC it would sign a zero tag, and once the admin sets a tag the settler refuses every one of its settles (calls stay open). The
+Bridge now refuses to start in that configuration. A relay on `localhost` (a local test run) may go without.
