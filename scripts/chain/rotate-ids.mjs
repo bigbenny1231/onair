@@ -12,6 +12,9 @@
 //   node scripts/chain/rotate-ids.mjs            apply the rotation
 //   node scripts/chain/rotate-ids.mjs --check    list what would change, exit 1 if anything is left
 //   node scripts/chain/rotate-ids.mjs --map path/to/pubkeys.json
+//   node scripts/chain/rotate-ids.mjs --golden  also refresh the golden vectors the Rust suites derive from program
+//                                               ids (dbc_golden.json; damm_migrated.json is a random-mint sample that does not depend on the ids); needs rebuilt programs
+//                                               in target/deploy and honours CARGO_TARGET_DIR
 // Idempotent: once rotated, a second run changes nothing and --check exits 0.
 //
 // After applying: rebuild the programs (declare_id! is compiled in, and the LiteSVM tests load the
@@ -29,6 +32,8 @@ const B58_RE = new RegExp(`^[${B58}]{32,44}$`);
 
 const args = process.argv.slice(2);
 const check = args.includes('--check');
+const golden = args.includes('--golden');
+const regenFailed = [];
 const mapIdx = args.indexOf('--map');
 const mapPath = resolve(ROOT, mapIdx >= 0 ? args[mapIdx + 1] : 'devnet/pubkeys.json');
 
@@ -65,6 +70,27 @@ const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, maxBuffer: 1 
 const SKIP = [/^devnet\//, /\.(enc|so|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp4|webm|mp3|wav|zip|gz|tgz|tar|wasm|pdf|bin)$/i,
   /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|bun\.lockb?)$/];
 
+// Ids also appear as 32-number byte arrays (Anchor IDL pda.program const seeds, in idls/*.json and the
+// generated services/*/src/chain/idls.ts). Single-line or pretty-printed: numbers are swapped one by one.
+const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const toBytes = (id) => {
+  let n = 0n;
+  for (const c of id) n = n * 58n + BigInt(ALPHABET.indexOf(c));
+  return [...Buffer.from(n.toString(16).padStart(64, '0'), 'hex')];
+};
+const toHex = (id) => Buffer.from(toBytes(id)).toString('hex');
+const arrayRe = new Map(); // old bytes (joined) -> { re, next bytes }
+for (const [o, n] of rotation) {
+  const ob = toBytes(o);
+  arrayRe.set(o, { re: new RegExp(`\\[\\s*${ob.join('\\s*,\\s*')}\\s*\\]`, 'g'), next: toBytes(n) });
+}
+const swapArray = (text, counter) => {
+  for (const { re, next } of arrayRe.values()) {
+    text = text.replace(re, (m) => { counter.n++; let i = 0; return m.replace(/\d+/g, () => String(next[i++])); });
+  }
+  return text;
+};
+
 const report = [];
 let occurrences = 0;
 if (rotation.size > 0) {
@@ -75,8 +101,9 @@ if (rotation.size > 0) {
     try { buf = readFileSync(join(ROOT, f)); } catch { continue; }
     if (buf.includes(0)) continue; // binary
     const text = buf.toString('utf8');
-    let n = 0;
-    const out = text.replace(re, (id) => { n++; return rotation.get(id); });
+    const counter = { n: 0 };
+    const out = swapArray(text.replace(re, (id) => { counter.n++; return rotation.get(id); }), counter);
+    const n = counter.n;
     if (n === 0) continue;
     report.push({ file: f, n });
     occurrences += n;
@@ -88,12 +115,6 @@ if (rotation.size > 0) {
 // tests/litesvm/fixtures/bridge_vectors.json holds ed25519-signed settle messages that embed the proof
 // program id. They are regenerated with their own generator (apps/bridge `npm run vectors`), which
 // needs apps/bridge/node_modules. Anything else still holding old-id bytes is reported and fails.
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-const toHex = (id) => {
-  let n = 0n;
-  for (const c of id) n = n * 58n + BigInt(ALPHABET.indexOf(c));
-  return n.toString(16).padStart(64, '0');
-};
 const oldHex = [...rotation.keys()].map(toHex);
 const hexLeft = () => {
   const hits = [];
@@ -103,19 +124,32 @@ const hexLeft = () => {
     try { buf = readFileSync(join(ROOT, f)); } catch { continue; }
     if (buf.includes(0)) continue;
     const text = buf.toString('utf8').toLowerCase();
-    if (oldHex.some((h) => text.includes(h))) hits.push(f);
+    if (oldHex.some((h) => text.includes(h)) || [...arrayRe.values()].some(({ re }) => new RegExp(re.source).test(buf.toString('utf8')))) hits.push(f);
   }
   return hits;
 };
 // Fixtures whose bytes derive from program ids (signed settle messages, PDAs) are regenerated with
 // their own generators after the text replace; each needs its workspace's node_modules.
 const GENERATORS = [
+  { name: 'service chain codecs', cwd: '.', cmd: ['node', 'scripts/sync-chain-codec.mjs'], needs: 'scripts/sync-chain-codec.mjs' },
   { name: 'bridge settle vectors', cwd: 'apps/bridge', cmd: ['node', 'scripts/write-vectors.ts'], needs: 'apps/bridge/scripts/write-vectors.ts' },
   { name: 'proof-worker frame vectors', cwd: 'services/proof-worker', cmd: ['npx', 'tsx', 'src/tools/vectors.ts'], needs: 'services/proof-worker/src/tools/vectors.ts',
     copyTo: [['services/proof-worker/test/vectors/frame_merkle.json', 'packages/onair-sdk/test/vectors/frame_merkle.json']] },
 ];
+// dbc_golden.json is written by the LiteSVM fin_dbc suite (it runs the real DBC program against PDAs of the
+// onair programs, so it changes with the ids; damm_migrated.json uses random mints and does not). The suites fail on a stale file, so the check is the
+// test itself: run scripts/chain/test-all.sh. --golden rewrites them from the freshly built programs.
+if (golden && !check) {
+  try {
+    execFileSync('cargo', ['test', '-q', '-p', 'onair-litesvm-tests', '--test', 'fin_dbc'],
+      { cwd: ROOT, stdio: 'inherit', env: { ...process.env, UPDATE_GOLDEN: '1' } });
+    console.log('regenerated dbc_golden.json');
+  } catch (e) {
+    console.error(`could not regenerate golden vectors (are the rotated programs built in target/deploy?): ${e.message}`);
+    regenFailed.push('golden vectors');
+  }
+}
 let stale = hexLeft();
-const regenFailed = [];
 if (!check && rotation.size > 0) {
   for (const g of GENERATORS) {
     if (!existsSync(join(ROOT, g.needs))) continue;
