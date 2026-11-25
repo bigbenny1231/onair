@@ -8,7 +8,9 @@ import { silentLogger, type Logger } from "./log.js";
 import { buildUser, SYSTEM_PROMPTS } from "./prompts.js";
 import { prefilterChat, prefilterFingerprint, type Prefilter } from "./prefilter.js";
 import { screenFingerprint, screenQuestion } from "./screen.js";
-import type { Attestor } from "./attest.js";
+import { AttestError, ATTEST_DECLINE, type Attestor } from "./attest.js";
+import { analysePosition, PositionError } from "./headline.js";
+import { LOCAL_TIMEOUT_MS } from "./headline-local.js";
 import { RefusalError } from "./providers/anthropic.js";
 import { SCHEMAS, semanticCheck, toWireSchema } from "./schemas.js";
 import {
@@ -39,8 +41,10 @@ export interface GatewayDeps {
 
 export interface RunOptions {
   requestId?: string;
-  /** A caller may tighten (never extend) the job deadline. */
+  /** A caller may tighten (never extend) the job deadline. Ignored for headline_chess: its committed route deadline always applies (P4-01). */
   deadlineMs?: number;
+  /** Set only by the attestor's own calls (never from HTTP): run the model job itself instead of answering from the decision log. */
+  decision?: boolean;
   /**
    * Name of the authenticated caller (from its own bearer token). The per-user paid limit is keyed on it together with
    * the userId the caller vouches for, so a client cannot pick or rotate the key; a caller-wide ceiling bounds the rest.
@@ -110,15 +114,31 @@ export class Gateway {
    * Fingerprint of everything that shapes AI behaviour: routes, model ids, prompts and schemas.
    * The house runner includes it in the config root it posts before air.
    */
-  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string>; screens: string; prefilter: string; attestKey: string | null } {
+  /** The committed headline setup: the model ids a cloud attestation may name, and the re-derivable local model (null = not offered). */
+  headline(): { modelIds: string[]; local: { model: string; manifest: string; modelId: string; part: string; timeoutMs: number } | null; mode: "local-deterministic" | "cloud" } {
+    const route = this.deps.config.raw.jobs.headline_chess;
+    const aliases = new Set([...route.steps, ...(route.judgingWeek?.steps ?? [])].map((s) => s.model));
+    const cloud = [...aliases].map((a) => this.deps.config.models[a]?.id).filter((x): x is string => !!x).sort();
+    const l = this.deps.attestor?.local ?? null;
+    return {
+      modelIds: l ? [l.modelId] : cloud,
+      local: l ? { model: l.model, manifest: l.manifest, modelId: l.modelId, part: l.partValue(), timeoutMs: LOCAL_TIMEOUT_MS } : null,
+      mode: l ? "local-deterministic" : "cloud",
+    };
+  }
+
+  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string>; screens: string; prefilter: string; attestKey: string | null; headline: ReturnType<Gateway["headline"]> & { cloudModelIds: string[] }; attestLogHead: { seq: number; h: string } | null } {
     const models = Object.fromEntries(Object.values(this.deps.config.models).map((m) => [m.alias, m.id]));
     const prompts = Object.fromEntries(JOB_NAMES.map((j) => [j, sha256Hex(SYSTEM_PROMPTS[j])]));
     const screens = screenFingerprint();
     const prefilter = prefilterFingerprint();
     // The deterministic screens (P4-09, P4-10) shape answers like a prompt does, so they are part of the hash the house commits (P4-04).
-    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS, screens, prefilter, perCallMaxUsd: this.deps.config.perCallMaxUsd }));
+    const headline = this.headline();
+    const route = this.deps.config.raw.jobs.headline_chess;
+    const cloudModelIds = [...new Set([...route.steps, ...(route.judgingWeek?.steps ?? [])].map((s) => this.deps.config.models[s.model]?.id).filter((x): x is string => !!x))].sort();
+    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS, screens, prefilter, perCallMaxUsd: this.deps.config.perCallMaxUsd, headline }));
     // attestKey is the public key the house pins in its own config part `gateway.attest.key`; it is reported, not part of the AI-behaviour hash.
-    return { hash, models, prompts, screens, prefilter, attestKey: this.deps.attestor?.publicKeyHex ?? null };
+    return { hash, models, prompts, screens, prefilter, attestKey: this.deps.attestor?.publicKeyHex ?? null, headline: { ...headline, cloudModelIds }, attestLogHead: this.deps.attestor?.head ?? null };
   }
 
   async run(job: string, input: unknown, opts: RunOptions = {}): Promise<RunResult> {
@@ -131,6 +151,29 @@ export class Gateway {
     const requestId = opts.requestId ?? randomUUID();
     const started = Date.now();
     const route = activeRoute(this.deps.config, j, this.now());
+    if (j === "headline_chess") {
+      // P4-01: the gateway derives what the model sees from the FEN itself, ignores the caller's legal list, side and deadline, and (with an
+      // attestor) answers a plain call from the same once-only decision log, so a caller cannot preview the model for free.
+      let pos;
+      try {
+        pos = analysePosition((input as any).fen, (input as any).history, (input as any).side);
+      } catch (e) {
+        if (e instanceof PositionError) throw new InputError(e.message);
+        throw e;
+      }
+      input = { ...(input as object), side: pos.side, legalMoves: pos.legal, history: pos.history };
+      opts = { ...opts, deadlineMs: undefined };
+      if (this.deps.attestor && !opts.decision) {
+        const mk = (status: RunResult["status"], output: unknown): RunResult => this.finish({ status, job: j, output, model: null, provider: null, capped: false, attempts: [], costUsd: 0, latencyMs: Date.now() - started, requestId });
+        try {
+          const d = await this.deps.attestor.play({ fen: pos.fen, history: pos.history });
+          return d.move === ATTEST_DECLINE ? mk("engine_only", null) : mk("ok", { move: d.move, comment: "" });
+        } catch (e) {
+          if (e instanceof AttestError) return mk("engine_only", null);
+          throw e;
+        }
+      }
+    }
     const deadline = started + Math.min(route.deadlineMs, opts.deadlineMs ?? Number.POSITIVE_INFINITY);
     const attempts: Attempt[] = [];
     let capped = false;

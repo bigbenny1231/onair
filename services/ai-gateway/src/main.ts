@@ -8,7 +8,10 @@ try {
   console.error(JSON.stringify({ level: "error", msg: e instanceof Error ? e.message : String(e) }));
   process.exit(1);
 }
-const { gateway, token, logger, dryRun, missing, release } = built;
+const { gateway, token, logger, dryRun, missing, release, attestor } = built;
+if (attestor?.log.repairedTornLine) logger.log("warn", "attestation log: a torn last line (a crash during an append, never released) was cut off", {});
+if (attestor?.log.archivedLegacy) logger.log("warn", "attestation log: the unchained log of the first release was set aside", { file: attestor.log.archivedLegacy });
+if (attestor) logger.log("info", "headline attestation", { mode: attestor.local ? "local-deterministic (re-derivable)" : "cloud (not re-derivable: independent key required for Real streams)", logHead: attestor.head });
 if (dryRun) logger.log("warn", "DRY RUN: every answer is canned stub output. Never post it on chain.", {});
 if (!token && process.env.GATEWAY_ALLOW_NO_AUTH !== "true") {
   logger.log("error", "GATEWAY_TOKEN is required (set GATEWAY_ALLOW_NO_AUTH=true only for local development)");

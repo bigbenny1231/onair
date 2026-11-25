@@ -6,6 +6,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Chess } from "chess.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Attestor, encodeAttest, ATTEST_DECLINE } from "../src/attest.js";
 import { Ledger } from "../src/ledger.js";
@@ -16,6 +17,7 @@ import { prefilterChat } from "../src/prefilter.js";
 import { answer, fastConfig, frame, makeGateway, usage } from "./helpers.js";
 
 const FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const FEN_E4 = (() => { const c = new Chess(); c.move("e4"); return c.fen(); })();
 const LEGAL = ["e2e4", "d2d4", "g1f3"];
 const CONFIG_ROOT = "ab".repeat(32);
 const SEED = Buffer.alloc(32, 7);
@@ -24,10 +26,10 @@ const SPKI = Buffer.from("302a300506032b6570032100", "hex");
 const verifyAtt = (keyHex: string, root: string, a: { windowId: number; ply: number; positionHash: string; illegal: number; modelId: string; move: string; sig: string }) =>
   edVerify(null, encodeAttest({ configRoot: Buffer.from(root, "hex"), windowId: a.windowId, ply: a.ply, positionHash: Buffer.from(a.positionHash, "hex"), illegal: a.illegal, modelId: a.modelId, move: a.move }), createPublicKey({ key: Buffer.concat([SPKI, Buffer.from(keyHex, "hex")]), format: "der", type: "spki" }), Buffer.from(a.sig, "hex"));
 
-function attestorWith(handler: (n: number) => unknown, cachePath: string | null = null, leaseOpts?: Parameters<typeof acquireLease>[1]) {
+function attestorWith(handler: (n: number, userText: string) => unknown, cachePath: string | null = null, leaseOpts?: Parameters<typeof acquireLease>[1]) {
   let calls = 0;
-  const g = makeGateway({ anthropic: (req) => { calls += 1; const out = handler(calls); return answer(out)(req); } });
-  const at = new Attestor(SEED, (input, requestId, deadlineMs) => g.gateway.run("headline_chess", input, { requestId, ...(deadlineMs ? { deadlineMs } : {}) }), (alias) => (alias ? g.gateway.config.models[alias]?.id ?? alias : "none"), cachePath, leaseOpts);
+  const g = makeGateway({ anthropic: (req) => { calls += 1; const out = handler(calls, req.userText); return answer(out)(req); } });
+  const at = new Attestor(SEED, (input, requestId) => g.gateway.run("headline_chess", input, { requestId, decision: true }), (alias) => (alias ? g.gateway.config.models[alias]?.id ?? alias : "none"), cachePath, leaseOpts);
   return { at, calls: () => calls };
 }
 const req = (o: Record<string, unknown> = {}) => ({ configRoot: CONFIG_ROOT, windowId: 5, ply: 12, gameId: "g", fen: FEN, side: "white" as const, legalMoves: LEGAL, history: [], ...o });
@@ -46,18 +48,22 @@ describe("P4-01 gateway-attested single-shot moves", () => {
     expect(createHash("sha256").update(m).digest("hex")).toBe("099fe41b206f948c462d3721626eb9e01a63fc62b18cbeb893df29b04fab2917");
   });
 
-  it("decides each (position, ply) once: asking again (even for another window or config root) returns the same move without calling the model", async () => {
+  it("decides each position once: asking again (even for another window or config root) returns the same move without calling the model", async () => {
     let n = 0;
-    const { at, calls } = attestorWith(() => ({ move: LEGAL[n++ % 3], comment: "" }));
+    const { at, calls } = attestorWith((_n, text) => ({ move: text.includes("You play black") ? "e7e5" : LEGAL[n++ % 3], comment: "" }));
     const first = await at.attest(req());
     const again = await Promise.all([at.attest(req()), at.attest(req({ windowId: 9, configRoot: "cd".repeat(32) }))]);
     expect(calls()).toBe(1);
     expect(again.map((x) => x.move)).toEqual([first.move, first.move]);
     expect(verifyAtt(at.publicKeyHex, "cd".repeat(32), again[1]!)).toBe(true);
-    // a different ply (or position) is a new decision
+    // the same position under another ply is the SAME decision (probing other ply values consumes the same slot); another position is a new one
     const other = await at.attest(req({ ply: 14 }));
-    expect(calls()).toBe(2);
+    expect(calls()).toBe(1);
     expect(other.ply).toBe(14);
+    expect(other.move).toBe(first.move);
+    const next = await at.attest(req({ fen: FEN_E4, history: ["e2e4"], side: "black" }));
+    expect(calls()).toBe(2);
+    expect(next.positionHash).not.toBe(first.positionHash);
   });
 
   it("an answer the model gives that is not legal is counted; no legal move after three tries is attested as a decline", async () => {
@@ -92,7 +98,7 @@ describe("P4-01 gateway-attested single-shot moves", () => {
   it("refuses malformed requests and has no model to ask when the route is unconfigured (HTTP)", async () => {
     const { at } = attestorWith(() => ({ move: "e2e4", comment: "" }));
     await expect(at.attest(req({ configRoot: "xyz" }))).rejects.toThrow(/configRoot/);
-    await expect(at.attest(req({ legalMoves: [] }))).rejects.toThrow(/legalMoves/);
+    await expect(at.attest(req({ fen: "not a fen" }))).rejects.toThrow(/fen/);
     await expect(at.attest(req({ ply: -1 }))).rejects.toThrow(/ply/);
   });
 });
@@ -101,7 +107,7 @@ describe("P4-01 HTTP route", () => {
   let server: Server;
   let url: string;
   const g = makeGateway({ anthropic: answer({ move: "e2e4", comment: "" }) });
-  const attestor = new Attestor(SEED, (input, requestId) => g.gateway.run("headline_chess", input, { requestId }), () => "claude-haiku-5-5");
+  const attestor = new Attestor(SEED, (input, requestId) => g.gateway.run("headline_chess", input, { requestId, decision: true }), () => "claude-haiku-5-5");
   beforeAll(async () => {
     const gw = makeGateway({ anthropic: answer({ move: "e2e4", comment: "" }) });
     (gw.gateway as unknown as { deps: { attestor: Attestor } }).deps.attestor = attestor;
@@ -288,7 +294,7 @@ void usage;
 describe("restricted callers", () => {
   it("a house-style token (coach_pick, headline_chess) reads the fingerprint and asks for attestations; it cannot read usage; an agents-style token may screen questions", async () => {
     const gw = makeGateway({ anthropic: answer({ move: "e2e4", comment: "" }) });
-    const attestor = new Attestor(SEED, (input, requestId) => gw.gateway.run("headline_chess", input, { requestId }), () => "claude-haiku-5-5");
+    const attestor = new Attestor(SEED, (input, requestId) => gw.gateway.run("headline_chess", input, { requestId, decision: true }), () => "claude-haiku-5-5");
     (gw.gateway as unknown as { deps: { attestor: Attestor } }).deps.attestor = attestor;
     const s = createGatewayServer({ gateway: gw.gateway, token: "admin-token-123456789", callers: [{ name: "house", token: "house-token-123456789", jobs: ["coach_pick", "headline_chess"] }, { name: "agents", token: "agents-token-12345678", jobs: ["question_check"] }] });
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));

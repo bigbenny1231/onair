@@ -68,8 +68,10 @@ async function readBody(req: IncomingMessage, max: number): Promise<unknown> {
  *   GET  /v1/fingerprint  hash of routes, model ids, prompts, schemas and deterministic screens, plus the attestation public key
  *   GET  /v1/limits       verdict frame limits (min, max, creator Grade M default)
  *   POST /v1/question_screen        {question, context?} -> {pass, reasons, matches}   deterministic grader-phrase / injection screen (no model, free)
- *   POST /v1/attest/headline_move   {configRoot, windowId, ply, gameId, fen, side, legalMoves, history, deadlineMs?} -> {attestation, key}
- *                                   gateway-signed single-shot model move, once per (position, ply)
+ *   POST /v1/attest/headline_move   {configRoot, windowId, ply, fen, history, side?, mode?} -> {attestation, key, proof}
+ *                                   gateway-signed single-shot model move, decided once per (position, game) in a hash-chained log. The legal
+ *                                   moves come from the FEN, the deadline is the committed one (request legalMoves/deadlineMs are ignored); a
+ *                                   timeout, cap or outage answers 503 and signs nothing. mode "local" = the re-derivable local model.
  *   GET  /healthz
  */
 export function createGatewayServer(opts: ServerOptions): Server {
@@ -101,11 +103,12 @@ export function createGatewayServer(opts: ServerOptions): Server {
         if (!mayRun("headline_chess")) return send(res, 403, { error: "this token may not run that job" });
         const attestor = opts.gateway.attestor;
         if (!attestor) return send(res, 503, { error: "move attestation is not configured (GATEWAY_ATTEST_KEY_FILE)" });
+        // The body's legalMoves and deadlineMs (older callers still send them) are ignored: the gateway derives the legal moves from the FEN
+        // and applies its own committed deadline (P4-01).
         const body = (await readBody(req, max)) as Record<string, unknown>;
-        const deadlineMs = typeof body.deadlineMs === "number" && body.deadlineMs > 0 ? body.deadlineMs : undefined;
         try {
-          const attestation = await attestor.attest(body as never, deadlineMs);
-          return send(res, 200, { attestation, key: attestor.publicKeyHex });
+          const { proof, ...attestation } = await attestor.attest(body as never);
+          return send(res, 200, { attestation, key: attestor.publicKeyHex, proof });
         } catch (e) {
           if (e instanceof AttestError) return send(res, e.status, { error: e.message });
           throw e;

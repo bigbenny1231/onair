@@ -1,8 +1,9 @@
 import { resolve } from "node:path";
 import { loadConfig, DEFAULT_ROUTES_PATH, type Env } from "./config.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { Attestor, parseSeed } from "./attest.js";
 import { Gateway } from "./gateway.js";
+import { LocalHeadline } from "./headline-local.js";
 import { Ledger } from "./ledger.js";
 import { JsonLogger, type Logger } from "./log.js";
 import { AnthropicProvider } from "./providers/anthropic.js";
@@ -64,11 +65,22 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
   let attestor: Attestor | undefined;
   const attestKeyFile = env.GATEWAY_ATTEST_KEY_FILE?.trim();
   if (attestKeyFile && !dryRun) {
+    // The key is a secret file only this container reads: refuse a file other users can read (set GATEWAY_ATTEST_KEY_MODE_CHECK=off only
+    // where the platform mounts secrets world-readable inside a private container).
+    if (env.GATEWAY_ATTEST_KEY_MODE_CHECK !== "off" && process.platform !== "win32" && (statSync(attestKeyFile).mode & 0o077) !== 0) {
+      throw new Error(`${attestKeyFile} is readable by group or others: chmod 0600 it (the attestation key must be readable by this service only)`);
+    }
+    // P4-01 independence: the re-derivable local model, pinned by its manifest digest. Off unless both values are set.
+    const localModel = env.GATEWAY_HEADLINE_LOCAL_MODEL?.trim();
+    const localManifest = env.GATEWAY_HEADLINE_LOCAL_MANIFEST?.trim();
+    const local = localModel && localManifest ? new LocalHeadline({ baseUrl: env.OLLAMA_URL ?? "http://ollama:11434", model: localModel, manifest: localManifest }) : null;
     attestor = new Attestor(
       parseSeed(readFileSync(attestKeyFile, "utf8")),
-      (input, requestId, deadlineMs) => gateway.run("headline_chess", input, { requestId, ...(deadlineMs ? { deadlineMs } : {}), caller: "attest" }),
+      (input, requestId) => gateway.run("headline_chess", input, { requestId, caller: "attest", decision: true }),
       (alias) => (alias ? config.models[alias]?.id ?? alias : "none"),
       env.GATEWAY_ATTEST_CACHE_PATH ?? (ledgerPath === "none" ? null : resolve(dataDir, "attest.jsonl")),
+      undefined,
+      local,
     );
   }
   gateway = new Gateway({ config, ledger, providers, logger: log, dryRun, ...(attestor ? { attestor } : {}) });
@@ -78,5 +90,5 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
     !config.models["gemini-vision"]?.id ? "GEMINI_VISION_MODEL" : null,
     !attestor ? "GATEWAY_ATTEST_KEY_FILE (headline moves are not attested: Real-mode streams open no calls on LLM headline games)" : null,
   ].filter(Boolean);
-  return { gateway, token, logger: log, dryRun, missing, release: () => { ledger.releaseLease(); attestor?.release(); } };
+  return { gateway, token, logger: log, dryRun, missing, attestor, release: () => { ledger.releaseLease(); attestor?.release(); } };
 }
