@@ -86,6 +86,7 @@ fn setup() -> Env {
     let (auth, feed) = register_creator(&mut svm);
     CUR.with(|c| c.set(p::creator(&auth.pubkey())));
     bond(&mut svm, &auth, 0, 1_000 * PTS_UNIT);
+    use_zero_cluster_tag(&mut svm);
     Env { svm, core, verdict_key, auth, feed }
 }
 

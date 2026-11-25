@@ -93,6 +93,7 @@ import {
   getRevokeSessionInstruction,
   getSetConfigInstructionAsync,
   getSetExtraConfigInstructionAsync,
+  getSetHouseParamsInstructionAsync,
   getSetStreamInstruction,
   getSettleCallInstruction,
   getStartRideInstructionAsync,
@@ -129,6 +130,7 @@ import {
   parseRevokeSessionInstruction,
   parseSetConfigInstruction,
   parseSetExtraConfigInstruction,
+  parseSetHouseParamsInstruction,
   parseSetStreamInstruction,
   parseSettleCallInstruction,
   parseStartRideInstruction,
@@ -187,6 +189,7 @@ import {
   type ParsedRevokeSessionInstruction,
   type ParsedSetConfigInstruction,
   type ParsedSetExtraConfigInstruction,
+  type ParsedSetHouseParamsInstruction,
   type ParsedSetStreamInstruction,
   type ParsedSettleCallInstruction,
   type ParsedStartRideInstruction,
@@ -201,6 +204,7 @@ import {
   type RevokeSessionInput,
   type SetConfigAsyncInput,
   type SetExtraConfigAsyncInput,
+  type SetHouseParamsAsyncInput,
   type SetStreamInput,
   type SettleCallInput,
   type StartRideAsyncInput,
@@ -357,6 +361,7 @@ export enum OnairCallsEvent {
   CreatorFeesClaimed,
   ExtraConfigSet,
   FeesSwept,
+  HouseParamsSet,
   HouseVoidPenalized,
   HouseVoidRecorded,
   RemainderSwept,
@@ -551,6 +556,17 @@ export function identifyOnairCallsEvent(
     )
   ) {
     return OnairCallsEvent.FeesSwept;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([92, 67, 105, 118, 123, 229, 116, 75]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsEvent.HouseParamsSet;
   }
   if (
     containsBytes(
@@ -851,6 +867,7 @@ export enum OnairCallsInstruction {
   RevokeSession,
   SetConfig,
   SetExtraConfig,
+  SetHouseParams,
   SetStream,
   SettleCall,
   StartRide,
@@ -1187,6 +1204,17 @@ export function identifyOnairCallsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([68, 39, 173, 74, 95, 242, 248, 38]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCallsInstruction.SetHouseParams;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([189, 45, 254, 69, 57, 28, 178, 135]),
       ),
       0,
@@ -1356,6 +1384,9 @@ export type ParsedOnairCallsInstruction<
   | ({
       instructionType: OnairCallsInstruction.SetExtraConfig;
     } & ParsedSetExtraConfigInstruction<TProgram>)
+  | ({
+      instructionType: OnairCallsInstruction.SetHouseParams;
+    } & ParsedSetHouseParamsInstruction<TProgram>)
   | ({
       instructionType: OnairCallsInstruction.SetStream;
     } & ParsedSetStreamInstruction<TProgram>)
@@ -1586,6 +1617,13 @@ export function parseOnairCallsInstruction<TProgram extends string>(
         ...parseSetExtraConfigInstruction(instruction),
       };
     }
+    case OnairCallsInstruction.SetHouseParams: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCallsInstruction.SetHouseParams,
+        ...parseSetHouseParamsInstruction(instruction),
+      };
+    }
     case OnairCallsInstruction.SetStream: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1811,6 +1849,11 @@ export type OnairCallsPluginInstructions = {
     input: SetExtraConfigAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSetExtraConfigInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setHouseParams: (
+    input: SetHouseParamsAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSetHouseParamsInstructionAsync> &
     SelfPlanAndSendFunctions;
   setStream: (
     input: SetStreamInput,
@@ -2109,6 +2152,14 @@ export function onairCallsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getSetExtraConfigInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          setHouseParams: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetHouseParamsInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

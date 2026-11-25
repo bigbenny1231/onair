@@ -102,7 +102,7 @@ fn house_lock_records_drand_round() {
     assert_eq!(c.watch_starts_at, m::drand_round_time(round).unwrap());
     assert!(c.watch_starts_at >= lock_at + 2 && c.watch_starts_at < lock_at + 5);
     assert_eq!(c.watch_ends_at, c.watch_starts_at + 30);
-    assert_eq!(c.reveal_deadline, c.watch_ends_at + m::REVEAL_GRACE_SECS);
+    assert_eq!(c.reveal_deadline, c.watch_ends_at + onair_calls::state::REVEAL_GRACE_DEFAULT_SECS);
     assert_eq!(c.secret_hash, window_hash(&call));
     // the window was sealed on onair_proof when the call opened
     let w: onair_proof::Commitment = env.get(&env.wpda(&call));
@@ -802,7 +802,8 @@ fn randomized_flows_keep_invariants() {
         }
         env.check_conservation();
         let pick = rng.below(10);
-        let out = if pick < 4 { outcome::YES } else if pick < 8 { outcome::NO } else { outcome::VOID };
+        // N2: a house verdict is never VOID (a house void is a no-reveal void that slashes the bond; see tests/p1r2.rs).
+        let out = if pick < 4 { outcome::YES } else if pick < 8 || house_round { outcome::NO } else { outcome::VOID };
         finish(&mut env, &call, out);
         let c = env.call(&call);
         // claim everyone; winners never below stake, payouts never above pool

@@ -243,6 +243,90 @@ impl Env {
         self.send(&[ix], &k, &[])
     }
 
+    /// A position's claim on an overturned call's dispute budget (permissionless crank).
+    pub fn claim_dispute_payout(&mut self, call: &Pubkey, owner: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let verdict = self.vpda(call);
+        let ix = calls_ix(
+            onair_calls::accounts::ClaimDisputePayout {
+                stream: c.stream,
+                call: *call,
+                position: position_pda(call, owner),
+                wallet: wallet_pda(owner, s.mode),
+                verdict,
+                dispute: h::p::dispute(&verdict),
+                core_config: core_config_pda(),
+                caller_auth: caller_auth(),
+                core_vault_auth: h::p::vault_auth(),
+                dispute_pool: h::p::dispute_pool(s.mode),
+                treasury: treasury_pda(s.mode),
+                escrow: escrow_pda(s.mode),
+                token_program: anchor_spl::token::spl_token::ID,
+                core_program: onair_core::ID,
+            },
+            onair_calls::instruction::ClaimDisputePayout {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    /// sweep_dispute_remainder with the Dispute account left out, whatever the call had.
+    pub fn sweep_dispute_remainder_omit_dispute(&mut self, call: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let verdict = self.vpda(call);
+        let ix = calls_ix(
+            onair_calls::accounts::SweepDisputeRemainder {
+                stream: c.stream,
+                call: *call,
+                verdict,
+                dispute: None,
+                core_config: core_config_pda(),
+                caller_auth: caller_auth(),
+                core_program: onair_core::ID,
+            },
+            onair_calls::instruction::SweepDisputeRemainder {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    /// Admin: the round-2 stake limits and the reveal grace (0 = default).
+    pub fn set_house_params(&mut self, call_cap: u16, wallet_cap: u16, reserve: u16, real_wallet_cap: u16, grace: i64) -> TxResult {
+        let admin = self.admin.insecure_clone();
+        let ix = calls_ix(
+            onair_calls::accounts::SetConfig { admin: kp(&admin), config: config_pda() },
+            onair_calls::instruction::SetHouseParams {
+                house_call_cap_bps: call_cap,
+                house_wallet_cap_bps: wallet_cap,
+                house_reserve_bps: reserve,
+                real_wallet_cap_bps: real_wallet_cap,
+                reveal_grace_secs: grace,
+            },
+        );
+        self.send(&[ix], &admin, &[])
+    }
+
+    /// core sweep_dispute_pool (the core admin) of `amount` into a fresh token account of the mode's mint.
+    pub fn admin_sweep_pool(&mut self, mode: u8, amount: u64) -> TxResult {
+        let admin = self.stack.core.admin.insecure_clone();
+        let mint = if mode == 0 { self.pts_mint } else { NATIVE };
+        let to = h::token_account(&mut self.svm, &mint, &admin.pubkey(), 0);
+        let ix = h::ix(
+            h::CORE_ID,
+            onair_core::accounts::SweepDisputePool {
+                admin: admin.pubkey(),
+                config: h::p::config(),
+                vault_auth: h::p::vault_auth(),
+                dispute_pool: h::p::dispute_pool(mode),
+                to,
+                token_program: h::TOKEN_ID,
+            },
+            onair_core::instruction::SweepDisputePool { mode, amount },
+        );
+        h::send(&mut self.svm, &[ix], &admin, &[])
+    }
+
     pub fn sweep_dispute_remainder(&mut self, call: &Pubkey) -> TxResult {
         let c = self.call(call);
         let verdict = self.vpda(call);

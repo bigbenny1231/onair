@@ -638,8 +638,15 @@ impl Env {
         (c, s, ride, [core.0, core.1, core.2, core.3], sentinel)
     }
 
+    /// N2: the onair_core vault owner / bond vault / dispute pool a house call's no-reveal void slashes through (settle_call and
+    /// void_forward carry them whenever the house call has anything staked).
+    pub fn house_pool_accounts(&self, s: &st::Stream, c: &st::Call) -> Option<(Pubkey, Pubkey, Pubkey)> {
+        (s.is_house && c.exposure > 0).then(|| (h::p::vault_auth(), h::p::bond_vault(s.mode), h::p::dispute_pool(s.mode)))
+    }
+
     pub fn ix_settle(&self, call: &Pubkey) -> Instruction {
-        let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
+        let (c, s, ride, core, sn) = self.settle_like_accounts(call);
+        let house_pool = self.house_pool_accounts(&s, &c);
         let window_pda = self.wpda(call);
         calls_ix(
             onair_calls::accounts::SettleCall {
@@ -660,8 +667,11 @@ impl Env {
                 sentinel_treasury: sn[3],
                 escrow: sn[4],
                 grantee_auth: sn[5],
-                token_program: sn[6],
+                token_program: sn[6].or(house_pool.is_some().then_some(spl_token::ID)),
                 vaults_program: sn[7],
+                core_vault_auth: house_pool.map(|p| p.0),
+                bond_vault: house_pool.map(|p| p.1),
+                dispute_pool: house_pool.map(|p| p.2),
             },
             onair_calls::instruction::SettleCall {},
         )
@@ -700,7 +710,8 @@ impl Env {
     }
 
     pub fn void_forward(&mut self, signer: &Keypair, call: &Pubkey) -> TxResult {
-        let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
+        let (c, s, ride, core, sn) = self.settle_like_accounts(call);
+        let house_pool = self.house_pool_accounts(&s, &c);
         let ix = calls_ix(
             onair_calls::accounts::VoidForward {
                 signer: kp(signer),
@@ -718,9 +729,12 @@ impl Env {
                 sentinel_treasury: sn[3],
                 escrow: sn[4],
                 grantee_auth: sn[5],
-                token_program: sn[6],
+                token_program: sn[6].or(house_pool.is_some().then_some(spl_token::ID)),
                 vaults_program: sn[7],
                 verdict: self.vpda(call),
+                core_vault_auth: house_pool.map(|p| p.0),
+                bond_vault: house_pool.map(|p| p.1),
+                dispute_pool: house_pool.map(|p| p.2),
             },
             onair_calls::instruction::VoidForward {},
         );
@@ -871,7 +885,8 @@ impl Env {
         let r = self.ride(ride);
         let s = self.stream(&r.stream);
         let rung = (r.rung_call != Pubkey::default()).then_some(r.rung_call);
-        let core = if rung.is_some() { self.core_group(&s) } else { (None, None, None, None) };
+        // N6: join_ride always carries the stream's creator (its feed key cannot ride); the rest of the core group rides along too.
+        let core = self.core_group(&s);
         calls_ix(
             onair_calls::accounts::JoinRide {
                 signer: *signer,

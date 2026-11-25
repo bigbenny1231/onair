@@ -74,9 +74,12 @@ pub const RIDE_CLAIM_ESCAPE_SECS: i64 = 90 * 24 * 3600;
 /// P1-11: how long after settling a call's dispute remainder can still be swept (onair_proof closes the Dispute 120 days
 /// after the ruling, so the sweep window ends before it).
 pub const SWEEP_WINDOW_SECS: i64 = 100 * 24 * 3600;
-/// P1-04: a house call that reaches its reveal deadline unrevealed voids AND slashes this share (bps) of its players'
-/// stake from the house bond into the dispute pool, claimable by that call's players on top of their refund.
-pub const HOUSE_VOID_PENALTY_BPS: u64 = 1_000;
+/// P1-04 / N2: a house call that reaches its reveal deadline unrevealed voids AND slashes this share (bps) of its players'
+/// stake from the house bond into the dispute pool (atomically, inside the void itself), claimable by that call's players
+/// on top of their refund. 100%: a house stake is bounded by the bond (exposure <= cap x bond), so the slash is collectible
+/// and withholding a reveal after seeing the outcome can never pay (the operator's crony gains at most what the operator's
+/// own bond loses).
+pub const HOUSE_VOID_PENALTY_BPS: u64 = 10_000;
 /// P1-04: among a house stream's last HOUSE_VOID_WINDOW resolved calls, this many no-reveal voids close the stream to new
 /// calls (`HouseVoidRate`) until HOUSE_VOID_COOLOFF_SECS pass since the last one.
 pub const HOUSE_VOID_WINDOW: u32 = 20;
@@ -85,6 +88,21 @@ pub const HOUSE_VOID_COOLOFF_SECS: i64 = 3_600;
 /// P1-01: per-call pot ceiling in Real mode when CallsConfig.real_pot_cap is 0 (5 SOL). A Real call opens only while the
 /// Real resolver registry stakes at least this much wSOL.
 pub const REAL_POT_CAP_DEFAULT: u64 = 5_000_000_000;
+/// N8: how long after the watch window ends a house operator may still reveal before the call voids (and the bond is slashed)
+/// when `CallsConfig.reveal_grace_secs` is 0. Admin can set 30..=REVEAL_GRACE_MAX_SECS (`set_house_params`).
+pub const REVEAL_GRACE_DEFAULT_SECS: i64 = 120;
+pub const REVEAL_GRACE_MIN_SECS: i64 = 30;
+/// Must stay equal to onair_proof::params::REVEAL_GRACE_MAX_SECS (pinned by a test): the proof program bounds a Call verdict's
+/// latency with it.
+pub const REVEAL_GRACE_MAX_SECS: i64 = 600;
+/// N3: defaults of the house stake limits, as basis points of the house bond's exposure cap (bond x core exposure_cap_bps):
+/// the players of one house call may stake at most `HOUSE_CALL_CAP_BPS`, one wallet at most `HOUSE_WALLET_CAP_BPS` of it on
+/// one call, and the last `HOUSE_RESERVE_BPS` of the cap is kept for the next seed / rung (a bettor cannot fill it).
+pub const HOUSE_CALL_CAP_BPS: u16 = 2_500;
+pub const HOUSE_WALLET_CAP_BPS: u16 = 500;
+pub const HOUSE_RESERVE_BPS: u16 = 1_000;
+/// N4: default share (bps) of the Real per-call pot cap one wallet may stake on one call.
+pub const REAL_WALLET_CAP_BPS: u16 = 2_500;
 /// P1-13: how long a Call may stay delegated to the ER before anyone can pull it back (`undelegate_stale_call`).
 pub const ER_MAX_SECS: i64 = 6 * 3600;
 
@@ -104,11 +122,38 @@ pub struct CallsConfig {
     pub real_pot_cap: u64,
     /// P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused).
     pub er_validator: Pubkey,
+    // ---- appended (round 2: N3, N4, N8) ----
+    /// N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS).
+    pub house_call_cap_bps: u16,
+    /// N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS).
+    pub house_wallet_cap_bps: u16,
+    /// N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS).
+    pub house_reserve_bps: u16,
+    /// N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS).
+    pub real_wallet_cap_bps: u16,
+    /// N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS).
+    pub reveal_grace_secs: i64,
 }
 
 impl CallsConfig {
     pub fn pot_cap(&self) -> u64 {
         if self.real_pot_cap == 0 { REAL_POT_CAP_DEFAULT } else { self.real_pot_cap }
+    }
+    pub fn house_call_cap_bps(&self) -> u64 {
+        if self.house_call_cap_bps == 0 { HOUSE_CALL_CAP_BPS as u64 } else { self.house_call_cap_bps as u64 }
+    }
+    pub fn house_wallet_cap_bps(&self) -> u64 {
+        if self.house_wallet_cap_bps == 0 { HOUSE_WALLET_CAP_BPS as u64 } else { self.house_wallet_cap_bps as u64 }
+    }
+    pub fn house_reserve_bps(&self) -> u64 {
+        if self.house_reserve_bps == 0 { HOUSE_RESERVE_BPS as u64 } else { self.house_reserve_bps as u64 }
+    }
+    pub fn real_wallet_cap(&self) -> u64 {
+        let bps = if self.real_wallet_cap_bps == 0 { REAL_WALLET_CAP_BPS as u64 } else { self.real_wallet_cap_bps as u64 };
+        (self.pot_cap() as u128 * bps as u128 / 10_000) as u64
+    }
+    pub fn reveal_grace(&self) -> i64 {
+        if self.reveal_grace_secs == 0 { REVEAL_GRACE_DEFAULT_SECS } else { self.reveal_grace_secs }
     }
 }
 

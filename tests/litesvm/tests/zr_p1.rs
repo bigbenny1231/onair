@@ -163,10 +163,13 @@ fn p1_01_real_open_needs_stake_capacity_and_pools_stay_under_the_cap() {
     ok(env.set_extra_config(4 * SOL, Pubkey::default()));
     let (r, call) = env.open_real(&c, &stream);
     ok(r);
-    let (y, n) = (env.real_user(6 * SOL), env.real_user(6 * SOL));
-    ok(env.place_real(&y, &call, YES, 3 * SOL));
-    ok(env.place_real(&n, &call, NO, SOL)); // 4 SOL: exactly the cap
-    assert_err(env.place_real(&y, &call, YES, 1), E::PotCapExceeded);
+    // N4: one wallet holds at most 25% of the cap on a call, so four wallets fill the 4 SOL
+    let ws: Vec<Keypair> = (0..5).map(|_| env.real_user(2 * SOL)).collect();
+    for w in &ws[..3] {
+        ok(env.place_real(w, &call, YES, SOL));
+    }
+    ok(env.place_real(&ws[3], &call, NO, SOL)); // 4 SOL: exactly the cap
+    assert_err(env.place_real(&ws[4], &call, YES, 1), E::PotCapExceeded);
     // raising the cap above the staked capacity closes new opens again
     ok(env.set_extra_config(5 * SOL, Pubkey::default()));
     env.warp(12);
@@ -188,7 +191,7 @@ fn p1_02_late_verdict_is_refused_and_the_call_voids() {
     let mut env = Env::new();
     let (c, _stream, call, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
     let cc = env.call(&call);
-    let latest = cc.watch_ends_at + onair_math::calls::REVEAL_GRACE_SECS + onair_math::calls::STALE_VOID_SECS;
+    let latest = cc.watch_ends_at + onair_proof::params::VERDICT_LATEST_SECS;
     let auth = kp(&c);
     // inside the bound a verdict still lands (checked below on a sibling call); one second past it YES is refused
     env.set_time(latest + 1);
@@ -208,7 +211,7 @@ fn p1_02_verdict_on_the_last_second_still_lands() {
     let mut env = Env::new();
     let (c, _stream, call, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
     let cc = env.call(&call);
-    let latest = cc.watch_ends_at + onair_math::calls::REVEAL_GRACE_SECS + onair_math::calls::STALE_VOID_SECS;
+    let latest = cc.watch_ends_at + onair_proof::params::VERDICT_LATEST_SECS;
     env.set_time(latest);
     let r = env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::YES, 0);
     h::ok(r);
@@ -243,6 +246,10 @@ fn p1_02_update_params_keeps_the_exit_delay_above_the_dispute_window() {
     let too_long = onair_proof::params::EXIT_DELAY_SECS; // 6 h: 6 h > 960 s + 6 h fails
     h::expect_code(env.send(&[upd(too_long)], &admin, &[]), pe(ProofError::DisputeWindowTooLong));
     ok(env.send(&[upd(1_800)], &admin, &[]));
+    // P1-02 (markets): the market verdict bound (2 h) is the larger one, so the window must stay below the exit delay less it
+    let edge = onair_proof::params::EXIT_DELAY_SECS - onair_proof::params::MARKET_VERDICT_LATEST_SECS;
+    h::expect_code(env.send(&[upd(edge)], &admin, &[]), pe(ProofError::DisputeWindowTooLong));
+    ok(env.send(&[upd(edge - 1)], &admin, &[]));
 }
 
 // ====================================================================== P1-06 disputer ATA rent grief
@@ -496,7 +503,7 @@ fn p1_02_void_verdict_is_accepted_after_the_bound() {
     let mut env = Env::new();
     let (c, _stream, call, _y, _n) = locked_call(&mut env, 100 * UNIT, 100 * UNIT);
     let cc = env.call(&call);
-    env.set_time(cc.watch_ends_at + onair_math::calls::REVEAL_GRACE_SECS + onair_math::calls::STALE_VOID_SECS + 500);
+    env.set_time(cc.watch_ends_at + onair_proof::params::VERDICT_LATEST_SECS + 500);
     h::ok(env.stack.settle_feed(&mut env.svm, &kp(&c), &call, onair_proof::grade::FEED, 0, outcome::VOID, 0));
 }
 
@@ -576,8 +583,8 @@ fn p1_03_overturn_compensates_the_sentinel_seed() {
 
 // ====================================================================== P1-04 house void penalty, void rate, staff barred
 
-/// A house call that voided because the house never revealed slashes 10% of the players' stake off the house bond, and the
-/// players take it pro rata on top of their refund.
+/// A house call that voided because the house never revealed slashes the players' whole stake off the house bond (N2: in the
+/// void itself, nothing to crank), and the players take it pro rata on top of their refund.
 #[test]
 fn p1_04_withheld_reveal_pays_the_players_a_penalty() {
     let mut env = Env::new();
@@ -594,17 +601,16 @@ fn p1_04_withheld_reveal_pays_the_players_a_penalty() {
     // too early: the call is not even settled
     assert!(env.penalize_house_void(&call).is_err(), "not voided yet");
     env.set_time(cc.reveal_deadline + 1);
-    ok(env.settle(&call));
     let bond0 = env.creator_acct(&stream).bond[0];
-    ok(env.penalize_house_void(&call));
-    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 4 * UNIT, "10% of the 40-point stake");
+    ok(env.settle(&call));
+    assert_eq!(bond0 - env.creator_acct(&stream).bond[0], 40 * UNIT, "100% of the 40-point stake, slashed by the void itself");
     assert_err(env.penalize_house_void(&call), E::NoPenalty);
     ok(env.claim(&call, &kp(&y)));
     ok(env.claim(&call, &kp(&n)));
     ok(env.claim_void_penalty(&call, &kp(&y)));
     ok(env.claim_void_penalty(&call, &kp(&n)));
-    assert_eq!(env.balance(&kp(&y)), 1000 * UNIT + 3 * UNIT, "refund plus 30/40 of the penalty");
-    assert_eq!(env.balance(&kp(&n)), 1000 * UNIT + UNIT, "refund plus 10/40 of the penalty");
+    assert_eq!(env.balance(&kp(&y)), 1000 * UNIT + 30 * UNIT, "refund plus 30/40 of the penalty");
+    assert_eq!(env.balance(&kp(&n)), 1000 * UNIT + 10 * UNIT, "refund plus 10/40 of the penalty");
     assert_err(env.claim_void_penalty(&call, &kp(&y)), E::AlreadyClaimed);
     env.check_conservation();
 }

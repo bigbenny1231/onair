@@ -35,6 +35,7 @@ export * from "./releaseCallExposure";
 export * from "./revokeSession";
 export * from "./setConfig";
 export * from "./setExtraConfig";
+export * from "./setHouseParams";
 export * from "./setStream";
 export * from "./settleCall";
 export * from "./startRide";

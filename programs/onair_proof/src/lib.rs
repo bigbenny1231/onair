@@ -182,12 +182,22 @@ pub mod params {
     pub const FRAME_REPLACE_GRACE_SECS: i64 = 120;
     /// P1-09: dispute-floor shards.
     pub const FLOOR_SHARDS: usize = 16;
-    /// P1-15: a Grade M verdict takes the fast path only when the subject's pot is at most this (10 SOL-equivalent:
-    /// 1,000 points in Play, 10 SOL in Real); above it the verdict goes to a review panel.
-    pub const DEFAULT_AI_FAST_MAX_POT: [u64; 2] = [1_000 * PTS_UNIT, 10_000_000_000];
+    /// P1-15: a Grade M verdict takes the fast path only when the subject's pot is at most this (1,000 points in Play,
+    /// 2 SOL in Real, N5); above it the verdict goes to a review panel.
+    /// N5: the Real ceiling (2 SOL) sits below onair_calls' default per-call pot cap (5 SOL), so a Real call above 2 SOL always
+    /// goes to a review panel; it used to equal 10 SOL, above the cap, so the gate never fired for a Real call.
+    pub const DEFAULT_AI_FAST_MAX_POT: [u64; 2] = [1_000 * PTS_UNIT, 2_000_000_000];
     /// P1-02: the longest a Call verdict (other than VOID) may be written after the call's watch window ended:
     /// the house reveal grace plus the stale-void wait. With the dispute window it stays under EXIT_DELAY_SECS.
-    pub const VERDICT_LATEST_SECS: i64 = onair_math::calls::REVEAL_GRACE_SECS + onair_math::calls::STALE_VOID_SECS;
+    pub const VERDICT_LATEST_SECS: i64 = REVEAL_GRACE_MAX_SECS + onair_math::calls::STALE_VOID_SECS;
+    /// P1-02 (market subjects): the longest a MarketLink verdict other than VOID may be written after the market's `end_ts`
+    /// (2 hours). Beyond it a market can only void (a VOID verdict now, or `void_stale` after 2 days), so open-to-final stays
+    /// under EXIT_DELAY_SECS for markets too (it was unbounded for them).
+    pub const MARKET_VERDICT_LATEST_SECS: i64 = 2 * 3600;
+    /// N8: the longest reveal grace onair_calls lets its admin configure (`CallsConfig.reveal_grace_secs`, default 120 s); the
+    /// latest-verdict bound above uses it, so any configured grace keeps open-to-final under EXIT_DELAY_SECS. Pinned equal to
+    /// `onair_calls::state::REVEAL_GRACE_MAX_SECS` by a test.
+    pub const REVEAL_GRACE_MAX_SECS: i64 = 600;
     /// Call `phase` byte offset (the Call is SETTLED or VOIDED from 2), read raw by close_verdict.
     pub const CALL_PHASE_OFFSET: usize = 80;
 }
@@ -215,7 +225,8 @@ pub struct SubjectInfo {
     pub not_before: i64,
     /// A Grade C answer must have been committed before this (a call's `lock_at`, a market's `end_ts`).
     pub commit_by: i64,
-    /// P1-02: a Call verdict other than VOID is refused after this (watch end + reveal grace + stale-void wait).
+    /// P1-02: a Call or MarketLink verdict other than VOID is refused after this (a call's watch end + the largest reveal grace
+    /// + the stale-void wait; a market's end + MARKET_VERDICT_LATEST_SECS).
     pub latest: Option<i64>,
     /// When the subject's window ended (a call's `watch_ends_at`, a market's `end_ts`).
     pub window_end: i64,
@@ -248,7 +259,7 @@ pub fn subject_info(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<Subj
             mode: data[params::MARKET_LINK_MODE_OFFSET],
             not_before: end_ts,
             commit_by: end_ts,
-            latest: None,
+            latest: Some(end_ts.saturating_add(params::MARKET_VERDICT_LATEST_SECS)),
             window_end: end_ts,
             pot: u64_at(&data, params::MARKET_LINK_LP_OFFSET).ok(),
         }));
@@ -1019,7 +1030,20 @@ pub mod onair_proof {
         c.penalty_pool_real = 0;
         c.notice_secs = params::NOTICE_SECS;
         c.ai_fast_max_pot = params::DEFAULT_AI_FAST_MAX_POT;
-        c.cluster_tag = [0u8; 32];
+        // N7: the cluster tag is derived here, never zero, so the settle message is always bound to a cluster. It mixes this
+        // program, the admin and the clock at init (slot and the epoch's start time differ between clusters); the settler
+        // reads it from this account (`clusterTagOf`) and `update_extra_params` can replace it with the genesis hash.
+        let clock = Clock::get()?;
+        c.cluster_tag = solana_sha256_hasher::hashv(&[
+            b"onair_proof_cluster_v1",
+            crate::ID.as_ref(),
+            ctx.accounts.admin.key().as_ref(),
+            &clock.slot.to_le_bytes(),
+            &clock.unix_timestamp.to_le_bytes(),
+            &clock.epoch_start_timestamp.to_le_bytes(),
+            &clock.epoch.to_le_bytes(),
+        ])
+        .to_bytes();
         c.bump = ctx.bumps.proof_config;
         c.auth_bump = ctx.bumps.proof_auth;
         c.caller_bump = Pubkey::find_program_address(&[seeds::CALLER_AUTH], &crate::ID).1;
@@ -1055,6 +1079,8 @@ pub mod onair_proof {
     ) -> Result<()> {
         require!(real_resolver_stake > 0, ProofError::BadParams);
         require!((0..=3_600).contains(&notice_secs), ProofError::BadParams);
+        // N7: replay protection is never switched off: an all-zero tag is refused.
+        require!(cluster_tag != [0u8; 32], ProofError::BadParams);
         let c = &mut ctx.accounts.proof_config;
         c.real_resolver_stake = real_resolver_stake;
         c.notice_secs = notice_secs;
@@ -1081,7 +1107,8 @@ pub mod onair_proof {
         // P1-02: a call is never open-to-final longer than a resolver's exit delay (writers refuse a non-VOID Call
         // verdict after watch end + VERDICT_LATEST_SECS), so no verdict can outlive every resolver who could hear it.
         require!(
-            params::EXIT_DELAY_SECS > params::VERDICT_LATEST_SECS.saturating_add(dispute_window),
+            params::EXIT_DELAY_SECS
+                > params::VERDICT_LATEST_SECS.max(params::MARKET_VERDICT_LATEST_SECS).saturating_add(dispute_window),
             ProofError::DisputeWindowTooLong
         );
         let c = &mut ctx.accounts.proof_config;
@@ -1298,6 +1325,9 @@ pub mod onair_proof {
         let info = check_subject_mode(&subject, mode, outcome_, ctx.remaining_accounts)?;
         let creator = &ctx.accounts.creator;
         if grade_ == grade::REPLAY {
+            // N2: a drand-derived (replay) outcome is YES or NO, never VOID: a VOID "verdict" would refund a call the house
+            // withholds at no cost. (A house call needing a void takes the no-reveal path, which slashes the bond.)
+            require!(outcome_ != outcome::VOID, ProofError::BadOutcome);
             require!(creator.is_house, ProofError::HouseOnly);
             let w = ctx.accounts.window.as_ref().ok_or(ProofError::WindowNotRevealed)?;
             require!(w.revealed && w.kind == commit_kind::WINDOW, ProofError::WindowNotRevealed);
@@ -1546,8 +1576,13 @@ pub mod onair_proof {
         // P1-09: the floor is the latest of the 16 DisputeFloorShard PDAs, passed (in order) as trailing accounts.
         let others = reg.entries.iter().enumerate().filter(|(i, e)| *i != idx && e.weight > 0).count();
         let hard_free = free_at.checked_add(params::MAX_FLOOR_LOCK_SECS).ok_or(ProofError::MathOverflow)?;
-        let floor = floor_until(ctx.remaining_accounts)?;
-        require!(others >= params::REAL_MIN_RESOLVERS || t >= floor || t >= hard_free, ProofError::ResolversNeeded);
+        // N9: the floor shards matter only while the registry would drop below REAL_MIN_RESOLVERS before the hard release; with
+        // enough other resolvers (the usual case) none of the 16 shard accounts has to be passed, so the transaction stays
+        // small. In the thin case all 16 are required, in order, as before (they are fixed addresses: put them in a lookup table).
+        if others < params::REAL_MIN_RESOLVERS && t < hard_free {
+            let floor = floor_until(ctx.remaining_accounts)?;
+            require!(t >= floor, ProofError::ResolversNeeded);
+        }
         let amount = ctx.accounts.resolver.stake;
         reg.total_stake = reg.total_stake.saturating_sub(amount);
         reg.entries.swap_remove(idx);

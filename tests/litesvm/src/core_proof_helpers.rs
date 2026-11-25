@@ -232,6 +232,20 @@ pub fn fetch<T: AccountDeserialize>(svm: &LiteSVM, addr: &Pubkey) -> T {
     T::try_deserialize(&mut a.data.as_slice()).unwrap()
 }
 
+/// N7: `initialize` derives a non-zero cluster tag. Fixtures that were signed over the all-zero tag (the Bridge vectors, proof.rs's
+/// hand-built messages) set the tag back to zero in the test chain; the tag itself is tested in tests/p1r2.rs.
+pub fn use_zero_cluster_tag(svm: &mut LiteSVM) {
+    use anchor_lang::AccountSerialize;
+    let addr = p::proof_config();
+    let mut cfg: onair_proof::ProofConfig = fetch(svm, &addr);
+    cfg.cluster_tag = [0u8; 32];
+    let mut data = Vec::new();
+    cfg.try_serialize(&mut data).unwrap();
+    let mut acc = svm.get_account(&addr).unwrap();
+    acc.data = data;
+    svm.set_account(addr, acc).unwrap();
+}
+
 pub fn exists(svm: &LiteSVM, addr: &Pubkey) -> bool {
     svm.get_account(addr).map(|a| a.lamports > 0).unwrap_or(false)
 }

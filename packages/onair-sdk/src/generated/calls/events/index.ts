@@ -21,6 +21,7 @@ export * from "./claimed";
 export * from "./creatorFeesClaimed";
 export * from "./extraConfigSet";
 export * from "./feesSwept";
+export * from "./houseParamsSet";
 export * from "./houseVoidPenalized";
 export * from "./houseVoidRecorded";
 export * from "./remainderSwept";
