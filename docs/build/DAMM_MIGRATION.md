@@ -30,7 +30,7 @@ by address, so a cluster may use its own config: `dammMigrated({ dammConfig })` 
 - `resolveMigratedDamm(read, { coin, extraConfigs? })` reads the coin, its DBC pool and config, and the DAMM pool account, and answers `not-migrated`,
   `bound` (already bound), `not-found` (no candidate config has a DAMM pool that names the coin's mints and the derived vault) or `ok`.
   It never names a vault it has not checked: the DAMM pool account must be owned by DAMM and carry the derived mints and vaults.
-- `bindMigratedDammVaultIx(read, { signer, coin })` builds `bind_damm_vault` for a graduated coin (signer: the coins config's admin or keeper), or says why not.
+- `bindMigratedDammVaultIx(read, { signer, coin })` builds `bind_damm_vault` for a graduated coin (permissionless since R3-6: the program derives the vault from the DBC config's migration fee option and accepts no other), or says why not.
 
 A keeper pass: for each coin whose `damm_base_vault` is unset, call `bindMigratedDammVaultIx`; send the instruction when it has one.
 

@@ -203,3 +203,21 @@ relay accepts only its own (`RELAY_PUBLIC_ORIGIN`), so a signature collected by 
 (RT-E-10). The relay checks the signature against the address, then rotates
 the nonce, so one signature signs in one socket once. It carries no amount, no instruction and nothing a
 program accepts; it only names the wallet that speaks in chat.
+
+
+## Pack key message (v2, final integration)
+
+The creator's wallet signs this text (Ed25519, deterministic) and the signature is the only secret the pack's master key is derived from. It is domain separated: a
+signature of anything else cannot decrypt a pack, and the text itself tells the signer it must not be signed for another site.
+
+```
+Onair pack key v2
+This only unlocks the answers of your own question pack on this device. It sends nothing and costs nothing.
+Never sign it for another site: with this signature anyone can read your answers before you reveal them.
+app: <the page's origin>
+pack: <pack root, 64 lowercase hex>
+```
+
+Lines are joined with `\n`, no trailing newline. The first save of a pack signs it twice and refuses a wallet whose two signatures differ (the key could not be
+derived again). A pack sealed before this (`"Onair pack key v1:<root>"`) still opens, with one extra signature. The indexer serves a pack backup's ciphertext only to the
+session of the wallet that stored it (`GET /v1/pack-backups/:commitment` with the `POST /v1/follows/session` token).

@@ -100,6 +100,10 @@ jobs:
             echo "$p present, upgrade authority is the deployer"
           done
           rm -f "$RUNNER_TEMP/readonly.json"
+      - name: Preflight, the DAMM v2 migration config accounts exist on this cluster
+        # Read only, no key. bind_damm_vault derives a graduated coin's DAMM v2 pool from DAMM_V2_MIGRATION_CONFIGS (Meteora's published config addresses):
+        # if this cluster's DAMM v2 uses others, graduation and every bind would fail later. Fails here, before anything is written, with what to change.
+        run: node scripts/chain/devnet-preflight.mjs --rpc "$RPC"
       - name: Decrypt the deployer key and any existing operational keys
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}

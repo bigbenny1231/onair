@@ -16,7 +16,6 @@ profile `wave2`). It needs RPC and a fee-paying keypair, not the database.
 | `KEEPER_CLOSE_EVERY_PASSES` | 15 | the closeouts and vault-queue phases run on the first pass and then every N passes |
 | `KEEPER_CLOSE_BUDGET` | 25 | most `close_*` sent in one closeouts pass |
 | `KEEPER_WITHDRAW_BATCH` | 5 | withdrawal requests per `process_withdrawals` transaction |
-| `DAMM_V2_CONFIGS` | unset | the DAMM v2 config(s) the DBC config migrates to, `<migration_fee_option>:<config>` or a bare address, comma separated; used to derive a graduated coin's DAMM pool and vault (below). Unset: the vault is found from the migration transaction alone |
 
 ## One pass
 
@@ -121,17 +120,19 @@ that would be refused is not sent. Rent goes back to whoever paid it (the progra
 | closeouts | coin whose DBC pool migrated to DAMM v2 and has no `damm_base_vault` | `bind_damm_vault` (below) |
 | vaults | queue head ready, vault not paused, NAV not marked this second, the owner's collateral token account exists | `process_withdrawals` (up to `KEEPER_WITHDRAW_BATCH` requests per transaction) |
 
-**Binding the DAMM vault (NF-7).** `bind_damm_vault` only checks that the vault is a base-mint token account owned by the cp-amm pool authority, and anyone
-can create such an account with their own DAMM pool, so the keeper binds only the vault of THE migrated pool. It reads the coin's DBC pool (`is_migrated`,
-its config and base mint) and DBC config (`migration_option` must be 1, DAMM v2), then finds the pool two ways that must agree when both are available:
-(1) derivation from `DAMM_V2_CONFIGS`: pool = cp-amm PDA `["pool", config, max(mintA, mintB), min(mintA, mintB)]`, base vault = PDA
-`["token_vault", baseMint, pool]`, the pool account must exist and be owned by cp-amm; (2) the successful DBC `migration_damm_v2` transaction in the virtual pool's
-history (accounts `pool`, `token_a_vault`, `token_b_vault` at the positions in `idls/dbc.json`; only the DBC program can run it for that pool). The vault is
-then read from chain (token program owned, mint, owner = the cp-amm pool authority) before `bind_damm_vault` is sent with the keeper key (it must be the
-config admin or keeper). A coin that has not migrated is looked at again every 10 minutes; DAMM v1 coins are skipped for good. The seeds are the cp-amm
-program's (config pools); the first real migration on devnet is the place to confirm `DAMM_V2_CONFIGS` (the config is account 0 of the DBC instruction's
-remaining accounts) and that the derivation and the transaction agree (the keeper logs `DAMM vault found ... via`). The SDK's chain-side helper for the same
-derivation, when it lands, uses the same seeds.
+**Binding the DAMM vault (NF-7, R3-6).** `bind_damm_vault` is permissionless and binds only the base vault of THE migrated pool, which it derives itself: the DAMM v2
+config is `DAMM_V2_MIGRATION_CONFIGS[migration_fee_option]` of the coin's DBC config (a table in the program, mirrored in `packages/onair-sdk/src/damm.ts` and
+`services/indexer/src/keeper/damm.ts`; a test pins the three together), the pool is the cp-amm PDA `["pool", config, max(mintA, mintB), min(mintA, mintB)]` and the vault
+`["token_vault", baseMint, pool]`. The keeper reads the coin's DBC pool (`is_migrated`, its config and base mint) and DBC config (`migration_option` must be 1, DAMM v2),
+derives the same vault, requires the pool account to exist and be owned by cp-amm and, when the DBC `migration_damm_v2` transaction is in the virtual pool's history,
+that it names the same pool and vault (a mismatch binds nothing). The vault is read from chain (token program owned, mint, owner = the cp-amm pool authority) and
+`bind_damm_vault` is sent with `dbc_config` = the coin's config. A coin that has not migrated is looked at again every 10 minutes; DAMM v1 coins are skipped for good.
+If a cluster's DAMM v2 uses other config accounts than the table, the bind is refused on chain: `scripts/chain/devnet-preflight.mjs` (a step of devnet-bootstrap before
+any write) checks that they exist with the content DBC's migration needs.
+
+**Dispute panels (R3-1).** An OPEN dispute's panel is drawn first thing in every pass (phase `disputes`), the moment its committed slot has passed; a slot hash that aged
+out is recommitted at once, even when the lapse is due. The keeper lapses a dispute (`lapse_dispute`, VOID with no slash) only when the program itself answered
+`NotEnoughResolvers`, never on a transport error or any other refusal. A lapse that someone else sends after 6 h with no panel drawn is only possible when nobody drew one.
 
 Positions are only closed once their owner has claimed; an unclaimed position keeps its call open (the owner's claim comes first).
 
