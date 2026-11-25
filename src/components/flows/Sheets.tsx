@@ -57,7 +57,7 @@ function ProofBody({ callId, streamId }: { callId: string; streamId: string }) {
     if (r.trust) setTrust(r.trust);
     setAttest(r.attest);
     setReplay(r.ok ? "ok" : "bad");
-    toast({ title: r.ok ? (r.method === "signature chain" ? "Signatures match" : "Replay matches") : "Replay does not match", body: r.detail ?? (r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute."), tone: r.ok ? "yes" : "no" });
+    toast({ title: r.ok ? (r.method === "signature chain" ? "Signatures match" : r.independent === false ? "Replay matches, operator-trusted moves" : "Replay matches") : "Replay does not match", body: r.detail ?? (r.ok ? `Re-ran ${b.checkpoints.length} checkpoints from seed · state hash ${r.hash.slice(0, 10)}…` : "The posted state hash differs. Open a dispute."), tone: r.ok ? "yes" : "no" });
   };
   const verifyClip = async () => {
     setClip("running");
