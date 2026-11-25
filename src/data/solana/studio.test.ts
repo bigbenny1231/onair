@@ -114,15 +114,16 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
+function setup(o: { calls?: Route; credit?: Route; config?: Route; text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route; storage?: ReturnType<typeof memStorage> } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
-    "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
+    "/studio/config": o.config ?? (() => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } })),
     "/studio/streams/stop": () => ({ body: { stopped: true } }),
     "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
     "/studio/streams/key-abc-123456": () => ({ body: { running: true, frames: 4, lastFrameAt: T0 * 1000 } }),
-    "/studio/calls": (b) => ({ body: { callId: JSON.parse(b.message).payload.callId } }),
+    "/studio/calls": o.calls ?? ((b) => ({ body: { callId: JSON.parse(b.message).payload.callId } })),
+    ...(o.credit ? { "/studio/credit": o.credit } : {}),
     ...(o.screen ? { "/studio/screen-coin": o.screen } : {}),
     ...(o.text ? { "/studio/text": o.text } : {}),
     ...(o.relay ? { "/bridges/": o.relay } : {}),
@@ -415,6 +416,38 @@ describe("Show pack and host console", () => {
     const pack = await a.shows.commitPack({ title: "kept", questions: QS });
     const b = mk();
     expect(b.shows.pack()).toMatchObject({ id: pack.id, root: pack.root });
+  });
+});
+
+describe("fin-off2: a creator without a real bond prepays its frame-proof fee from its own wallet", () => {
+  const PAYER = "3aDoXVVpFcmS5ApSEPZNnai4Q3d6RuRKxSghs78Q8Pn7";
+  const QS = [{ q: "Is the line over 20 people?", answer: "YES" as const }, { q: "Is the skewer squid?", answer: "NO" as const }];
+  it("the worker's credit_required refusal is kept (not silently dropped), payFrameFees sends one transfer to the payer, posts its signature and registers the waiting calls", async () => {
+    let credited = 0; const registered: string[] = []; let refuse = true;
+    const { port, studio, shows, http } = setup({
+      config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp", payer: PAYER, callFeeLamports: 2_500_000, minBondLamports: 100_000_000 } }),
+      calls: (b) => { const id = JSON.parse(b.message).payload.callId; if (refuse) return { status: 400, body: { error: "credit_required: this creator has no bond" } }; registered.push(id); return { body: { callId: id } }; },
+      credit: (b) => { credited += 1; expect(JSON.parse(b.message).payload.feeTx).toBe("sig-transfer"); refuse = false; return { body: { credit: 50_000_000 } }; },
+    });
+    const sent: { to: string; lamports: bigint }[] = [];
+    port.sendLamports = async (to, lamports) => { sent.push({ to, lamports }); return "sig-transfer"; };
+    await studio.goLive();
+    await shows.commitPack({ title: "t", questions: QS });
+    const o = await shows.open(0);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(shows.frameFees!()).toMatchObject({ unfunded: 1, perCallLamports: 2_500_000, payer: PAYER, minBondLamports: 100_000_000 });
+    const r = await shows.payFrameFees!();
+    expect(sent).toEqual([{ to: PAYER, lamports: 2_500_000n * 20n }]); // one transfer, to the payer, never more than asked
+    expect(credited).toBe(1);
+    expect(registered).toEqual([o.callId]); // the waiting call was registered after the payment
+    expect(r).toMatchObject({ remaining: 0 });
+    expect(shows.frameFees!()).toBeUndefined();
+    expect(http.calls.some((c) => c.url.endsWith("/studio/credit"))).toBe(true);
+  });
+  it("a wallet that cannot send, or a worker that does not take prepaid fees, says so in plain words", async () => {
+    const { studio, shows } = setup();
+    await studio.goLive();
+    await expect(shows.payFrameFees!()).rejects.toThrow(/does not take prepaid frame fees/);
   });
 });
 

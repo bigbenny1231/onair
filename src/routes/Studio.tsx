@@ -576,8 +576,8 @@ function ShowPackScreen() {
 
 /* ---------------- Host console ---------------- */
 const useHostCalls = () => {
-  const [v, setV] = useState(() => ({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: api.shows.disputes?.() ?? [] }));
-  useEffect(() => api.shows.subscribe(() => setV({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: [...(api.shows.disputes?.() ?? [])] })), []);
+  const [v, setV] = useState(() => ({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: api.shows.disputes?.() ?? [], fees: api.shows.frameFees?.() }));
+  useEffect(() => api.shows.subscribe(() => setV({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: [...(api.shows.disputes?.() ?? [])], fees: api.shows.frameFees?.() })), []);
   return v;
 };
 function HostConsole() {
@@ -595,10 +595,12 @@ function HostConsole() {
     </div>
   );
   const disputes = live.disputes;
+  const fees = live.fees;
   return (
     <div className="space-y-6">
     <div className="surface rounded-[24px] p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-h3">Host console</h2><p className="mt-1 text-[13px] text-fg-3">{pack.title} · open a question as a 30-second call, then reveal. The program re-hashes the answer before it pays.</p></div><Chip tone="yes"><Icon name="lock" size={12} />Pack sealed</Chip></div>
+      {fees && <p className="mt-3 text-[12.5px] text-fg-3">Frame proofs for {fees.unfunded} call{fees.unfunded === 1 ? " is" : "s are"} waiting. Only creators with a bond of {(fees.minBondLamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL or more have the proof fee covered; yours is {(fees.perCallLamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL a call, paid from your wallet.<Button variant="ghost" size="sm" className="ml-1" onClick={async () => { try { const r = await api.shows.payFrameFees!(); toast({ title: "Frame fees paid", body: `${r.calls} calls prepaid`, tone: "yes" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Pay for 20 calls</Button></p>}
       <div className="mt-5 divide-y divide-line-1">
         {pack.questions.map((q, i) => {
           const h = live.calls[i];

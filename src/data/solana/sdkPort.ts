@@ -21,7 +21,7 @@ const opt = (a: string) => (a === DEFAULT ? undefined : a);
 const ws = (rpc: string, wsUrl: string) => wsUrl || rpc.replace(/^http/, "ws");
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 /** System program transfer, so the owner can top a session key up inside the approval of the action it signs. */
-const transferLamports = (from: TransactionSigner, to: Address, lamports: bigint): Instruction => {
+export const transferLamports = (from: TransactionSigner, to: Address, lamports: bigint): Instruction => {
   const data = new Uint8Array(12); const dv = new DataView(data.buffer); dv.setUint32(0, 2, true); dv.setBigUint64(4, lamports, true);
   return { programAddress: SYSTEM_PROGRAM, accounts: [{ address: from.address, role: AccountRole.WRITABLE_SIGNER, signer: from } as never, { address: to, role: AccountRole.WRITABLE }], data };
 };

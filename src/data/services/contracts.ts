@@ -276,6 +276,10 @@ export interface ShowService {
   recoverPack?(): Promise<ShowPack | undefined>;
   /** Solana mode: the backups the last recoverPack() found but could not open or read (a pack sealed under a key this wallet cannot reproduce, a service error), root and reason. */
   recoverIssues?(): { root: string; reason: string }[];
+  /** Solana mode: calls whose frame proofs the worker could not take because this creator has no real bond (the worker's payer covers bonded creators only); undefined when none are waiting. */
+  frameFees?(): { unfunded: number; perCallLamports: number; payer: string; minBondLamports: number } | undefined;
+  /** Solana mode: prepay the frame fee of `calls` calls from the creator's own wallet (one transfer to the worker's payer), then register the waiting calls. */
+  payFrameFees?(calls?: number): Promise<{ credit: number; paid: number; calls: number; remaining: number }>;
   /** Solana mode: back the sealed pack up to the indexer again after a failed backup; gives the backup state. */
   backupPack?(): Promise<{ state: "saved" | "failed"; reason?: string; at: number } | undefined>;
   /**

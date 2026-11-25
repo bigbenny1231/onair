@@ -16,6 +16,7 @@ import { generateKeyPairSigner, type Address, type Instruction, type Transaction
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { TxResult, Unsub } from "./port";
+import { transferLamports } from "./sdkPort";
 import type { WalletManager } from "./wallet";
 
 /** Plain copy for creatorPerpListable's reasons. */
@@ -59,6 +60,8 @@ export interface StudioPort {
   nowSecs(): number;
   /** Sign a UTF-8 message with the connected wallet (Studio requests to the proof worker and the agents). */
   signMessage(message: Uint8Array): Promise<Uint8Array>;
+  /** Send lamports from the connected wallet (a creator without a bond prepays its frame-proof fees to the worker's payer); gives the signature. */
+  sendLamports?(to: string, lamports: bigint): Promise<string>;
 
   coreParams(): Promise<CoreParams | undefined>;
   creator(authority: string): Promise<CreatorAccount | undefined>;
@@ -149,6 +152,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     connect: () => wallet.connect(),
     nowSecs: () => viewer.nowSecs(),
     signMessage: (m) => wallet.signMessage(m),
+    async sendLamports(to, lamports) { return (await send([transferLamports(signer(), A(to), lamports)], 50_000)).signature; },
 
     async coreParams() {
       const c = await read.coreConfig(await pda.core.config());

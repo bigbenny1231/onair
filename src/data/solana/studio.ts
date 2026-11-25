@@ -103,6 +103,10 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; emit(); };
   let workerKeys: string[] | undefined;
   let streamKey: string | undefined;
+  /** The worker's payer and per-call fee (GET /studio/config): a creator without a real bond prepays its calls' frame proofs to it. */
+  let feeInfo: { payer: string; callFeeLamports: number; minBondLamports: number } | undefined;
+  /** Calls the worker did not register because this creator has no bond and no prepaid credit; they are registered after payFrameFees(). */
+  const unfunded = new Map<string, { openAt: number; lockAt: number; watchEndsAt: number }>();
 
   async function json<T>(url: string, init?: RequestInit): Promise<T> {
     const r = await http(url, init);
@@ -114,11 +118,24 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
 
+  /**
+   * Posts open_call to the proof worker. A creator without a real bond is not covered by the worker's payer (`credit_required`): the call is kept in
+   * `unfunded` and the host console offers to prepay its frame fee (payFrameFees), instead of the call silently having no frame proof.
+   */
+  async function postOpenCall(callId: string, window: { openAt: number; lockAt: number; watchEndsAt: number }) {
+    if (!streamKey) return;
+    try {
+      await post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId, ...window }, now(), d.audience));
+      unfunded.delete(callId);
+    } catch (e) {
+      if (/credit_required/.test(errText(e))) { unfunded.set(callId, window); void workerConfig().catch(() => undefined).then(() => showEmit()); showEmit(); }
+    }
+  }
   /** Tell the proof worker about a call on the creator's session so its frames are hashed and rooted (best effort: the call itself is already on chain). */
   async function registerWithWorker(callId: string) {
     if (!streamKey) return;
     const c = await port.call(callId);
-    if (c) await post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
+    if (c) await postOpenCall(callId, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
   }
 
   /**
@@ -150,8 +167,9 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
   async function workerConfig() {
     if (!workerKeys) {
-      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/config`);
+      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config`);
       workerKeys = c.feedKeys;
+      if (c.payer) feeInfo = { payer: c.payer, callFeeLamports: Number(c.callFeeLamports ?? 0), minBondLamports: Number(c.minBondLamports ?? 0) };
     }
     return workerKeys;
   }
@@ -600,6 +618,25 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       return (pack as StoredPack & { backup?: { state: "saved" | "failed"; reason?: string; at: number } }).backup;
     },
     recoverIssues: () => [...recoverIssues],
+    frameFees: () => (unfunded.size && feeInfo ? { unfunded: unfunded.size, perCallLamports: feeInfo.callFeeLamports, payer: feeInfo.payer, minBondLamports: feeInfo.minBondLamports } : undefined),
+    async payFrameFees(calls = 20) {
+      if (!feeInfo) await workerConfig();
+      if (!feeInfo || !feeInfo.callFeeLamports) throw new Error("This worker does not take prepaid frame fees");
+      if (!port.sendLamports) throw new Error("This wallet connection cannot send the payment");
+      await ensureOwner();
+      const n = Math.max(unfunded.size, Math.min(200, Math.max(1, Math.floor(calls))));
+      const sig = await port.sendLamports(feeInfo.payer, BigInt(feeInfo.callFeeLamports) * BigInt(n));
+      // the worker looks the transfer up on chain: it may not see it for a moment
+      let credit = 0, last: unknown;
+      for (let i = 0; i < 8; i++) {
+        try { credit = (await post<{ credit: number }>(`${d.proofUrl}/studio/credit`, await signStudio(port, "add_credit", { feeTx: sig }, now(), d.audience))).credit; last = undefined; break; }
+        catch (e) { last = e; if (!/not found/.test(errText(e))) break; await new Promise((res) => setTimeout(res, 1500)); }
+      }
+      if (last) throw new Error(`Your payment went through (${sig}) but the worker has not credited it yet: ${errText(last)}. Try again in a moment; it will not be charged twice.`);
+      for (const [callId, w] of [...unfunded]) await postOpenCall(callId, w);
+      showEmit();
+      return { credit, paid: Number(feeInfo.callFeeLamports) * n, calls: n, remaining: unfunded.size };
+    },
     async recoverPack() {
       const owner = await ensureOwner();
       if (!d.indexerUrl || !port.commitmentsOf) return undefined;
@@ -657,7 +694,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       void publishQuestion(stream, q).catch(() => undefined);
       if (streamKey) {
         const c = await port.call(r.call);
-        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
+        if (c) void postOpenCall(r.call, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
       }
       watchCall(i, r.call);
       await refreshCall(i); showEmit();
@@ -680,7 +717,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (!published) throw new Error("Your call is open but its question could not be published to the indexer, so your Bridge cannot judge it. It will void when its window ends; try again.");
       if (streamKey) {
         const c = await port.call(r.call);
-        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now(), d.audience)).catch(() => undefined);
+        if (c) void postOpenCall(r.call, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
       }
       return { callId: r.call, question };
     },
