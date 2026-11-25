@@ -81,7 +81,7 @@ export async function dammTokenVaultPda(client: OnairClient, mint: string, pool:
 
 export interface BindCoin { base_mint: string; quote_mint: string; dbc_config: string; pool: string; damm_base_vault: string }
 export type DammResolution =
-  | { ok: true; vault: string; pool: string; via: ("derivation" | "migration_tx")[] }
+  | { ok: true; vault: string; pool: string; via: ("derivation" | "migration_tx")[]; /** R4 (NF-C): set when the pool was NOT created under the program's table config; bind it with bind_damm_vault_from_pool and this DAMM config */ fromPoolConfig?: string }
   /** `final`: this coin will never be bound (not DAMM v2); otherwise try again later. */
   | { ok: false; reason: string; final?: boolean };
 
@@ -107,7 +107,7 @@ async function vaultOk(client: OnairClient, vault: string, mint: string, authori
 }
 
 /** The accounts the DBC migration_damm_v2 transaction for `virtualPool` used (pool and both vaults), or null when none is found in the pool's recent history. */
-export async function migrationFromHistory(history: DammHistory, virtualPool: string, maxPages = 3, pageSize = 200): Promise<{ pool: string; vaults: string[]; baseMint: string; quoteMint: string } | null> {
+export async function migrationFromHistory(history: DammHistory, virtualPool: string, maxPages = 3, pageSize = 200): Promise<{ pool: string; vaults: string[]; baseMint: string; quoteMint: string; keys: string[] } | null> {
   let before: string | undefined;
   for (let page = 0; page < maxPages; page++) {
     const sigs = await history.signaturesFor(virtualPool, pageSize, before);
@@ -128,7 +128,7 @@ export async function migrationFromHistory(history: DammHistory, virtualPool: st
         if (at(MIGRATION_ACCOUNT_INDEX.virtual_pool) !== virtualPool) continue;
         const pool = at(MIGRATION_ACCOUNT_INDEX.pool), a = at(MIGRATION_ACCOUNT_INDEX.token_a_vault), b = at(MIGRATION_ACCOUNT_INDEX.token_b_vault);
         const baseMint = at(MIGRATION_ACCOUNT_INDEX.base_mint), quoteMint = at(MIGRATION_ACCOUNT_INDEX.quote_mint);
-        if (pool && a && b && baseMint && quoteMint) return { pool, vaults: [a, b], baseMint, quoteMint };
+        if (pool && a && b && baseMint && quoteMint) return { pool, vaults: [a, b], baseMint, quoteMint, keys };
       }
     }
     before = sigs[sigs.length - 1];
@@ -173,9 +173,20 @@ export async function resolveDammVault(client: OnairClient, coin: BindCoin, opt:
       }
     }
   }
+  // R4 (NF-C): DBC migrated the coin under a DAMM v2 config that is not the program's table entry: the table derivation finds nothing but the
+  // migration transaction names the pool. The config is whichever account of that transaction derives exactly that pool; bind_damm_vault_from_pool
+  // makes the program itself verify it (config owned by DAMM v2 with DBC's pool authority as creator, the pool's own mints and vault).
+  let fromPoolConfig: string | undefined;
+  if (found.size === 1 && !via.includes("derivation") && mig) {
+    for (const k of new Set(mig.keys)) {
+      if (k === coin.base_mint || k === coin.quote_mint || k === mig.pool) continue;
+      if ((await dammPoolPda(client, k, coin.base_mint, coin.quote_mint)) === mig.pool) { fromPoolConfig = k; break; }
+    }
+    if (!fromPoolConfig) return { ok: false, reason: "the migrated DAMM v2 pool is not under the program's config table and its config is not named in the migration transaction; nothing bound" };
+  }
   if (found.size === 0) return { ok: false, reason: "migrated DAMM v2 pool not found (the table config's pool does not exist yet)" };
   if (found.size > 1) return { ok: false, reason: `the derivation and the migration transaction name different pools (${[...found.values()].join(", ")}); nothing bound` };
   const [vault, pool] = [...found.entries()][0]!;
   if (!(await vaultOk(client, vault, coin.base_mint, authority))) return { ok: false, reason: "derived vault is not a base-mint token account owned by the DAMM v2 pool authority (yet)" };
-  return { ok: true, vault, pool, via };
+  return { ok: true, vault, pool, via, ...(fromPoolConfig ? { fromPoolConfig } : {}) };
 }

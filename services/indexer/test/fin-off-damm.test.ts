@@ -61,7 +61,7 @@ async function world(o: { option?: number; feeOption?: number; migrated?: boolea
     // the DBC migration_damm_v2 transaction: 25 accounts per idls/dbc.json
     const accountsAt: Record<number, string> = { [MIGRATION_ACCOUNT_INDEX.virtual_pool]: dbcPoolAddr, [MIGRATION_ACCOUNT_INDEX.pool]: pool, [MIGRATION_ACCOUNT_INDEX.base_mint]: baseMint, [MIGRATION_ACCOUNT_INDEX.quote_mint]: quoteMint, [MIGRATION_ACCOUNT_INDEX.token_a_vault]: baseVault, [MIGRATION_ACCOUNT_INDEX.token_b_vault]: quoteVault };
     const idxs = Object.keys(accountsAt).map(Number).sort((a, b) => a - b);
-    const keys = [await key(), DBC_PROGRAM, ...idxs.map((i) => accountsAt[i]!)];
+    const keys = [await key(), DBC_PROGRAM, ...idxs.map((i) => accountsAt[i]!), dammConfig]; // the DAMM config rides the cp-amm CPI of the migration
     const ixAccounts = new Array(25).fill(0);
     idxs.forEach((i, n) => (ixAccounts[i] = 2 + n));
     const data = base58Encode(Uint8Array.from([...DBC_MIGRATION_DAMM_V2_DISCRIMINATOR, 0, 0]));
@@ -131,7 +131,7 @@ describe("resolveDammVault", () => {
     const a = await world({ withTx: false });
     expect(await resolveDammVault(a.c, a.c.coins.get(a.coin), { history: a.c.hist, configTable: a.table })).toMatchObject({ ok: true, vault: a.baseVault, via: ["derivation"] });
     const b = await world({ v0: true });
-    expect(await resolveDammVault(b.c, b.c.coins.get(b.coin), { history: b.c.hist, configTable: NO_TABLE })).toMatchObject({ ok: true, vault: b.baseVault, via: ["migration_tx"] });
+    expect(await resolveDammVault(b.c, b.c.coins.get(b.coin), { history: b.c.hist, configTable: NO_TABLE })).toMatchObject({ ok: true, vault: b.baseVault, via: ["migration_tx"], fromPoolConfig: b.dammConfig });
   });
   it("a config for another fee option is not used; a wrong config finds no pool", async () => {
     const w = await world({ withTx: false });
@@ -169,6 +169,21 @@ describe("resolveDammVault", () => {
 });
 
 describe("keeper: bind_damm_vault", () => {
+  it("R4 (NF-C): a pool migrated under a config outside the program's table binds through bind_damm_vault_from_pool with that config", async () => {
+    const w = await world({ withConfig: false });
+    const acts = await w.keeper.closeouts(NOW);
+    expect(bindActs(acts)[0]).toMatchObject({ ok: true, target: w.coin });
+    expect(w.c.sent[0]!.names).toEqual(["bind_damm_vault_from_pool"]);
+    expect(w.c.sent[0]!.accounts).toEqual({ coin: w.coin, damm_config: w.dammConfig, damm_pool: w.pool, damm_vault: w.baseVault, signer: w.signer.address });
+  });
+  it("R4: when the migration transaction does not name the config, nothing is bound outside the table", async () => {
+    const w = await world({ withConfig: false });
+    const tx: any = w.c.txs.get("migrate");
+    tx.transaction.message.accountKeys = tx.transaction.message.accountKeys.filter((k: string) => k !== w.dammConfig);
+    tx.meta.loadedAddresses.writable = tx.meta.loadedAddresses.writable.filter((k: string) => k !== w.dammConfig);
+    expect(bindActs(await w.keeper.closeouts(NOW))).toHaveLength(0);
+    expect(w.c.sent).toHaveLength(0);
+  });
   it("binds the verified vault once, signed by the keeper, with the coin and vault accounts", async () => {
     const w = await world();
     const acts = await w.keeper.closeouts(NOW);

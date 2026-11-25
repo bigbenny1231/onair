@@ -667,8 +667,12 @@ export class Keeper {
           continue;
         }
         budget.left--;
-        const a = await this.act("bind_damm_vault", coin, async () => [await this.client.ix("onair_coins", "bind_damm_vault", {}, { coin, dbc_config: c.dbc_config, damm_vault: r.vault, signer: this.signer })], 100_000);
-        this.log("keeper: DAMM vault found", { coin, vault: r.vault, pool: r.pool, via: r.via, bound: a.ok });
+        // R4 (NF-C): the table path when the pool sits under the program's config table, the verified pool path otherwise (same split as the SDK's bindMigratedDammVaultIx)
+        const name = r.fromPoolConfig ? "bind_damm_vault_from_pool" : "bind_damm_vault";
+        const a = await this.act("bind_damm_vault", coin, async () => [r.fromPoolConfig
+          ? await this.client.ix("onair_coins", "bind_damm_vault_from_pool", {}, { coin, damm_config: r.fromPoolConfig, damm_pool: r.pool, damm_vault: r.vault, signer: this.signer })
+          : await this.client.ix("onair_coins", "bind_damm_vault", {}, { coin, dbc_config: c.dbc_config, damm_vault: r.vault, signer: this.signer })], 100_000);
+        this.log("keeper: DAMM vault found", { coin, vault: r.vault, pool: r.pool, via: r.via, ix: name, bound: a.ok });
         if (a.ok) this.dammDone.add(coin);
         else this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);
         out.push(a);
