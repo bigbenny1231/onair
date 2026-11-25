@@ -127,9 +127,10 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">Screening {screening.status}{screening.sample ? " (sample)" : ""}</span>
-              {screening.signer && <span className="num text-[11.5px] text-fg-3">signed by {screening.signer.slice(0, 4)}…{screening.signer.slice(-4)}</span>}
+              {screening.signer && <span className="num min-w-0 break-words text-[11.5px] text-fg-3">signed by {/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(screening.signer) ? `${screening.signer.slice(0, 4)}…${screening.signer.slice(-4)}` : screening.signer}</span>}
             </div>
-            <div className="mt-2 space-y-1">
+            {!screenFailed && <p className="mt-1 text-[12.5px] text-fg-3">{screening.checks.filter((c) => c.pass).length} of {screening.checks.length} checks passed</p>}
+            {screenFailed && <div className="mt-2 space-y-1">
               {screening.checks.map((c) => (
                 <div key={c.id} className="flex min-w-0 items-start gap-2 text-[12.5px] leading-snug">
                   <Icon name={c.pass ? "check" : "close"} size={13} className={cn("mt-[3px] shrink-0", c.pass ? "text-yes" : "text-no")} />
@@ -137,7 +138,7 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
                   {c.detail && <span className="min-w-0 flex-1 break-words text-fg-3">· {c.detail}</span>}
                 </div>
               ))}
-            </div>
+            </div>}
           </div>
         )}
         {!screening && <p className="mt-4 text-[12.5px] text-fg-3">The screening swarm checks the name and ticker when you launch.</p>}

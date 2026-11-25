@@ -20,6 +20,8 @@ const calls = new Map<string, LiveCall>();
 const qIdx = new Map<string, number>();
 /** A question the creator typed for a stream's next call (Launch: "call"), used once by the next call that opens. */
 const pendingQ = new Map<string, string>();
+/** The creator's last question put on air, per stream: the following calls keep it until the creator puts a new one on air. */
+const onAirQ = new Map<string, string>();
 const byId = new Map<string, LiveCall>();
 /** Per call: the window result (house) or the moment (creator), fixed when the window starts. */
 const windows = new Map<string, { w?: WindowResult; cards?: CoachCard[]; moment?: number; seed?: number; from?: unknown }>();
@@ -33,7 +35,7 @@ function newCall(s: Stream, offset = 0): LiveCall {
   const qs = questions[s.id] ?? ["What happens next?"];
   const i = (qIdx.get(s.id) ?? Math.floor(Math.random() * qs.length)) % qs.length;
   qIdx.set(s.id, i + 1);
-  const question = pendingQ.get(s.id) ?? qs[i];
+  const question = pendingQ.get(s.id) ?? onAirQ.get(s.id) ?? qs[i];
   pendingQ.delete(s.id);
   const now = Date.now() - offset;
   const lock = now + OPEN_MS, watchAt = lock + (s.kind === "house" ? BEACON_MS : LOCK_MS);
@@ -196,7 +198,7 @@ export const engine = {
   removeStream(sid: string) {
     const c = calls.get(sid);
     if (c) { byId.delete(c.id); windows.delete(c.id); }
-    calls.delete(sid); qIdx.delete(sid); pendingQ.delete(sid);
+    calls.delete(sid); qIdx.delete(sid); pendingQ.delete(sid); onAirQ.delete(sid);
     const i = streams.findIndex((s) => s.id === sid);
     if (i >= 0) streams.splice(i, 1);
   },
@@ -206,6 +208,7 @@ export const engine = {
    * next call opens with it.
    */
   putOnAir(sid: string, text: string) {
+    onAirQ.set(sid, text);
     const c = calls.get(sid);
     if (c && c.status !== "resolved" && c.status !== "resolving") emit({ ...c, question: text });
     else pendingQ.set(sid, text);

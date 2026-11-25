@@ -33,6 +33,11 @@ function bondFit(st: { bond: number; exposure: number; exposureCap: number }, li
 
 const useShowPack = (): ShowPack | undefined => useSyncExternalStore(api.shows.subscribe, api.shows.pack);
 
+/** The on-air tile's label for each template kind: a call is a live call, the others name what went on air. */
+const TILE_LABEL: Record<LaunchTemplate, string> = {
+  call: "LIVE CALL", seg: "SEGMENT MARKET", ou: "OVER / UNDER MARKET", h2h: "HEAD TO HEAD", show: "GAME SHOW", perp: "SEASON PERP", chal: "VIEWER CHALLENGE", vote: "HOLDER VOTE",
+};
+
 /** Markets: pick a template, write the question, set its length and exposure, then put it on air. */
 export function Launch() {
   const st = useStudio();
@@ -119,8 +124,8 @@ export function Launch() {
         <textarea value={shown} readOnly={bridged} rows={Math.min(3, Math.max(2, Math.ceil(shown.length / 34)))} onChange={(e) => setD({ ...d, q: e.target.value })} aria-label="Question" className="mt-3 block w-full min-w-0 resize-none whitespace-normal break-words rounded-[14px] bg-white/[.04] px-4 py-3 text-[16px] font-medium leading-snug outline-none ring-1 ring-line-1 focus:ring-white/25" />
         <p className="mt-2 text-[12px] text-fg-3">{bridged ? "This exact sentence goes on chain; your Bridge settles the call from your game's signed events." : d.t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
         <Micro className="mt-7">3 · Settings</Micro>
-        <Segmented className="mt-3" value={d.dur} onChange={(v) => setD({ ...d, dur: v })} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
-        <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn" className="h-auto min-w-0 max-w-full whitespace-normal break-words py-1 text-left leading-snug">You can influence this — counts against your bond</Chip></div>
+        <Segmented className="mt-3 max-w-full overflow-x-auto scrollbar-none" value={d.dur} onChange={(v) => setD({ ...d, dur: v })} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
+        <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><p className="w-full min-w-0 break-words rounded-[10px] bg-warn/15 px-2.5 py-1.5 text-[12px] font-semibold leading-snug text-warn">You can influence this, so it counts against your bond</p></div>
         <div className="mt-5 flex items-center justify-between gap-3 text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{money(toUnit(d.exp, mode), mode)}</span></div>
         <input aria-label="Max exposure" type="range" min={0.1} max={9.5} step={0.1} value={d.exp} onChange={(e) => setD({ ...d, exp: +e.target.value })} className="rng mt-1" style={{ ["--p" as string]: `${((d.exp - 0.1) / 9.4) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
         {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}
@@ -148,7 +153,7 @@ export function Launch() {
             {own && <img src={own.stream.poster} alt="" className={cn("h-full w-full object-cover", !st.live && "grayscale-[.6] brightness-75")} />}
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/55 px-2 py-1 backdrop-blur-md"><Lamp size={8} /><span className="text-[10px] font-bold tracking-[.16em]">ON AIR</span></div>
             <AnimatePresence mode="wait"><motion.div key={shown + d.dur} initial={{ clipPath: "inset(0 100% 0 0 round 10px)" }} animate={{ clipPath: "inset(0 0% 0 0 round 10px)" }} transition={{ duration: 0.6, ease: ease.broadcast }} className="absolute bottom-3 left-3 right-3 flex overflow-hidden rounded-[10px]">
-              <div className="flex flex-col justify-center bg-tally px-2.5 text-white"><span className="text-[8.5px] font-bold tracking-[.18em]">LIVE CALL</span><span className="num text-[17px] font-bold">{d.dur === "30s" ? "0:12" : d.dur === "5m" ? "5:00" : "LIVE"}</span></div>
+              <div className="flex flex-col justify-center bg-tally px-2.5 text-white"><span className="whitespace-nowrap text-[8.5px] font-bold tracking-[.18em]">{TILE_LABEL[d.t]}</span><span className="num text-[17px] font-bold">{d.dur === "30s" ? "0:12" : d.dur === "5m" ? "5:00" : "LIVE"}</span></div>
               <div className="min-w-0 flex-1 bg-black/70 px-3 py-2 text-[13px] font-semibold leading-snug text-white backdrop-blur-xl">{shown || "Your question"}</div>
             </motion.div></AnimatePresence>
           </div>

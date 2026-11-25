@@ -36,10 +36,15 @@ export default function Studio() {
   const st = useStudio();
   const seg = pathname.replace(/^\/studio\/?/, "").split("/")[0] ?? "";
   const tabsWrap = useRef<HTMLDivElement>(null);
-  // Keep the selected tab in view in the phone tab strip whenever the route changes.
+  const hasOwn = !!own;
+  // Keep the selected tab in view in the phone tab strip on mount and on every route change (tab clicks, the bottom tab bar, deep links).
+  // The strip may mount after the profile loads, so the effect also keys on hasOwn, and runs again after the first paint.
   useEffect(() => {
-    tabsWrap.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
-  }, [pathname]);
+    const show = () => tabsWrap.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
+    show();
+    const frame = requestAnimationFrame(show);
+    return () => cancelAnimationFrame(frame);
+  }, [pathname, hasOwn]);
 
   // No profile yet: only the step 1 screen exists. Every other Studio address goes there.
   if (!own) {

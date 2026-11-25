@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { services } from "./index";
 import { engine, resolveHooks } from "./engine";
 import { toUnit } from "../math";
+import { coins as coinRegistry } from "../fixtures";
+import { SHOW_MS, VERDICT_MS } from "../timing";
+import { momentsFor } from "../../components/coins/model";
 
 const { studio, shows, coins } = services;
 const drain = async (g: AsyncGenerator<{ step: string; ok: boolean }>) => {
@@ -216,4 +219,61 @@ describe("mock creator", () => {
       spy.mockRestore();
     }
   }, 20000);
+
+  it("loads a launched Show Coin on its detail route: the lookup finds it, its price and curve read, and its holder moments render before any vote", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 1000, mode: "play" });
+    await drain(studio.launchCoin({ sym: "HAZE", name: "Haze Kitchen", pitch: "Pick the next dish", mode: "play" }));
+    const streamId = studio.own()!.stream.id;
+
+    // CoinDetail (src/routes/Coins.tsx) and the holder panels look the coin up by ticker in the same registry.
+    const coin = coinRegistry.find((c) => c.sym === "HAZE");
+    expect(coin).toBeDefined();
+    expect(coin!.votes).toEqual([]);
+    expect(services.streams.creator(coin!.creatorId)?.name).toBe("Test Kitchen");
+    expect(services.coins.price("HAZE")).toBeGreaterThan(0);
+    expect(Number.isFinite(services.coins.quote("HAZE", 0).after)).toBe(true);
+
+    // Holder moments: with no vote open there is no vote card, and the holder call still renders.
+    const moments = momentsFor(coin!, streamId);
+    expect(moments.map((m) => m.level)).toEqual([2]);
+    expect(moments[0].title).toBeTruthy();
+
+    studio.resetDemo?.();
+    expect(coinRegistry.some((c) => c.sym === "HAZE")).toBe(false);
+  });
+
+  it("keeps the creator's question on air for the following calls until the creator puts a new one on air", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    await studio.goLive();
+    const sid = "me-test_kitchen";
+    await shows.launch!({ template: "call", question: "Does the pan flip?", dur: "30s", exposure: 1, mode: "play" });
+    expect(engine.current(sid).question).toBe("Does the pan flip?");
+
+    // Move the clock past each call's verdict and the result's hold, so the engine opens the next call on its own tick.
+    const spy = vi.spyOn(Date, "now");
+    const nextRound = async () => {
+      const before = engine.current(sid);
+      spy.mockReturnValue(before.watchEndsAt + VERDICT_MS + SHOW_MS + 1000);
+      for (let i = 0; i < 80 && engine.current(sid).id === before.id; i++) await new Promise((r) => setTimeout(r, 100));
+      expect(engine.current(sid).id).not.toBe(before.id);
+    };
+    try {
+      // the first call resolves: the next call keeps the creator's question (it used to fall back to "What happens next?")
+      await nextRound();
+      expect(engine.current(sid).question).toBe("Does the pan flip?");
+      await nextRound();
+      expect(engine.current(sid).question).toBe("Does the pan flip?");
+
+      // a new question put on air replaces it for the calls after
+      await shows.launch!({ template: "call", question: "Is the pan hot?", dur: "30s", exposure: 1, mode: "play" });
+      expect(engine.current(sid).question).toBe("Is the pan hot?");
+      await nextRound();
+      expect(engine.current(sid).question).toBe("Is the pan hot?");
+    } finally {
+      spy.mockRestore();
+    }
+    studio.resetDemo?.();
+  }, 30000);
 });
