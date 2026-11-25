@@ -8,7 +8,7 @@ import { LocalTestBeacon } from "../src/drand-local.ts";
 import { lockRound, roundTimeMs } from "../src/drand.ts";
 import { bindSecret, signerFromSeed, windowEntropy } from "../src/feed.ts";
 import { HEADLINE_MODEL_IDS_PART, HEADLINE_MODEL_PART, headlineModelId, headlineModelPartValue } from "../src/headline-model.ts";
-import { ATTEST_DECLINE, ATTEST_KEY_PART, attestationMsg, engineFallbackMove, positionHashOf, type SignedAttestation } from "../src/attest.ts";
+import { ATTEST_DECLINE, ATTEST_KEY_PART, attestationMsg, attestDecisionKey, attestRecordHash, engineFallbackMove, historyHashOf, positionHashOf, type SignedAttestation } from "../src/attest.ts";
 import { hexToBytes } from "../src/bytes.ts";
 import { packProof, type Pack, type PackSecrets } from "../src/hilo/pack.ts";
 import { SAMPLE_FACT_SETS } from "../src/hilo/facts.ts";
@@ -202,7 +202,13 @@ export const attestedMoves = new Map<string, string>();
 /** The gateway decision-log head a test window commits at bind. */
 export const ATTEST_HEAD = { seq: 41, h: "ab".repeat(32) };
 
-export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; local?: boolean; modelId?: string; noModelIds?: boolean; tamper?: (a: SignedAttestation[]) => SignedAttestation[] } = {}): Promise<ReplayBundle> {
+/** What a tamper callback needs to play the part of an honest gateway signing a record the operator picked. */
+export interface AttestTamperCtx {
+  /** The gateway signs `a` (its log hash recomputed from the fields when `rehash`), exactly as the real gateway would. */
+  sign: (a: Omit<SignedAttestation, "sig">, rehash?: boolean) => SignedAttestation;
+}
+
+export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; local?: boolean; modelId?: string; noModelIds?: boolean; tamper?: (a: SignedAttestation[], ctx: AttestTamperCtx) => SignedAttestation[]; seqs?: number[]; cached?: number } = {}): Promise<ReplayBundle> {
   const windowId = opts.windowId ?? 31;
   const warm = opts.warmTicks ?? 8;
   const e = engine();
@@ -213,14 +219,30 @@ export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?
   const configRoot = houseConfigRoot(partsFor("engine-room", clock, extra));
   const atts: SignedAttestation[] = [];
   let logSeq = ATTEST_HEAD.seq, logH = ATTEST_HEAD.h;
-  const attest = (ply: number, fen: string, uci: string): void => {
-    const a = { windowId, ply, positionHash: bytesToHex(positionHashOf(fen)), illegal: 1, modelId, move: uci };
+  const mode = opts.local ? ("local" as const) : ("cloud" as const);
+  const signAtt = (a: Omit<SignedAttestation, "sig">, rehash = false): SignedAttestation => {
+    const f = rehash ? { ...a, log: { ...a.log, h: attestRecordHash({ prev: a.log.prev, seq: a.log.seq, key: attestDecisionKey(a.mode, a.positionHash, a.historyHash), move: a.move, modelId: a.modelId, illegal: a.illegal, mode: a.mode }) } } : a;
+    return { ...f, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, f))) };
+  };
+  let nth = 0;
+  const attest = (ply: number, fen: string, uci: string, moves: string[]): void => {
+    const positionHash = bytesToHex(positionHashOf(fen));
+    const historyHash = bytesToHex(historyHashOf(moves));
     attestedMoves.set(fen, uci);
-    // the gateway's decision-log line that fixed it (a head of seq 41 was committed at bind): consecutive records
-    logSeq += 1;
-    const log = { seq: logSeq, prev: logH, h: bytesToHex(sha256(utf8ToBytes(`${logH}|${logSeq}`))) };
-    logH = log.h;
-    atts.push({ ...a, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, a))), log });
+    // the gateway's decision-log line that fixed it (a head of seq 41 was committed at bind): consecutive records, each hashed like the gateway's.
+    // `cached` first plies are repeats answered from an earlier decision (a record at or below the head); `seqs` picks the numbers.
+    const i = nth++;
+    const isCached = i < (opts.cached ?? 0);
+    const seq = isCached ? 7 + i : (opts.seqs?.[i] ?? logSeq + 1);
+    const prev = isCached ? "cd".repeat(32) : logH;
+    const key = attestDecisionKey(mode, positionHash, historyHash);
+    const h = attestRecordHash({ prev, seq, key, move: uci, modelId, illegal: 1, mode });
+    const log = { seq, prev, h };
+    if (!isCached) {
+      logSeq = seq;
+      logH = h;
+    }
+    atts.push(signAtt({ windowId, ply, positionHash, historyHash, mode, log, illegal: 1, modelId, move: uci }));
   };
   const sim = await ChessSim.create(e, { seed: seed("engine attested warm"), players: [{ kind: "input", name: "Claude Haiku 5.5" }, { kind: "input", name: "Gemini Flash-Lite" }] });
   const bindState = sim.snapshot();
@@ -230,11 +252,11 @@ export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?
     if (opts.decline && !declined && s.state.tick > warm) {
       // The gateway had no legal model move: it attests a decline and the move is the deterministic engine fallback.
       declined = true;
-      attest(s.state.tick, s.fen(), ATTEST_DECLINE);
+      attest(s.state.tick, s.fen(), ATTEST_DECLINE, s.state.moves);
       return { uci: await engineFallbackMove(e, s.state.moves, s.legalMoves()), illegal: 1 };
     }
     const best = (await e.search({ moves: s.state.moves, nodes: 800 })).best;
-    attest(s.state.tick, s.fen(), best);
+    attest(s.state.tick, s.fen(), best, s.state.moves);
     return { uci: best, illegal: 1 };
   };
   for (let t = 0; t < warm; t++) await sim.step(e, llm);
@@ -248,7 +270,7 @@ export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?
     inputs.push({ offset: s.state.tick - state.tick, actor: color === "w" ? 0 : 1, payload: `move:${got.uci} ill:1` });
     return got;
   });
-  return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, clock, bind, extra, 22_000, () => (opts.tamper ? opts.tamper(atts) : atts));
+  return record(run, { channel: "engine-room", state }, { channel: "engine-room", id: q.id, text: q.text, pred: q.pred }, windowId, secret, inputs, undefined, clock, bind, extra, 22_000, () => (opts.tamper ? opts.tamper(atts, { sign: signAtt }) : atts));
 }
 
 /** Reference run: Node and every browser must produce the same three hashes. */

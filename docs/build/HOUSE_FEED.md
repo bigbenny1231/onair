@@ -63,7 +63,7 @@ reveal deadline). A beacon timeout never fires once the beacon signature is in h
 
 **Headline games (Engine Room, LLM vs LLM), zero-residual round (P4-01, P4-07, P4-11).** The model's move is picked by the AI gateway,
 so the operator must not be able to choose or re-roll it. The gateway therefore **attests** every model move: it signs
-`"ONAIR/HOUSE/ATTEST/v1" || [32] configRoot || u64 windowId || u64 ply || [32] sha256(FEN) || u16 illegal || str16 modelId || str16 move`
+`"ONAIR/HOUSE/ATTEST/v2" || [32] configRoot || u64 windowId || u64 ply || [32] sha256(FEN) || [32] sha256(moves joined by " ") || u8 mode (0 cloud, 1 local) || u64 log.seq || [32] log.prev || [32] log.h || u16 illegal || str16 modelId || str16 move` (ZR5 M2: the decision-log record and the game's hash are signed, and `verify()` recomputes the record hash `sha256(prev | seq | key | move | modelId | illegal | mode)` with `key = sha256(mode | sha256(FEN) | sha256(replayed moves))`, so a transposed history cannot give a second roll and a record number cannot be edited)
 with an Ed25519 key whose public half is the config part `gateway.attest.key` (so it is on chain before air). `ply` is the sim tick at which the
 move is played. The gateway is the only source of truth for what it signs (round 2): it derives the legal moves from the FEN itself (a request's
 `legalMoves` is ignored), requires the FEN to be a real canonical position and the sent move list to replay from the standard start to it, ignores any caller

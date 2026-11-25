@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { bytesToHex, UciClient, verify, type ReplayBundle } from "@onair/house-sim";
+import { attestDecisionKey, attestRecordHash, bytesToHex, historyHashOf, UciClient, verify, verifyAttestationSig, hexToBytes, type ReplayBundle } from "@onair/house-sim";
 import { nodeStockfishTransport } from "@onair/house-sim/node";
 import { AiGateway } from "../src/ai.ts";
 import { LoggingChainAdapter } from "../src/infra.ts";
@@ -78,7 +78,33 @@ describe("the attestation log head and a repeated position through the real gate
     if (first.attestations!.length >= 2) {
       const bad = JSON.parse(JSON.stringify(first)) as ReplayBundle;
       [bad.attestations![0]!.log, bad.attestations![1]!.log] = [bad.attestations![1]!.log, bad.attestations![0]!.log];
-      expect(failed(await verify(bad, { ...base, expectedConfigRoot: first.configRoot }))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+      // ZR5 (M2): the record is part of the gateway's signature, so swapping two records is caught as a forged attestation
+      expect(failed(await verify(bad, { ...base, expectedConfigRoot: first.configRoot })).some((n) => /signed by the pinned gateway key/.test(n))).toBe(true);
     }
   }, 600_000);
+});
+
+describe("ZR5 M2 through the real gateway: the signed record and game hash are what verify() recomputes", () => {
+  it("a real attestation verifies in house-sim; its record hash is recomputed from the replayed game; a transposed history is another signed decision", async () => {
+    const gw = realGateway();
+    const CFG = "ab".repeat(32);
+    const HA = ["g1f3", "g8f6", "b1c3", "b8c6"], HB = ["b1c3", "b8c6", "g1f3", "g8f6"];
+    const fen = "r1bqkb1r/pppppppp/2n2n2/8/8/2N2N2/PPPPPPPP/R1BQKB1R w KQkq - 4 3";
+    const a = await gw.attestor.attest({ configRoot: CFG, windowId: 1, ply: 40, fen, history: HA });
+    const b = await gw.attestor.attest({ configRoot: CFG, windowId: 1, ply: 40, fen, history: HB });
+    const key = gw.attestor.publicKeyHex;
+    for (const [x, h] of [[a, HA], [b, HB]] as const) {
+      const att = { ...x, mode: x.mode, sig: x.sig };
+      expect(verifyAttestationSig(key, hexToBytes(CFG), att)).toBe(true);
+      expect(x.historyHash).toBe(bytesToHex(historyHashOf(h)));
+      // the verifier's recomputation from the replayed game gives exactly the gateway's signed record hash
+      expect(attestRecordHash({ prev: x.log.prev, seq: x.log.seq, key: attestDecisionKey(x.mode, x.positionHash, bytesToHex(historyHashOf(h))), move: x.move, modelId: x.modelId, illegal: x.illegal, mode: x.mode })).toBe(x.log.h);
+      // a record edited after signing (or moved to another seq) no longer verifies
+      expect(verifyAttestationSig(key, hexToBytes(CFG), { ...att, log: { ...x.log, seq: x.log.seq + 1 } })).toBe(false);
+    }
+    expect(a.historyHash).not.toBe(b.historyHash);
+    expect(a.log.h).not.toBe(b.log.h);
+    // presenting b's signed decision for a's replayed game: the record hash recomputed for a's history does not equal b's signed h
+    expect(attestRecordHash({ prev: b.log.prev, seq: b.log.seq, key: attestDecisionKey(b.mode, b.positionHash, bytesToHex(historyHashOf(HA))), move: b.move, modelId: b.modelId, illegal: b.illegal, mode: b.mode })).not.toBe(b.log.h);
+  });
 });

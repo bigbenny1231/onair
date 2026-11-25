@@ -21,9 +21,13 @@ import type { RunResult } from "./types.js";
  * anyone can re-derive each move from the pinned model digest, see headline-local.ts) and an attestation key supplied from an independent
  * source (VerifyOptions.expectedAttestKey). The cloud models (mode "cloud") are checkable by neither unless the key is independent.
  *
+ * ZR5 (M2): the signature also covers the decision-log record that fixed the decision (seq, prev, h), the sha256 of the game so far and the
+ * decision mode, so the verifier can recompute the record hash from the replayed game (key = sha256(mode|positionHash|historyHash)) and an
+ * operator cannot edit the record number or present a transposed history (same FEN, a fresh roll) as the signed decision.
+ *
  * The signed layout is identical to packages/house-sim/src/attest.ts (encodeAttest); a shared test vector pins both.
  */
-export const TAG_ATTEST = "ONAIR/HOUSE/ATTEST/v1";
+export const TAG_ATTEST = "ONAIR/HOUSE/ATTEST/v2";
 export const ATTEST_DECLINE = "none";
 const MAX_ATTEMPTS = 3;
 /** The prompt names the game: a fixed id, so the first caller cannot shape the cached decision through it. */
@@ -40,8 +44,26 @@ const str16 = (s: string) => {
   return Buffer.concat([u16(b.length), b]);
 };
 
-export function encodeAttest(m: { configRoot: Buffer; windowId: number; ply: number; positionHash: Buffer; illegal: number; modelId: string; move: string }): Buffer {
-  return Buffer.concat([Buffer.from(TAG_ATTEST, "ascii"), m.configRoot, u64(m.windowId), u64(m.ply), m.positionHash, u16(m.illegal), str16(m.modelId), str16(m.move)]);
+export interface AttestMsg {
+  configRoot: Buffer;
+  windowId: number;
+  ply: number;
+  positionHash: Buffer;
+  /** sha256 of the verified game so far (UTF-8 of the UCI moves joined by a space), 32 bytes. */
+  historyHash: Buffer;
+  mode: "cloud" | "local";
+  /** The decision-log record that fixed this decision. */
+  log: { seq: number; prev: Buffer; h: Buffer };
+  illegal: number;
+  modelId: string;
+  move: string;
+}
+
+export function encodeAttest(m: AttestMsg): Buffer {
+  return Buffer.concat([
+    Buffer.from(TAG_ATTEST, "ascii"), m.configRoot, u64(m.windowId), u64(m.ply), m.positionHash, m.historyHash, Buffer.from([m.mode === "local" ? 1 : 0]),
+    u64(m.log.seq), m.log.prev, m.log.h, u16(m.illegal), str16(m.modelId), str16(m.move),
+  ]);
 }
 
 export interface AttestRequest {
@@ -67,6 +89,10 @@ export interface Attestation {
   windowId: number;
   ply: number;
   positionHash: string;
+  historyHash: string;
+  mode: "cloud" | "local";
+  /** The decision-log record, signed (see the header). */
+  log: { seq: number; prev: string; h: string };
   illegal: number;
   modelId: string;
   move: string;
@@ -210,8 +236,13 @@ export class Attestor {
   async attest(r: AttestRequest): Promise<Attestation & { proof: AttestProof }> {
     const pos = this.validate(r);
     const d = await this.decide(pos, r.mode ?? "cloud");
-    const body = { windowId: r.windowId, ply: r.ply, positionHash: pos.positionHash, illegal: d.illegal, modelId: d.modelId, move: d.move };
-    const msg = encodeAttest({ configRoot: Buffer.from(r.configRoot, "hex"), windowId: r.windowId, ply: r.ply, positionHash: Buffer.from(pos.positionHash, "hex"), illegal: d.illegal, modelId: d.modelId, move: d.move });
+    const mode = r.mode ?? "cloud";
+    const log = { seq: d.record.seq, prev: d.record.prev, h: d.record.h };
+    const body = { windowId: r.windowId, ply: r.ply, positionHash: pos.positionHash, historyHash: pos.historyHash, mode, log, illegal: d.illegal, modelId: d.modelId, move: d.move };
+    const msg = encodeAttest({
+      configRoot: Buffer.from(r.configRoot, "hex"), windowId: r.windowId, ply: r.ply, positionHash: Buffer.from(pos.positionHash, "hex"), historyHash: Buffer.from(pos.historyHash, "hex"),
+      mode, log: { seq: log.seq, prev: Buffer.from(log.prev, "hex"), h: Buffer.from(log.h, "hex") }, illegal: d.illegal, modelId: d.modelId, move: d.move,
+    });
     return { ...body, sig: edSign(null, msg, this.key).toString("hex"), proof: this.proof(d) };
   }
 

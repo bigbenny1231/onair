@@ -108,13 +108,14 @@ describe("P4-01 gateway-attested LLM headline moves", () => {
   }, 600_000);
 
   it("the signed message layout is fixed (test vector shared with the gateway)", () => {
-    const m = encodeAttest({ configRoot: new Uint8Array(32).fill(1), windowId: 7, ply: 12, positionHash: new Uint8Array(32).fill(2), illegal: 1, modelId: "m", move: "e2e4" });
+    const m = encodeAttest({ configRoot: new Uint8Array(32).fill(1), windowId: 7, ply: 12, positionHash: new Uint8Array(32).fill(2), historyHash: new Uint8Array(32).fill(3), mode: "local", log: { seq: 9, prev: new Uint8Array(32).fill(4), h: new Uint8Array(32).fill(5) }, illegal: 1, modelId: "m", move: "e2e4" });
     expect(bytesToHex(sha256(m))).toBe(ATTEST_VECTOR);
     expect(bytesToHex(positionHashOf("fen"))).toBe(bytesToHex(sha256(utf8ToBytes("fen"))));
   });
 });
 
-const ATTEST_VECTOR = "099fe41b206f948c462d3721626eb9e01a63fc62b18cbeb893df29b04fab2917";
+const ATTEST_VECTOR = "1ad9a0f77a8c62b5bca2e7317e75c171a3b35750ae7b01d51f5998093bc99d70";
+const allDetails = (r: { checks: { ok: boolean; detail?: string }[] }): string => r.checks.filter((c) => !c.ok).map((c) => c.detail ?? "").join(" | ");
 
 describe("P4-02 open anchor: the open message and the bound world are public", () => {
   it("the anchor recomputes from the bundle; a re-signed open or a fictitious bind world fails verify", async () => {
@@ -291,17 +292,43 @@ describe("final integration: the gateway's decision-log head is committed with t
     const b = await engineAttestedBundle();
     const o = pinOpts(b);
     // a record at or below the head is a repeated position answered from the gateway's earlier decision (accepted); two plies sharing one record are not
-    const cachedHit = clone(b);
-    cachedHit.attestations![0]!.log!.seq = b.bind!.attestHead!.seq;
-    expect(failed(await verify(cachedHit, o))).toEqual([]);
-    const shared = clone(b);
-    shared.attestations![1]!.log = { ...shared.attestations![0]!.log! };
-    expect(failed(await verify(shared, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
-    const unordered = clone(b);
-    [unordered.attestations![1]!.log, unordered.attestations![2]!.log] = [unordered.attestations![2]!.log, unordered.attestations![1]!.log];
-    expect(failed(await verify(unordered, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    const cachedHit = await engineAttestedBundle({ cached: 1 });
+    expect(cachedHit.attestations![0]!.log.seq).toBeLessThanOrEqual(cachedHit.bind!.attestHead!.seq);
+    expect(failed(await verify(cachedHit, pinOpts(cachedHit)))).toEqual([]);
+    const head = b.bind!.attestHead!.seq;
+    const shared = await engineAttestedBundle({ seqs: [head + 1, head + 1, head + 2, head + 3, head + 4, head + 5, head + 6, head + 7] });
+    expect(failed(await verify(shared, pinOpts(shared)))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    const unordered = await engineAttestedBundle({ seqs: [head + 2, head + 1, head + 3, head + 4, head + 5, head + 6, head + 7, head + 8] });
+    expect(failed(await verify(unordered, pinOpts(unordered)))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    // an operator editing the record after the gateway signed it breaks the signature (the record is signed since ZR5 M2)
+    const edited = clone(b);
+    edited.attestations![2]!.log.seq = 3;
+    expect(failed(await verify(edited, o))[0]).toMatch(/signed by the pinned gateway key/);
     const nolog = clone(b);
-    delete nolog.attestations![3]!.log;
-    expect(failed(await verify(nolog, o))).toContain("every attestation carries a decision-log record");
+    delete (nolog.attestations![3] as { log?: unknown }).log;
+    expect((await verify(nolog, o)).ok).toBe(false);
+    // the record number of a cache hit cannot be claimed for a fresh decision: re-signed by an honest gateway, the record hash must still be the
+    // hash of THIS decision, and a record whose chain does not follow the committed head is refused
+    const wrongHead = await engineAttestedBundle({ tamper: (a, ctx) => a.map((x, i) => (i === 0 ? ctx.sign({ ...x, log: { ...x.log, prev: "ee".repeat(32) } }, true) : x)) });
+    expect(failed(await verify(wrongHead, pinOpts(wrongHead)))).toContain("the attestation log records chain to the log head committed with the open anchor");
+    const notThisDecision = await engineAttestedBundle({ tamper: (a, ctx) => a.map((x, i) => (i === a.length - 1 ? ctx.sign({ ...x, log: { ...x.log, h: "ff".repeat(32) } }) : x)) });
+    const rn = await verify(notThisDecision, pinOpts(notThisDecision));
+    expect(rn.ok).toBe(false);
+    expect(allDetails(rn)).toMatch(/hash mismatch|signed by the pinned gateway key/);
+  }, 600_000);
+
+  it("M2: a transposed history (same FEN, a fresh roll) or another mode cannot stand for the signed decision", async () => {
+    // the gateway honestly signs a decision it made for ANOTHER game that reaches the same position; the verifier recomputes the game's hash
+    const t = await engineAttestedBundle({
+      tamper: (a, ctx) => a.map((x, i) => (i === a.length - 1 ? ctx.sign({ ...x, historyHash: bytesToHex(sha256(utf8ToBytes("g1f3 g8f6 b1c3 b8c6"))) }, true) : x)),
+    });
+    const r = await verify(t, pinOpts(t));
+    expect(r.ok).toBe(false);
+    expect(allDetails(r)).toMatch(/another game history/);
+    // a local-mode decision where the committed config asks for the cloud gateway (the operator picks the friendlier roll of the two modes)
+    const m = await engineAttestedBundle({ tamper: (a, ctx) => a.map((x, i) => (i === a.length - 1 ? ctx.sign({ ...x, mode: "local" }, true) : x)) });
+    const rm = await verify(m, pinOpts(m));
+    expect(rm.ok).toBe(false);
+    expect(allDetails(rm)).toMatch(/local decision/);
   }, 300_000);
 });

@@ -8,6 +8,9 @@ import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   attestationMsg,
+  attestDecisionKey,
+  attestRecordHash,
+  historyHashOf,
   headlineModelPartValue,
   bytesToHex,
   encodeCheckpoint,
@@ -63,19 +66,23 @@ function fakeGateway(o: { key?: string | null; local?: boolean } = {}) {
       state.modes.push(b.mode ?? "cloud");
       state.plies.set(b.ply, (state.plies.get(b.ply) ?? 0) + 1);
       const posHash = bytesToHex(positionHashOf(b.fen));
-      const key = `${b.mode}|${posHash}|${b.history.join(" ")}`;
+      const mode = b.mode === "local" ? ("local" as const) : ("cloud" as const);
+      const histHash = bytesToHex(historyHashOf(b.history));
+      const key = attestDecisionKey(mode, posHash, histHash);
+      const modelId = mode === "local" ? LOCAL.modelId : "claude-haiku-5-5";
       if (!decided.has(key)) {
         const legal = state.legal();
         const prev = log.length ? log[log.length - 1]!.h : "0".repeat(64);
-        const rec = { seq: log.length + 1, prev, h: bytesToHex(sha256(utf8ToBytes(`${prev}|${log.length + 1}|${key}`))) };
+        const move = legal[legal.length - 1]!;
+        const rec = { seq: log.length + 1, prev, h: attestRecordHash({ prev, seq: log.length + 1, key, move, modelId, illegal: 0, mode }) };
         log.push(rec);
-        decided.set(key, { move: legal[legal.length - 1]!, ...rec });
+        decided.set(key, { move, ...rec });
       }
       const d = decided.get(key)!;
-      const a = { windowId: b.windowId, ply: b.ply, positionHash: posHash, illegal: 0, modelId: b.mode === "local" ? LOCAL.modelId : "claude-haiku-5-5", move: d.move };
-      const sig = bytesToHex(gatewayKey.sign(attestationMsg(hexToBytes(b.configRoot), a)));
       // a gateway that rewrote its log (an operator re-rolling) answers with a different line for a seq the runner saw
       const record = state.rewrite ? { seq: d.seq, prev: d.prev, h: "ee".repeat(32) } : { seq: d.seq, prev: d.prev, h: d.h };
+      const a = { windowId: b.windowId, ply: b.ply, positionHash: posHash, historyHash: histHash, mode, log: record, illegal: 0, modelId, move: d.move };
+      const sig = bytesToHex(gatewayKey.sign(attestationMsg(hexToBytes(b.configRoot), a)));
       return { ok: true, status: 200, json: async () => ({ attestation: { ...a, sig }, key: GW_PUB, proof: { record, head: state.rewrite ? { seq: log.length, h: "ee".repeat(32) } : head() } }) };
     }
     if (url.endsWith("/v1/run")) return { ok: false, status: 503, json: async () => ({}) };

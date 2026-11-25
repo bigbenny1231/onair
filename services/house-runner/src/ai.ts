@@ -103,9 +103,12 @@ export class AiGateway {
       const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown; proof?: WitnessProof };
       if (!body.attestation || typeof body.key !== "string") throw new Error("AI gateway reply has no attestation");
       this.witness?.check(body.proof);
-      // The log line that fixed the decision travels with the attestation into the bundle (verify() orders it after the head committed at open).
+      // ZR5 (M2): the log line that fixed the decision is part of the SIGNED attestation (the signature covers seq, prev, h, the game's hash and the
+      // mode), and must be the very record the witness just checked.
       const rec = body.proof?.record;
-      return { attestation: rec ? { ...body.attestation, log: { seq: rec.seq, prev: rec.prev, h: rec.h } } : body.attestation, key: body.key.toLowerCase() };
+      const att = body.attestation;
+      if (!att.log || !rec || att.log.seq !== rec.seq || att.log.prev !== rec.prev || att.log.h !== rec.h) throw new Error("AI gateway attestation does not carry the decision-log record of its proof");
+      return { attestation: att, key: body.key.toLowerCase() };
     } finally {
       clearTimeout(timer);
     }
