@@ -57,7 +57,7 @@ export function Header() {
   const nav = useNavigate();
   return (
     <header className="sticky top-0 z-50 pt-[var(--safe-t)]">
-      <div className="absolute inset-0 border-b border-line-1 bg-ink-0/70 backdrop-blur-2xl backdrop-saturate-150" />
+      <div className="absolute inset-0 border-b border-line-1 bg-ink-0/90 backdrop-blur-2xl md:bg-ink-0/70 backdrop-saturate-150" />
       <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-6 md:px-8">
         <Link to="/" aria-label="Onair home" className="shrink-0"><Logo /></Link>
         {studio ? (

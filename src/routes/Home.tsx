@@ -327,7 +327,7 @@ function ProofBand() {
             {feed.map(([id, q, o, t], i) => (
               <motion.div key={id} initial={{ opacity: 0, x: -16 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ delay: i * 0.07, ...spring.smooth }} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line-1 px-4 py-3 text-[13.5px] last:border-0">
                 <Icon name="proof" size={16} className="text-yes" />
-                <span className="line-clamp-2 min-w-0 leading-snug"><span className="num mr-2 text-fg-4">{id}</span>{q}</span>
+                <span className="min-w-0 leading-snug"><span className="num mr-2 text-fg-4">{id}</span>{q}</span>
                 <span className={cn("rounded-[6px] px-1.5 py-0.5 text-[11px] font-bold", o === "YES" ? "bg-yes-soft text-yes" : o === "NO" ? "bg-no-soft text-no" : "bg-white/[.06] text-fg-2")}>{o}</span>
                 <span className="num w-10 text-right text-fg-3">{t}</span>
               </motion.div>

@@ -77,7 +77,7 @@ function Room({ s }: { s: Stream }) {
     <Page className="pt-0 md:pt-6">
       <div ref={root} className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0">
-          <div className="sticky top-16 z-30 -mx-4 md:static md:mx-0">
+          <div className="sticky top-[calc(4rem+var(--safe-t))] z-30 -mx-4 md:static md:mx-0">
             <motion.div layoutId={`media-${s.id}`} transition={spring.layout} className="vid-shade relative aspect-video overflow-hidden bg-black md:rounded-[24px] md:ring-1 md:ring-white/[.08]">
               <StreamVideo src={s.video} poster={s.poster} priority fit={s.vertical ? "contain" : "cover"} />
               {s.vertical && <div className="absolute inset-0 -z-10 scale-125 opacity-50 blur-2xl"><StreamVideo src={s.video} poster={s.poster} /></div>}

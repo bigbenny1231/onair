@@ -26,16 +26,11 @@ export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "m
           <StreamVideo src={s.video} poster={s.poster} play={mobile ? true : hover} />
         </motion.div>
         <div className="absolute left-3 top-3 z-10 flex items-center gap-1.5"><LiveBadge /><span className="num flex h-[22px] items-center gap-1 rounded-[6px] bg-black/55 px-1.5 text-[11.5px] font-semibold text-white/90 backdrop-blur-md"><Icon name="eye" size={12} />{compact(s.viewers)}</span></div>
-        {call && call.status === "open" && (
-          <div className="absolute inset-x-3 bottom-3 z-10 flex items-center gap-2.5 rounded-[12px] bg-black/55 p-2 pr-3 backdrop-blur-xl ring-1 ring-white/10">
-            <CountdownRing call={call} size={size === "lg" ? 38 : 32} stroke={3} label={false} />
-            <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-semibold text-white">{call.question}</div>
-              <div className="mt-1 flex h-1 gap-0.5"><motion.span className="rounded-full bg-yes" animate={{ flexGrow: yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-no" animate={{ flexGrow: 100 - yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div></div>
-            <span className="num text-[12px] font-bold text-yes">{yes.toFixed(0)}%</span>
-          </div>
-        )}
+        {call && call.status === "open" && <CallStrip call={call} yes={yes} ring={size === "lg" ? 38 : 32} className="absolute inset-x-3 bottom-3 z-10 hidden bg-black/55 backdrop-blur-xl ring-white/10 md:flex" />}
         {call && call.status !== "open" && <div className="absolute bottom-3 left-3 z-10 rounded-[8px] bg-black/55 px-2 py-1 text-[11.5px] font-semibold text-white/80 backdrop-blur-md">{phaseLine(call)}</div>}
       </motion.div>
+      {/* phones: the call sits under the picture so it never covers the stream */}
+      {call && call.status === "open" && <CallStrip call={call} yes={yes} ring={32} clamp className="mt-2 flex bg-white/[.04] ring-line-1 md:hidden" />}
       <div className="mt-3 flex gap-3">
         <CreatorMark name={c.name} hue={c.hue} size={36} live verified={c.verified} />
         <div className="min-w-0">
@@ -44,5 +39,16 @@ export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "m
         </div>
       </div>
     </Link>
+  );
+}
+
+function CallStrip({ call, yes, ring, clamp, className }: { call: NonNullable<ReturnType<typeof useLiveCall>>; yes: number; ring: number; clamp?: boolean; className?: string }) {
+  return (
+    <div className={cn("items-center gap-2.5 rounded-[12px] p-2 pr-3 ring-1", className)}>
+      <CountdownRing call={call} size={ring} stroke={3} label={false} />
+      <div className="min-w-0 flex-1"><div className={cn("text-[12.5px] font-semibold text-white", clamp ? "line-clamp-2 leading-snug" : "truncate")}>{call.question}</div>
+        <div className="mt-1 flex h-1 gap-0.5"><motion.span className="rounded-full bg-yes" animate={{ flexGrow: yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-no" animate={{ flexGrow: 100 - yes }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div></div>
+      <span className="num text-[12px] font-bold text-yes">{yes.toFixed(0)}%</span>
+    </div>
   );
 }
