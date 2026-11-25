@@ -79,6 +79,8 @@ export interface KeeperOptions {
   client: OnairClient;
   signer: TransactionSigner;
   log?: (msg: string, extra?: Record<string, unknown>) => void;
+  /** Raised (once) when something needs a human: a stuck seed claim that holds a call's sweep and close. Default: an error line in `log`. */
+  alert?: (msg: string, extra?: Record<string, unknown>) => void;
   /** Clock override for tests (unix seconds); default: the cluster's block time. */
   now?: () => Promise<number>;
   /** micro-lamports per compute unit on every keeper transaction (KEEPER_PRIORITY_MICROLAMPORTS); 0 / unset: none. */
@@ -117,6 +119,12 @@ export const DISPUTE_CLOSE_GRACE_SECS = 120 * 24 * 3600;
 export const CLOSE_RECHECK_SECS = 3600;
 /** A claim_seed_dispute that failed for a transient reason is tried again after this many seconds; the sweep waits for it. */
 export const SEED_RETRY_SECS = 30;
+/** ... doubling with every failure, never longer than this (a non-final answer is retried for as long as the claim may still be possible, but not every 30 s forever). */
+export const SEED_RETRY_MAX_SECS = 3600;
+/** After this many failed tries in a row the keeper raises an alert (once per call) that a seed claim is stuck and the call's sweep and close are held. */
+export const SEED_ALERT_AFTER = 6;
+/** Byte offset of Dispute.status (8 byte discriminator, verdict 32, disputer 32, claimed_outcome 1, bond 8, mode 1, opened_at 8): lets disputePanels ask the RPC for OPEN disputes only. */
+export const DISPUTE_STATUS_OFFSET = 90;
 /** Program answers that mean the seed claim is provably not (or no longer) possible: only then may the remainder be swept without it. */
 export const SEED_FINAL_ERRORS: ReadonlySet<string> = new Set(["NothingOwed", "AlreadyClaimed", "NotOverturned", "PoolExceeded", "BadVerdict", "RemainderSwept"]);
 const VOID_NO_REVEAL = 1, VOID_STALE = 5;
@@ -182,6 +190,7 @@ export class Keeper {
   readonly ixs: OnairIx;
   private readonly signer: TransactionSigner;
   private readonly log: (msg: string, extra?: Record<string, unknown>) => void;
+  private readonly raise: (msg: string, extra?: Record<string, unknown>) => void;
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
   private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "closeScan" | "withdrawBatch">>;
@@ -198,6 +207,7 @@ export class Keeper {
     this.ixs = new OnairIx(o.client);
     this.signer = o.signer;
     this.log = o.log ?? (() => undefined);
+    this.raise = o.alert ?? ((m, x) => this.log(`keeper ALERT: ${m}`, x));
     this.clock = o.now ?? (() => o.client.now());
     this.closeIx = new CloseIx(o.client);
     this.dammConfigTable = o.dammConfigTable;
@@ -392,7 +402,8 @@ export class Keeper {
     void now;
     const out: KeeperAction[] = [];
     let slot: bigint | null = null;
-    for (const { address: dispute, data: d } of await this.client.accounts<DisputeAccount>("onair_proof", "Dispute")) {
+    // Only OPEN disputes are read (memcmp on Dispute.status): the ruled ones are kept 120 days and must not be fetched, decoded and walked every pass.
+    for (const { address: dispute, data: d } of await this.client.accounts<DisputeAccount>("onair_proof", "Dispute", [{ offset: DISPUTE_STATUS_OFFSET, bytes: base58Encode(Uint8Array.of(DISPUTE_STATUS.OPEN)) }])) {
       try {
         if (d.status !== DISPUTE_STATUS.OPEN) continue;
         const v = await this.client.account<VerdictAccount>("onair_proof", d.verdict, "Verdict");
@@ -672,6 +683,8 @@ export class Keeper {
   /** Calls whose Sentinel seed claim was already tried (it can legitimately owe nothing; do not retry every pass). */
   private readonly seedDone = new Set<string>();
   private readonly seedRetryAt = new Map<string, number>();
+  /** Failed (non-final) claim_seed_dispute tries in a row, per call: the backoff exponent and the alert threshold. */
+  private readonly seedFails = new Map<string, number>();
 
   /**
    * P1-11: onair_proof rent. close_panel (tallied, every seat settled, 30 d after it closed, verdict FINAL / OVERTURNED),
@@ -830,8 +843,13 @@ export class Keeper {
             budget.left--;
             const a = await this.act("claim_seed_dispute", call, async () => [await this.closeIx.claimSeedDispute({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 400_000);
             acts.push(a);
-            if (a.ok || (a.error && SEED_FINAL_ERRORS.has(a.error))) this.seedDone.add(call);
-            else this.seedRetryAt.set(call, now + SEED_RETRY_SECS);
+            if (a.ok || (a.error && SEED_FINAL_ERRORS.has(a.error))) { this.seedDone.add(call); this.seedFails.delete(call); this.seedRetryAt.delete(call); }
+            else {
+              const fails = (this.seedFails.get(call) ?? 0) + 1;
+              this.seedFails.set(call, fails);
+              this.seedRetryAt.set(call, now + Math.min(SEED_RETRY_MAX_SECS, SEED_RETRY_SECS * 2 ** (fails - 1)));
+              if (fails === SEED_ALERT_AFTER) this.raise(`claim_seed_dispute for call ${call} failed ${fails} times in a row (${a.error ?? "no program answer"}): its sweep and close are held until the claim lands or is provably not owed`, { call, error: a.error });
+            }
           }
           seedHold = needsSeed && !this.seedDone.has(call); // the claim is still owed: no sweep, no close
           if (!seedHold && budget.left > 0 && remainderPending(verdict, c, s.is_house, now) && (!s.is_house || !isWithhold || c.void_penalty_set)) {

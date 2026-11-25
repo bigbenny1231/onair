@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { generateKeyPairSigner, type Instruction } from "@solana/kit";
 import { ChainError, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS } from "../src/chain/onair-client.ts";
-import { Keeper } from "../src/keeper/keeper.ts";
+import { DISPUTE_STATUS_OFFSET, Keeper } from "../src/keeper/keeper.ts";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const ZERO = "11111111111111111111111111111111";
 const NOW = 2_000_000_000;
@@ -96,5 +98,40 @@ describe("R3-1 residual: dispute panels are drawn at once", () => {
     await early.keeper.runOnce();
     expect(names(early.c)).not.toContain("lapse_dispute");
     expect(names(early.c).filter((n) => n === "draw_panel").length).toBeGreaterThan(0);
+  });
+});
+
+describe("fin-off2: disputePanels asks the RPC for OPEN disputes only (no history-sized scan every pass)", () => {
+  it("the memcmp offset is Dispute.status in the program's own layout", () => {
+    const idl = JSON.parse(readFileSync(fileURLToPath(new URL("../../../idls/onair_proof.json", import.meta.url)), "utf8")) as { types: { name: string; type: { fields: { name: string; type: unknown }[] } }[] };
+    const sizes: Record<string, number> = { pubkey: 32, u64: 8, i64: 8, u8: 1, u16: 2, bool: 1, u32: 4 };
+    let off = 8;
+    for (const f of idl.types.find((t) => t.name === "Dispute")!.type.fields) {
+      if (f.name === "status") break;
+      off += sizes[f.type as string] ?? 0;
+    }
+    expect(DISPUTE_STATUS_OFFSET).toBe(off);
+  });
+  it("sends the status filter, so ruled disputes kept for 120 days are never fetched or walked", async () => {
+    const w = await world();
+    const seen: { name: string; filters: { offset: number; bytes: string }[] }[] = [];
+    const ruled = Array.from({ length: 50 }, (_, i) => ({ address: `ruled${i}`, data: { verdict: `v${i}`, status: DISPUTE_STATUS.UPHELD } }));
+    const open = w.c.lists.Dispute!;
+    w.c.lists.Dispute = [...ruled, ...open];
+    const reads: string[] = [];
+    // a faithful fake of the server-side filter: only rows whose status byte matches come back
+    (w.c as any).accounts = async (_p: any, name: string, filters: { offset: number; bytes: string }[] = []) => {
+      seen.push({ name, filters });
+      const f = filters.find((x) => x.offset === DISPUTE_STATUS_OFFSET);
+      return (w.c.lists[name] ?? []).filter((r: any) => !f || (name === "Dispute" && r.data.status === DISPUTE_STATUS.OPEN));
+    };
+    const orig = (w.c as any).account.bind(w.c);
+    (w.c as any).account = async (p: any, addr: string, n?: string) => { reads.push(addr); return orig(p, addr, n); };
+    await w.keeper.disputePanels(NOW);
+    const q = seen.find((x) => x.name === "Dispute")!;
+    expect(q.filters).toHaveLength(1);
+    expect(q.filters[0]!.offset).toBe(DISPUTE_STATUS_OFFSET);
+    expect(reads.some((a) => a.startsWith("v"))).toBe(false); // none of the 50 ruled disputes' verdicts was read
+    expect(names(w.c)).toEqual(["draw_panel"]);
   });
 });

@@ -364,6 +364,32 @@ describe("final round: sweep_dispute_remainder never follows a claim_seed_disput
     expect(names(c)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
   });
 
+  it("fin-off2: a non-final failure backs off (30 s doubling, at most an hour), raises ONE alert after SEED_ALERT_AFTER tries in a row, and never gives up the claim", async () => {
+    const w = await overturned();
+    const alerts: string[] = [];
+    const keeper = new Keeper({ client: w.c, signer: await generateKeyPairSigner(), now: async () => NOW, closeEveryPasses: 1, alert: (m) => alerts.push(m) });
+    (keeper as any).verdictOf = (w.keeper as any).verdictOf;
+    Object.assign((keeper as any).closeIx, { claimSeedDispute: (w.keeper as any).closeIx.claimSeedDispute, sweepDisputeRemainder: (w.keeper as any).closeIx.sweepDisputeRemainder, closeCall: (w.keeper as any).closeIx.closeCall });
+    const origSend = w.c.send.bind(w.c);
+    let tries = 0;
+    (w.c as any).send = async (ixs: any, o: any) => { if (ixs[0].name === "claim_seed_dispute") { tries++; throw new ChainError("rpc down", { code: 6000, errorName: "Boom" }); } return origSend(ixs, o); };
+    let t = NOW; const gaps: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const before = tries;
+      await keeper.closeouts(t);
+      expect(tries).toBe(before + 1);
+      const at = (keeper as any).seedRetryAt.get(w.callAddr) as number;
+      gaps.push(at - t);
+      expect(await keeper.closeouts(t + 1)).toEqual([]); // inside the wait: nothing, no fee burnt
+      t = at;
+    }
+    expect(gaps).toEqual([30, 60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatch(/failed 6 times/);
+    // still owed: it keeps trying at the cap, and the sweep never ran
+    expect(w.c.sent.map((s: any) => s.names[0])).not.toContain("sweep_dispute_remainder");
+  });
+
   it("a claim the program provably refuses (NothingOwed, AlreadyClaimed, NotOverturned) does not hold the sweep back", async () => {
     for (const errorName of ["NothingOwed", "AlreadyClaimed", "NotOverturned"]) {
       const { c, keeper } = await overturned();
