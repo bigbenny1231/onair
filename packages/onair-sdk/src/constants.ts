@@ -72,7 +72,7 @@ export const REAL_MIN_RESOLVERS = 6;
 export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
 /** onair_coins Vote.action codes, Vote.status and CreatorFund.status. */
 export const VOTE_ACTION = { SIGNAL: 0, SPAWN_MARKET: 1, HOLDER_CALL: 2, HOLDER_FUND_SPEND: 3, RELEASE_MILESTONE: 4, HOLDER_BASE_SPEND: 5 } as const;
-export const VOTE_STATUS = { OPEN: 0, PASSED: 1, FAILED: 2 } as const;
+export const VOTE_STATUS = { OPEN: 0, PASSED: 1, FAILED: 2, VETOED: 3 } as const;
 export const FUND_STATUS = { RAISING: 0, FAILED: 1, DONE: 2 } as const;
 /** onair_proof params::EXIT_DELAY_SECS: a resolver's stake can be taken back this long after the exit was announced. */
 export const RESOLVER_EXIT_DELAY_SECS = 6 * 3600;
