@@ -2920,6 +2920,117 @@
       "args": []
     },
     {
+      "name": "set_market_verdict_secs",
+      "docs": [
+        "Admin (R3-9): how long after a market's end a non-VOID verdict may still be written (0 = the 3 h default). A resolver",
+        "outage shorter than this just delays the verdict; a longer one voids the market (the holders get their 0.5 refund),",
+        "because a verdict later than the exit delay allows could outlive every resolver who could hear its dispute. The",
+        "bound is therefore capped so that `EXIT_DELAY_SECS > max(VERDICT_LATEST_SECS, bound) + dispute_window + 15 min`."
+      ],
+      "discriminator": [
+        164,
+        182,
+        74,
+        21,
+        153,
+        11,
+        117,
+        88
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "proof_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  114,
+                  111,
+                  111,
+                  102,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "secs",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "settle_feed",
       "docs": [
         "Grade F / Grade R: the creator's feed key signed `settle_message`, checked by an Ed25519 precompile",
@@ -4169,7 +4280,7 @@
       "docs": [
         "Admin: the zero-residual round's tunables (kept apart from `update_params` so its signature stays): the Real",
         "resolver stake (P1-01), the notice window (P1-10), the AI fast-path pot ceilings (P1-15) and the cluster tag",
-        "the settle message ends with (P1-14: the cluster's genesis hash)."
+        "the settle message ends with (P1-14; R3-8: an existing non-zero tag is never replaced, all-zero keeps it)."
       ],
       "discriminator": [
         0,
@@ -4706,6 +4817,19 @@
         88,
         229,
         137
+      ]
+    },
+    {
+      "name": "MarketVerdictSecsSet",
+      "discriminator": [
+        122,
+        50,
+        24,
+        56,
+        110,
+        235,
+        52,
+        187
       ]
     },
     {
@@ -5279,6 +5403,11 @@
       "code": 6061,
       "name": "DisputeWindowTooLong",
       "msg": "The dispute window is too long for the resolver exit delay"
+    },
+    {
+      "code": 6062,
+      "name": "ClusterTagLive",
+      "msg": "A live cluster tag cannot be replaced"
     }
   ],
   "types": [
@@ -5999,6 +6128,18 @@
       }
     },
     {
+      "name": "MarketVerdictSecsSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "secs",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "Panel",
       "type": {
         "kind": "struct",
@@ -6432,6 +6573,13 @@
                 32
               ]
             }
+          },
+          {
+            "name": "market_verdict_secs",
+            "docs": [
+              "Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`)."
+            ],
+            "type": "i64"
           }
         ]
       }

@@ -267,6 +267,9 @@ fn n2_a_void_verdict_is_not_a_free_refund() {
     let mut v: onair_proof::Verdict = env.get(&vp);
     v.outcome = outcome::VOID;
     v.status = status::FINAL;
+    // R3-1: a VOID the dispute system made of the operator's YES / NO verdict (original_outcome kept) is no withheld reveal;
+    // one with no original outcome is not a dispute's work and still settles nothing
+    v.original_outcome = outcome::NONE;
     env.put_proof(&vp, &v);
     assert_err(env.settle(&call), E::HouseNeedsReplay);
     env.set_time(cc.reveal_deadline + 1);
@@ -360,9 +363,15 @@ fn n3_house_stakes_are_capped_and_the_next_seed_still_opens() {
     ok(env.place(&users[0], &call1, YES, 25 * UNIT));
     ok(env.place(&users[0], &call1, NO, 15 * UNIT));
     assert_err(env.place(&users[0], &call1, YES, 1), E::WalletCap);
-    // five wallets fill the call's 200; a sixth is refused by the per-call cap
-    for u in &users[1..5] {
+    // R3-7: four big wallets fill the open 80% (160) of the call's 200; a fifth big one is refused, but ten fresh wallets within
+    // 2% of the cap (4 each) still enter the entry reserve and fill the call; a further wallet is refused by the per-call cap
+    let smalls: Vec<Keypair> = (0..10).map(|_| env.user(1000)).collect();
+    for u in &users[1..4] {
         ok(env.place(u, &call1, YES, 40 * UNIT));
+    }
+    assert_err(env.place(&users[4], &call1, NO, 40 * UNIT), E::HouseCallCap);
+    for u in &smalls {
+        ok(env.place(u, &call1, NO, 4 * UNIT));
     }
     assert_err(env.place(&users[5], &call1, NO, UNIT), E::HouseCallCap);
     assert_eq!(env.creator_acct(&stream).exposure[0], 200 * UNIT);
@@ -370,8 +379,11 @@ fn n3_house_stakes_are_capped_and_the_next_seed_still_opens() {
     for _ in 0..2 {
         let args = env.args(&stream);
         let call = env.open(&house, &stream, args);
-        for u in &users[0..5] {
+        for u in &users[0..4] {
             ok(env.place(u, &call, YES, 40 * UNIT));
+        }
+        for u in &smalls {
+            ok(env.place(u, &call, NO, 4 * UNIT));
         }
     }
     let args = env.args(&stream);
@@ -520,7 +532,7 @@ fn n6_the_feed_key_cannot_bet_or_ride_on_its_own_stream() {
 
 // ====================================================================== N7 the cluster tag is never off
 
-/// initialize derives a non-zero cluster tag (the settle message is always bound to a cluster) and the admin cannot zero it.
+/// initialize derives a non-zero cluster tag (the settle message is always bound to a cluster) and the admin cannot zero or replace it.
 #[test]
 fn n7_the_cluster_tag_is_set_at_init_and_never_zero() {
     let mut env = Env::new();
@@ -528,8 +540,10 @@ fn n7_the_cluster_tag_is_set_at_init_and_never_zero() {
     assert_eq!(env.proof_cfg().cluster_tag, env.stack.cluster_tag);
     let admin = env.stack.core.admin.insecure_clone();
     let cfg = env.proof_cfg();
+    // R3-8: an all-zero argument keeps the live tag (it never zeroes it); a different non-zero tag is refused
     let i = update_extra_params_ix(&env, cfg.real_resolver_stake, cfg.notice_secs, cfg.ai_fast_max_pot, [0u8; 32]);
-    h::expect_code(env.send(&[i], &admin, &[]), pe(ProofError::BadParams));
+    ok(env.send(&[i], &admin, &[]));
+    assert_eq!(env.proof_cfg().cluster_tag, env.stack.cluster_tag, "zero kept the live tag");
     // a feed signature over the zero tag does not verify, the one over the derived tag does
     let c = env.creator(false);
     let stream = env.create_stream(&c, 1, None);
@@ -552,7 +566,7 @@ fn n7_the_cluster_tag_is_set_at_init_and_never_zero() {
 // ====================================================================== N8 reveal grace
 
 /// A house call's reveal deadline is the watch end plus the configured grace: 120 s by default (was 60), configurable between
-/// 30 and 600 s, and a call keeps the grace it was opened with through lock_call.
+/// 120 and 600 s (R3-10: the minimum was 30), and a call keeps the grace it was opened with through lock_call.
 #[test]
 fn n8_the_reveal_grace_is_120_seconds_and_configurable() {
     let mut env = Env::new();
@@ -564,7 +578,7 @@ fn n8_the_reveal_grace_is_120_seconds_and_configurable() {
     ok(env.lock(&call));
     let c = env.call(&call);
     assert_eq!(c.reveal_deadline - c.watch_ends_at, 120);
-    assert_err(env.set_house_params(0, 0, 0, 0, 29), E::BadParams);
+    assert_err(env.set_house_params(0, 0, 0, 0, 119), E::BadParams);
     assert_err(env.set_house_params(0, 0, 0, 0, 601), E::BadParams);
     ok(env.set_house_params(0, 0, 0, 0, 300));
     let args = env.args(&stream);

@@ -93,7 +93,7 @@ export const ONAIR_COINS_ERROR__SPEND_CAP = 0x1794; // 6036
 export const ONAIR_COINS_ERROR__PAYEE_BAR = 0x1795; // 6037
 /** PayeeTimelock: A spend to a new payee waits for its timelock after the vote passed */
 export const ONAIR_COINS_ERROR__PAYEE_TIMELOCK = 0x1796; // 6038
-/** NotVetoable: Only a passed, unspent spend vote inside its timelock can be vetoed */
+/** NotVetoable: Only an open or a passed, unspent spend vote inside its timelock can be vetoed */
 export const ONAIR_COINS_ERROR__NOT_VETOABLE = 0x1797; // 6039
 /** VetoTooSmall: The veto needs a holder of at least 1% of the circulating supply */
 export const ONAIR_COINS_ERROR__VETO_TOO_SMALL = 0x1798; // 6040
@@ -121,6 +121,8 @@ export const ONAIR_COINS_ERROR__CREATOR_DELEGATED = 0x17a2; // 6050
 export const ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER = 0x17a3; // 6051
 /** NothingToSync: Nothing unbooked to sync */
 export const ONAIR_COINS_ERROR__NOTHING_TO_SYNC = 0x17a4; // 6052
+/** NotDammMigration: The coin's DBC config does not migrate to a DAMM v2 pool this program knows */
+export const ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION = 0x17a5; // 6053
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BACKER_APPROVAL
@@ -151,6 +153,7 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_COINS_ERROR__MILESTONE_ORDER
   | typeof ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER
+  | typeof ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION
   | typeof ONAIR_COINS_ERROR__NOTHING_TO_SYNC
   | typeof ONAIR_COINS_ERROR__NOT_REFUNDABLE
   | typeof ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY
@@ -208,10 +211,11 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_COINS_ERROR__MILESTONE_ORDER]: `Milestone out of order`,
     [ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER]: `Not the config admin or the keeper`,
+    [ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION]: `The coin's DBC config does not migrate to a DAMM v2 pool this program knows`,
     [ONAIR_COINS_ERROR__NOTHING_TO_SYNC]: `Nothing unbooked to sync`,
     [ONAIR_COINS_ERROR__NOT_REFUNDABLE]: `Fund is not refundable`,
     [ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
-    [ONAIR_COINS_ERROR__NOT_VETOABLE]: `Only a passed, unspent spend vote inside its timelock can be vetoed`,
+    [ONAIR_COINS_ERROR__NOT_VETOABLE]: `Only an open or a passed, unspent spend vote inside its timelock can be vetoed`,
     [ONAIR_COINS_ERROR__PAYEE_BAR]: `A spend to the creator or the proposer needs a larger yes vote`,
     [ONAIR_COINS_ERROR__PAYEE_TIMELOCK]: `A spend to a new payee waits for its timelock after the vote passed`,
     [ONAIR_COINS_ERROR__PENDING_VOTE]: `This fund already has a milestone vote pending`,

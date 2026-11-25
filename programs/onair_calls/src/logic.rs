@@ -703,10 +703,10 @@ pub fn check_stake_limits(
 ///
 /// R3-3 (the penalty must not return to the colluders): that pro-rata share goes back to the players, so an operator whose
 /// cronies hold (nearly) the whole players' pool would lose nothing by withholding a losing outcome. A call that carries a
-/// Sentinel seed therefore also slashes the seed block (`2 x seed_each`, taken after the players' share, clamped to the bond)
+/// Sentinel seed therefore also slashes `min(2 x seed_each, players' stake)` (taken after the players' share, clamped to the bond)
 /// and pays it to the Sentinel vault at once, in the same transaction: the seed is the only counterparty such a group can
-/// beat, and it can win strictly less than one seed side (the loser pool it could take is `seed_each` plus other players'
-/// money), so withholding costs the group more than winning could ever pay. Returns the seed bonus slashed and paid into
+/// beat, and against it a group staking S wins less than S x seed_each / (S + seed_each) < min(S, seed_each), so withholding costs the
+/// group more than winning could ever pay. Returns the seed bonus slashed and paid into
 /// the mode escrow (the caller adds it to the seed's repayment, which books it as a vault gain).
 #[allow(clippy::too_many_arguments)]
 pub fn slash_house_withhold<'info>(
@@ -725,7 +725,9 @@ pub fn slash_house_withhold<'info>(
 ) -> Result<u64> {
     let players = players_total(call)?;
     let players_part = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
-    let seed_bonus_wanted = if call.seed_each > 0 { math(call.seed_each.checked_mul(2))? } else { 0 };
+    // the most a group holding the players' pool can win from the seed is under min(seed_each, its stake) (it takes the loser pool
+    // seed_each, diluted by its own stake): twice the smaller of the seed block and the players' stake is always above it
+    let seed_bonus_wanted = if call.seed_each > 0 { math(call.seed_each.checked_mul(2))?.min(players) } else { 0 };
     let requested = math(players_part.checked_add(seed_bonus_wanted))?;
     let mut slashed = 0u64;
     if requested > 0 {

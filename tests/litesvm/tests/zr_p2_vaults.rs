@@ -659,3 +659,33 @@ fn p2_02_solo_up_step_is_half_a_percent_while_a_withdrawal_is_queued() {
     v.env.warp(301);
     v.mark(&s1, 5 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
 }
+
+/// R3-4: the quorum window cap is carry-over accounting, not a fixed window that restarts all at once. Two 25% marks made
+/// 300 s apart across the old window boundary moved NAV about +/-56%; now the allowance regains only linearly (25% per 24 h),
+/// so the second mark gets a sliver and the full 25% again only a day after the first.
+#[test]
+fn r3_4_quorum_marks_cannot_double_across_a_window_boundary() {
+    let mut v = setup(kind::HERALD);
+    let b = v.user(1_000_000 * D);
+    v.deposit(&b, 10_000 * D).unwrap();
+    deploy(&mut v, 8_000 * D);
+    // the first quorum mark starts the window (a mark to the current value)
+    v.env.warp(301);
+    quorum_mark(&mut v, 0).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // 24 h less 5 minutes later: the full 25% for this window
+    v.env.warp(86_100);
+    quorum_mark(&mut v, -2_500 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // 5 minutes on, the old fixed window rolled over here and allowed another 25% (-5000); now it does not
+    v.env.warp(301);
+    expect_err(quorum_mark(&mut v, -5_000 * D as i64), e(VaultError::MarkTooLarge), "a second 25% across the boundary");
+    expect_err(quorum_mark(&mut v, -3_000 * D as i64), e(VaultError::MarkTooLarge), "even a 5% step");
+    // what has been earned back in those 5 minutes (25% x 301 / 86400 = 8.7 points) is allowed, nothing like 25%
+    quorum_mark(&mut v, -2_508 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // a day after the first mark the full allowance is back: another 25% step is fine
+    v.env.warp(86_400);
+    quorum_mark(&mut v, -5_000 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(v.vault().nav_adjust, -5_000 * D as i64);
+    // and moving back toward the reference is always allowed
+    v.env.warp(301);
+    quorum_mark(&mut v, -4_000 * D as i64).map_err(|e| e.meta.logs.join("\n")).unwrap();
+}

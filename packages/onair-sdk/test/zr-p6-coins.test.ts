@@ -113,7 +113,7 @@ describe("creator fund builders", () => {
     expect(keys(vt)[vn.indexOf("escrow")]).toBe(await pda.coins.voteEscrow(vote));
     const rv = await actions.coins.releaseVetoIx(read, { vetoer: createNoopSigner(W), coin, vote });
     expect(keys(rv).length).toBe(names("release_veto").length);
-    const bd = await actions.coins.bindDammVaultIx({ signer: createNoopSigner(W), coin, baseMint: BASE, dammVault: W });
+    const bd = await actions.coins.bindDammVaultIx(read, { signer: createNoopSigner(W), coin, dammVault: W });
     expect(keys(bd).length).toBe(names("bind_damm_vault").length);
     const sy = await actions.coins.syncHolderBaseIx({ coin });
     expect(keys(sy)).toEqual([coin, await pda.coins.holderBase(coin)]);

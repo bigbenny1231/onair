@@ -21,14 +21,14 @@ Signed with Ed25519 by the creator's `feed_key` (the key stored on the onair_cor
 | 82 | 1 | outcome (1 YES, 2 NO, 3 VOID; 0 NONE refused) |
 | 83 | 32 | evidence_root (Merkle root of frame hashes or equivalent) |
 | 115 | 8 | drand_round, u64 LE (0 for Grade F) |
-| 123 | 32 | cluster_tag (P1-14): the 32 bytes in `ProofConfig.cluster_tag`, zero until the admin sets one with `update_extra_params` |
+| 123 | 32 | cluster_tag (P1-14 / N7 / R3-8): the 32 bytes in `ProofConfig.cluster_tag`, derived by `initialize` (never zero); `update_extra_params` never replaces a live tag (all-zero in its `cluster_tag` argument means "keep the current one") |
 
 Total 155 bytes. Rust: `messages::settle_message(program_id, grade, mode, subject, outcome, evidence_root, drand_round, cluster_tag)`.
 
 The program id and mode are inside the message so a signature cannot be replayed on another deployment or
 against the other mode's bond. The cluster tag (P1-14) closes the last gap: the same program id on devnet and mainnet (or a
-fork) would otherwise accept one signature on both, so the admin sets a per-cluster tag (for example the genesis hash)
-and the feed service signs it into every message; a mismatch makes `settle_feed` refuse. Services read the tag from the
+fork) would otherwise accept one signature on both, so `initialize` derives a per-cluster tag and the feed service signs it
+into every message; a mismatch makes `settle_feed` refuse. Services read the tag from the
 ProofConfig account at start-up.
 
 ### How the signature reaches the program

@@ -43,6 +43,7 @@ export type HouseVoidPenalizedEvent = {
   requested: bigint;
   slashed: bigint;
   playersStake: bigint;
+  seedBonus: bigint;
 };
 
 export type HouseVoidPenalizedEventArgs = {
@@ -50,6 +51,7 @@ export type HouseVoidPenalizedEventArgs = {
   requested: number | bigint;
   slashed: number | bigint;
   playersStake: number | bigint;
+  seedBonus: number | bigint;
 };
 
 /** Gets the encoder for {@link HouseVoidPenalizedEventArgs} event data. */
@@ -60,6 +62,7 @@ export function getHouseVoidPenalizedEventEncoder(): FixedSizeEncoder<HouseVoidP
       ["requested", getU64Encoder()],
       ["slashed", getU64Encoder()],
       ["playersStake", getU64Encoder()],
+      ["seedBonus", getU64Encoder()],
     ]),
     [getConstantEncoder(HOUSE_VOID_PENALIZED_EVENT_DISCRIMINATOR)],
   );
@@ -73,6 +76,7 @@ export function getHouseVoidPenalizedEventDecoder(): FixedSizeDecoder<HouseVoidP
       ["requested", getU64Decoder()],
       ["slashed", getU64Decoder()],
       ["playersStake", getU64Decoder()],
+      ["seedBonus", getU64Decoder()],
     ]),
     [getConstantDecoder(HOUSE_VOID_PENALIZED_EVENT_DISCRIMINATOR)],
   );

@@ -28,6 +28,7 @@ export * from "./requestUnstakeResolver";
 export * from "./reveal";
 export * from "./revealWindow";
 export * from "./ruleDispute";
+export * from "./setMarketVerdictSecs";
 export * from "./settleFeed";
 export * from "./settleSeat";
 export * from "./stakeResolver";

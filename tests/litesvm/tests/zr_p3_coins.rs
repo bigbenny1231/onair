@@ -119,10 +119,11 @@ fn p3_01_new_payee_needs_the_bar_and_the_timelock_then_is_approved() {
 
 /// NF-2: a veto is a staked challenge. A 1% holder stakes tokens (locked in the vote's escrow until the lock runs
 /// out); a small stake does not cancel a spend that holders backed strongly (the vote is overridden by its own yes
-/// weight); a stake worth more than half of the yes tally cancels it. The creator wallet cannot veto, smaller holders,
+/// weight); R3-5: a stake made after the vote passed counts once, so it needs more than the whole yes tally (one made
+/// while the vote was open counts twice, see the r3_5 tests). The creator wallet cannot veto, smaller holders,
 /// late vetoes, spent votes and non-spend votes cannot be vetoed.
 #[test]
-fn p3_01_a_staked_veto_cancels_a_passed_spend_only_when_it_outweighs_half_the_yes_tally() {
+fn p3_01_a_staked_veto_cancels_a_passed_spend_only_when_it_outweighs_the_yes_tally() {
     let mut t = setup();
     let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
     fee_fund(&mut t, &k, 1_000 * PTS);
@@ -141,15 +142,19 @@ fn p3_01_a_staked_veto_cancels_a_passed_spend_only_when_it_outweighs_half_the_ye
     let (cacct, _) = t.buy(&k, &creator, PTS / 100);
     t.set_base_balance(&cacct, circ / 2);
     expect_err(t.veto(&k, &vote, &creator), e(CoinsError::CreatorCannotVeto), "creator wallet");
-    // a 2% holder stakes: it is locked, and 2% x 2 is far under the 40% yes tally: the spend stays alive
+    // a 2% holder stakes: it is locked, and 2% is far under the 40% yes tally: the spend stays alive
     let two = holder(&mut t, &k, circ / 50);
     let m = t.veto(&k, &vote, &two).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert!(!events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled);
     assert_eq!(t.env.balance(&ata(&two.pubkey(), &k.base, &TOKEN_2022)), 0, "the stake leaves the wallet: no flash veto");
     assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::PASSED);
     expect_err(t.release_veto(&k, &vote, &two), e(CoinsError::VetoLocked), "stake is locked");
-    // a whale staking 25% (x2 = 50% > 40% yes) cancels it
-    let whale = holder(&mut t, &k, circ / 4);
+    // a whale staking 40% (+ the 2% already staked = 42% > the 40% yes tally) cancels it; R3-5: 25% (the old x2 rule) does not
+    let mid = holder(&mut t, &k, circ / 4);
+    let m = t.veto(&k, &vote, &mid).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(!events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled, "27% of the supply staked late is under the 40% yes tally");
+    assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::PASSED);
+    let whale = holder(&mut t, &k, circ * 2 / 5);
     let m = t.veto(&k, &vote, &whale).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(events::<onair_coins::VoteVetoed>(&m.logs).len(), 1);
     assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::VETOED);
@@ -167,7 +172,8 @@ fn p3_01_a_staked_veto_cancels_a_passed_spend_only_when_it_outweighs_half_the_ye
     t.env.warp(7 * DAY);
     t.release_veto(&k, &vote, &whale).map_err(|e| e.meta.logs.join("\n")).unwrap();
     t.release_veto(&k, &vote, &two).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    assert_eq!(t.env.balance(&ata(&whale.pubkey(), &k.base, &TOKEN_2022)), circ / 4);
+    assert_eq!(t.env.balance(&ata(&whale.pubkey(), &k.base, &TOKEN_2022)), circ * 2 / 5);
+    t.release_veto(&k, &vote, &mid).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(t.env.balance(&ata(&two.pubkey(), &k.base, &TOKEN_2022)), circ / 50);
     assert!(!t.env.exists(&veto_pda(&vote, &whale.pubkey())), "the stake account closes");
 
@@ -226,8 +232,9 @@ fn nf2_vote_floors_follow_the_live_circulating_supply() {
     assert!(t.env.fetch::<Vote>(&vote2).quorum_floor >= before);
 }
 
-/// NF-7: after graduation the admin or keeper binds the DAMM pool's base vault; its tokens are pool liquidity, not
-/// circulating supply, so floors drop it; once bound it must be passed. Anyone else cannot bind.
+/// NF-7 / R3-6: after graduation anyone may bind the DAMM pool's base vault, but only the vault of the pool DBC's migration
+/// creates for this coin (derived from its DBC config's migration option and mints): no admin or keeper can pick another
+/// vault. Its tokens are pool liquidity, not circulating supply, so floors drop them; once bound it must be passed.
 #[test]
 fn nf7_floors_exclude_the_bound_damm_pool_vault() {
     let mut t = setup();
@@ -240,28 +247,51 @@ fn nf7_floors_exclude_the_bound_damm_pool_vault() {
     let dest = t.quote_account(&k, &fresh.pubkey(), 0);
     let before = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, PTS, 0, 600, None).unwrap();
     assert_eq!(t.env.fetch::<Vote>(&before).quorum_floor, supply / 10);
-    // a token account of the base mint owned by the DAMM pool authority holds 60% of the supply
+    // a token account of the base mint owned by the DAMM pool authority holds 60% of the supply, but at an address of the
+    // attacker's choosing (an ATA of the pool authority)
     let damm_auth = pda(&[b"pool_authority"], &onair_coins::DAMM_V2_ID);
     let vault = t.base_ata(&k, &damm_auth);
     t.set_base_balance(&vault, supply * 6 / 10);
-    let bind = |t: &mut T, who: &Keypair, vault: Pubkey, _base: Pubkey, coin: Pubkey| {
+    let bind = |t: &mut T, who: &Keypair, vault: Pubkey, coin: Pubkey| {
         t.env.send(
             &[ix(
                 COINS,
-                ca::BindDammVault { config: config_pda(), coin, damm_vault: vault, damm_pool_authority: damm_auth, signer: who.pubkey() },
+                ca::BindDammVault { coin, dbc_config: k.dbc_cfg, damm_vault: vault, damm_pool_authority: damm_auth, signer: who.pubkey() },
                 ci::BindDammVault {},
             )],
             &[who],
         )
     };
     let rando = t.env.funded();
-    expect_err(bind(&mut t, &rando, vault, k.base, k.coin), e(CoinsError::NotAdminOrKeeper), "random signer");
     // a vault not owned by the DAMM authority is refused
     let not_damm = t.base_ata(&k, &rando.pubkey());
     let keeper = t.keeper.insecure_clone();
-    expect_fail(bind(&mut t, &keeper, not_damm, k.base, k.coin), "vault not owned by the DAMM authority");
-    bind(&mut t, &keeper, vault, k.base, k.coin).map_err(|e| e.meta.logs.join("\n")).unwrap();
-    assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, vault);
+    expect_fail(bind(&mut t, &keeper, not_damm, k.coin), "vault not owned by the DAMM authority");
+    // the pool authority's own account at a free address is refused too, whoever signs (admin / keeper have no say)
+    expect_err(bind(&mut t, &keeper, vault, k.coin), e(CoinsError::BadDammAccount), "not the derived pool vault (keeper)");
+    let admin = t.admin.insecure_clone();
+    expect_err(bind(&mut t, &admin, vault, k.coin), e(CoinsError::BadDammAccount), "not the derived pool vault (admin)");
+    // the derived vault: DBC config migrates to DAMM v2 with fee option 2 (FixedBps100): config Hv8Lm.., pool and vault by DAMM seeds
+    let cfg = t.env.account(&k.dbc_cfg).unwrap();
+    assert_eq!((cfg.data[onair_coins::DBC_CFG_MIGRATION_OPTION_OFFSET], cfg.data[onair_coins::DBC_CFG_MIGRATION_FEE_OPTION_OFFSET]), (1, 2));
+    let damm_config = onair_coins::DAMM_V2_MIGRATION_CONFIGS[2];
+    let (derived, pool) = onair_coins::damm_base_vault_of(&k.base, &k.quote, &damm_config);
+    // same derivation spelled out with the DAMM v2 seeds
+    let (hi, lo) = if k.base.to_bytes() > k.quote.to_bytes() { (k.base, k.quote) } else { (k.quote, k.base) };
+    let pool2 = pda(&[b"pool", damm_config.as_ref(), hi.as_ref(), lo.as_ref()], &onair_coins::DAMM_V2_ID);
+    assert_eq!(pool, pool2);
+    assert_eq!(derived, pda(&[b"token_vault", k.base.as_ref(), pool2.as_ref()], &onair_coins::DAMM_V2_ID));
+    // DAMM creates the vault at that address (clone the pool authority's account there)
+    let mut acct = t.env.account(&vault).unwrap();
+    acct.lamports = acct.lamports.max(10_000_000);
+    t.env.svm.set_account(derived, acct).unwrap();
+    // anyone can bind it (permissionless and idempotent) ...
+    bind(&mut t, &rando, derived, k.coin).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, derived);
+    bind(&mut t, &rando, derived, k.coin).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    // ... and a vault bound can be replaced by nothing else
+    expect_err(bind(&mut t, &keeper, vault, k.coin), e(CoinsError::BadDammAccount), "no rebind to another vault");
+    let vault = derived;
     // floors now count only the 40% outside the pool
     let after = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, PTS, 0, 600, None).unwrap();
     assert_eq!(t.env.fetch::<Vote>(&after).quorum_floor, supply * 4 / 100);
@@ -951,4 +981,88 @@ fn p3_02_partner_pool_creation_fee_is_claimed_into_the_holder_fund() {
     assert_eq!(t.env.account(&wallet).unwrap().lamports - before, partner);
     assert_eq!(t.env.balance(&kp.holder_fund), 0);
     assert_eq!(t.env.fetch::<Coin>(&kp.coin).holder_fund_in, 0);
+}
+
+// ------------------------------------------------------------------------------------------------ R3-5 / R3-6
+
+/// R3-5 (veto last-mover): a holder of more than half of the final yes tally used to cancel a passed spend by buying in after
+/// seeing the result (a stake counted twice). A stake made after the vote passed now counts once: it must exceed the whole yes
+/// tally. A stake made while the vote was open still counts twice and decides at `execute_vote`.
+#[test]
+fn r3_5_a_late_veto_needs_more_than_the_whole_yes_tally() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    fee_fund(&mut t, &k, 1_000 * PTS);
+    let circ = circulating(&mut t, &k);
+    let creator = t.creator.insecure_clone();
+    let fresh = t.env.funded();
+    let dest = t.quote_account(&k, &fresh.pubkey(), 0);
+    let vote = money_vote(&mut t, &k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, circ * 2 / 5, 0);
+    // a last-mover holding 25% of the supply (62% of the 40% yes tally) bought after the result: no cancel any more
+    let mover = holder(&mut t, &k, circ / 4);
+    let m = t.veto(&k, &vote, &mover).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(!events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled);
+    assert_eq!(t.env.fetch::<Vote>(&vote).status, vote_status::PASSED);
+    // the spend goes through after its timelock
+    t.env.warp(TL);
+    t.spend(&k, &vote, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&dest), 50 * PTS);
+    let v = t.env.fetch::<Vote>(&vote);
+    assert_eq!((v.veto_staked, v.veto_early), (circ / 4, 0));
+}
+
+#[test]
+fn r3_5_a_veto_staked_while_the_vote_is_open_counts_twice_and_decides_at_execute() {
+    let mut t = setup();
+    let (k, _) = t.launch(0, "PixelMarrow", "MARROW");
+    fee_fund(&mut t, &k, 1_000 * PTS);
+    let circ = circulating(&mut t, &k);
+    let creator = t.creator.insecure_clone();
+    let fresh = t.env.funded();
+    let dest = t.quote_account(&k, &fresh.pubkey(), 0);
+    // --- a big early stake (25% x 2 = 50% > the 40% yes tally) cancels the vote at execution
+    let vote = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, 0, 600, None).unwrap();
+    cast_new(&mut t, &k, &vote, 0, circ * 2 / 5);
+    let early = holder(&mut t, &k, circ / 4);
+    let m = t.veto(&k, &vote, &early).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(!events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled, "decided at execute_vote, not before");
+    let v = t.env.fetch::<Vote>(&vote);
+    assert_eq!((v.status, v.veto_early, v.veto_staked), (vote_status::OPEN, circ / 4, circ / 4));
+    // the lock outlasts the vote and its timelock
+    t.env.warp(600);
+    expect_err(t.release_veto(&k, &vote, &early), e(CoinsError::VetoLocked), "locked through the vote");
+    let m = t.execute(&vote).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(events::<onair_coins::VoteVetoed>(&m.logs).len(), 1);
+    let v = t.env.fetch::<Vote>(&vote);
+    assert_eq!((v.status, v.consumed), (vote_status::VETOED, true));
+    expect_err(t.spend(&k, &vote, dest), e(CoinsError::VoteConsumed), "a vetoed vote cannot pay");
+    expect_err(t.veto(&k, &vote, &early), e(CoinsError::NotVetoable), "vetoed already");
+    t.env.warp(TL + 7 * DAY);
+    t.release_veto(&k, &vote, &early).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.balance(&ata(&early.pubkey(), &k.base, &TOKEN_2022)), circ / 4);
+
+    // --- a small early stake (10% x 2 = 20% < 40%) leaves the vote alive; a late one adds at weight 1: 20% + 21% > 40% cancels
+    let vote2 = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, 0, 600, None).unwrap();
+    cast_new(&mut t, &k, &vote2, 0, circ * 2 / 5);
+    let small = holder(&mut t, &k, circ / 10);
+    t.veto(&k, &vote2, &small).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    t.env.warp(600);
+    t.execute(&vote2).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert_eq!(t.env.fetch::<Vote>(&vote2).status, vote_status::PASSED);
+    let late = holder(&mut t, &k, circ * 21 / 100);
+    let m = t.veto(&k, &vote2, &late).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    assert!(events::<onair_coins::VetoStaked>(&m.logs)[0].cancelled, "2 x 10% early + 21% late > the 40% yes tally");
+    assert_eq!(t.env.fetch::<Vote>(&vote2).status, vote_status::VETOED);
+
+    // --- an early stake below the floor, or on a vote that has ended, is refused
+    let vote3 = t.create_vote(&k, &creator, action::HOLDER_FUND_SPEND, dest, 50 * PTS, 0, 600, None).unwrap();
+    let tiny = holder(&mut t, &k, circ / 200);
+    expect_err(t.veto(&k, &vote3, &tiny), e(CoinsError::VetoTooSmall), "below the 1% floor");
+    t.env.warp(600);
+    let after = holder(&mut t, &k, circ / 10);
+    expect_err(t.veto(&k, &vote3, &after), e(CoinsError::NotVetoable), "the vote ended and nobody executed it yet: wait for the result, then it is a late veto");
+    // a signal vote is not a spend, open or not
+    let sig = t.create_vote(&k, &creator, action::SIGNAL, Pubkey::default(), 0, 0, 600, None).unwrap();
+    let big = holder(&mut t, &k, circ / 10);
+    expect_err(t.veto(&k, &sig, &big), e(CoinsError::NotVetoable), "not a spend vote");
 }

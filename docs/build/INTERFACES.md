@@ -406,6 +406,32 @@ Layouts only grew at the end (re-initialise devnet accounts of the three program
   whole unit (`min_seed(mode)`). `MarketLink` appends `seed_price_bps`, `void_yes`, `void_no` (the void winner is
   the side with more counted escrow tokens, so a donation cannot tilt it); `RefundVoid.link` is writable.
 
+### Final round 3 (judge: house void, dispute budget, caps, veto, DAMM bind, quorum mark, tag, market bound, grace)
+- onair_calls (R3-1) `settle_call`: a house verdict whose VOID the dispute system made of the operator's YES / NO verdict
+  (`lapse_dispute`, or a panel majority for VOID; FINAL or OVERTURNED, outcome VOID, original outcome YES or NO) voids the call
+  with reason VERDICT, no slash and no void-rate record. Only a missing / unusable / wrong-grade-round-window verdict is
+  still a NO_REVEAL. (R3-2) `sweep_dispute_remainder` forfeits the whole budget of a verdict overturned BEFORE the call
+  settled (the call settles on the corrected outcome, so no claim applies); `close_call` waits for it.
+- onair_calls (R3-3): a house no-reveal void (settle_call or the stale void_forward) on a call with a Sentinel seed also
+  slashes the seed block (2 x seed_each, clamped to the bond, after the players' share) and pays it into the escrow, booked
+  to the Sentinel vault as a gain with the seed's repayment (the escrow and Sentinel accounts are already required then).
+  `HouseVoidPenalized` appends `seed_bonus`; `void_penalty` stays the players' part. A crony group holding the whole players'
+  pool therefore loses the seed block by withholding, more than it could win from the seed.
+- onair_calls (R3-7): the top 20% of a call's player cap (house: `house_call_cap_bps`; Real: the pot cap) is an entry
+  reserve: a stake that reaches into it is accepted only while the wallet's whole position stays within 2% of the cap.
+  (R3-10) the reveal grace minimum is 120 s (was 30).
+- onair_proof (R3-8): `update_extra_params` never replaces a non-zero cluster tag (`ClusterTagLive`); an all-zero
+  `cluster_tag` argument keeps the current one. (R3-9) `set_market_verdict_secs(secs)` (admin, same accounts as
+  `update_params`): the latest time after a market's end a non-VOID verdict may be written (0 = default 3 h, min 1 h, at most
+  `EXIT_DELAY - dispute_window - 15 min`); `update_params` honours it; `ProofConfig.market_verdict_secs` appended.
+- quorum_vaults (R3-4): the quorum MarkNav window cap is measured from a reference that catches up with `nav_adjust` by
+  25% of base NAV per 24 h, linearly (no fixed window that restarts). Same fields, no layout change.
+- onair_coins (R3-5): `veto_vote` also takes a stake while the vote is still open (counts twice; decided at `execute_vote`,
+  which then ends the vote VETOED); a stake after the vote passed counts once. `Vote.veto_early` appended. (R3-6)
+  `bind_damm_vault` is permissionless and binds only the base vault of the DAMM v2 pool derived from the coin's DBC config
+  (`migration_option` 1, `migration_fee_option` -> `DAMM_V2_MIGRATION_CONFIGS`) and mints; its accounts are now
+  `coin, dbc_config, damm_vault, damm_pool_authority, signer` (no `config`).
+
 ## Testing
 - Pure math: unit and proptest tests in `crates/onair_math` (`cargo test -p onair-math`).
 - Programs: LiteSVM tests in `tests/litesvm/tests/<program>.rs`, loading `target/deploy/*.so`

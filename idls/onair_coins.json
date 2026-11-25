@@ -173,9 +173,14 @@
     {
       "name": "bind_damm_vault",
       "docs": [
-        "Admin or keeper: bind the migrated DAMM pool's base-token vault to the coin once it graduated. Its balance is",
-        "liquidity, not circulating supply, so vote floors stop counting it (NF-7). The vault must hold the coin's base",
-        "token and be owned by the DAMM pool authority."
+        "Anyone (R3-6): bind the migrated DAMM pool's base-token vault to the coin once it graduated. Its balance is",
+        "liquidity, not circulating supply, so vote floors stop counting it (NF-7). Nobody chooses the vault: it must be the",
+        "base-token vault of the DAMM v2 pool that DBC's migration creates for this coin, derived from the coin's own DBC",
+        "config and mints: the config must migrate to DAMM v2 (`migration_option` 1), its `migration_fee_option` selects the",
+        "DAMM v2 config account (`DAMM_V2_MIGRATION_CONFIGS`), the pool is `[\"pool\", config, max(base, quote), min(base,",
+        "quote)]` and the vault `[\"token_vault\", base_mint, pool]` under the DAMM v2 program. A compromised keeper or admin",
+        "can therefore neither shrink the circulating supply (and the spend-vote floors) with a vault of their choosing nor",
+        "leave the pool vault uncounted-for: the bind is permissionless and idempotent."
       ],
       "discriminator": [
         142,
@@ -188,30 +193,6 @@
         26
       ],
       "accounts": [
-        {
-          "name": "config",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  99,
-                  111,
-                  105,
-                  110,
-                  115,
-                  95,
-                  99,
-                  111,
-                  110,
-                  102,
-                  105,
-                  103
-                ]
-              }
-            ]
-          }
-        },
         {
           "name": "coin",
           "writable": true,
@@ -235,9 +216,16 @@
           }
         },
         {
+          "name": "dbc_config",
+          "docs": [
+            "The coin's DBC config (`coin.dbc_config`): its migration option and fee option derive the DAMM pool."
+          ]
+        },
+        {
           "name": "damm_vault",
           "docs": [
-            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens)."
+            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);",
+            "the handler requires it to be the derived pool's vault."
           ]
         },
         {
@@ -3393,11 +3381,12 @@
       "name": "veto_vote",
       "docs": [
         "NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)",
-        "against a passed spend vote while its timelock runs. The tokens move into the vote's escrow and stay locked for",
-        "max(PAYEE_TIMELOCK_SECS, max_vote_secs), so a flash-bought stake cannot veto. The spend is cancelled (VETOED)",
-        "once `veto_staked * VETO_OVERRIDE_MULT` exceeds the yes tally; a spend whose yes tally is at least twice the",
-        "staked veto weight goes through anyway (holders override a veto by out-voting it, no re-vote needed). Stake",
-        "comes back through `release_veto`."
+        "against a spend vote. The tokens move into the vote's escrow and stay locked until the veto window is over, so a",
+        "flash-bought stake cannot veto. R3-5: a stake made while the vote is still open (before its result is known)",
+        "counts twice; one made after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once",
+        "`2 * veto_early + veto_late` exceeds the yes tally: at `execute_vote` for early stakes, at once for late ones. A",
+        "spend whose yes tally is at least that veto weight goes through anyway (holders override a veto by out-voting it,",
+        "no re-vote needed). Stake comes back through `release_veto`."
       ],
       "discriminator": [
         145,
@@ -4335,7 +4324,7 @@
     {
       "code": 6039,
       "name": "NotVetoable",
-      "msg": "Only a passed, unspent spend vote inside its timelock can be vetoed"
+      "msg": "Only an open or a passed, unspent spend vote inside its timelock can be vetoed"
     },
     {
       "code": 6040,
@@ -4401,6 +4390,11 @@
       "code": 6052,
       "name": "NothingToSync",
       "msg": "Nothing unbooked to sync"
+    },
+    {
+      "code": 6053,
+      "name": "NotDammMigration",
+      "msg": "The coin's DBC config does not migrate to a DAMM v2 pool this program knows"
     }
   ],
   "types": [
@@ -5932,7 +5926,14 @@
           {
             "name": "veto_staked",
             "docs": [
-              "Tokens vetoers have staked against this passed spend vote (NF-2)."
+              "Tokens vetoers have staked against this spend vote (NF-2): everything, early and late."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "veto_early",
+            "docs": [
+              "Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double."
             ],
             "type": "u64"
           }

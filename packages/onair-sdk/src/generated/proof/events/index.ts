@@ -14,6 +14,7 @@ export * from "./disputeRuled";
 export * from "./escrowCreated";
 export * from "./extraParamsUpdated";
 export * from "./framesCommitted";
+export * from "./marketVerdictSecsSet";
 export * from "./panelDrawn";
 export * from "./panelSlotCommitted";
 export * from "./panelTallied";
