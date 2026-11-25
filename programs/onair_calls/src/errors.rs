@@ -122,4 +122,19 @@ pub enum CallsError {
     NotStale,
     #[msg("Stream label is too long")]
     LabelTooLong,
+    // ---- appended (round 2) ----
+    #[msg("The dispute remainder of this call was already swept; late claims are closed")]
+    RemainderSwept,
+    #[msg("An overturned verdict's Dispute account is required to sweep the remainder")]
+    DisputeRequired,
+    #[msg("The players of this house call reached its stake limit")]
+    HouseCallCap,
+    #[msg("This wallet reached its stake limit on this call")]
+    WalletCap,
+    #[msg("The rest of the house bond's headroom is kept for the next seed")]
+    HouseHeadroom,
+    #[msg("The stream's feed key cannot bet on its own stream")]
+    FeedKeyBarred,
+    #[msg("Parameter out of range")]
+    BadParams,
 }

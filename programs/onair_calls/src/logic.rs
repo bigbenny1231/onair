@@ -376,6 +376,10 @@ pub fn record_pot_cpi<'info>(
 /// window commitment sealed (hash == call.secret_hash) at or before lock.
 pub fn house_verdict_check(v: &onair_proof::Verdict, call: &Call, window: Option<&onair_proof::Commitment>) -> Result<()> {
     require!(v.grade == onair_proof::grade::REPLAY, CallsError::HouseNeedsReplay);
+    // N2: a drand-derived house outcome is always YES or NO. A VOID "verdict" would refund everyone with no penalty and no
+    // record, a free way to withhold a losing outcome; it settles nothing, so once final the call voids as NO_REVEAL (and the
+    // bond is slashed) like a withheld reveal.
+    require!(v.outcome == onair_proof::outcome::YES || v.outcome == onair_proof::outcome::NO, CallsError::HouseNeedsReplay);
     require!(v.drand_round != 0 && v.drand_round == call.drand_round, CallsError::DrandMismatch);
     let w = window.ok_or_else(|| error!(CallsError::WindowMismatch))?;
     require_keys_eq!(w.creator, v.creator, CallsError::WindowMismatch);
@@ -605,6 +609,110 @@ pub fn remainder_pending(verdict: &Option<onair_proof::Verdict>, call: &Call, is
         && call.outcome == v.original_outcome && v.outcome != v.original_outcome);
     let penalty = is_house && is_withhold_void(call) && (!call.void_penalty_set || call.void_penalty > call.void_penalty_paid);
     Ok(overturn || penalty)
+}
+
+// ---------------------------------------------------------------- N3 / N4: stake limits
+
+/// The house bond's exposure cap in a mode (what `add_exposure` allows): bond x exposure_cap_bps.
+pub fn bond_cap(core: &onair_core::Config, creator: &onair_core::Creator, mode: u8) -> u64 {
+    ((creator.bond[mode as usize] as u128) * (core.exposure_cap_bps as u128) / onair_core::constants::BPS_DENOM as u128) as u64
+}
+
+pub fn cr_ref<'a, 'info>(creator: &'a Option<Box<Account<'info, onair_core::Creator>>>) -> Result<&'a onair_core::Creator> {
+    creator.as_ref().map(|c| &***c).ok_or_else(|| error!(CallsError::MissingCoreAccounts))
+}
+
+/// N3 / N4: limits on a stake that was just added to `call` (the call already holds it), checked before the exposure
+/// CPI so `creator.exposure` is still the old value. `wallet_total` is everything this wallet has on the call (a rider's
+/// block counts at its current value). Real mode: one wallet may hold at most `real_wallet_cap` of the pot cap (N4).
+/// House stream: the players of one call hold at most `house_call_cap_bps` of the bond's exposure cap, one wallet at most
+/// `house_wallet_cap_bps`, and the top `house_reserve_bps` of the cap stays free for the next seed (N3), so no bettor can
+/// fill the bond and make the next open_call (whose seed is exposure too) fail.
+pub fn check_stake_limits(
+    cfg: &CallsConfig,
+    stream: &Stream,
+    call: &Call,
+    core: Option<&onair_core::Config>,
+    creator: Option<&onair_core::Creator>,
+    wallet_total: u64,
+    added: u64,
+) -> Result<()> {
+    if stream.mode == MODE_REAL {
+        require!(wallet_total <= cfg.real_wallet_cap(), CallsError::WalletCap);
+    }
+    if stream.is_house {
+        let core = core.ok_or_else(|| error!(CallsError::MissingCoreAccounts))?;
+        let creator = creator.ok_or_else(|| error!(CallsError::MissingCoreAccounts))?;
+        let cap = bond_cap(core, creator, stream.mode) as u128;
+        let part = |bps: u64| (cap * bps as u128 / onair_core::constants::BPS_DENOM as u128) as u64;
+        require!(wallet_total <= part(cfg.house_wallet_cap_bps()), CallsError::WalletCap);
+        require!(players_total(call)? <= part(cfg.house_call_cap_bps()), CallsError::HouseCallCap);
+        let after = math(creator.exposure[stream.mode as usize].checked_add(added))?;
+        require!(after <= (cap as u64).saturating_sub(part(cfg.house_reserve_bps())), CallsError::HouseHeadroom);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- N2: atomic house no-reveal penalty
+
+/// N2: a house call that voids with no reveal slashes `HOUSE_VOID_PENALTY_BPS` of its players' stake off the house bond into
+/// the dispute pool in the same instruction as the void, before the call's exposure is released, so the penalty is always
+/// collectible and nobody has to crank it (and nothing can race it by withdrawing the bond). Players claim it with
+/// `claim_void_penalty` / `claim_void_penalty_ride`. Needs the core accounts (the creator, config, caller_auth, program) and
+/// the pool accounts whenever the players put anything in.
+#[allow(clippy::too_many_arguments)]
+pub fn slash_house_withhold<'info>(
+    call_key: Pubkey,
+    call: &mut Call,
+    stream: &Stream,
+    config: &Option<Box<Account<'info, onair_core::Config>>>,
+    creator: &mut Option<Box<Account<'info, onair_core::Creator>>>,
+    caller_auth: &Option<UncheckedAccount<'info>>,
+    core_program: &Option<Program<'info, OnairCore>>,
+    vault_auth: &Option<UncheckedAccount<'info>>,
+    bond_vault: &Option<UncheckedAccount<'info>>,
+    dispute_pool: &Option<UncheckedAccount<'info>>,
+    token_program: &Option<Interface<'info, TokenInterface>>,
+) -> Result<()> {
+    let players = players_total(call)?;
+    let requested = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
+    let mut slashed = 0u64;
+    if requested > 0 {
+        let core = core_accs(stream, config, creator, caller_auth, core_program)?;
+        let miss = || error!(CallsError::MissingCoreAccounts);
+        let vault_auth = vault_auth.as_ref().ok_or_else(miss)?;
+        let bond_vault = bond_vault.as_ref().ok_or_else(miss)?;
+        let dispute_pool = dispute_pool.as_ref().ok_or_else(miss)?;
+        let token_program = token_program.as_ref().ok_or_else(miss)?;
+        let mode = stream.mode;
+        let cr = creator.as_mut().ok_or_else(miss)?;
+        let before = cr.bond[mode as usize];
+        let bump = [core.bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::CALLER_AUTH, &bump]];
+        onair_core::cpi::slash_house_bond(
+            CpiContext::new_with_signer(
+                onair_core::ID,
+                onair_core::cpi::accounts::SlashBond {
+                    config: core.config.clone(),
+                    creator: core.creator.clone(),
+                    caller_auth: core.caller_auth.clone(),
+                    vault_auth: vault_auth.to_account_info(),
+                    bond_vault: bond_vault.to_account_info(),
+                    dispute_pool: dispute_pool.to_account_info(),
+                    token_program: token_program.to_account_info(),
+                },
+                signer,
+            ),
+            mode,
+            requested,
+        )?;
+        cr.reload()?;
+        slashed = before.saturating_sub(cr.bond[mode as usize]);
+    }
+    call.void_penalty = slashed;
+    call.void_penalty_set = true;
+    emit!(HouseVoidPenalized { call: call_key, requested, slashed, players_stake: players });
+    Ok(())
 }
 
 /// Pays `amount` out of the onair_core dispute pool into the mode escrow (the caller credits the

@@ -95,4 +95,12 @@ pub struct HouseVoidRecorded { pub stream: Pubkey, pub voided: bool, pub void_bi
 #[event]
 pub struct ExtraConfigSet { pub real_pot_cap: u64, pub er_validator: Pubkey }
 #[event]
+pub struct HouseParamsSet {
+    pub house_call_cap_bps: u16,
+    pub house_wallet_cap_bps: u16,
+    pub house_reserve_bps: u16,
+    pub real_wallet_cap_bps: u16,
+    pub reveal_grace_secs: i64,
+}
+#[event]
 pub struct StaleCallUndelegated { pub call: Pubkey, pub delegated_at: i64, pub at: i64 }

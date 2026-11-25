@@ -2536,7 +2536,9 @@
     {
       "name": "penalize_house_void",
       "docs": [
-        "Permissionless. A house call that voided because its operator never revealed (P1-04) slashes",
+        "Permissionless. N2: `settle_call` / `void_forward` now slash the bond inside the void itself (no crank to dodge), so this",
+        "fallback only finds work for a no-reveal void that predates that (it fails `NoPenalty` once the penalty is set). A house",
+        "call that voided because its operator never revealed (P1-04) slashes",
         "HOUSE_VOID_PENALTY_BPS of what its players put in off the house bond into the dispute pool, where `claim_void_penalty`",
         "(positions) and `claim_void_penalty_ride` (the riders' block) pay it out pro rata, on top of the refund. Withholding a",
         "reveal after seeing the outcome is no longer free. Runs once per call."
@@ -3298,6 +3300,82 @@
       ]
     },
     {
+      "name": "set_house_params",
+      "docs": [
+        "Admin (round 2): the stake limits and the reveal grace. Every value 0 = its default (`HOUSE_CALL_CAP_BPS`,",
+        "`HOUSE_WALLET_CAP_BPS`, `HOUSE_RESERVE_BPS`, `REAL_WALLET_CAP_BPS`, `REVEAL_GRACE_DEFAULT_SECS`). House limits are bps of",
+        "the house bond's exposure cap (N3), `real_wallet_cap_bps` is a share of the Real pot cap (N4), `reveal_grace_secs` is how long a",
+        "house operator may still reveal after the watch window (N8; 30..=600). Applies to calls opened afterwards (a call keeps the",
+        "deadline it was opened with)."
+      ],
+      "discriminator": [
+        68,
+        39,
+        173,
+        74,
+        95,
+        242,
+        248,
+        38
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "house_call_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "house_wallet_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "house_reserve_bps",
+          "type": "u16"
+        },
+        {
+          "name": "real_wallet_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "reveal_grace_secs",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "set_stream",
       "discriminator": [
         189,
@@ -3510,6 +3588,20 @@
           "name": "vaults_program",
           "optional": true,
           "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+        },
+        {
+          "name": "core_vault_auth",
+          "optional": true
+        },
+        {
+          "name": "bond_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": []
@@ -4134,6 +4226,20 @@
               ]
             }
           }
+        },
+        {
+          "name": "core_vault_auth",
+          "optional": true
+        },
+        {
+          "name": "bond_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": []
@@ -4530,6 +4636,19 @@
         170,
         202,
         172
+      ]
+    },
+    {
+      "name": "HouseParamsSet",
+      "discriminator": [
+        92,
+        67,
+        105,
+        118,
+        123,
+        229,
+        116,
+        75
       ]
     },
     {
@@ -5140,6 +5259,41 @@
       "code": 6058,
       "name": "LabelTooLong",
       "msg": "Stream label is too long"
+    },
+    {
+      "code": 6059,
+      "name": "RemainderSwept",
+      "msg": "The dispute remainder of this call was already swept; late claims are closed"
+    },
+    {
+      "code": 6060,
+      "name": "DisputeRequired",
+      "msg": "An overturned verdict's Dispute account is required to sweep the remainder"
+    },
+    {
+      "code": 6061,
+      "name": "HouseCallCap",
+      "msg": "The players of this house call reached its stake limit"
+    },
+    {
+      "code": 6062,
+      "name": "WalletCap",
+      "msg": "This wallet reached its stake limit on this call"
+    },
+    {
+      "code": 6063,
+      "name": "HouseHeadroom",
+      "msg": "The rest of the house bond's headroom is kept for the next seed"
+    },
+    {
+      "code": 6064,
+      "name": "FeedKeyBarred",
+      "msg": "The stream's feed key cannot bet on its own stream"
+    },
+    {
+      "code": 6065,
+      "name": "BadParams",
+      "msg": "Parameter out of range"
     }
   ],
   "types": [
@@ -5877,6 +6031,41 @@
               "P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused)."
             ],
             "type": "pubkey"
+          },
+          {
+            "name": "house_call_cap_bps",
+            "docs": [
+              "N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "house_wallet_cap_bps",
+            "docs": [
+              "N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "house_reserve_bps",
+            "docs": [
+              "N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "real_wallet_cap_bps",
+            "docs": [
+              "N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "reveal_grace_secs",
+            "docs": [
+              "N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS)."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -6239,6 +6428,34 @@
           {
             "name": "resolver",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HouseParamsSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "house_call_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "house_wallet_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "house_reserve_bps",
+            "type": "u16"
+          },
+          {
+            "name": "real_wallet_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "reveal_grace_secs",
+            "type": "i64"
           }
         ]
       }

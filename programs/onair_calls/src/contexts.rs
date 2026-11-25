@@ -256,6 +256,15 @@ pub struct SettleCall<'info> {
     pub grantee_auth: Option<UncheckedAccount<'info>>,
     pub token_program: Option<Interface<'info, TokenInterface>>,
     pub vaults_program: Option<Program<'info, QuorumVaults>>,
+    // ---- appended (round 2, N2): the house no-reveal slash happens inside the void ----
+    /// CHECK: onair_core vault owner PDA (core checks its seeds); needed when a house call voids with players in it.
+    pub core_vault_auth: Option<UncheckedAccount<'info>>,
+    /// CHECK: onair_core bond vault for the stream's mode (core checks its seeds).
+    #[account(mut)]
+    pub bond_vault: Option<UncheckedAccount<'info>>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: Option<UncheckedAccount<'info>>,
 }
 
 #[derive(Accounts)]
@@ -311,6 +320,15 @@ pub struct VoidForward<'info> {
     /// only while no verdict exists.
     #[account(seeds = [seeds::VERDICT, stream.creator.as_ref(), call.key().as_ref()], bump, seeds::program = onair_proof::ID)]
     pub verdict: UncheckedAccount<'info>,
+    // ---- appended (round 2, N2): a stale house void slashes the bond inside the void ----
+    /// CHECK: onair_core vault owner PDA (core checks its seeds); needed when a house call voids stale with players in it.
+    pub core_vault_auth: Option<UncheckedAccount<'info>>,
+    /// CHECK: onair_core bond vault for the stream's mode (core checks its seeds).
+    #[account(mut)]
+    pub bond_vault: Option<UncheckedAccount<'info>>,
+    /// CHECK: onair_core dispute pool for the stream's mode (core checks its seeds and mint).
+    #[account(mut)]
+    pub dispute_pool: Option<UncheckedAccount<'info>>,
 }
 
 #[derive(Accounts)]
