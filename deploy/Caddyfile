@@ -199,7 +199,9 @@
 		}
 		reverse_proxy agents:8788
 	}
-	# Content-addressed (the name is the sha256 of the text), so a read can be cached for good by browsers and any CDN in front.
+	# Content-addressed (the name is the sha256 of the text), so a FOUND text can be cached for good by browsers and any CDN in front. The immutable
+	# Cache-Control is set by the agents service on its 200 answer only (a 404 for a hash fetched before its publish finished must not be cached for a year),
+	# so no header is attached to the route here.
 	@textread {
 		path_regexp textread ^/text/[0-9a-f]{64}$
 		method GET HEAD OPTIONS
@@ -212,7 +214,6 @@
 				window 1m
 			}
 		}
-		header Cache-Control "public, max-age=31536000, immutable"
 		reverse_proxy agents:8788
 	}
 	@screeningread {

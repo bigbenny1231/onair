@@ -265,3 +265,11 @@ test("the attestation key directory is mounted only in the container that signs 
   assert.notEqual(signerMount[1], gatewayMount[1], "the signer and the gateway must not share a key directory");
   assert.match(signer, /ANTHROPIC_API_KEY/.test(signer) ? /^$/ : /GATEWAY_ATTEST_KEY_FILE: \/run\/secrets\/gateway\/attest\.key/);
 });
+
+test("fin-off2: the edge attaches no immutable Cache-Control to /text/<hash> (the agents service sets it on a 200 only, a 404 is never cached for a year)", () => {
+  const caddy = read("deploy/Caddyfile");
+  const block = /handle @textread \{[\s\S]*?\n\t\}/.exec(caddy);
+  assert.ok(block, "the @textread handle exists");
+  assert.doesNotMatch(block[0], /Cache-Control/i);
+  assert.match(read("services/agents/src/server.ts"), /public, max-age=31536000, immutable/);
+});

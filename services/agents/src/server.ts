@@ -118,9 +118,11 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
         if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
         if (req.method !== "GET") return send(res, 405, { error: "method not allowed" }, cors);
         const w = ipBucket.take(clientIp(req), now());
-        if (w) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(w) });
+        if (w) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(w), "cache-control": "no-store" });
         const t = texts.get(tm[1]!);
-        return t === undefined ? send(res, 404, { error: "no such text" }, cors) : send(res, 200, { text: t }, cors);
+        // Content-addressed (the name is the sha256 of the text): a FOUND text may be cached for good, and only that. A 404 (a hash fetched before its publish
+        // completed) must never be cached, so the immutable header is set here on the 200 and not on the whole route at the edge (deploy/Caddyfile).
+        return t === undefined ? send(res, 404, { error: "no such text" }, { ...cors, "cache-control": "no-store" }) : send(res, 200, { text: t }, { ...cors, "cache-control": "public, max-age=31536000, immutable" });
       }
       if (url.pathname === "/studio/text") {
         if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }

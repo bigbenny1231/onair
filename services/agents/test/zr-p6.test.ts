@@ -113,7 +113,11 @@ describe("the public text store (challenge titles, vote questions)", () => {
     expect(((await r.json()) as { hash: string }).hash).toBe(sha256Hex(text));
     const g = await fetch(`${url}/text/${sha256Hex(text)}`);
     expect(await g.json()).toEqual({ text });
-    expect((await fetch(`${url}/text/${"0".repeat(64)}`)).status).toBe(404);
+    // fin-off2: immutable only on the found text; a 404 is never cached
+    expect(g.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    const miss = await fetch(`${url}/text/${"0".repeat(64)}`);
+    expect(miss.status).toBe(404);
+    expect(miss.headers.get("cache-control")).toBe("no-store");
     expect((await fetch(`${url}/studio/text`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(signMsg(w, "publish_text", { text: "x".repeat(281) })) })).status).toBe(400);
     expect((await fetch(`${url}/studio/text`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...signMsg(w, "publish_text", { text: "hi" }), signature: "00".repeat(64) }) })).status).toBe(400);
     expect(new TextStore({ file }).get(sha256Hex(text))).toBe(text);
