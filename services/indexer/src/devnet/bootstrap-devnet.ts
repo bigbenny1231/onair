@@ -37,18 +37,13 @@ import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairC
 import { DEFAULT_BLOCKING_MASK, OnairIx } from "../chain/onair-ix.ts";
 import { claimDaily, PTS } from "../dev/local.ts";
 import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
-import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, VAULTS } from "../dev/seed.ts";
+import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
 
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const LAMPORTS = 1_000_000_000;
-/**
- * onair_calls set_house_params for a fresh cluster. The programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%,
- * reveal grace 120 s) assume a house bond far bigger than the first daily claim (1,000 PTS, cap 800): at 5% a wallet could put 40 PTS on a house call.
- * Until the house bond grows (more daily claims posted), the Play caps are widened to wallet 25% (200 PTS) and call 50% (400 PTS), and the
- * reserve kept at 10%; tighten to 2500 / 500 / 1000 with set_house_params once the bond is larger. Real-mode caps stay at the defaults.
- */
-export const HOUSE_PARAMS = { house_call_cap_bps: 5000, house_wallet_cap_bps: 2500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+/** onair_calls set_house_params at the programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%, reveal grace 120 s), explicit so the numbers are on chain. */
+export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
 
 const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
@@ -259,15 +254,29 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   }
 
   // ---- N10: the house bond (house calls refuse to open without one, HouseBondRequired) and the Real resolver pool registry + wSOL
-  // stake vault. The house bond here is the first daily claim (1,000 PTS: more can be claimed and posted each day); the Real pool is
+  // stake vault. The house bond here is five throwaway funders' daily claims (5,000 PTS); the Real pool is
   // staked by 10+ resolvers at 0.5 SOL each (resolver wallets, not this script) and the house's Real bond is posted by the house
   // authority with wSOL: both need SOL the deployer does not hand out, so they are operator steps.
+  // The house wallet is on the excluded list (it may not claim PTS itself), so throwaway funder wallets claim their daily 1,000 PTS and pass it on: five
+  // of them make the 5,000 PTS Play bond (exposure cap 4,000: the seeds of house calls and the players' stakes fit under the default house limits). The funders
+  // are generated here and never stored: they hold PTS for one transaction. A re-run sees the bond and sends nothing.
   const housePts = await client.ata(house.address, ptsMint);
-  await step("core.claim_daily(house)", housePts, () => claimDaily(client, house));
+  const HOUSE_BOND = 5_000n * PTS;
   await step("core.post_bond(house)", async () => {
     const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
-    return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
-  }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]));
+    return !!c && BigInt(c.bond[0] ?? 0) >= HOUSE_BOND;
+  }, async () => {
+    const ata = await ensureAtaIx(client, admin, house.address, ptsMint);
+    await client.send([ata.ix]);
+    for (let i = 0; i < 5; i++) {
+      const funder = await generateKeyPairSigner(true);
+      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(30_000_000n), 4); // fees and the funder's own PTS token account rent
+      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: funder.address, role: AccountRole.WRITABLE }], data } as Instruction]);
+      const from = await claimDaily(client, funder);
+      await client.send([transferIx(from, housePts, funder, 1_000n * PTS)]);
+    }
+    await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: HOUSE_BOND }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]);
+  });
 
   // ---- optional (--real-pool): the Real resolver pool and the house's Real bond (N10). Spends devnet SOL: off unless asked for.
   const realPoolKeys: Record<string, string> = {};

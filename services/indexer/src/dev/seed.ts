@@ -39,8 +39,11 @@ export const SEED = {
   question: "Blue wins the set",
   segment: 8,
   liquidity: 1_000n * PTS,
-  /** 125% of the liquidity (exposure may reach 80% of the bond). */
-  houseBond: 1_250n * PTS,
+  /**
+   * 5,000 PTS: exposure may reach 80% of it (4,000). The market's 1,000 PTS of liquidity takes a quarter of that, the Sentinel seeds of house calls and the
+   * players' stakes (per wallet 5%, per call 25% of the cap, a 10% reserve for the next seed) fit in the rest.
+   */
+  houseBond: 5_000n * PTS,
   deposits: { sentinel: 750n * PTS, oracle: 2_000n * PTS, tempo: 1_500n * PTS, herald: 750n * PTS } as Record<string, bigint>,
   perpSym: "BOTS-SWEEP",
   coin: { name: "Onair Studio 02", symbol: "BOTS", uri: "" },
@@ -59,7 +62,7 @@ const sym16 = (s: string) => { const b = new Uint8Array(16); b.set(new TextEncod
 const sha256 = (b: Uint8Array | string) => new Uint8Array(createHash("sha256").update(b).digest());
 
 /** SPL Token transfer (instruction 3). */
-function transferIx(source: string, dest: string, owner: TransactionSigner, amount: bigint): Instruction {
+export function transferIx(source: string, dest: string, owner: TransactionSigner, amount: bigint): Instruction {
   return { programAddress: TOKEN_PROGRAM, accounts: [{ address: address(source), role: AccountRole.WRITABLE }, { address: address(dest), role: AccountRole.WRITABLE }, { address: owner.address, role: AccountRole.READONLY_SIGNER, signer: owner }], data: Uint8Array.from([3, ...u64le(amount)]) } as Instruction;
 }
 
@@ -127,8 +130,8 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const cu = { computeUnits: 600_000 };
 
   // ---- PTS: claim_daily is 1,000 a wallet a day, so throwaway funders claim and pass theirs on.
-  // The house wallet is on the excluded list (it may not claim), so two funders pass theirs to it.
-  const funders = await Promise.all(Array.from({ length: 6 }, () => generateKeyPairSigner()));
+  // The house wallet is on the excluded list (it may not claim), so five funders pass theirs to it (its 5,000 PTS bond).
+  const funders = await Promise.all(Array.from({ length: 9 }, () => generateKeyPairSigner()));
   for (const f of funders) await airdrop(client, f.address, 1_000_000_000n);
   const adminPts = await claimDaily(client, admin);
   const houseAta = await ensureAtaIx(client, admin, house.address, ptsMint);
@@ -136,7 +139,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const housePts = houseAta.ata;
   for (const [i, f] of funders.entries()) {
     const from = await claimDaily(client, f);
-    await client.send([transferIx(from, i < 2 ? housePts : adminPts, f, 1_000n * PTS)]);
+    await client.send([transferIx(from, i < 5 ? housePts : adminPts, f, 1_000n * PTS)]);
   }
   log("funded admin and house with PTS");
 
