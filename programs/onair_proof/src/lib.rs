@@ -821,9 +821,16 @@ fn fill_snapshot(snap: &mut DrawSnapshot, reg: &mut ResolverRegistry, panel_slot
     snap.panel_slot = panel_slot;
     // P1-17: one pass. The snapshot is built in registry order, so the lock pass below zips the two lists.
     let mut entries = Vec::with_capacity(reg.entries.len());
-    let barred_n = barred.iter().filter(|b| **b != Pubkey::default()).count();
+    // P1-17: a barred wallet is found by its first 8 bytes before the full 32 byte compare, so the common case (no match) costs three
+    // word compares per entry instead of three slice compares.
+    let bars: Vec<(u64, Pubkey)> = barred
+        .iter()
+        .filter(|b| **b != Pubkey::default())
+        .map(|b| (u64::from_le_bytes(b.as_ref()[..8].try_into().unwrap()), *b))
+        .collect();
     for e in reg.entries.iter() {
-        let is_barred = barred_n > 0 && barred.iter().any(|b| *b == e.wallet);
+        let head = u64::from_le_bytes(e.wallet.as_ref()[..8].try_into().unwrap());
+        let is_barred = bars.iter().any(|(h, b)| *h == head && *b == e.wallet);
         entries.push(SnapEntry { wallet: e.wallet, weight: if is_barred { 0 } else { e.weight } });
     }
     snap.entries = entries;

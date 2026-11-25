@@ -269,12 +269,13 @@ fn proofcore1_observed_spam_dispute_locks_call_and_penalises_resolvers() {
 
 // ---------------------------------------------------------------- PROOFCORE-8
 
+const PCN: usize = 64;
 #[test]
 fn proofcore8_open_dispute_and_draw_panel_cu_at_full_registry() {
     let mut env = CallsEnv::new();
-    let rs: Vec<Keypair> = (0..64).map(|_| env.stack.resolver(&mut env.svm)).collect();
+    let rs: Vec<Keypair> = (0..PCN).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let reg: onair_proof::ResolverRegistry = fetch(&env.svm, &p::registry());
-    assert_eq!(reg.entries.len(), 64);
+    assert_eq!(reg.entries.len(), PCN);
     let (creator, call) = call_with_f_verdict(&mut env, YES);
     let auth = kp(&creator);
     // open_dispute with the default 200k budget first, then with 1.4M.
@@ -339,7 +340,27 @@ fn proofcore8_open_dispute_and_draw_panel_cu_at_full_registry() {
     );
     let m = ok_meta(send(&mut env.svm, &with_cu(1_400_000, dp), &payer, &[]));
     eprintln!("PROOFCORE-8: draw_panel CU = {}", m.compute_units_consumed);
-    assert!(cu_open < 150_000 && m.compute_units_consumed < 1_400_000, "P1-17: open_dispute (single-pass snapshot fill) stays under 150k CU, was {cu_open}");
+    // P1-17 / PROOFCORE-8, deterministic. What varies between runs is the key material: Anchor derives each of these PDAs with
+    // find_program_address, which costs 1,500 CU per bump tried (255 downwards until the address is off the curve), so random keys
+    // moved the total by up to ~20k CU (141k..159k seen) and a flat 150k bound flaked. The bound is therefore on the CU with every
+    // search at its first attempt, plus a worst case with every search 20 attempts deep (probability 2^-20 each), against the 400k
+    // limit the client sets.
+    const BUMP_ATTEMPT_CU: u64 = 1_500;
+    let attempts = |seeds: &[&[u8]], program: &Pubkey| 255 - Pubkey::find_program_address(seeds, program).1 as u64 + 1;
+    let searched = [
+        attempts(&[b"excluded", d.pubkey().as_ref()], &CORE_ID),
+        attempts(&[b"dispute", v.as_ref()], &PROOF_ID),
+        attempts(&[b"snapshot", v.as_ref()], &PROOF_ID),
+        attempts(&[b"disputer", d.pubkey().as_ref()], &PROOF_ID),
+    ];
+    let extra: u64 = searched.iter().map(|a| a - 1).sum();
+    let base = cu_open - BUMP_ATTEMPT_CU * extra;
+    eprintln!("PROOFCORE-8: open_dispute CU {cu_open}, bump attempts {searched:?}, normalized {base}");
+    assert!(base < 142_000, "P1-17: open_dispute (single-pass snapshot fill) with every PDA search at one attempt stays under 142k CU, was {base}");
+    let worst = base + BUMP_ATTEMPT_CU * 20 * searched.len() as u64;
+    assert!(worst < 300_000, "P1-17: open_dispute with every PDA search 20 attempts deep ({worst} CU) keeps 25% under the client's 400k limit");
+    assert!(cu_open <= worst);
+    assert!(m.compute_units_consumed < 1_400_000);
     let _ = rs;
 }
 
