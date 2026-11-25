@@ -59,6 +59,9 @@ export async function bootstrapLocalChain(client: OnairClient, opts: { admin?: K
     await client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin: admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]);
   }
 
+  // P1-01: Real disputes and Real calls draw from their own wSOL resolver pool
+  await client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin: admin })]);
+
   await client.send([await client.ix("onair_calls", "init_config", { keeper: keeper!.address, fee_recipients: [r1!.address, r2!.address, r3!.address] }, { admin: admin })]);
   for (const mode of [0, 1]) {
     await client.send([

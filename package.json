@@ -4,7 +4,7 @@
   "description": "Onair \u2014 watch live, call the moment, get paid. Front end with a mock data layer and a Solana data layer (VITE_DATA=solana).",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "npm run stockfish:copy && tsc -b && vite build",
     "preview": "vite preview --port 4173 --host",
     "typecheck": "tsc -b",
     "review": "node scripts/review.mjs",

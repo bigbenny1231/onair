@@ -39,6 +39,7 @@ RUN="$ROOT/target/fullstack"; LOGS="$RUN/logs"; KEYS="$RUN/chain"
 VAL="onair-fs-validator-$B"; PG="onair-fs-pg-$B"; SMOKE="onair-fs-smoke-$B"
 rm -rf "$RUN"; mkdir -p "$LOGS" "$KEYS" "$RUN/house" "$RUN/proof" "$RUN/gateway" "$RUN/agents" "$RUN/relay"
 ADMIN_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
+INTERNAL_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')
 SETTLE_TOKEN=$(node -e 'process.stdout.write(require("crypto").randomBytes(16).toString("hex"))')
 PIDS=()
 
@@ -108,7 +109,7 @@ log "bootstrapped: house streams $HOUSE_STREAMS"
 
 # ---- postgres + indexer + keeper
 for _ in $(seq 1 60); do docker exec "$PG" pg_isready -U onair >/dev/null 2>&1 && break; sleep 1; done
-start indexer services/indexer DATABASE_URL="$DB" SOLANA_RPC_URL="$RPC" SOLANA_WS_URL="$RPC_WS" PORT=$IDX_PORT HOST=127.0.0.1 INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" INDEXER_FINALITY_MS=2000 -- node src/main.ts
+start indexer services/indexer DATABASE_URL="$DB" SOLANA_RPC_URL="$RPC" SOLANA_WS_URL="$RPC_WS" PORT=$IDX_PORT HOST=127.0.0.1 INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" INDEXER_INTERNAL_TOKEN="$INTERNAL_TOKEN" INDEXER_FINALITY_MS=2000 -- node src/main.ts
 wait_for "http://127.0.0.1:$IDX_PORT/healthz" 60
 # Labels that are not on chain: app slugs and titles for the house streams, the house creator's name.
 node -e "
@@ -127,12 +128,16 @@ start house-runner services/house-runner PORT=$HOUSE_PORT HOST=127.0.0.1 DATA_DI
   HOUSE_KEEPER_KEYPAIR="$KEYS/keeper.json" HOUSE_AUTHORITY="$(j c.houseKey)" HOUSE_STREAMS="$HOUSE_STREAMS" HOUSE_FEED_KEY_FILE="$KEYS/houseFeed.seed" \
   AI_GATEWAY_URL="http://127.0.0.1:$GW_PORT" PUBLIC_BASE_URL="http://127.0.0.1:$HOUSE_PORT" -- node src/main.ts
 wait_for "http://127.0.0.1:$HOUSE_PORT/health" 60
-start agents services/agents PORT=$AGENTS_PORT HOST=127.0.0.1 AGENTS_CHAIN=solana SOLANA_RPC_URL="$RPC" AGENT_DEV_KEYS=true AGENT_KEYS_DIR="$RUN/agents" AGENTS_ALLOW_NO_AUTH=true \
+start agents services/agents PORT=$AGENTS_PORT HOST=127.0.0.1 AGENTS_CHAIN=solana SOLANA_RPC_URL="$RPC" AGENT_DEV_KEYS=true AGENT_KEYS_DIR="$RUN/agents" AGENTS_ALLOW_NO_AUTH=true INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_INTERNAL_TOKEN="$INTERNAL_TOKEN" \
   GATEWAY_URL="http://127.0.0.1:$GW_PORT" AGENTS_STUDIO_AUDIENCE="http://127.0.0.1:$AGENTS_PORT/studio" AGENTS_STUDIO_ORIGINS="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" -- node dist/main.js
 start proof-worker services/proof-worker PORT=$PROOF_PORT HOST=127.0.0.1 PROOF_CHAIN=solana SOLANA_RPC_URL="$RPC" PROOF_FEED_KEYPAIRS="$KEYS/creatorFeed.json" PROOF_PAYER_KEYPAIR="$KEYS/keeper.json" \
   PROOF_DATA_DIR="$RUN/proof" PROOF_ALLOW_NO_AUTH=true PROOF_PUBLIC_BASE="http://127.0.0.1:$PROOF_PORT" \
   PROOF_STUDIO=on PROOF_STUDIO_RTMP_PORT_BASE=$((B + 955)) -- node dist/main.js
-start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" HOUSE_FEED_URL="ws://127.0.0.1:$HOUSE_PORT/feed" \
+# The chat sign-in names the relay origin the page dials (P6-06 / P5-06): the relay must know the same one, so it is derived from the
+# very URL the web build gets (VITE_RELAY_URL), never typed twice.
+VITE_RELAY_URL_VALUE="http://127.0.0.1:$RELAY_PORT"
+RELAY_ORIGIN=$(node -e 'process.stdout.write(new URL(process.argv[1]).origin)' "$VITE_RELAY_URL_VALUE")
+start relay services/relay PORT=$RELAY_PORT HOST=127.0.0.1 INDEXER_URL="http://127.0.0.1:$IDX_PORT" INDEXER_ADMIN_TOKEN="$ADMIN_TOKEN" INDEXER_INTERNAL_TOKEN="$INTERNAL_TOKEN" RELAY_PUBLIC_ORIGIN="$RELAY_ORIGIN" HOUSE_FEED_URL="ws://127.0.0.1:$HOUSE_PORT/feed" \
   GATEWAY_URL="http://127.0.0.1:$GW_PORT" RELAY_MODERATION=logging RELAY_CORS_ORIGIN="http://127.0.0.1:$WEB_PORT,http://localhost:$WEB_PORT" RELAY_SETTLE_TOKEN="$SETTLE_TOKEN" RELAY_SETTLE_QUEUE="$RUN/relay/settle-queue.json" -- node src/main.ts
 wait_for "http://127.0.0.1:$RELAY_PORT/health" 30
 # The settler puts each Bridge settle the relay accepted on chain (signs only as fee payer with its own funded key).
@@ -140,11 +145,12 @@ start settler services/indexer SOLANA_RPC_URL="$RPC" SETTLER_KEYPAIR="$KEYS/sett
 
 # ---- the app in solana mode: a production build served by vite preview (FS_WEB=dev for the dev server)
 VITE_ENV=(VITE_DATA=solana VITE_CLUSTER=localnet VITE_RPC_URL="$RPC" VITE_RPC_WS="$RPC_WS" VITE_INDEXER_URL="http://127.0.0.1:$IDX_PORT"
-  VITE_RELAY_URL="http://127.0.0.1:$RELAY_PORT" VITE_PROOF_URL="http://127.0.0.1:$PROOF_PORT" VITE_AGENTS_URL="http://127.0.0.1:$AGENTS_PORT" VITE_SESSION_KEYS=off)
+  VITE_RELAY_URL="$VITE_RELAY_URL_VALUE" VITE_PROOF_URL="http://127.0.0.1:$PROOF_PORT" VITE_AGENTS_URL="http://127.0.0.1:$AGENTS_PORT" VITE_SESSION_KEYS=off)
 if [ "${FS_WEB:-build}" = dev ]; then
   start web . "${VITE_ENV[@]}" -- npx vite --port $WEB_PORT --strictPort --host 127.0.0.1
 else
   log "building the app (VITE_DATA=solana)"
+  npm run stockfish:copy >"$LOGS/stockfish-copy.log" 2>&1 || log "stockfish copy failed (the replay check falls back to the signature chain)"
   env "${VITE_ENV[@]}" npx vite build --outDir "$RUN/web" --emptyOutDir >"$LOGS/web-build.log" 2>&1
   start web . -- npx vite preview --outDir "$RUN/web" --port $WEB_PORT --strictPort --host 127.0.0.1
 fi

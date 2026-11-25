@@ -218,6 +218,9 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]));
   }
 
+  await step("proof.init_real_pool", await p.proof.registryReal(), async () =>
+    client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin })]));
+
   // ---- calls
   await step("calls.init_config", await p.calls.config(), async () =>
     client.send([await client.ix("onair_calls", "init_config", { keeper: keeper.address, fee_recipients: feeRecipients }, { admin })]));
