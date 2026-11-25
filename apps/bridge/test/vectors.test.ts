@@ -11,7 +11,7 @@ describe("on-chain cross-check vectors", () => {
     expect(v.vectors.map((x) => [x.mode, x.outcome])).toEqual([[0, OUTCOME.YES], [1, OUTCOME.NO], [0, OUTCOME.VOID]]);
     for (const x of v.vectors) {
       const msg = hexToBytes(x.settleMsg);
-      expect(msg).toHaveLength(123);
+      expect(msg).toHaveLength(155);
       expect(verifySig(hexToBytes(v.feedKeyHex), msg, hexToBytes(x.signature))).toBe(true);
       expect(decodeSettleMessage(msg)).toMatchObject({ grade: 0, mode: x.mode, outcome: x.outcome, drandRound: 0n });
     }

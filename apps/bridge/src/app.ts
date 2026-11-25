@@ -105,7 +105,7 @@ async function startLocked(o: Parameters<typeof startApp>[0], lock: { release():
   // RT-C-7 (P6-07): with an RPC configured, this machine's clock is held against the chain's (refuse above 2 s, warn above 1 s).
   const chainTime = o.chainTime ?? (c.rpcUrl ? rpcChainTime(c.rpcUrl) : undefined);
   const clockGuard = chainTime ? new ClockGuard({ chainTime, log }) : undefined;
-  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl, programIdsFromEnv()) : undefined, trustRelayCalls: c.trustRelayCalls, clockGuard });
+  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl, { proof: c.programId, ...programIdsFromEnv() }) : undefined, trustRelayCalls: c.trustRelayCalls, clockGuard });
   let ui: LocalUi | null = null;
   if (c.ui) {
     ui = new LocalUi({ bridge, source, transport, feedKey: o.secrets.key.publicKeyBase58, keyBackend: o.secrets.backend, logs, sessionFile, saveLichessToken: o.secrets.saveLichessToken, allowTestCalls: !c.relayUrl });
@@ -137,5 +137,5 @@ async function startLocked(o: Parameters<typeof startApp>[0], lock: { release():
 function programIdsFromEnv(env: NodeJS.ProcessEnv = process.env): Partial<ChainProgramIds> {
   if (!env.ONAIR_PROGRAM_IDS) return {};
   const j = JSON.parse(env.ONAIR_PROGRAM_IDS) as Record<string, string>;
-  return { ...(j.onair_calls ? { calls: j.onair_calls } : {}), ...(j.onair_core ? { core: j.onair_core } : {}) };
+  return { ...(j.onair_calls ? { calls: j.onair_calls } : {}), ...(j.onair_core ? { core: j.onair_core } : {}), ...(j.onair_proof ? { proof: j.onair_proof } : {}) };
 }

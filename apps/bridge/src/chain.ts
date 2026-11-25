@@ -6,6 +6,7 @@
  */
 import { base58 } from "@scure/base";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import type { CallSpec } from "./calls.ts";
 import { canonicalQuestionText } from "./questions.ts";
 
@@ -28,6 +29,8 @@ export interface ChainCall {
 export interface CallChain {
   /** The on-chain call at `subject`, or null when no such Call account exists. */
   readCall(subject: string): Promise<ChainCall | null>;
+  /** ProofConfig.cluster_tag (32 bytes): every settle message ends with it (P1-14). Absent on a fake chain: the zero tag. */
+  clusterTag?(): Promise<Uint8Array>;
 }
 
 /** How far the relay's window may differ from the chain's, ms. The chain's own window is what gets judged; this only catches a relay that disagrees. */
@@ -82,8 +85,8 @@ const CREATOR_DISC = sha8("Creator");
 const sameBytes = (d: Uint8Array, disc: Uint8Array) => disc.every((b, i) => d[i] === b);
 
 /** Program ids the reader checks account owners against (defaults: the repo's ids; override with ONAIR_PROGRAM_IDS). */
-export interface ChainProgramIds { calls: string; core: string }
-export const DEFAULT_CHAIN_PROGRAMS: ChainProgramIds = { calls: "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo", core: "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" };
+export interface ChainProgramIds { calls: string; core: string; proof: string }
+export const DEFAULT_CHAIN_PROGRAMS: ChainProgramIds = { calls: "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo", core: "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo", proof: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" };
 
 /**
  * CallChain over plain JSON-RPC (no SDK import: the SDK is TypeScript source with bundler-style imports that plain Node
@@ -111,6 +114,12 @@ export function sdkCallChain(rpcUrl: string, programs: Partial<ChainProgramIds> 
     return d;
   };
   return {
+    async clusterTag() {
+      // ProofConfig = [disc 8][admin][verdict_key][pts_mint][dispute_unit 16] ... [ai_fast_max_pot 16][cluster_tag 32]: the tag ends the account (P1-14)
+      const cfg = await account(proofConfigAddress(ids.proof), ids.proof, PROOF_CONFIG_DISC, PROOF_CONFIG_TAG_OFFSET + 32, "ProofConfig");
+      if (!cfg) throw new Error("the proof config does not exist on chain");
+      return cfg.slice(PROOF_CONFIG_TAG_OFFSET, PROOF_CONFIG_TAG_OFFSET + 32);
+    },
     async readCall(subject) {
       const c = await account(subject, ids.calls, CALL_DISC, 243, "Call");
       if (!c) return null;
@@ -127,4 +136,20 @@ export function sdkCallChain(rpcUrl: string, programs: Partial<ChainProgramIds> 
       };
     },
   };
+}
+
+/** Byte offset of ProofConfig.cluster_tag (generated proofConfig.ts layout: 8 + 3*32 + 16 + 8 + 2 + 8*2 + 2 + 8 + 3 + 8 + 8 + 8 + 8 + 16). */
+export const PROOF_CONFIG_TAG_OFFSET = 207;
+/** sha256("account:ProofConfig")[..8]. */
+const PROOF_CONFIG_DISC = sha256(new TextEncoder().encode("account:ProofConfig")).slice(0, 8);
+
+/** The proof config PDA: findProgramAddress(["proof_config"], proof program), over plain ed25519 off-curve checks. */
+export function proofConfigAddress(proofProgram: string): string {
+  const seed = new TextEncoder().encode("proof_config");
+  const pid = base58.decode(proofProgram);
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = sha256(new Uint8Array([...seed, bump, ...pid, ...new TextEncoder().encode("ProgramDerivedAddress")]));
+    try { ed25519.Point.fromBytes(h); } catch { return base58.encode(h); }
+  }
+  throw new Error("no program address");
 }

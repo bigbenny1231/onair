@@ -22,7 +22,7 @@ export function rpcChainTime(rpcUrl: string, fetchImpl: typeof fetch = fetch): C
     if (j.error) throw new Error(j.error.message);
     return j.result as T;
   };
-  return async () => {
+  const once = async () => {
     const slot = await call<number>("getSlot", [{ commitment: "confirmed" }]);
     // a skipped slot has no time: step back a few
     for (let back = 0; back < 4; back++) {
@@ -32,6 +32,18 @@ export function rpcChainTime(rpcUrl: string, fetchImpl: typeof fetch = fetch): C
       } catch { /* try the previous slot */ }
     }
     throw new Error("the cluster gave no block time");
+  };
+  // P6-07: one block time is whole seconds of a block that may be 0.4-2 s old on a lagging or load-balanced node, so a single reading can
+  // look 2+ s off on a correct clock. The answer is the median of three readings, each taken after the previous one.
+  return async () => {
+    const xs: number[] = [];
+    let last: unknown;
+    for (let i = 0; i < 3; i++) {
+      try { xs.push(await once()); } catch (e) { last = e; }
+    }
+    if (!xs.length) throw last instanceof Error ? last : new Error("the cluster gave no block time");
+    xs.sort((a, b) => a - b);
+    return xs[Math.floor(xs.length / 2)]!;
   };
 }
 
@@ -49,20 +61,33 @@ export class ClockGuard {
   private checkedAt: number | undefined;
   private timer: NodeJS.Timeout | null = null;
   private lastNote = "";
-  private o: { chainTime: ChainTime; clock?: () => number; log: (s: string) => void; everyMs?: number };
-  constructor(o: { chainTime: ChainTime; clock?: () => number; log: (s: string) => void; everyMs?: number }) { this.o = o; }
+  private o: { chainTime: ChainTime; clock?: () => number; log: (s: string) => void; everyMs?: number; confirmDelayMs?: number };
+  constructor(o: { chainTime: ChainTime; clock?: () => number; log: (s: string) => void; everyMs?: number; confirmDelayMs?: number }) { this.o = o; }
+
+  /** One measurement: this machine minus the chain, ms (the answer was produced between the two local readings). */
+  private async measure(): Promise<number> {
+    const before = this.now();
+    const chain = await this.o.chainTime();
+    const after = this.now();
+    return (before + after) / 2 - chain;
+  }
 
   private now(): number { return (this.o.clock ?? Date.now)(); }
 
   /** One check. A cluster that cannot be reached keeps the last known skew (and says so once). */
   async check(): Promise<ClockStatus> {
     try {
-      const before = this.now();
-      const chain = await this.o.chainTime();
-      const after = this.now();
-      // the answer was produced somewhere between the two local readings
-      this.skew = (before + after) / 2 - chain;
-      this.checkedAt = after;
+      let skew = await this.measure();
+      // P6-07: a refusal stops signing for a minute, so a reading above the limit is confirmed by a second one a moment later
+      // (a lagging node answers late once, not twice); the smaller of the two is kept, and both raw numbers are logged.
+      if (Math.abs(skew) > CLOCK_REFUSE_MS) {
+        await new Promise((r) => setTimeout(r, this.o.confirmDelayMs ?? 250));
+        const again = await this.measure();
+        this.o.log(`[clock] skew readings ${Math.round(skew)} ms then ${Math.round(again)} ms`);
+        if (Math.abs(again) < Math.abs(skew)) skew = again;
+      }
+      this.skew = skew;
+      this.checkedAt = this.now();
       const abs = Math.abs(this.skew);
       if (abs > CLOCK_REFUSE_MS) this.note(`[clock] this machine's clock is ${Math.round(this.skew)} ms from the chain's; the Bridge signs nothing until it is synced (NTP)`);
       else if (abs > CLOCK_WARN_MS) this.note(`[clock] this machine's clock is ${Math.round(this.skew)} ms from the chain's; sync it (NTP) before it passes ${CLOCK_REFUSE_MS} ms`);

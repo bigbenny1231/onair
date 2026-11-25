@@ -1,7 +1,7 @@
 /**
  * Every byte string the Bridge signs or hashes. Two families:
  *
- * 1. The on-chain settle message (123 bytes), byte for byte the layout of `messages::settle_message` in
+ * 1. The on-chain settle message (155 bytes), byte for byte the layout of `messages::settle_message` in
  *    programs/onair_proof/src/lib.rs and docs/build/SIGNED_MESSAGES.md section 1. `settle_feed` accepts it when an
  *    Ed25519 precompile instruction in the same transaction verifies it under the creator's `feed_key`.
  * 2. Bridge feed envelopes (session, event) that the relay checks before it trusts a feed event. They carry a
@@ -20,7 +20,8 @@ export const PROOF_PROGRAM_ID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
 export const ED25519_PROGRAM_ID = "Ed25519SigVerify111111111111111111111111111";
 
 export const SETTLE_DOMAIN = new Uint8Array([...new TextEncoder().encode("ONAIR_SETTLE_V1"), 0]);
-export const SETTLE_MSG_LEN = 123;
+/** 123 bytes of fields + the 32-byte ProofConfig.cluster_tag (P1-14). */
+export const SETTLE_MSG_LEN = 155;
 
 export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;
 export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
@@ -75,6 +76,8 @@ export interface SettleFields {
   outcome: Outcome;
   evidenceRoot: Uint8Array; // 32
   drandRound: bigint; // 0 for Grade F
+  /** ProofConfig.cluster_tag the message is bound to (zero until the admin sets one); a message for another tag is refused on chain. */
+  clusterTag?: Uint8Array;
 }
 
 export function settleMessage(f: SettleFields): Uint8Array {
@@ -90,6 +93,7 @@ export function settleMessage(f: SettleFields): Uint8Array {
     .u8(f.outcome)
     .raw(f.evidenceRoot, 32)
     .u64(f.drandRound)
+    .raw(f.clusterTag ?? ZERO32, 32)
     .bytes();
   if (m.length !== SETTLE_MSG_LEN) throw new Error("settle message length");
   return m;
@@ -105,9 +109,10 @@ export function decodeSettleMessage(m: Uint8Array): SettleFields {
   const outcome = r.u8();
   const evidenceRoot = r.raw(32);
   const drandRound = r.u64();
+  const clusterTag = r.raw(32);
   r.done();
   if (![1, 2, 3].includes(outcome)) throw new Error("bad outcome");
-  return { programId, grade, mode, subject, outcome: outcome as Outcome, evidenceRoot, drandRound };
+  return { programId, grade, mode, subject, outcome: outcome as Outcome, evidenceRoot, drandRound, clusterTag };
 }
 
 /**
@@ -267,7 +272,7 @@ export interface SettleFrame {
   outcome: Outcome;
   evidenceRoot: string;
   leaves: number[]; // seqs of the event messages under evidenceRoot, in order
-  settleMsg: string; // the 123-byte on-chain message
+  settleMsg: string; // the 155-byte on-chain message
   settleSig: string;
   ed25519Ix: string; // ready-made precompile instruction data
   /**

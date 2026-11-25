@@ -172,6 +172,9 @@ export class Bridge {
       },
       log: this.o.log,
     });
+    void this.refreshClusterTag();
+    this.tagTimer = setInterval(() => void this.refreshClusterTag(), 60_000);
+    this.tagTimer.unref?.();
     this.timer = setInterval(() => this.tick(), this.o.tickMs ?? 250);
     this.timer.unref?.();
     this.o.clockGuard?.start();
@@ -182,6 +185,8 @@ export class Bridge {
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.tagTimer) clearInterval(this.tagTimer);
+    this.tagTimer = null;
     this.o.clockGuard?.stop();
     await this.o.source.stop();
     this.tick();
@@ -316,6 +321,21 @@ export class Bridge {
     return [...this.calls.values()].filter((c) => !c.settled).map((c) => c.spec);
   }
 
+  /** ProofConfig.cluster_tag the settle messages are bound to; read from chain (undefined until the first read when a chain is configured). */
+  private clusterTag: Uint8Array | undefined;
+  private tagTimer: NodeJS.Timeout | null = null;
+
+  /** Reads the cluster tag (P1-14). A failed read keeps the last known tag; with none, nothing is signed (fail closed). */
+  async refreshClusterTag(): Promise<void> {
+    const read = this.o.chain?.clusterTag;
+    if (!read) { this.clusterTag = new Uint8Array(32); return; }
+    try {
+      this.clusterTag = await read.call(this.o.chain);
+    } catch (e) {
+      this.o.log(`[chain] could not read the proof config's cluster tag (${(e as Error).message}); ${this.clusterTag ? "keeping the last one" : "signing nothing until it is read"}`);
+    }
+  }
+
   /** Judge every open call; settle the decided ones. */
   tick(): void {
     const now = this.now();
@@ -323,6 +343,8 @@ export class Bridge {
     const maxLagMs = this.o.maxLagMs ?? 120_000;
     // A clock that is out of step with the chain's would shift every window edge: judge nothing (the calls stay open) until it is synced.
     if (this.o.clockGuard?.refusing()) return;
+    // a settle message names the cluster it is for: without the tag nothing is signed (the calls stay open)
+    if (!this.clusterTag) { if (!this.o.chain?.clusterTag) this.clusterTag = new Uint8Array(32); else return; }
     for (const c of this.calls.values()) {
       if (c.settled || (c.retryAt !== undefined && now < c.retryAt)) continue;
       try {
@@ -352,7 +374,7 @@ export class Bridge {
     // Durable first: once the ledger holds the subject, no restart or other spelling can get a second signature.
     this.ledger.add(c.spec.subject, { outcome, sessionId: this.sessionHex, atMs: j.now });
     c.forced = outcome; // a retry after a failure from here on may only sign this outcome
-    const sm = settleMessage({ programId: this.programId, grade: GRADE.F, mode: c.spec.mode, subject: pubkeyBytes(c.spec.subject), outcome, evidenceRoot: root, drandRound: 0n });
+    const sm = settleMessage({ programId: this.programId, grade: GRADE.F, mode: c.spec.mode, subject: pubkeyBytes(c.spec.subject), outcome, evidenceRoot: root, drandRound: 0n, clusterTag: this.clusterTag });
     const sig = this.o.key.sign(sm);
     const rootHex = bytesToHex(root);
     const smHex = bytesToHex(sm);
