@@ -201,6 +201,10 @@ pub fn create_dbc_config(env: &mut Env, params: dt::ConfigParameters, quote_mint
     r
 }
 thread_local! { static LAST_CFG: std::cell::RefCell<Pubkey> = std::cell::RefCell::new(Pubkey::default()); }
+/// The config account the last `create_dbc_config` created.
+pub fn last_cfg() -> Pubkey {
+    LAST_CFG.with(|c| *c.borrow())
+}
 
 // ------------------------------------------------------------------------------------------ fixture
 
