@@ -46,6 +46,8 @@ export interface RelayConfig {
   allowFixtureKey: boolean;
   /** House dispute archive (P5-08): windows kept, bytes in all, ms kept after the verdict. */
   archiveMaxWindows: number;
+  /** RELAY_ARCHIVE_FILE: the dispute archive's snapshot on disk (empty: memory only). */
+  archivePath: string;
   archiveMaxTotalBytes: number;
   archiveRetentionMs: number;
   maxSocketsPerIp: number;
@@ -88,6 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     corsOrigin: env.RELAY_CORS_ORIGIN ?? "",
     settleQueuePath: env.RELAY_SETTLE_QUEUE ?? "",
     allowFixtureKey: env.RELAY_ALLOW_FIXTURE_KEY === "true",
+    archivePath: env.RELAY_ARCHIVE_FILE ?? "",
     archiveMaxWindows: Number(env.RELAY_ARCHIVE_MAX_WINDOWS ?? 120),
     archiveMaxTotalBytes: Number(env.RELAY_ARCHIVE_MAX_BYTES ?? 64 * 1024 * 1024),
     archiveRetentionMs: Number(env.RELAY_ARCHIVE_RETENTION_MS ?? 2 * 3600_000),

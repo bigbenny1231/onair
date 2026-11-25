@@ -22,6 +22,7 @@ const moderator =
     ? new GatewayModerator({ url: cfg.gatewayUrl, token: cfg.gatewayToken, deadlineMs: cfg.moderationDeadlineMs, onError: cfg.moderationOnError, log })
     : new LoggingModerator(log);
 if (cfg.moderation === "gateway" && !cfg.gatewayUrl) log("WARNING: moderation is gateway but GATEWAY_URL is empty, so chat lines are only logged (set RELAY_MODERATION=logging to silence this in development)");
+if (!cfg.archivePath) log("WARNING: RELAY_ARCHIVE_FILE is empty: the house dispute archive is kept in memory only and is lost on restart");
 if (!cfg.settleQueuePath) log("WARNING: RELAY_SETTLE_QUEUE is empty: Bridge settles waiting for the chain are kept in memory only and are lost on restart");
 if (!cfg.settleToken) log("RELAY_SETTLE_TOKEN is empty: no settler can connect, Bridge settles will wait unacknowledged");
 const origin = cfg.publicOrigin || `ws://localhost:${cfg.port}`;
@@ -30,6 +31,7 @@ const chat = new ChatHub({ origin, moderator, indexer, burst: cfg.chatBurst, ref
 const house = new HouseHub({
   feedUrl: cfg.houseFeedUrl,
   httpUrl: cfg.houseHttpUrl,
+  archivePath: cfg.archivePath || undefined,
   archiveMaxWindows: cfg.archiveMaxWindows,
   archiveMaxTotalBytes: cfg.archiveMaxTotalBytes,
   archiveRetentionMs: cfg.archiveRetentionMs,

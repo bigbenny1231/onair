@@ -70,6 +70,26 @@ describe("P5-08 relay archives signed house events", () => {
     expect(a.events[0]).toMatchObject({ sig: "sig-open" });
     expect(h.archiveOf("botball", 6)).toBeUndefined();
   });
+  it("survives a restart: the archive is written to disk and a new hub reads it back (a corrupt file starts empty)", async () => {
+    const { mkdtempSync, writeFileSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const archivePath = join(mkdtempSync(join(tmpdir(), "relay-archive-")), "sub", "archive.json");
+    const h = new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath });
+    window(h, 5);
+    h.onUpstream(batch([{ type: "verdict", channel: "botball", windowId: 5, outcome: "YES", sig: "v", call: "Call1" }]));
+    h.stop(); // writes the snapshot now
+    const again = new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath });
+    const a = again.archiveOf("botball", 5)!;
+    expect(a.settled).toBe(true);
+    expect(a.events.map((e) => e.type)).toEqual(["phase", "checkpoint", "verdict"]);
+    expect(a.live.map((e) => e.tick)).toEqual([501, 502]);
+    // the live tail came back too: the next window's anchor chain starts where it left off
+    again.onUpstream(batch([{ type: "phase", channel: "botball", phase: "open", windowId: 6, question: { id: 1, text: "Q?" }, secretHash: "aa", sig: "s6" }]));
+    expect(again.archiveOf("botball", 6)!.live.length).toBeGreaterThan(0);
+    writeFileSync(archivePath, readFileSync(archivePath, "utf8").slice(0, 20));
+    expect(new HouseHub({ feedUrl: "", httpUrl: "", log, archivePath }).archiveOf("botball", 5)).toBeUndefined();
+  });
   it("is bounded: events per window, windows in all, and dropped after the retention", () => {
     let t = 1_000;
     const h = new HouseHub({ feedUrl: "", httpUrl: "", log, archiveMaxEventsPerWindow: 5, archiveMaxWindows: 3, archiveRetentionMs: 10_000, now: () => t });

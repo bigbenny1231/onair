@@ -9,6 +9,8 @@
  * `/house/bundle/<call>` can hand out the replay bundle, and publishes question text to the indexer keyed by
  * the sha256 it computes itself.
  */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
 
@@ -68,6 +70,8 @@ export interface HouseOptions {
     archiveMaxBytesPerWindow?: number;
     archiveMaxTotalBytes?: number;
     archiveRetentionMs?: number;
+    /** P5-08: where the archive is kept on disk (a JSON snapshot, written atomically after changes). Unset: memory only, lost on restart. */
+    archivePath?: string;
     now?: () => number;
   }
 
@@ -89,8 +93,50 @@ export class HouseHub {
   received = 0;
 
   private readonly o: HouseOptions;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
   constructor(o: HouseOptions) {
     this.o = o;
+    this.loadArchive();
+  }
+
+  /** Restores the archive written before a restart (windows past their retention are dropped by the first gc). A corrupt file starts empty. */
+  private loadArchive(): void {
+    const path = this.o.archivePath;
+    if (!path || !existsSync(path)) return;
+    try {
+      const d = JSON.parse(readFileSync(path, "utf8")) as { v?: number; windows?: ArchiveEntry[]; liveTail?: Record<string, FeedEvent[]> };
+      if (d.v !== 1 || !Array.isArray(d.windows)) throw new Error("unknown format");
+      for (const a of d.windows) {
+        if (!a || !CHANNELS.includes(a.channel) || !Number.isSafeInteger(a.windowId) || !Array.isArray(a.events) || !Array.isArray(a.live)) continue;
+        this.archive.set(`${a.channel}:${a.windowId}`, a);
+        this.archiveBytes += a.bytes;
+      }
+      for (const c of CHANNELS) if (Array.isArray(d.liveTail?.[c])) this.liveTail.set(c, d.liveTail![c]!.slice(-32));
+      this.gcArchive();
+      this.o.log("dispute archive restored", { windows: this.archive.size });
+    } catch (e) {
+      this.o.log("dispute archive unreadable; starting empty", { error: String(e) });
+    }
+  }
+
+  /** Writes the archive soon (one write per burst of events): temp file and rename, so a crash leaves the previous snapshot whole. */
+  private scheduleSave(): void {
+    if (!this.o.archivePath || this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveArchive(); }, 2000);
+    this.saveTimer.unref?.();
+  }
+
+  saveArchive(): void {
+    const path = this.o.archivePath;
+    if (!path) return;
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, windows: [...this.archive.values()], liveTail: Object.fromEntries(this.liveTail) }));
+      renameSync(tmp, path);
+    } catch (e) {
+      this.o.log("could not write the dispute archive", { error: String(e) });
+    }
   }
 
   start(): void {
@@ -102,6 +148,8 @@ export class HouseHub {
   stop(): void {
     this.stopped = true;
     this.ws?.terminate();
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    this.saveArchive();
   }
 
   private connect(): void {
@@ -240,6 +288,7 @@ export class HouseHub {
       a.settledAt = t;
     }
     this.gcArchive();
+    this.scheduleSave();
   }
 
   /** Drops windows past the retention, then the oldest while a window or byte cap is exceeded. */
