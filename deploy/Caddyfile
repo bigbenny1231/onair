@@ -43,7 +43,7 @@
 
 	# Agent scan routes of the indexer are internal only (bearer token INDEXER_INTERNAL_TOKEN, P5-10): never proxied. Their
 	# public siblings (/v1/perps, /v1/markets, /v1/events) stay public, so the internal variants are told apart by their query.
-	@internalpath path /api/v1/vault-state /api/v1/internal /api/v1/internal/*
+	@internalpath path /api/v1/vault-state /api/v1/feed-values /api/v1/internal /api/v1/internal/*
 	@internalcompact {
 		path /api/v1/perps
 		query compact=*

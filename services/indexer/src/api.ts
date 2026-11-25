@@ -9,7 +9,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { AccountRow, Db, EventRow } from "./db.ts";
 import type { Ingestor } from "./ingest.ts";
 import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
-import { Views, type Mode } from "./views.ts";
+import { parseFeedEvent } from "./feed-score.ts";
+import { FEED_VALUE_KIND, Views, type Mode } from "./views.ts";
 
 export interface ApiOptions {
   db: Db;
@@ -425,6 +426,24 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       where.push(`slot >= $${params.length}`);
     }
     return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
+  });
+  // The creator's signed scoreboard for a Grade F call (Grade F cross-check feed). Internal token only (the relay posts it when it
+  // accepts a Bridge settle). The scoreboard is parsed out of the signed event message here and verified against the key that signed
+  // the on-chain settle when it is served (GET /v1/events?kind=feed_checks, GET /v1/proofs/:id), so this route never has to be trusted
+  // for the numbers. First write wins: the value at verdict time is not replaced by a later event.
+  route("POST", "/v1/feed-values", async (_p, _q, req) => {
+    internalOnly(req);
+    const b = (await body(req, 16 * 1024)) as { subject?: unknown; message?: unknown; signature?: unknown } | null;
+    if (!b || typeof b.subject !== "string" || typeof b.message !== "string" || typeof b.signature !== "string") throw new HttpError(400, "subject, message and signature are required");
+    const subject = addr(b.subject, "subject");
+    if (!/^[0-9a-f]{128}$/i.test(b.signature)) throw new HttpError(400, "signature must be 64 bytes of hex");
+    if (!parseFeedEvent(b.message)) throw new HttpError(400, "message is not a score-bearing Bridge event");
+    const call = await o.db.account(subject);
+    if (!call || call.name !== "Call") throw new HttpError(404, "no such call");
+    const held = (await o.db.meta(FEED_VALUE_KIND, [subject])).get(subject);
+    if (held) return { ok: true, stored: false, same: held.message === b.message.toLowerCase() };
+    await o.db.putMeta(FEED_VALUE_KIND, subject, { message: b.message.toLowerCase(), signature: b.signature.toLowerCase(), recordedAt: Math.floor(Date.now() / 1000) });
+    return { ok: true, stored: true, same: true };
   });
   route("POST", "/v1/admin/meta", async (_p, _q, req) => {
     // The admin token (kept) or the internal token (P5-10) opens the admin routes.

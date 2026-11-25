@@ -118,7 +118,7 @@ const server = createAgentsServer(runner, token, logger, {
 // The feeder makes the agents act on their own: vault snapshots from chain, verdict requests from the indexer and the
 // proof worker, host packs from the house runner. Off when none of its sources is configured.
 const feeder = new EventFeeder(
-  { indexerUrl, indexerToken: env.INDEXER_INTERNAL_TOKEN?.trim() || undefined, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
+  { indexerUrl, indexerToken: env.INDEXER_INTERNAL_TOKEN?.trim() || undefined, proofUrl: env.PROOF_WORKER_URL?.trim() || undefined, houseUrl: env.HOUSE_URL?.trim() || undefined, pollMs: Number(env.FEED_POLL_MS ?? 5000) || 5000, feedGraceMs: Number(env.FEED_GRACE_MS ?? 120000) || 120000, vaultMs: Number(env.FEED_VAULT_MS ?? 60000) || 60000, scanMs: Number(env.FEED_SCAN_MS ?? 120000) || 120000, stateDir: env.AGENTS_DATA_DIR?.trim() || undefined, trustIndexer: env.FEED_TRUST_INDEXER === "true" },
   {
     handle: (e) => runner.handle(e),
     chain: chainReader,

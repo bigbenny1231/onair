@@ -4,6 +4,7 @@
  * Ids are on-chain addresses (stream, call, ride, market link, perp market, coin mint, vault).
  * Text the chain does not hold (titles, question text, coin pitch) comes from offchain_meta.
  */
+import { parseFeedEvent, verifyFeedSig } from "./feed-score.ts";
 import type { AccountRow, Db, EventRow, Json } from "./db.ts";
 
 export type Mode = "play" | "real";
@@ -102,6 +103,22 @@ export function payoutFor(stake: number, winning: number, losing: number, fee: n
 }
 
 /* ---------------- request-time views over the database ---------------- */
+
+/** offchain_meta kind that holds the creator's signed scoreboard per call (written by POST /v1/feed-values). */
+export const FEED_VALUE_KIND = "feed_value";
+
+/**
+ * The scoreboard a stored feed value claims, only when its signature verifies under `feedKey` (the key that signed the call's
+ * on-chain settle) and the event it comes from is not later than the settle (`settledAtS`, unix s, with 60 s of clock slack).
+ */
+export function verifiedFeed(v: Json | undefined, feedKey: string | undefined, settledAtS: number): Json | null {
+  if (!v || !feedKey) return null;
+  const message = String(v.message ?? "");
+  const parsed = parseFeedEvent(message);
+  if (!parsed || !verifyFeedSig(feedKey, message, String(v.signature ?? ""))) return null;
+  if (settledAtS > 0 && parsed.atMs > (settledAtS + 60) * 1000) return null;
+  return { home: parsed.home, away: parsed.away, label: parsed.label, game: parsed.game, kind: parsed.kind, seq: parsed.seq, atMs: parsed.atMs, abandoned: parsed.abandoned, message, signature: String(v.signature), feedKey };
+}
 
 export class Views {
   readonly db: Db;
@@ -499,6 +516,7 @@ export class Views {
     const [frames] = await this.db.accountsByName("FrameRoot", "AND data->>'subject' = $2", [callId]);
     const [win] = await this.db.accountsByName("Commitment", "AND data->>'subject' = $2 AND (data->>'kind')::int = 2", [callId]);
     const feed = await this.db.feedSig(callId);
+    const feedValue = feed ? verifiedFeed((await this.db.meta(FEED_VALUE_KIND, [callId])).get(callId), feed.feed_key, 0) : null;
     const panels = v ? await this.db.accountsByName("Panel", "AND data->>'verdict' = $2", [v.address]) : [];
     const settled = (await this.db.events("name = 'VerdictSettled' AND data->>'verdict_subject' = $1", [callId], 1))[0];
     // lapse_review / lapse_dispute: no panel was drawn LAPSE_SECS after one became necessary.
@@ -536,6 +554,7 @@ export class Views {
       frames: frames ? [String(frames.data.root)] : [],
       resolvers,
       ...(feed ? { feedSig: feed.feed_sig, feedKey: feed.feed_key } : {}),
+      ...(feedValue ? { feedScoreboard: feedValue } : {}),
       root: { kind: grade === "R" ? "checkpoint" : "frame", hash: String(vd?.evidence_root ?? frames?.data.root ?? "") },
       ...(drand ? { drandRound: drand } : {}),
       disputeEndsAt: ms(vd?.dispute_ends_at),
@@ -802,21 +821,36 @@ export class Views {
     return out;
   }
 
-  /** Grade F verdicts settled since `sinceSlot` (the FeedChecker's scoreboard cross-check requests), newest first. */
+  /**
+   * Grade F verdicts settled since `sinceSlot` (the FeedChecker's scoreboard cross-check requests), newest first. Each row carries
+   * `feed`: the creator's own signed scoreboard at verdict time (the latest score-bearing Bridge event the relay recorded for the
+   * call), parsed from the signed message and verified here under the key that signed the on-chain settle. `feed` is null when
+   * nothing was recorded (a chess call has no scoreboard), when the signature does not verify, or when the event is not from
+   * before the settle; the agents then skip the cross-check for that call.
+   */
   async feedChecks(sinceSlot: number, limit: number): Promise<Json[]> {
     const rows = await this.db.events("name = 'VerdictSettled' AND (data->>'grade')::int = 0 AND slot >= $1", [sinceSlot], limit);
-    return rows.map((e) => ({
-      subject: String(e.data.verdict_subject),
-      outcome: n(e.data.outcome),
-      status: n(e.data.status),
-      mode: n(e.data.mode),
-      evidenceRoot: String(e.data.evidence_root ?? ""),
-      settledAt: n(e.data.settled_at),
-      disputeEndsAt: n(e.data.dispute_ends_at),
-      creator: String(e.data.creator),
-      signature: e.signature,
-      slot: e.slot,
-    }));
+    const subjects = rows.map((e) => String(e.data.verdict_subject));
+    const recorded = typeof this.db.meta === "function" && subjects.length ? await this.db.meta(FEED_VALUE_KIND, subjects) : new Map<string, Json>();
+    const out: Json[] = [];
+    for (const e of rows) {
+      const subject = String(e.data.verdict_subject);
+      const sig = typeof this.db.feedSig === "function" ? await this.db.feedSig(subject) : null;
+      out.push({
+        subject,
+        outcome: n(e.data.outcome),
+        status: n(e.data.status),
+        mode: n(e.data.mode),
+        evidenceRoot: String(e.data.evidence_root ?? ""),
+        settledAt: n(e.data.settled_at),
+        disputeEndsAt: n(e.data.dispute_ends_at),
+        creator: String(e.data.creator),
+        signature: e.signature,
+        slot: e.slot,
+        feed: verifiedFeed(recorded.get(subject), sig?.feed_key, n(e.data.settled_at)),
+      });
+    }
+    return out;
   }
 
   /**
