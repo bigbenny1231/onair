@@ -184,7 +184,7 @@ local model's own name (not under the Claude and Gemini names).
 
 Optional hardening: run the signing key in its own container. `docker compose --profile signer up -d attest-signer` starts the gateway image
 with no API keys, no route to the internet and only the re-derivable local model; set `AI_ATTEST_URL=http://attest-signer:8787`,
-`GATEWAY_TOKEN_SIGNER` and `GATEWAY_TOKEN_ATTEST` in `.env` and leave `GATEWAY_ATTEST_KEY_FILE` empty on `ai-gateway`. A compromise of the container
+`GATEWAY_TOKEN_SIGNER` and `GATEWAY_TOKEN_ATTEST` in `.env` and leave `GATEWAY_ATTEST_KEY_FILE` empty on `ai-gateway`. With the signer the key lives in `keys/signer/attest.key` (mounted only in `attest-signer`); `ai-gateway` mounts `keys/gateway/` only, which then holds no key. A compromise of the container
 that holds the API keys then does not reach the signing key, and the signer has nothing to spend. (The signer serves the local model only: the cloud
 models and their previews stay with the gateway.)
 
@@ -223,7 +223,7 @@ the call loses, the smoke test calls again on a later window.
 Each service mounts only its own directory or file, read-only: `keys/agents/` (agents), `keys/house/` (house runner:
 keeper keypair and feed key), `keys/keeper/keeper.json` (keeper), `keys/proof/` (proof worker),
 `keys/settler/settler.json` (settler: a fee payer only, it pays settle fees and Verdict rent, so keep it funded but small).
-`keys/gateway/` (AI gateway: the headline attestation key `attest.key`, mounted at `/run/secrets/gateway`, nobody else gets it).
+`keys/gateway/` (AI gateway: the headline attestation key `attest.key`, mounted at `/run/secrets/gateway`, nobody else gets it) or, with the signer profile, `keys/signer/` (attest-signer only).
 Paths inside the containers are unchanged (`/keys/<file>`).
 
 ## Bridge settles (relay + settler)

@@ -122,8 +122,8 @@ test("P4-01 deploy wiring: the attestation key is a file in a read-only mount on
   assert.match(gw, /GATEWAY_ATTEST_KEY_FILE: \$\{GATEWAY_ATTEST_KEY_FILE:-\}/);
   assert.match(gw, /\.\/keys\/gateway:\/run\/secrets\/gateway:ro/);
   assert.match(gw, /replicas: 1/);
-  const owners = [...compose.matchAll(/^  ([a-z-]+):\n(?:(?!^  [a-z-]+:\n)[\s\S])*?\.\/keys\/gateway:/gm)].map((m) => m[1]);
-  assert.deepEqual(owners.sort(), ["ai-gateway", "attest-signer"], "only the gateway and the optional signer mount the key directory");
+  const owners = [...compose.matchAll(/^  ([a-z-]+):\n(?:(?!^  [a-z-]+:\n)[\s\S])*?\.\/keys\/(?:gateway|signer):/gm)].map((m) => m[1]);
+  assert.deepEqual(owners.sort(), ["ai-gateway", "attest-signer"], "only the gateway and the optional signer mount a key directory");
   const signer = compose.slice(compose.indexOf("  attest-signer:"), compose.indexOf("  agents:", compose.indexOf("  attest-signer:")));
   assert.ok(!/ANTHROPIC|GEMINI/.test(signer.replace(/#.*$/gm, "")), "the signer holds no API keys");
   assert.match(signer, /networks: \[internal, llm\]/, "the signer has no route to the internet");
@@ -242,4 +242,15 @@ test("routing: every agents / proof studio path the web source calls has a row i
     const r = route(probe.startsWith("/studio/screening") || probe.startsWith("/text") ? "GET" : "POST", probe);
     assert.equal(r.upstream, "agents:8788", `web calls ${p} on the agents but Caddy does not proxy it (${r.status})`);
   }
+});
+
+test("the attestation key directory is mounted only in the container that signs (never in the API-key gateway when the signer is used)", () => {
+  const svc = (name) => { const i = compose.indexOf(`\n  ${name}:`); const rest = compose.slice(i + 1); const k = rest.search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 1); };
+  const signer = svc("attest-signer");
+  const gateway = svc("ai-gateway");
+  const signerMount = /- (\.\/keys\/\w+):\/run\/secrets\/gateway:ro/.exec(signer);
+  const gatewayMount = /- (\.\/keys\/\w+):\/run\/secrets\/gateway:ro/.exec(gateway);
+  assert.ok(signerMount && gatewayMount, "both mount a key directory");
+  assert.notEqual(signerMount[1], gatewayMount[1], "the signer and the gateway must not share a key directory");
+  assert.match(signer, /ANTHROPIC_API_KEY/.test(signer) ? /^$/ : /GATEWAY_ATTEST_KEY_FILE: \/run\/secrets\/gateway\/attest\.key/);
 });

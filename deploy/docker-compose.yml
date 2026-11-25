@@ -188,7 +188,8 @@ services:
       PORT: "8787"
     volumes:
       - signer_data:/data
-      - ./keys/gateway:/run/secrets/gateway:ro
+      # its OWN key directory (keys/signer/attest.key): the container with the API keys never mounts the signing key when the signer is used
+      - ./keys/signer:/run/secrets/gateway:ro
     networks: [internal, llm]
     deploy:
       replicas: 1
