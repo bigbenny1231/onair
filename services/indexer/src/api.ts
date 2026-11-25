@@ -315,9 +315,21 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   });
   route("GET", "/v1/streams", async (_p, _q, req) => scan(req, "scan", "streams", () => views.streams()));
   route("GET", "/v1/streams/:id", async (p) => found(await views.stream(addr(p.id, "stream")), "stream"));
-  route("GET", "/v1/streams/:id/call", async (p) => found(await views.currentCall(addr(p.id, "stream")), "call"));
-  route("GET", "/v1/streams/:id/calls", async (p, q) => views.callHistory(addr(p.id, "stream"), intParam(q, "limit", 50, 500)));
-  route("GET", "/v1/streams/:id/ride", async (p) => found((await views.rides(addr(p.id, "stream")))[0], "ride"));
+  // P5-19: the per-stream point routes share one short-lived cache entry per (stream, limit), and a stream the indexer does not know is
+  // answered from memory: every client polling a stream costs one query per entry per TTL, not one per request.
+  route("GET", "/v1/streams/:id/call", async (p, _q, req) => { const st = addr(p.id, "stream"); return found(await scan(req, "scan", `s-call:${st}`, () => views.currentCall(st)), "call"); });
+  route("GET", "/v1/streams/:id/calls", async (p, q, req) => { const st = addr(p.id, "stream"); const lim = intParam(q, "limit", 50, 500); return scan(req, "scan", `s-calls:${st}:${lim}`, () => views.callHistory(st, lim)); });
+  route("GET", "/v1/streams/:id/ride", async (p, _q, req) => { const st = addr(p.id, "stream"); return found(await scan(req, "scan", `s-ride:${st}`, async () => (await views.rides(st))[0] ?? null), "ride"); });
+  // Commitments of one creator (a Creator PDA) by kind and time: the web's verify() reads the house's open-anchor commitment of a call here
+  // (the one CONFIG_ROOT commit between open_call and lock_call), then checks the account on chain itself.
+  route("GET", "/v1/commitments", async (_p, q, req) => {
+    const creator = addr(q.get("creator") ?? "", "creator");
+    const kind = intParam(q, "kind", 1, 255);
+    const from = intParam(q, "from", 0, 4_000_000_000), to = intParam(q, "to", 4_000_000_000, 4_000_000_000);
+    return scan(req, "scan", `commitments:${creator}:${kind}:${from}:${to}`, async () =>
+      (await o.db.accountsByName("Commitment", "AND data->>'creator' = $2 AND (data->>'kind')::int = $3 AND (data->>'committed_at')::bigint BETWEEN $4 AND $5 ORDER BY (data->>'committed_at')::bigint LIMIT 20", [creator, kind, from, to]))
+        .map((r) => ({ address: r.address, subject: String(r.data.subject), hash: String(r.data.hash), committedAt: Number(r.data.committed_at) })));
+  });
   // Markets of one stream: the same cache entry as /v1/markets?stream=<id>. A stream that is not in the indexed set is an
   // empty list from memory, never a cache entry or a query (random keys cannot evict the hot ones or cost SQL).
   const marketsOf = async (req: IncomingMessage, st: string | undefined): Promise<unknown> => {

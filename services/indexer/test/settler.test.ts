@@ -333,3 +333,22 @@ describe("Settler fairness (RT-D-11)", () => {
     expect(reads).toBeLessThan(10); // and fetched no accounts at all
   }, 30_000);
 });
+
+import { chmodSync, writeFileSync as wf } from "node:fs";
+import { tmpdir as td } from "node:os";
+import { join as jn } from "node:path";
+import { dataDirProblem } from "../src/settler/settler.ts";
+describe("P5-03 settler data directory", () => {
+  it("a writable directory (even one that has to be created) is fine; a file in its place or a read-only directory is refused", () => {
+    const base = mkdtempSync(jn(td(), "settler-data-"));
+    expect(dataDirProblem(jn(base, "new", "dir"))).toBeNull();
+    wf(jn(base, "file"), "x");
+    expect(dataDirProblem(jn(base, "file"))).toMatch(/./);
+    if (process.getuid?.() !== 0) {
+      const ro = jn(base, "ro");
+      expect(dataDirProblem(ro)).toBeNull();
+      chmodSync(ro, 0o500);
+      expect(dataDirProblem(ro)).toMatch(/./);
+    }
+  });
+});

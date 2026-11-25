@@ -20,7 +20,7 @@
  * the shared payer. See deploy/README.md for mainnet guidance.
  * settle_call itself is cranked by the keeper once the verdict exists.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { address, type TransactionSigner } from "@solana/kit";
 import { base58Decode, base58Encode, ChainError, DEFAULT_PUBKEY, OnairClient, type CallAccount, type StreamAccount } from "../chain/onair-client.ts";
@@ -57,6 +57,23 @@ export interface SettlerOptions {
   dailyPerCreator?: number;
   /** Directory for budget.json (P5-03): the per-creator daily counters survive a restart. Unset: kept in memory only. */
   dataDir?: string;
+}
+
+/**
+ * P5-03: null when `dir` can hold budget.json (it exists or can be created, and a file can be written and removed there), else why not.
+ * The settler refuses to start on an unwritable data directory: counters that silently live in memory only reset the creators' daily
+ * budget on every restart, which is exactly what the file exists to prevent.
+ */
+export function dataDirProblem(dir: string): string | null {
+  try {
+    mkdirSync(dir, { recursive: true });
+    const probe = join(dir, `.write-probe-${process.pid}`);
+    writeFileSync(probe, "ok");
+    unlinkSync(probe);
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
 }
 
 /** On-disk shape of budget.json: only the current UTC day's counters are kept. */

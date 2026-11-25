@@ -156,6 +156,15 @@ describe("P5-09 compact views for the agents", () => {
   });
 });
 
+describe("commitments by creator (web verify open anchor)", () => {
+  it("lists a creator's commitments in the shape the web checks, and refuses a bad creator", async () => {
+    const r = await call("GET", `/v1/commitments?creator=${CREATOR}&kind=1&from=1&to=2000000000`);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject([{ address: "CommitA11111111111111111111111111111", hash: PACK_HASH, committedAt: 100 }]);
+    expect((await call("GET", "/v1/commitments?creator=nope&kind=1")).status).toBe(400);
+  });
+});
+
 describe("P5-07 pack backups", () => {
   const ct = Buffer.from("x".repeat(60)).toString("base64");
   const put = async (who: KeyPairSigner, ciphertext = ct, over: Record<string, unknown> = {}, commitment = PACK_HASH) => {

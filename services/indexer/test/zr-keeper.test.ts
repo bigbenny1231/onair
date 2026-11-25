@@ -242,6 +242,42 @@ describe("P5-02 OnairClient.send rebroadcast", () => {
   });
 });
 
+describe("P5-02 a still-processed first signature at expiry", () => {
+  const ix = { programAddress: SYSTEM_PROGRAM, accounts: [], data: Uint8Array.of(1) } as unknown as Instruction;
+  const mk = (after: "confirmed" | "processed" | null) => {
+    const log = { sends: 0, lookups: 0 };
+    const rpc = {
+      getLatestBlockhash: () => ({ send: async () => ({ value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 100n } }) }),
+      sendTransaction: () => ({ send: async () => { log.sends++; return "sig"; } }),
+      getSignatureStatuses: () => ({ send: async () => {
+        log.lookups++;
+        // the first few lookups (inside confirm) see nothing; after the expiry the transaction shows up as processed, then as `after`
+        const v = log.lookups <= 1 ? null : log.lookups <= 4 ? { confirmationStatus: "processed", slot: 9n, err: null } : after ? { confirmationStatus: after, slot: 9n, err: null } : null;
+        return { value: [v] };
+      } }),
+      getBlockHeight: () => ({ send: async () => 101n }),
+    };
+    return { rpc, log };
+  };
+  it("waits for it to confirm instead of sending a second transaction", async () => {
+    const payer = await generateKeyPairSigner();
+    const c = new OnairClient({ rpcUrl: "http://127.0.0.1:1", pollMs: 2 });
+    const { rpc, log } = mk("confirmed");
+    (c as any).rpc = rpc;
+    const r = await c.send([ix], { payer, freshRetry: true });
+    expect(r.slot).toBe(9);
+    expect(log.sends).toBe(1);
+  });
+  it("a signature that stays processed is not re-sent: the call fails retryably and sends once", async () => {
+    const payer = await generateKeyPairSigner();
+    const c = new OnairClient({ rpcUrl: "http://127.0.0.1:1", pollMs: 1 });
+    const { rpc, log } = mk("processed");
+    (c as any).rpc = rpc;
+    await expect(c.send([ix], { payer, freshRetry: true })).rejects.toThrow(/still processed/);
+    expect(log.sends).toBe(1);
+  });
+});
+
 describe("P1 close hooks and incremental closeouts (integration)", () => {
   const V = (o: Record<string, unknown>) => ({ status: 4, original_outcome: 1, outcome: 2, ...o }) as any;
   const C = (o: Record<string, unknown> = {}) => ({ phase: 2, outcome: 1, ride_claims_open: 0, settled_at: BigInt(NOW - 1000), ...o }) as any;

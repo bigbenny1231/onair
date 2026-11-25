@@ -15,7 +15,7 @@
 import { address } from "@solana/kit";
 import WebSocket from "ws";
 import { loadKeypairFile, OnairClient, type ProgramIds } from "../chain/onair-client.ts";
-import { runSettler, Settler, type Report, type SettleMsg } from "./settler.ts";
+import { dataDirProblem, runSettler, Settler, type Report, type SettleMsg } from "./settler.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
 const env = process.env;
@@ -34,13 +34,20 @@ const send = (r: Report) => {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(r));
   else outbox.push(r); // sent when the relay is back; the relay also re-sends anything it has not heard about
 };
+const dataDir = env.SETTLER_DATA_DIR ?? "/data";
+const dirProblem = dataDirProblem(dataDir);
+if (dirProblem) {
+  // Fail loudly once and stop: a settler that cannot persist its daily budget would reset every creator's counter on each restart.
+  log("ERROR: the settler data directory is not writable; refusing to start", { dataDir, error: dirProblem });
+  process.exit(1);
+}
 const settler = new Settler({
   client,
   payer,
   report: send,
   log,
   dailyPerCreator: Number(env.SETTLER_DAILY_PER_CREATOR ?? 200),
-  dataDir: env.SETTLER_DATA_DIR ?? "/data",
+  dataDir,
   minBalanceLamports: BigInt(env.SETTLER_MIN_BALANCE_LAMPORTS ?? 20_000_000),
 });
 const ac = new AbortController();

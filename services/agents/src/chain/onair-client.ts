@@ -608,7 +608,15 @@ export class OnairClient {
       // P5-02: the blockhash expired without the transaction landing. Look once more (it may have landed in the
       // last blocks), then retry exactly once on a fresh blockhash.
       if (!(o.freshRetry && e instanceof ChainError && !e.permanent && e.expiredSignature)) throw e;
-      const st = (await this.rpc.getSignatureStatuses([e.expiredSignature as never], { searchTransactionHistory: true }).send()).value[0];
+      const look = async () => (await this.rpc.getSignatureStatuses([e.expiredSignature as never], { searchTransactionHistory: true }).send()).value[0];
+      let st = await look();
+      // A signature still only "processed" at expiry may yet land (or be dropped with its fork): wait for it to settle one way or the
+      // other before building a second transaction, so one logical send cannot be two landed ones.
+      for (let i = 0; st && !st.err && st.confirmationStatus === "processed" && i < 20; i++) {
+        await new Promise((r) => setTimeout(r, this.pollMs));
+        st = await look();
+      }
+      if (st && !st.err && st.confirmationStatus === "processed") throw new ChainError(`transaction ${e.expiredSignature} is still processed after its blockhash expired; not re-sending yet`, { permanent: false });
       if (st && !st.err && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
         signature = e.expiredSignature;
         slot = Number(st.slot);
