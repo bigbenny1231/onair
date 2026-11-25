@@ -536,7 +536,9 @@ export class HiloChannel extends HouseChannel<HiloSave> {
     }
     // The pack id is derived from the seed round, never free text (P4-03): the round is the only free variable and it is a chain-fixed lock round.
     const packId = hiloPackId(beacon.round);
-    const seed: PackSeed = { round: beacon.round, signature: beacon.sig, packId, count: this.packSize };
+    // `call`: the on-chain call whose lock round this is (absent for the fresh-start round above), so a verifier pins the seed to it however many calls came between
+    const seedCall = (beacon as { call?: string }).call;
+    const seed: PackSeed = { round: beacon.round, signature: beacon.sig, packId, count: this.packSize, ...(seedCall ? { call: seedCall } : {}) };
     const { pack, secrets } = derivePack(SAMPLE_FACT_SETS, seed, `Higher or Lower Live #${this.packNo}`);
     this.deps.store.writeJson(`private/packs/${packId}.json`, { pack, secrets, seed });
     this.deps.store.writeJson(`packs/${packId}.json`, { ...pack, seed, datasetRoot: datasetRootHex(SAMPLE_FACT_SETS) });

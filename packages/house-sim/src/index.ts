@@ -24,6 +24,7 @@ export { UciClient, parseSearch, workerTransport, MATE_CP } from "./chess/uci.ts
 export type { UciTransport, SearchResult, UciLine } from "./chess/uci.ts";
 export * from "./hilo/pack.ts";
 export * from "./hilo/dataset.ts";
+export * from "./hilo/seedpin.ts";
 export * from "./attest.ts";
 export * from "./headline-model.ts";
 export { SAMPLE_FACT_SETS, US_CITIES, MOUNTAINS, RIVERS } from "./hilo/facts.ts";

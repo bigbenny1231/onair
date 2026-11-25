@@ -153,14 +153,18 @@ export function solanaHouse(d: HouseDeps): HouseService {
           if (chk && chk.hash.toLowerCase() === c.hash.toLowerCase() && chk.committedAt >= call.openedAt && chk.committedAt <= call.lockAt) onChainAnchors.push(c.hash.toLowerCase());
         }
         if (onChainAnchors.length === 1) expectedOpenAnchor = onChainAnchors[0];
-        // P4-03: a Higher or Lower pack (60 questions) is seeded from the lock round of the call BEFORE THE PACK'S FIRST WINDOW. Window k of a pack
-        // (question id k) is call `index`, so the seed round is that of call `index - k - 1` (the first pack after a fresh start has none: unpinned).
+        // P4-03: a Higher or Lower pack (60 questions) is seeded from the lock round of an earlier call on this stream. The pack's seed names that call (seed.call) and the
+        // chain is asked about it; a pack made before that field is pinned by counting (window k of a pack is call `index - k`). The first pack after a fresh start has no
+        // earlier call: it is replayed and reported as NOT seed-pinned, never as "does not match".
         const qid = Number(bundle.open?.questionId ?? 0);
-        const seedIndex = call.index - (Number.isInteger(qid) && qid >= 0 ? qid : 0) - 1;
-        const want = call.index - seedIndex;
-        const seedRounds = bundle.channel === "hilo" && seedIndex >= 0 && d.port.callRoundsBefore ? await d.port.callRoundsBefore(call.stream, call.index, want).catch(() => undefined) : undefined;
-        // callRoundsBefore answers the nearest calls first and skips unreadable ones: only a complete answer names call `seedIndex` (its last entry).
-        const expectedPackSeedRound = seedRounds && seedRounds.length === want ? seedRounds[want - 1] : undefined;
+        const pin = bundle.channel === "hilo"
+          ? await sim.resolvePackSeed({
+            seed: (bundle as unknown as { question?: { seed?: { round: number; call?: string } } }).question?.seed, stream: call.stream, callIndex: call.index, questionId: qid,
+            readCall: async (a: string) => { const c = await d.port.call(a); return c ? { stream: c.stream, index: c.index, drandRound: c.drandRound } : undefined; },
+            roundOfIndex: async (i: number) => { const rs = d.port.callRoundsBefore ? await d.port.callRoundsBefore(call.stream, call.index, call.index - i).catch(() => undefined) : undefined; return rs && rs.length === call.index - i ? rs[rs.length - 1] : undefined; },
+          })
+          : undefined;
+        const expectedPackSeedRound = pin?.status === "pinned" ? pin.round : pin?.status === "wrong" ? pin.expected : undefined;
         const r = await sim.verify(bundle as unknown as Parameters<typeof sim.verify>[0], {
           ...(engine ? { engine } : {}), expectedFeedKey: expected, chains,
           expectedLockAtMs: call.lockAt * 1000, expectedDrandRound: call.drandRound, expectedQuestionHash: call.questionHash,
@@ -176,23 +180,21 @@ export function solanaHouse(d: HouseDeps): HouseService {
           if (!anchor || anchor.hash.toLowerCase() !== r.openAnchor.toLowerCase()) anchorNote = "The window's open anchor is not committed on chain";
           else if (anchor.committedAt > call.lockAt) anchorNote = "The window's open anchor was committed after the call locked";
         }
-        // P4-03: the Hilo pack seed is the lock round of an earlier call on this stream, so the operator cannot choose it after seeing the pack
-        let seedNote: string | undefined;
-        if (r.packSeedRound !== null && r.packSeedRound !== undefined && d.port.callRoundsBefore) {
-          const rounds = await d.port.callRoundsBefore(call.stream, call.index, 80).catch(() => undefined);
-          if (rounds && !rounds.includes(r.packSeedRound)) seedNote = "The pack seed round is not the lock round of an earlier call on this stream";
-        }
+        // a seed that names a call that does not fit is a failure; one with nothing on chain to pin it (the first pack after a start) is reported as such
+        const seedNote = pin?.status === "wrong" ? pin.detail : undefined;
+        const seedUnpinned = pin?.status === "unpinned" && r.ok && !!r.pinnedExceptSeed;
         const failed = r.checks.find((c) => !c.ok);
         const outcomeOk = outcomeCode(r.outcome) === posted;
         // An LLM headline window with every on-chain pin but no independent check of its moves replayed fine: it passes, labelled operator-trusted (never "does not match").
         const independent = r.ok && r.pinned;
-        const ok = r.ok && (r.pinned || !!r.pinnedExceptTrust) && rootOk && outcomeOk && !anchorNote && !seedNote;
-        const detail = anchorNote ?? seedNote ?? (ok && !independent ? `Replayed from its seed and tied to this call: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, ${pins[0]}. The AI moves in this window are operator-trusted: nobody outside the operator re-derived them.` : ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, matches this call's lock time, drand round, question and sealed secret, ${pins[0]}`
+        const seedDetail = seedUnpinned && pin?.status === "unpinned" ? `Replayed from its seed and tied to this call: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, ${pins[0]}. The pack's seed is not pinned to the chain: ${pin.detail}.` : undefined;
+        const ok = r.ok && (r.pinned || !!r.pinnedExceptTrust || seedUnpinned) && rootOk && outcomeOk && !anchorNote && !seedNote;
+        const detail = anchorNote ?? seedNote ?? seedDetail ?? (ok && !independent ? `Replayed from its seed and tied to this call: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, ${pins[0]}. The AI moves in this window are operator-trusted: nobody outside the operator re-derived them.` : ok ? `Re-ran the window from its seed: ${bundle.checkpoints.length} signed checkpoints, outcome ${r.outcome}, matches this call's lock time, drand round, question and sealed secret, ${pins[0]}`
           : failed ? `Check failed: ${failed.name}${failed.detail ? ` (${failed.detail})` : ""}`
           : r.ok && !r.pinned ? "The replay is not tied to this call's on-chain fields"
           : r.ok && !outcomeOk ? `The replay ends ${r.outcome}, but the verdict on chain is ${posted === 1 ? "YES" : posted === 2 ? "NO" : "VOID"}`
           : pins[0]!);
-        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const, trust: r.trust, attest: r.attestCheck, independent };
+        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const, trust: r.trust, attest: r.attestCheck, independent, ...(seedUnpinned ? { seedPinned: false } : {}) };
       }
 
       // Engine Room: signatures, hash chain and Merkle root of the signed checkpoints.

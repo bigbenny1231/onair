@@ -128,7 +128,7 @@ export interface ChannelSave<S> {
   /** P4-05: recent locked windows (played or voided after lock), newest last, for the rolling void rate. */
   recent?: { windowId: number; at: number; postLockVoid: boolean }[];
   /** The latest drand beacon this channel obtained at a lock (Higher or Lower seeds its packs from it). */
-  lastBeacon?: { round: number; sig: string } | null;
+  lastBeacon?: { round: number; sig: string; call?: string } | null;
   sim: S;
 }
 
@@ -211,7 +211,7 @@ export abstract class HouseChannel<S> {
   private recent: { windowId: number; at: number; postLockVoid: boolean }[] = [];
   private voidCapNoted = false;
   /** The latest drand beacon this channel obtained at a lock (round, signature): the public randomness a Higher or Lower pack is seeded from. */
-  protected lastBeacon: { round: number; sig: string } | null = null;
+  protected lastBeacon: { round: number; sig: string; call?: string } | null = null;
   /** Played windows by trust label (P4-07), since this process started. */
   protected trustCounts: Record<Trust, number> = { deterministic: 0, "gateway-attested": 0, "operator-trusted": 0 };
 
@@ -647,7 +647,7 @@ export abstract class HouseChannel<S> {
     if (first < 0) return this.voidWindow(at, "no live checkpoint was signed before the drand round's time");
     const prefix = before.slice(first);
     cur.recorder.setBeacon(cur.round!, cur.beaconSig!);
-    this.lastBeacon = { round: cur.round!, sig: cur.beaconSig! };
+    this.lastBeacon = { round: cur.round!, sig: cur.beaconSig!, ...this.callOf(cur.windowId) };
     const entropy = windowEntropy(hexToBytes(cur.beaconSig!), cur.secret);
     const { run, initial } = this.makeRun(cur, entropy, cur.inputs);
     if (bytesToHex(run.initialStateHash) !== anchor.stateHash) throw new Error(`window #${cur.windowId}: the initial state hash differs from the live state at the start tick (sim restore mismatch)`);
@@ -716,6 +716,12 @@ export abstract class HouseChannel<S> {
     this.commit();
   }
 
+  /** The on-chain call of a window, when the chain adapter knows it: the Hilo pack seed names it so a verifier can pin the seed round to it. */
+  private callOf(windowId: number): { call?: string } {
+    const call = this.deps.chain.callFor?.(this.name, windowId);
+    return call ? { call } : {};
+  }
+
   private async voidWindow(at: number, reason: string): Promise<void> {
     const cur = this.cur!;
     this.deps.log(`[${this.name}] void #${cur.windowId}: ${reason}`);
@@ -723,7 +729,7 @@ export abstract class HouseChannel<S> {
     this.phaseEndsAt = at + VERDICT_MS;
     this.cur = null;
     this.voidedWindows += 1;
-    if (cur.beaconSig && cur.round !== undefined) this.lastBeacon = { round: cur.round, sig: cur.beaconSig };
+    if (cur.beaconSig && cur.round !== undefined) this.lastBeacon = { round: cur.round, sig: cur.beaconSig, ...this.callOf(cur.windowId) };
     this.noteLocked(cur.windowId, at, true);
     this.deps.emit({ type: "verdict", channel: this.name, windowId: cur.windowId, at: Math.round(at), outcome: "VOID", reason: `${reason}. Entries are refunded on chain: before lock at once, after lock when the reveal deadline passes.`, advisory: true, secret: bytesToHex(cur.secret), question: { id: cur.question.id, text: cur.question.text } });
     this.writeVoid({

@@ -21,6 +21,8 @@ export interface PackSeed {
   signature: string;
   packId: string;
   count: number;
+  /** The on-chain call (its address) whose lock round is `round`: lets a verifier pin the seed however many calls sit in between. Absent for the first pack after a fresh start. Not hashed into the pack. */
+  call?: string;
 }
 
 export function datasetRoot(sets: FactSet[]): Uint8Array {

@@ -23,7 +23,7 @@
  *   --rpc <url>                a Solana RPC: reads the Call, Stream, Creator (feed key), the config-root commitment, the open anchor and the verdict
  *   --call <address>           the on-chain call of the window (with --rpc)
  *   --chain <file>             instead of --rpc: JSON {call, lockAt, openedAt, drandRound, questionHash, secretHash, feedKey, configRoot, configCommittedAt,
- *                              openAnchor?, openAnchorCommittedAt?, packSeedRound?, evidenceRoot?, outcome?} (seconds; hex strings; outcome YES|NO|VOID)
+ *                              openAnchor?, openAnchorCommittedAt?, packSeedRound?, packSeedStatus?, packSeedDetail?, keepers?, verdictStatus?, originalOutcome?, evidenceRoot?, outcome?} (seconds; hex strings; outcome YES|NO|VOID)
  *   --program-id <name=addr>   override a program id for --rpc (repeatable; default: the ids in idls/)
  *   --archive <file>           the saved relay archive window (GET <relay>/house/archive/<channel>/<windowId>.json)
  *   --proof <file>             the relay's inclusion proof (GET <relay>/house/archive/proof/<channel>/<windowId>.json)
@@ -107,21 +107,25 @@ if (chainFile) {
   // the one CONFIG_ROOT commitment by the house creator between open_call and lock_call is the open anchor (more than one: nothing is pinned)
   const mine = await client.accounts("onair_proof", "Commitment", [{ offset: 40, bytes: String(stream.creator) }]);
   const between = mine.filter((c) => c.data.kind === 1 && Number(c.data.committed_at) >= Number(call.opened_at) && Number(c.data.committed_at) <= Number(call.lock_at) && hexOf(c.data.hash) !== lower(bundle.configRoot));
-  // Higher or Lower: the pack seed round is the lock round of the call before the pack's first window (window k of a pack is call index - k)
-  let packSeedRound;
+  // Higher or Lower: the pack seed round is the lock round of an earlier call on this stream. The pack's seed names that call (seed.call); a pack made before that
+  // field is pinned by counting (window k of a pack is call index - k). The first pack after a fresh start has no earlier call: it is not pinned, and says so.
+  let packSeedRound, packSeedStatus, packSeedDetail;
   if (bundle.channel === "hilo") {
-    const qid = Number(bundle.open?.questionId ?? 0);
-    const seedIndex = Number(call.index) - qid - 1;
-    if (seedIndex >= 0) {
-      const sc = await client.account("onair_calls", await client.pdas.calls.call(String(call.stream), seedIndex), "Call");
-      if (sc) packSeedRound = Number(sc.drand_round);
-    }
+    const callAt = async (i) => client.account("onair_calls", await client.pdas.calls.call(String(call.stream), i), "Call");
+    const pin = await sim.resolvePackSeed({
+      seed: bundle.question?.seed, stream: String(call.stream), callIndex: Number(call.index), questionId: Number(bundle.open?.questionId ?? 0),
+      readCall: async (a) => { const c = await client.account("onair_calls", a, "Call"); return c ? { stream: String(c.stream), index: Number(c.index), drandRound: Number(c.drand_round) } : undefined; },
+      roundOfIndex: async (i) => { const sc = await callAt(i); return sc ? Number(sc.drand_round) : undefined; },
+    });
+    packSeedStatus = pin.status; packSeedDetail = pin.detail;
+    if (pin.status === "pinned") packSeedRound = pin.round;
+    else if (pin.status === "wrong" && pin.expected !== undefined) packSeedRound = pin.expected;
   }
   chain = {
     call: callArg, lockAt: Number(call.lock_at), openedAt: Number(call.opened_at), drandRound: Number(call.drand_round), questionHash: hexOf(call.question_hash),
     secretHash: hexOf(call.secret_hash), feedKey: base58Encode(Uint8Array.from(creator.feed_key)), configRoot: cfg?.hash, configCommittedAt: cfg?.at,
     ...(between.length === 1 ? { openAnchor: hexOf(between[0].data.hash), openAnchorCommittedAt: Number(between[0].data.committed_at) } : {}),
-    anchorCandidates: between.length, ...(packSeedRound !== undefined ? { packSeedRound } : {}),
+    anchorCandidates: between.length, ...(packSeedRound !== undefined ? { packSeedRound } : {}), ...(packSeedStatus ? { packSeedStatus, packSeedDetail } : {}),
     // the house signed (replayed) the ORIGINAL outcome: once a dispute overturned the verdict the chain holds the corrected one and original_outcome the house's
     ...(verdict ? { evidenceRoot: hexOf(verdict.evidence_root), outcome: ["", "YES", "NO", "VOID"][Number(verdict.outcome)] ?? "", verdictStatus: Number(verdict.status), originalOutcome: ["", "YES", "NO", "VOID"][Number(verdict.original_outcome)] ?? "" } : {}),
     keepers: [...new Set([stream.operator, stream.authority].map(String))],
@@ -177,7 +181,9 @@ if (chain) {
   if (head) note(`the AI gateway's decision-log head committed with the open anchor: seq ${head.seq}, ${String(head.h).slice(0, 16)}... (every attestation of the window is checked to come after it)`);
   else if ((bundle.attestations ?? []).length) say(false, "the gateway's decision-log head is committed with the open anchor", "the bundle has attestations but no head");
   note(`trust: ${r.trust}${r.attestCheck ? ` (${r.attestCheck})` : ""}; ${r.pinned ? "PINNED to the chain" : r.pinnedExceptTrust ? "pinned to the chain except the independence of the AI moves" : "not fully pinned to the chain"}`);
-  if (!r.pinned && !r.pinnedExceptTrust) say(false, "the replay is pinned to the on-chain call", "something it is checked against is missing (anchor, pack seed round, config commitment)");
+  if (chain.packSeedStatus === "wrong") say(false, "the pack's seed is the lock round of an earlier call on this stream", chain.packSeedDetail);
+  if (r.pinnedExceptSeed && chain.packSeedStatus === "unpinned") note(`the pack seed is NOT pinned to the chain (replayed and tied to the call otherwise): ${chain.packSeedDetail}`);
+  else if (!r.pinned && !r.pinnedExceptTrust && chain.packSeedStatus !== "wrong") say(false, "the replay is pinned to the on-chain call", "something it is checked against is missing (anchor, pack seed round, config commitment)");
 }
 
 /* ---------------- 2. the archive digest ---------------- */

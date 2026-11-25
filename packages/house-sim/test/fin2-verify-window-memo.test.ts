@@ -12,7 +12,7 @@ import { bytesToHex, concatBytes, hexToBytes, sha256, utf8ToBytes } from "../src
 import { lockRound } from "../src/drand.ts";
 import { archiveMerkleRoot, archiveWindowLeaf, authenticateMemoTx, checkDayMemoChain, houseSignedOutcome } from "../src/archive.ts";
 import { verify } from "../src/verify.ts";
-import { beacon, botballBundle, LOCK_AT, seed, signer } from "./helpers.ts";
+import { beacon, botballBundle, hiloBundle, LOCK_AT, seed, signer } from "./helpers.ts";
 
 const SCRIPT = fileURLToPath(new URL("../../../scripts/verify-window.mjs", import.meta.url));
 const MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
@@ -159,5 +159,29 @@ describe("scripts/verify-window.mjs: the digest memo is authenticated", () => {
     expect(over.stdout).toMatch(/overturned by a dispute/);
     const notOver = await run("--bundle", bundle, "--chain", put("chain-not.json", { ...chain, outcome: corrected, verdictStatus: 2 }));
     expect(notOver.status).toBe(1);
+  }, 600_000);
+});
+
+describe("scripts/verify-window.mjs: the Hilo pack seed pin (fin-off2)", () => {
+  it("pins to the round of a call named in the seed; the first pack after a fresh start passes and says its seed is not pinned; a wrong seed call fails", async () => {
+    const b = await hiloBundle(3, 21);
+    const solo = await verify(b, { chains: [beacon.chain], expectedFeedKey: bytesToHex(signer.publicKey), call: { pubkey: CALL, secretHash: commit(b.secret) } });
+    const round = (b.question as { seed: { round: number } }).seed.round;
+    const outcome = ["", "YES", "NO", "VOID"][b.verdict.outcome === "YES" ? 1 : b.verdict.outcome === "NO" ? 2 : 3]!;
+    const chain = {
+      call: callAddr, lockAt: LOCK_AT / 1000, openedAt: LOCK_AT / 1000 - 12, drandRound: lockRound(beacon.chain, LOCK_AT), questionHash: b.open.questionHash, secretHash: commit(b.secret),
+      feedKey: bytesToHex(signer.publicKey), configRoot: b.configRoot, configCommittedAt: LOCK_AT / 1000 - 3600, openAnchor: solo.openAnchor!, openAnchorCommittedAt: LOCK_AT / 1000 - 8, evidenceRoot: b.verdict.checkpointRoot, outcome,
+    };
+    const bundle = put("hilo.json", b);
+    const pinned = await run("--bundle", bundle, "--chain", put("h1.json", { ...chain, packSeedRound: round, packSeedStatus: "pinned" }));
+    expect(pinned.status, pinned.stdout).toBe(0);
+    expect(pinned.stdout).toMatch(/PINNED to the chain/);
+    const fresh = await run("--bundle", bundle, "--chain", put("h2.json", { ...chain, packSeedStatus: "unpinned", packSeedDetail: "This is the first pack after the channel started" }));
+    expect(fresh.status, fresh.stdout).toBe(0);
+    expect(fresh.stdout).toMatch(/pack seed is NOT pinned to the chain/);
+    expect(fresh.stdout).not.toMatch(/FAIL/);
+    const wrong = await run("--bundle", bundle, "--chain", put("h3.json", { ...chain, packSeedRound: round + 1, packSeedStatus: "wrong", packSeedDetail: "The pack seed round is not the lock round of the call it names" }));
+    expect(wrong.status).toBe(1);
+    expect(wrong.stdout).toMatch(/FAIL the pack's seed is the lock round/);
   }, 600_000);
 });

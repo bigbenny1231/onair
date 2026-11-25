@@ -122,6 +122,8 @@ export interface VerifyResult {
   pinned: boolean;
   /** True when every on-chain pin holds and only the moves' independence is missing (an operator-trusted LLM window): the replay itself is sound. */
   pinnedExceptTrust?: boolean;
+  /** Higher or Lower: every pin holds except the pack seed round (nothing on chain to pin the first pack after a fresh start to). */
+  pinnedExceptSeed?: boolean;
   /**
    * Who the window's play depends on: "deterministic" (pure replay), "gateway-attested" (LLM moves signed by the committed gateway key AND
    * independently checked: re-derived by the committed local model, or the key equals `expectedAttestKey`) or "operator-trusted" (LLM
@@ -515,10 +517,13 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     return { ok: false, outcome, finalStateHash, checkpointRoot, checks, pinned: false, trust: trust === "gateway-attested" ? "operator-trusted" : trust, attestCheck: null, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
   }
   // A call-pinned window needs the chain's own open anchor (P4-02) and, for Higher or Lower, the chain's pack seed round (P4-03).
-  const pinned = pinnedBind && anchorOk && opts.expectedOpenAnchor !== undefined && (bundle.channel !== "hilo" || opts.expectedPackSeedRound !== undefined) && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
+  const pinnedBase = pinnedBind && anchorOk && opts.expectedOpenAnchor !== undefined && opts.expectedLockAtMs !== undefined && opts.expectedDrandRound !== undefined && !!opts.call && !!opts.expectedConfigRoot;
+  const pinned = pinnedBase && (bundle.channel !== "hilo" || opts.expectedPackSeedRound !== undefined);
+  // Higher or Lower with every pin but the seed round (the first pack after a fresh start has no earlier call to pin it to): sound, tied to the call, seed operator-chosen.
+  const pinnedExceptSeed = pinnedBase && bundle.channel === "hilo" && opts.expectedPackSeedRound === undefined;
   // LLM moves nobody pinned (no attestation key in the committed config) can never be a pinned window.
   const finalTrust = trust === "operator-trusted" ? trust : trust;
-  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", pinnedExceptTrust: pinned && finalTrust === "operator-trusted", trust: finalTrust, attestCheck, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
+  return { ok: true, outcome, finalStateHash, checkpointRoot, checks, pinned: pinned && finalTrust !== "operator-trusted", pinnedExceptSeed: pinnedExceptSeed && finalTrust !== "operator-trusted", pinnedExceptTrust: pinned && finalTrust === "operator-trusted", trust: finalTrust, attestCheck, openAnchor, packSeedRound, ...(summary ? { summary } : {}) };
 }
 
 /** The `timing` part must be the window shape verify() replays (OPEN, WATCH, VERDICT, CHECKPOINT); `openTimeoutMs` is read separately. */

@@ -26,6 +26,7 @@ import {
   type ReplayBundle,
 } from "@onair/house-sim";
 import { nodeStockfishTransport } from "@onair/house-sim/node";
+import { getAddressDecoder } from "@solana/kit";
 import { AiGateway } from "../src/ai.ts";
 import { configParts } from "../src/runner.ts";
 import { loadConfig } from "../src/config.ts";
@@ -337,6 +338,28 @@ describe("P4-03 Higher or Lower packs derive from the committed dataset and a dr
       expect(r.packSeedRound).toBe(seed(b));
     }
     expect(b1.configParts.find((p) => p.key === "hilo.dataset")!.value).toMatch(/^[0-9a-f]{64}$/);
+  }, 120_000);
+});
+
+describe("fin-off2: a Hilo pack's seed names the on-chain call whose lock round it is", () => {
+  class KnowsCalls extends LoggingChainAdapter {
+    callFor(_c: string, windowId: number): string { return getAddressDecoder().decode(new Uint8Array(32).fill(windowId + 1)); }
+    override async openCall(a: Parameters<LoggingChainAdapter["openCall"]>[0]) {
+      await super.openCall(a);
+      return { lockAtMs: a.openAtMs + OPEN_MS };
+    }
+  }
+  it("the first pack (a published round) names none; the next pack names the previous window's call, so a verifier pins the seed however many calls sit between", async () => {
+    const env = await makeEnv({ channels: ["hilo"], overrides: { chain: new KnowsCalls() } });
+    (env.runner.hilo as unknown as { packSize: number }).packSize = 2;
+    await env.runUntil(T0 + 175_000, 500);
+    const bundle = (n: number) => JSON.parse(readFileSync(join(env.dataDir, "bundles", "hilo", `${n}.json`), "utf8")) as ReplayBundle;
+    const seed = (b: ReplayBundle) => (b.question as { seed: { round: number; call?: string } }).seed;
+    expect(seed(bundle(1)).call).toBeUndefined(); // nothing locked yet on this channel: nothing on chain to name
+    expect(seed(bundle(3)).call).toBe(getAddressDecoder().decode(new Uint8Array(32).fill(3))); // the window before the new pack (window 2)
+    expect(seed(bundle(3)).round).toBe(bundle(2).drand.round);
+    // the field is not part of what the pack is derived from, so every bundle still verifies
+    for (const n of [1, 2, 3]) expect(failed(await verify(bundle(n), { chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot) }))).toEqual([]);
   }, 120_000);
 });
 
