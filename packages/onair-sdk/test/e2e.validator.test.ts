@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Onair, actions, admin, endSessionIxs, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
 import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
-import { stakeResolvers } from "./resolvers";
+import { stakeResolvers, stakeResolversReal } from "./resolvers";
 
 const ENABLED = process.env.ONAIR_SDK_E2E === "1";
 const PTS = (n: number) => toBase("play", n);
@@ -253,20 +253,24 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const real = await admin.createStreamIx({ authority: creator, id: 2n, mode: 1 });
     await send([real.ix], creator);
     realStream = real.stream;
-    expect(await realOpenReady(o.read)).toEqual({ ok: false, staked: 0, needed: REAL_MIN_RESOLVERS });
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: false, staked: 0, needed: REAL_MIN_RESOLVERS });
     const early = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real before resolvers?") });
-    expect(early.ix.accounts!.at(-1)!.address).toBe(await pda.proof.registry());
+    expect(early.ix.accounts!.at(-1)!.address).toBe(await pda.proof.registryReal());
     const refused = await o.send([early.ix], creator).catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "TooFewResolvers", message: expect.stringMatching(/at least 6 resolvers/) });
 
-    await stakeResolvers(o, adminK, REAL_MIN_RESOLVERS);
-    expect(await realOpenReady(o.read)).toEqual({ ok: true, staked: REAL_MIN_RESOLVERS, needed: REAL_MIN_RESOLVERS });
+    // six resolvers satisfy the count, but the pool's wSOL stake has to cover the 5 SOL per-call pot cap too: ten at 0.5 SOL do
+    await stakeResolversReal(o, adminK, REAL_MIN_RESOLVERS);
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: false, staked: REAL_MIN_RESOLVERS });
+    await stakeResolversReal(o, adminK, 4);
+    await stakeResolvers(o, adminK, REAL_MIN_RESOLVERS); // the Play pool hears the Play call disputed below
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: true, staked: 10, needed: REAL_MIN_RESOLVERS });
     const opened = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real with resolvers?") });
     await send([opened.ix], creator);
     expect((await o.read.call(opened.call))!.phase).toBe(CALL_PHASE.OPEN);
     // Play opens never carry the registry.
     const play = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Play?") });
-    const registry = await pda.proof.registry();
+    const registry = await pda.proof.registryReal();
     expect(play.ix.accounts!.some((a) => a.address === registry)).toBe(false);
 
     // Dispute on the settled Grade F call (pot recorded by settle_call): bond 10% of the 300 pt pot.
@@ -280,7 +284,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const ds = (await o.read.snapshot(await pda.proof.snapshot(fv)))!;
     expect(ds.payer).toBe(disputer.address);
     expect(ds.barred).toContain(disputer.address);
-    expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS);
+    expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS); // the Play call is heard by the Play pool
     expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
     await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv, payer: keeper })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
     await until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > dv.panelSlot, 30_000, 300);

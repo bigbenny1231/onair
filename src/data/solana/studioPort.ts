@@ -104,6 +104,12 @@ const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padSta
 const code = (m: Mode) => (m === "play" ? MODE.PLAY : MODE.REAL);
 const A = (s: string) => s as Address;
 
+/** Why Real is closed right now: too few resolvers staked, or too little SOL behind them for the per-call pot cap (P1-01). */
+async function realGateCopy(read: Parameters<typeof realOpenReady>[0]): Promise<string> {
+  const r = await realOpenReady(read);
+  return r.staked < r.needed ? ERROR_COPY.TooFewResolvers! : ERROR_COPY.RealStakeTooLow!;
+}
+
 export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number }): StudioPort {
   const onair = new Onair({ rpcUrl: cfg.rpcUrl });
   const { read, list } = onair;
@@ -190,7 +196,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       if (!st) throw new Error("Go live first: your stream is not on chain yet");
       // Wave 1f: Real calls open only once REAL_MIN_RESOLVERS resolvers have staked (TooFewResolvers otherwise);
       // say so before asking the wallet to sign. openCallIx appends the resolver registry for a Real stream.
-      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
+      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(await realGateCopy(read));
       const call = await pda.calls.call(A(stream), st.nextCall);
       const commitment = await actions.proof.questionCommitment(call, questionHash, answer, salt);
       const commit = await actions.proof.commitQuestionIx({ payer: s, signer: s, creatorAuthority: s.address, subject: call, hash: commitment });
@@ -264,14 +270,14 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       const s = signer();
       const st = await read.stream(A(stream));
       if (!st) throw new Error("Go live first: your stream is not on chain yet");
-      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
+      if (st.mode === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(await realGateCopy(read));
       const opened = await admin.openCallIx(read, { signer: s, stream: A(stream), questionHash });
       return { ...(await send([opened.ix])), call: opened.call };
     },
     async launchMarket(i) {
       const s = signer();
       const m = code(i.mode);
-      if (m === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(ERROR_COPY.TooFewResolvers);
+      if (m === MODE.REAL && !(await realOpenReady(read)).ok) throw new Error(await realGateCopy(read));
       const bond = await creatorBondCheck(read, { creator: s.address, mode: m, amount: i.liquidity > MAX_CREATOR_SEED[m as 0 | 1] ? MAX_CREATOR_SEED[m as 0 | 1] : i.liquidity });
       if (!bond.ok) throw new Error(bondShortMessage(bond, "Your bond"));
       // P2-09: the creator signs create_market and the Oracle deposit alone (no admin co-signer). The program bounds a creator-funded market by

@@ -175,9 +175,9 @@ export class OnairIx {
     }
   }
 
-  /** Resolvers in the onair_proof registry with weight > 0 (the Real-mode open gate counts them). */
+  /** Resolvers in the Real (wSOL) onair_proof registry with weight > 0 (the Real-mode open gate counts them, P1-01). */
   async stakedResolvers(): Promise<number> {
-    const reg = await this.client.account<{ entries: { wallet: string; weight: bigint }[] }>("onair_proof", await this.client.pdas.proof.registry(), "ResolverRegistry");
+    const reg = await this.client.account<{ entries: { wallet: string; weight: bigint }[] }>("onair_proof", await this.client.pdas.proof.registryReal(), "ResolverRegistry");
     return reg ? reg.entries.filter((e) => BigInt(e.weight) > 0n).length : 0;
   }
 

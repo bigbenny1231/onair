@@ -28,7 +28,7 @@ export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSig
   const verdictAddr = await pda.proof.verdict(i.creator ?? (await subjectCreator(read, i.subject)), i.subject);
   const v = await read.verdict(verdictAddr);
   if (!v) throw new Error("no verdict for this subject yet");
-  if (i.preflight !== false && (await drawableResolvers(read, { creator: v.creator, disputer: i.disputer.address })) < MIN_PANEL) {
+  if (i.preflight !== false && (await drawableResolvers(read, { creator: v.creator, disputer: i.disputer.address, mode: v.mode as 0 | 1 })) < MIN_PANEL) {
     throw new OnairTxError(friendlyError("NotEnoughResolvers")!, [], "NotEnoughResolvers");
   }
   const mode = v.mode as ModeCode;

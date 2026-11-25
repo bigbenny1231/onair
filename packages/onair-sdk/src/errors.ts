@@ -16,6 +16,7 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   BadMode: "This verdict is for the other mode (Play vs Real) than the call or market it settles.",
   // onair_core: exposure past the bond's cap (calls, rides and, from wave 1g, market liquidity).
   ExposureCapExceeded: `The creator's bond does not cover this much at stake: exposure may reach ${DEFAULT_EXPOSURE_CAP_BPS / 100}% of the bond, so market liquidity needs a bond of ${MARKET_BOND_PCT}% of it. Post more bond or use a smaller amount.`,
+  RealStakeTooLow: "Real mode opens once the Real resolver pool has enough SOL staked behind it to cover a call's largest pot. Use Play mode for now.",
   // onair_calls (P1 round 2): the house exposure caps, the dispute remainder sweep, the feed-key bar.
   HouseCallCap: "This house call has reached the most it can take. Try the next one.",
   WalletCap: "You have reached the most one wallet can put on this call. Try the next one.",
