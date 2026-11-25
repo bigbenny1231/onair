@@ -120,11 +120,11 @@ describe("wave 1f: shared instruction builders", () => {
     expect(tail).toEqual([client.ids.onair_perps, link.address]); // the absent verdict is the program id
   });
 
-  it("appends the resolver registry to Real open_call only", async () => {
+  it("appends the Real resolver registry to Real open_call only", async () => {
     const { client, ixs } = fakeChain({}, { t: 0 });
     const signer = await generateKeyPairSigner();
     const [stream, call] = (await Promise.all([generateKeyPairSigner(), generateKeyPairSigner()])).map((k) => k.address as string) as [string, string];
-    const registry = await client.pdas.proof.registry();
+    const registry = await client.pdas.proof.registryReal(); // P1-01: Real opens read the wSOL pool
     const args = { signer, stream, call, questionHash: new Uint8Array(32), secretHash: new Uint8Array(32) };
     const real = await ixs.openCall({ ...args, mode: 1 });
     expect(real.accounts!.at(-1)!.address).toBe(registry);

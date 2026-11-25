@@ -72,7 +72,8 @@ interface Entry {
 }
 
 const HEX = /^[0-9a-f]*$/;
-const SETTLE_LEN = 123;
+/** P1-14: 123 bytes of fields + the 32-byte ProofConfig.cluster_tag. */
+const SETTLE_LEN = 155;
 const hex = (s: string): Uint8Array => Uint8Array.from(Buffer.from(s, "hex"));
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -222,6 +223,9 @@ export class Settler {
     if (msg[48] !== 0) return reject("only Grade F settles are accepted here");
     if (msg[49] !== frame.mode || msg[82] !== frame.outcome || base58Encode(msg.slice(50, 82)) !== subject || !same(msg.slice(83, 115), root)) return reject("frame fields differ from the signed settle message");
     if (!same(msg.slice(115, 123), new Uint8Array(8))) return reject("Grade F settles carry drand round 0");
+    // P1-14: the message names the cluster it was signed for; the chain refuses any other tag, so say so now (the Bridge re-signs).
+    const msgTag = msg.slice(123, 155);
+    if (!same(msgTag, await this.shared("clusterTag", () => client.clusterTag()))) return reject("settle message is signed for another cluster tag");
 
     // 1b. Parked on its watch window: one shared clock read per pass decides, nothing else is fetched until it is due.
     if (e.parkUntil !== undefined) {
@@ -299,6 +303,7 @@ export class Settler {
       drandRound: 0n,
       window: null,
       stream: call.stream,
+      clusterTag: msgTag,
     });
     try {
       const sent = await client.send(ixs, { payer: this.o.payer, computeUnits: 300_000 });

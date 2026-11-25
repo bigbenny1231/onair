@@ -34,6 +34,8 @@ class Chain extends OnairClient {
     return this.verdicts.has(addr) ? { owner: this.ids.onair_proof, data: new Uint8Array(300), lamports: 1n } : null;
   }
   async now() { return this.clock; }
+  tag = new Uint8Array(32);
+  async clusterTag() { return this.tag; }
   async send(ixs: Instruction[]): Promise<any> {
     const err = this.sendErrors.shift();
     if (err) throw err;
@@ -85,7 +87,7 @@ describe("Settler", () => {
     const data = ixs[0]!.data as Uint8Array;
     expect(Buffer.from(data.slice(16, 48))).toEqual(Buffer.from(t.feedPub));
     expect(Buffer.from(data.slice(48, 112))).toEqual(Buffer.from(t.sig));
-    expect(data.length).toBe(112 + 123);
+    expect(data.length).toBe(112 + 155);
     expect(ixs[1]!.programAddress).toBe(t.c.ids.onair_proof);
     const signers = ixs.flatMap((i) => (i.accounts ?? []) as any[]).filter((a) => a.signer).map((a) => a.address);
     expect([...new Set(signers)]).toEqual([t.payer.address]);
@@ -275,6 +277,26 @@ describe("Settler round 2 (judge-off-a)", () => {
     t.settler.accept(t.delivery); // the real one is not answered from the cache
     await pass(t.settler);
     expect(t.reports.at(-1)).toMatchObject({ type: "settled", feedKey: t.delivery.feedKey });
+  });
+});
+
+describe("Settler cluster tag (P1-14)", () => {
+  it("signs for the message's own tag, and rejects a message bound to another cluster", async () => {
+    const t = await setup();
+    const tag = bytes(32, 3);
+    t.c.tag = tag; // the chain config has a tag; the delivered message was signed for the zero tag
+    t.settler.accept(t.delivery);
+    await pass(t.settler);
+    expect(t.reports).toMatchObject([{ type: "rejected", reason: expect.stringContaining("cluster tag") }]);
+    expect(t.c.sent).toHaveLength(0);
+    const ok = await setup();
+    ok.c.tag = tag;
+    const msg = settleMessage(ok.c.ids.onair_proof, 0, 0, ok.subject, 1, bytes(32, 9), 0n, tag);
+    expect(msg.length).toBe(155);
+    ok.settler.accept({ ...ok.delivery, frame: { ...ok.delivery.frame, settleMsg: hex(msg) } });
+    await pass(ok.settler);
+    expect(ok.reports).toMatchObject([{ type: "settled" }]);
+    expect(ok.c.sent).toHaveLength(1);
   });
 });
 
