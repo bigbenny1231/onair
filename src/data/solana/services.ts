@@ -313,7 +313,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
       emit();
     };
     void quiet(load());
-    const clock = setInterval(emit, 1000);
+    // A house window's question text is published by the relay right after the call opens on chain, so the first lookup can miss: look again every
+    // second while the text is unverified (a text is shown only when it hashes to the on-chain hash, so asking more often cannot show a lie).
+    let rechecking = false;
+    const recheckQuestion = async () => {
+      if (rechecking || !cur || cur.question !== UNVERIFIED) return;
+      rechecking = true;
+      try { const key = cur.key; const q = await questionFor(streamId, cur.view.questionHash); if (cur && cur.key === key && q !== UNVERIFIED) { cur.question = q; emit(); } } finally { rechecking = false; }
+    };
+    const clock = setInterval(() => { void quiet(recheckQuestion()); emit(); }, 1000);
     const poll = setInterval(() => void quiet(load()), pollMs);
     const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
     return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
@@ -729,6 +737,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!reg || reg.mode !== md) throw new Error("This call is not on chain in this mode");
         const live = reg.live;
         if (!live || live.status !== "open" || now() >= live.lockAt) throw new Error("This call is locked");
+        // The relay publishes a house window's text just after the call opens: look again for a few seconds before refusing (only a text that hashes to the chain's is accepted).
+        if (live.question === UNVERIFIED) {
+          for (let i = 0; i < 6 && live.question === UNVERIFIED && now() < live.lockAt - 1000; i++) {
+            await new Promise((r) => setTimeout(r, 700));
+            const q = await questionFor(streamId, reg.view?.questionHash ?? "");
+            if (q !== UNVERIFIED) live.question = q;
+          }
+        }
         if (live.question === UNVERIFIED) throw new Error("This call's question can't be checked against the chain yet, so it can't be placed. Try again in a moment.");
         // A house channel's window is judged from its live feed: with the feed down there is nothing to judge, so no call is taken (the same predicate the page uses to close the call panel).
         if (streamId in CHANNEL_OF && houseSvc.online && !houseSvc.online(streamId)) throw new Error("This channel's live feed is offline, so calls are closed until it is back");

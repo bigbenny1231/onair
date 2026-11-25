@@ -133,12 +133,14 @@ try {
     await sideBtn.click();
     await page.getByRole("button", { name: /^50$/ }).first().click().catch(() => undefined);
     await sleep(300);
+    // What the sheet's button says right before Enter: "Hold to call ...", "Call is locked" or "Not enough balance" (a failing try names it).
+    const sheetButton = await page.getByRole("button", { name: /Hold to call|Call is locked|Not enough balance/ }).first().innerText().catch(() => "no sheet button");
     await page.keyboard.press("Enter");
     const toast = await page.getByText(/locked in/).first().waitFor({ timeout: 25_000 }).then(() => true, () => false);
     await shot(`3-placed-${attempt}`);
     if (!toast) {
       const err = await page.getByText(/Couldn't place call/).first().locator("..").innerText().catch(() => "no confirmation");
-      step(`attempt ${attempt}: Play call placed through the call sheet`, false, err.replace(/\s+/g, " "));
+      step(`attempt ${attempt}: Play call placed through the call sheet`, false, `${err.replace(/\s+/g, " ")} (sheet button before Enter: ${sheetButton.replace(/\s+/g, " ")})`);
       await page.keyboard.press("Escape").catch(() => undefined);
       continue;
     }
