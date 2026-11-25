@@ -213,7 +213,8 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
   return pda;
 }
 
-interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number }
+/** `tier`: a Real-mode stream's creator has a real-money bond behind it ("bonded"); a Play creator is free to make ("open"). The payer budget treats them apart. */
+interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "open" | "bonded" }
 
 /** The worker calls this layer needs (ProofWorker satisfies it). */
 export interface StudioWorker {
@@ -302,6 +303,7 @@ export class StudioSessions {
     if (hist.length && now - hist.at(-1)! < this.limits.minStartIntervalMs) throw new InputError("start a session at most once every few seconds; wait and retry");
     if (hist.length >= this.limits.maxStartsPerHour) throw new InputError("too many sessions from this wallet this hour");
     let creator: string;
+    let tier: "open" | "bonded" = "open";
     if (this.o.chain) {
       const st = await this.o.chain.readStream(stream);
       if (!st) throw new InputError("that stream does not exist on chain");
@@ -311,6 +313,7 @@ export class StudioSessions {
       if (!cr) throw new InputError("register your creator account before you start a session");
       if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey)) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
       creator = st.creator;
+      tier = st.mode === 1 ? "bonded" : "open";
     } else creator = await creatorPda(r.authority, this.o.coreProgram);
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
@@ -324,7 +327,7 @@ export class StudioSessions {
     }
     hist.push(now);
     this.starts.set(r.authority, hist);
-    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0 };
+    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0, tier };
     this.byKey.set(ingest.streamKey, s);
     this.byAuthority.set(r.authority, s);
     return { streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId };
@@ -366,15 +369,15 @@ export class StudioSessions {
     const callId = String(p.callId ?? "");
     if (s.calls >= this.limits.maxCallsPerSession) throw new InputError("this session already registered the most calls it may");
     const budget = this.o.budget;
-    try { budget?.charge(r.authority); } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
+    try { budget?.charge(r.authority, s.tier); } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
     try {
       if (!this.o.chain) {
         s.calls++;
         return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: n(p.openAt) ?? NaN, lockAt: n(p.lockAt), watchEndsAt: n(p.watchEndsAt) });
       }
       const pending = this.openChecked(s, callId);
-      return pending.catch((e) => { budget?.refund(r.authority); throw e; });
-    } catch (e) { budget?.refund(r.authority); throw e; }
+      return pending.catch((e) => { budget?.refund(r.authority, s.tier); throw e; });
+    } catch (e) { budget?.refund(r.authority, s.tier); throw e; }
   }
 
   /** The call must be on chain, on this session's stream, unsettled; its window is the chain's. */

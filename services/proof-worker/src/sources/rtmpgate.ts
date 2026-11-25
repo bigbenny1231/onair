@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { PassThrough } from "node:stream";
-import { inCidrs, netBucket, type Cidr } from "./cidr.js";
+import { inCidrs, netBucket, wideBucket, type Cidr } from "./cidr.js";
 
 /**
  * The RTMP ingest in front of ffmpeg (OFF-PROOF-BRIDGE-11, round 2). ffmpeg's `-listen 1` takes whatever path the first
@@ -265,6 +265,15 @@ export function startRtmpGate(o: RtmpGateOptions): Promise<{ server: Server; clo
     const count = (b: string) => { let n = 0; for (const s of handshaken) if (netBucket(preAuth.get(s) ?? "?") === b) n++; return n; };
     const oldestOf = (b: string): Socket | null => { for (const s of handshaken) if (netBucket(preAuth.get(s) ?? "?") === b) return s; return null; };
     if (count(bucket) >= maxProtectedPerNet) { const v = oldestOf(bucket); if (v) dropOne(v, "too many stalled connections from this network; dropping its oldest"); }
+    // a second cap on the wider allocation (/16, /32): many /24s or /48s of one provider are one sender with one budget (P6-20 judge)
+    const wide = wideBucket(ip);
+    const wideCount = () => { let n = 0; for (const s of handshaken) if (wideBucket(preAuth.get(s) ?? "?") === wide) n++; return n; };
+    while (wideCount() >= maxProtectedPerNet * 4) {
+      let victim: Socket | null = null;
+      for (const s of handshaken) if (wideBucket(preAuth.get(s) ?? "?") === wide) { victim = s; break; }
+      if (!victim) break;
+      dropOne(victim, "too many stalled connections from this provider; dropping its oldest");
+    }
     while (handshaken.size >= maxProtected) {
       const per = new Map<string, number>();
       for (const s of handshaken) { const b = netBucket(preAuth.get(s) ?? "?"); per.set(b, (per.get(b) ?? 0) + 1); }

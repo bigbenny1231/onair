@@ -21,14 +21,14 @@ describe("P6-15 payer budget", () => {
   it("refuses past the daily lamport budget, alerts at 80%, and starts the next UTC day fresh", () => {
     let t = Date.UTC(2026, 0, 1, 12); const alerts: string[] = [];
     const b = new PayerBudget({ dailyLamports: 10, perWalletCalls: 0, lamportsPerCall: 1, now: () => t, alert: (m) => alerts.push(m) });
-    for (let i = 0; i < 7; i++) b.charge("w");
+    for (let i = 0; i < 7; i++) b.charge("w", "bonded");
     expect(alerts).toHaveLength(0);
-    b.charge("w"); b.charge("x");
+    b.charge("w", "bonded"); b.charge("x", "bonded");
     expect(alerts).toHaveLength(1);
-    b.charge("y");
-    expect(() => b.charge("z")).toThrow(/spending limit/);
+    b.charge("y", "bonded");
+    expect(() => b.charge("z", "bonded")).toThrow(/spending limit/);
     t += 24 * 3_600_000;
-    expect(() => b.charge("z")).not.toThrow();
+    expect(() => b.charge("z", "bonded")).not.toThrow();
   });
   it("caps calls per wallet and keeps the day's total across a restart", () => {
     const file = join(tmp(), "budget.json");
@@ -64,5 +64,24 @@ describe("P6-21 screen share is opt-in", () => {
     const base = { room: "r", identity: "encoder", rooms: rooms as never, egress: {} as never, listenUrl: "u", pushUrl: "p", makeListener: () => ({}) as never, trackWaitMs: 50, pollMs: 10 };
     await expect(new LiveKitFrameSource(base).findVideoTrack()).rejects.toThrow(/screen share is off/);
     expect(await new LiveKitFrameSource({ ...base, allowScreenShare: true }).findVideoTrack()).toBe("scr");
+  });
+});
+
+describe("P6-15 judge: throwaway creator wallets cannot exhaust the payer's day", () => {
+  it("free-to-make (open) wallets share 60% of the day and one of them 40%; bonded creators keep the rest", () => {
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 1 });
+    for (let i = 0; i < 40; i++) b.charge("wallet-a");
+    expect(() => b.charge("wallet-a")).toThrow(/this wallet used its share/);
+    for (let i = 0; i < 20; i++) b.charge(`sybil-${i}`);        // 60 open calls in total
+    expect(() => b.charge("sybil-new")).toThrow(/new creators is used up/);
+    for (let i = 0; i < 40; i++) b.charge("real-creator", "bonded"); // the reserved 40% is still there
+    expect(() => b.charge("real-creator", "bonded")).toThrow(/spending limit/);
+  });
+  it("a refused or failed call gives its share back", () => {
+    const b = new PayerBudget({ dailyLamports: 10, perWalletCalls: 0, lamportsPerCall: 1 });
+    for (let i = 0; i < 4; i++) b.charge("w");
+    expect(() => b.charge("w")).toThrow();
+    b.refund("w");
+    b.charge("w");
   });
 });

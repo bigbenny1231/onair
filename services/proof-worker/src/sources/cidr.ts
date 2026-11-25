@@ -65,9 +65,18 @@ export function inCidrs(addr: string, list: Cidr[]): boolean {
     return (ip.n >> shift) << shift === c.net;
   });
 }
-/** The fairness bucket of an address: its /24 (IPv4) or /64 (IPv6). An unparseable address is its own bucket. */
+/**
+ * The fairness bucket of an address: its /24 (IPv4) or /48 (IPv6). A /48 is what an ISP hands one customer, so rotating through the /64s of one
+ * allocation (65,536 of them) stays one bucket. An unparseable address is its own bucket.
+ */
 export function netBucket(addr: string): string {
   const ip = parseIp(addr);
   if (!ip) return addr;
-  return ip.fam === 4 ? `4:${ip.n >> 8n}` : `6:${ip.n >> 64n}`;
+  return ip.fam === 4 ? `4:${ip.n >> 8n}` : `6:${ip.n >> 80n}`;
+}
+/** A wider bucket for the second cap: the /16 (IPv4) or /32 (IPv6, one provider allocation). */
+export function wideBucket(addr: string): string {
+  const ip = parseIp(addr);
+  if (!ip) return addr;
+  return ip.fam === 4 ? `4w:${ip.n >> 16n}` : `6w:${ip.n >> 96n}`;
 }

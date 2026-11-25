@@ -19,14 +19,22 @@ export interface BudgetOptions {
   now?: () => number;
   /** called once per day when the spend passes 80% of the budget */
   alert?: (msg: string) => void;
+  /**
+   * Sybil bound (P6-15 judge): a Play creator costs nothing to make, so calls of "open" wallets together may use at most this share of the day's
+   * lamports, and one wallet at most `walletShare` of it. The rest is reserved for "bonded" wallets (Real-mode streams: their bond is real money), so
+   * throwaway creator wallets cannot lock everyone else out until midnight. Default 0.6 and 0.4; 1 / 1 turn them off.
+   */
+  openShare?: number;
+  walletShare?: number;
 }
-interface Ledger { day: string; lamports: number; wallets: Record<string, number>; alerted: boolean }
+export type BudgetTier = "open" | "bonded";
+interface Ledger { day: string; lamports: number; wallets: Record<string, number>; alerted: boolean; openLamports?: number; walletLamports?: Record<string, number> }
 export class BudgetError extends Error {}
 
 export class PayerBudget {
   private l: Ledger;
   constructor(private readonly o: BudgetOptions) {
-    this.l = { day: this.today(), lamports: 0, wallets: {}, alerted: false };
+    this.l = { day: this.today(), lamports: 0, wallets: {}, alerted: false, openLamports: 0, walletLamports: {} };
     if (o.file && existsSync(o.file)) {
       try {
         const x = JSON.parse(readFileSync(o.file, "utf8")) as Ledger;
@@ -35,7 +43,7 @@ export class PayerBudget {
     }
   }
   private today() { return new Date(this.o.now?.() ?? Date.now()).toISOString().slice(0, 10); }
-  private roll() { if (this.l.day !== this.today()) this.l = { day: this.today(), lamports: 0, wallets: {}, alerted: false }; }
+  private roll() { if (this.l.day !== this.today()) this.l = { day: this.today(), lamports: 0, wallets: {}, alerted: false, openLamports: 0, walletLamports: {} }; }
   private save() {
     if (!this.o.file) return;
     try {
@@ -46,13 +54,22 @@ export class PayerBudget {
     } catch { /* the in-memory ledger still counts */ }
   }
   /** Reserve one call for `wallet`; throws BudgetError when a limit would be crossed. */
-  charge(wallet: string): void {
+  charge(wallet: string, tier: BudgetTier = "open"): void {
     this.roll();
     const { dailyLamports, perWalletCalls, lamportsPerCall } = this.o;
+    const openShare = this.o.openShare ?? 0.6, walletShare = this.o.walletShare ?? 0.4;
+    if (dailyLamports > 0 && tier === "open" && (this.l.openLamports ?? 0) + lamportsPerCall > dailyLamports * openShare)
+      throw new BudgetError("the proof worker's share of today's budget for new creators is used up, so new calls cannot be recorded until tomorrow (a creator with a real bond is not held up by it)");
+    if (dailyLamports > 0 && tier === "open" && ((this.l.walletLamports ?? {})[wallet] ?? 0) + lamportsPerCall > dailyLamports * walletShare)
+      throw new BudgetError("this wallet used its share of today's budget; try again tomorrow");
     if (perWalletCalls > 0 && (this.l.wallets[wallet] ?? 0) >= perWalletCalls) throw new BudgetError(`this wallet already opened its ${perWalletCalls} calls for today; try again tomorrow`);
     if (dailyLamports > 0 && this.l.lamports + lamportsPerCall > dailyLamports) throw new BudgetError("the proof worker has reached its spending limit for today, so new calls cannot be recorded until tomorrow");
     this.l.lamports += lamportsPerCall;
     this.l.wallets[wallet] = (this.l.wallets[wallet] ?? 0) + 1;
+    if (tier === "open") {
+      this.l.openLamports = (this.l.openLamports ?? 0) + lamportsPerCall;
+      this.l.walletLamports = { ...(this.l.walletLamports ?? {}), [wallet]: ((this.l.walletLamports ?? {})[wallet] ?? 0) + lamportsPerCall };
+    }
     if (dailyLamports > 0 && !this.l.alerted && this.l.lamports >= dailyLamports * 0.8) {
       this.l.alerted = true;
       this.o.alert?.(`proof worker payer has used ${Math.round((this.l.lamports / dailyLamports) * 100)}% of today's budget (${this.l.lamports} of ${dailyLamports} lamports)`);
@@ -60,10 +77,14 @@ export class PayerBudget {
     this.save();
   }
   /** Give a reservation back (the request failed after it was charged). */
-  refund(wallet: string): void {
+  refund(wallet: string, tier: BudgetTier = "open"): void {
     this.roll();
     this.l.lamports = Math.max(0, this.l.lamports - this.o.lamportsPerCall);
     this.l.wallets[wallet] = Math.max(0, (this.l.wallets[wallet] ?? 0) - 1);
+    if (tier === "open") {
+      this.l.openLamports = Math.max(0, (this.l.openLamports ?? 0) - this.o.lamportsPerCall);
+      this.l.walletLamports = { ...(this.l.walletLamports ?? {}), [wallet]: Math.max(0, ((this.l.walletLamports ?? {})[wallet] ?? 0) - this.o.lamportsPerCall) };
+    }
     this.save();
   }
   snapshot() { this.roll(); return { day: this.l.day, lamports: this.l.lamports, dailyLamports: this.o.dailyLamports, wallets: Object.keys(this.l.wallets).length }; }

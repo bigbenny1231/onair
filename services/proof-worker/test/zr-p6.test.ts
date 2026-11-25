@@ -5,7 +5,7 @@
 import { connect, type Socket } from "node:net";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { parseCidr, parseCidrList, inCidrs, netBucket } from "../src/sources/cidr.js";
+import { parseCidr, parseCidrList, inCidrs, netBucket, wideBucket } from "../src/sources/cidr.js";
 import { startRtmpGate } from "../src/sources/rtmpgate.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -64,6 +64,9 @@ describe("cidr helpers", () => {
     expect(inCidrs("192.0.2.7", l)).toBe(true); expect(inCidrs("192.0.2.8", l)).toBe(false);
     expect(() => parseCidr("10.0.0.0/40")).toThrow(); expect(() => parseCidr("nope")).toThrow();
     expect(netBucket("10.1.2.3")).toBe(netBucket("10.1.2.250")); expect(netBucket("10.1.2.3")).not.toBe(netBucket("10.1.3.3"));
+    // IPv6: every /64 of one /48 is one bucket (a customer allocation), a different /48 is another; the wide bucket is the provider's /32
+    expect(netBucket("2001:db8:1:1::1")).toBe(netBucket("2001:db8:1:ffff::9")); expect(netBucket("2001:db8:1::1")).not.toBe(netBucket("2001:db8:2::1"));
+    expect(wideBucket("2001:db8:1::1")).toBe(wideBucket("2001:db8:ffff::1")); expect(wideBucket("10.1.2.3")).toBe(wideBucket("10.1.200.3")); expect(wideBucket("10.1.2.3")).not.toBe(wideBucket("10.2.2.3"));
   });
 });
 
