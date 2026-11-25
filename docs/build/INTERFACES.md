@@ -492,3 +492,14 @@ Off-chain (fin-off2):
   feed value older than the call's `opened_at` (5 s slack); the relay requires the score event to follow the call's own event. WS follows pushes end with their session.
 - `scripts/verify-window.mjs`: `--keeper`, authenticated `--memo-tx`, `--allow-unauthenticated-memo`; `scripts/ci/wait-devnet-chain.sh` orders runs by run id and fails closed.
 - Program ids are rotated to `devnet/pubkeys.json` (`node scripts/chain/rotate-ids.mjs --check` must exit 0; DEVNET.md / devnet/README.md).
+
+
+## Judge R5 fixes (ZR5)
+
+- **onair_perps `delist_market`** gains three accounts at the end: `dust_to` (mut, token account of the escrow's mint: the admin's; whatever sits in the escrow is swept there before the escrow closes, so dust cannot block a delist), `delist_marker` (mut PDA `[b"delisted", market_link]`, created here, 1 byte, owner onair_perps) and `system_program`. Real position state (`next_position_id`, positions, collateral, reserve, fees, open interest, settle kind) still refuses (`PerpInUse`). New errors at the end of the enum: `RelistLocked`, `BadSweepAccount`. `PerpMarketDelisted` gains `swept: u64`.
+- **onair_perps `create_market`** gains `delist_marker` (PDA `[b"delisted", market_link]`, read-only) as its last account. A creator listing needs it empty (`RelistLocked` after an admin delist); the admin ignores it. SDK: `pda.perps.delistMarker`, `admin.delistPerpMarketIx({ ..., mode?, dustTo? })` (default `dustTo` = the admin's token account of the mode's mint; it must exist).
+- **onair_calls `Call.retained_forfeit: u64`** (appended): the seed bonus an unseeded house no-reveal void keeps in the onair_core dispute pool. `sweep_dispute_remainder` forfeits it with the void penalty remainder (so `sweep_dispute_pool` can take it) and `close_call` waits for that sweep (`remainder_pending`).
+- **Gateway attestation v2** (`ONAIR/HOUSE/ATTEST/v2`): the signed message now also covers sha256(game so far), the decision mode and the log record (seq, prev, h). `SignedAttestation` gains `historyHash`, `mode`, `log` (signed, no longer optional). house-sim: `historyHashOf`, `attestDecisionKey`, `attestRecordHash`; `verify()` recomputes the record hash from the replayed game and chains records to the committed head.
+- **Archive digest verification**: `authenticateDigestRows`, `scanKeeperHistory`; `checkDayMemoChain(digests: AuthDigest[], ...)` (authenticated digests; an identical re-post counts once). house-runner `ArchiveDigestPoster` takes `findMemo`.
+- **proof-worker**: `PayerBudget.charge(wallet, tier, bond?)` returns the bucket that paid; `addCredit(wallet, lamports, feeTx, blockTime)`; ledger keeps fee signatures by on-chain age (30 days); `PROOF_PAYER_BOND_MULTIPLE` (default 0.5); `StudioWorker.hasCall`.
+- **house-sim seedpin**: `resolvePackSeed` takes `readIndex`; `callNeverLocked`; `MAX_SEED_GAP` is 12. `CallView.voidReason` (web port).

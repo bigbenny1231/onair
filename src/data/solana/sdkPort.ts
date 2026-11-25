@@ -257,7 +257,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return {
       address, stream: c.stream, index: Number(c.index), mode: mOf(s?.mode ?? 0), phase: c.phase, outcome: c.outcome,
       questionHash: hex(c.questionHash), openedAt: Number(c.openedAt), lockAt: Number(c.lockAt), watchStartsAt: Number(c.watchStartsAt), watchEndsAt: Number(c.watchEndsAt),
-      drandRound: Number(c.drandRound), secretHash: hex(c.secretHash), yesPool: c.yesPool, noPool: c.noPool, ride: opt(c.ride), surviveSide: c.surviveSide, riderPool: c.riderPool,
+      drandRound: Number(c.drandRound), voidReason: c.voidReason, secretHash: hex(c.secretHash), yesPool: c.yesPool, noPool: c.noPool, ride: opt(c.ride), surviveSide: c.surviveSide, riderPool: c.riderPool,
     };
   }
 

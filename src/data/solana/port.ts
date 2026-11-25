@@ -22,6 +22,8 @@ export interface CallView {
   yesPool: bigint; noPool: bigint; ride?: string; surviveSide: number; riderPool: bigint;
   /** Call.secret_hash (hex): the window commitment a house replay is pinned to. */
   secretHash?: string;
+  /** Call.void_reason (calls state::void_reason): 4 = OPERATOR, a void before lock. */
+  voidReason?: number;
 }
 export interface RideView { address: string; stream: string; id: number; status: number; surviveSide: number; questionHash: string; index: bigint; totalShares: bigint; balance: bigint; rungCall?: string; rungs: number; riders: number }
 export interface CallPositionView { yes: bigint; no: bigint; claimed: boolean; payout: bigint; disputeClaimed?: boolean }

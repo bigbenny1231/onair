@@ -115,7 +115,8 @@ if (chainFile) {
     const callAt = async (i) => client.account("onair_calls", await client.pdas.calls.call(String(call.stream), i), "Call");
     const pin = await sim.resolvePackSeed({
       seed: bundle.question?.seed, stream: String(call.stream), callIndex: Number(call.index), questionId: Number(bundle.open?.questionId ?? 0),
-      readCall: async (a) => { const c = await client.account("onair_calls", a, "Call"); return c ? { stream: String(c.stream), index: Number(c.index), drandRound: Number(c.drand_round) } : undefined; },
+      readCall: async (a) => { const c = await client.account("onair_calls", a, "Call"); return c ? { stream: String(c.stream), index: Number(c.index), drandRound: Number(c.drand_round), neverLocked: sim.callNeverLocked(Number(c.phase), Number(c.void_reason)) } : undefined; },
+      readIndex: async (i) => { const c = await callAt(i); return c ? { stream: String(c.stream), index: Number(c.index), drandRound: Number(c.drand_round), neverLocked: sim.callNeverLocked(Number(c.phase), Number(c.void_reason)) } : undefined; },
       roundOfIndex: async (i) => { const sc = await callAt(i); return sc ? Number(sc.drand_round) : undefined; },
     });
     packSeedStatus = pin.status; packSeedDetail = pin.detail;

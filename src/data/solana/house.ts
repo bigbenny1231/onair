@@ -160,7 +160,8 @@ export function solanaHouse(d: HouseDeps): HouseService {
         const pin = bundle.channel === "hilo"
           ? await sim.resolvePackSeed({
             seed: (bundle as unknown as { question?: { seed?: { round: number; call?: string } } }).question?.seed, stream: call.stream, callIndex: call.index, questionId: qid,
-            readCall: async (a: string) => { const c = await d.port.call(a); return c ? { stream: c.stream, index: c.index, drandRound: c.drandRound } : undefined; },
+            readCall: async (a: string) => { const c = await d.port.call(a); return c ? { stream: c.stream, index: c.index, drandRound: c.drandRound, neverLocked: sim.callNeverLocked(c.phase, c.voidReason) } : undefined; },
+            readIndex: async (i: number) => { const c = (await d.port.callAt(call.stream, i)).view; return c ? { stream: c.stream, index: c.index, drandRound: c.drandRound, neverLocked: sim.callNeverLocked(c.phase, c.voidReason) } : undefined; },
             roundOfIndex: async (i: number) => { const rs = d.port.callRoundsBefore ? await d.port.callRoundsBefore(call.stream, call.index, call.index - i).catch(() => undefined) : undefined; return rs && rs.length === call.index - i ? rs[rs.length - 1] : undefined; },
           })
           : undefined;
