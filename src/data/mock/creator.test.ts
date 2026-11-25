@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { services } from "./index";
-import { engine } from "./engine";
+import { engine, resolveHooks } from "./engine";
 import { toUnit } from "../math";
 
 const { studio, shows, coins } = services;
@@ -71,7 +71,8 @@ describe("mock creator", () => {
     const perk = { tier: "Fan", name: "Gold chat", hold: 200000, desc: "Gold name in chat", icon: "chat" as const };
     await services.coins.savePerk!({ sym: "HAZE", perk, mode: "play" });
     expect((await coins.list()).find((c) => c.sym === "HAZE")?.perks).toHaveLength(4);
-    await expect(services.coins.savePerk!({ sym: "HAZE", index: 0, perk: { ...perk, name: "Fan badge", hold: 20000 }, mode: "play" })).rejects.toThrow("Holder levels must rise");
+    // a duplicate level (equal to the second tier) is refused once the list is sorted
+    await expect(services.coins.savePerk!({ sym: "HAZE", index: 0, perk: { ...perk, name: "Fan badge", hold: 10000 }, mode: "play" })).rejects.toThrow("Holder levels must rise");
     await services.coins.savePerk!({ sym: "HAZE", index: 0, perk: { ...perk, name: "Fan badge", hold: 1500 }, mode: "play" });
     expect((await coins.list()).find((c) => c.sym === "HAZE")?.perks[0].name).toBe("Fan badge");
     await services.coins.savePerk!({ sym: "HAZE", perk: { ...perk, name: "Silver chat", hold: 300000 }, mode: "play" });
@@ -110,5 +111,65 @@ describe("mock creator", () => {
   it("refuses a handle that another creator already has", async () => {
     await expect(studio.saveProfile({ name: "Copycat", handle: "novakettle", kind: "IRL" })).rejects.toThrow("is taken");
     expect(studio.profile()).toBeUndefined();
+  });
+
+  it("keeps a perk below the top tier: the list is sorted before the rising check", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 1000, mode: "play" });
+    await drain(studio.launchCoin({ sym: "HAZE", name: "Haze Kitchen", pitch: "Pick the next dish", mode: "play" }));
+    await services.coins.savePerk!({ sym: "HAZE", perk: { tier: "Fan", name: "Mid chat", hold: 5000, desc: "Mid name in chat", icon: "chat" as const }, mode: "play" });
+    expect((await coins.list()).find((c) => c.sym === "HAZE")?.perks.map((p) => p.hold)).toEqual([1000, 5000, 10000, 100000]);
+  }, 30000);
+
+  it("credits the market fee on trading volume, not when the market opens", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    const r = await shows.launch!({ template: "seg", question: "Chat wins?", dur: "Segment", exposure: 1, mode: "play" });
+    expect(studio.state().fees30d.markets).toBe(0);
+    await services.markets.buy!({ id: r.id, side: "YES", amount: 500, mode: "play" });
+    // 500 pts is 5 SOL; the pm-AMM creator fee is 0.5% of it
+    expect(studio.state().fees30d.markets).toBeCloseTo(5 * 0.005);
+  });
+
+  it("credits the Show Coin row when the coin trades, and not for other coins", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 1000, mode: "play" });
+    await drain(studio.launchCoin({ sym: "HAZE", name: "Haze Kitchen", pitch: "Pick the next dish", mode: "play" }));
+    expect(studio.state().fees30d.coin).toBe(0);
+    await services.coins.buy!({ sym: "HAZE", sol: 2, mode: "play" });
+    const afterBuy = studio.state().fees30d.coin;
+    expect(afterBuy).toBeCloseTo(0.02);
+    const held = coins.held("HAZE", "play");
+    await services.coins.sell!({ sym: "HAZE", tokens: held, mode: "play" });
+    expect(studio.state().fees30d.coin).toBeGreaterThan(afterBuy);
+    // another coin's trade does not touch the creator's row
+    const beforeOther = studio.state().fees30d.coin;
+    await services.coins.buy!({ sym: "NOVA", sol: 2, mode: "play" });
+    expect(studio.state().fees30d.coin).toBe(beforeOther);
+  });
+
+  it("releases a call's exposure when it resolves, and a segment's when the stream ends", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 1000, mode: "play" }); // cap 8 SOL
+    await shows.launch!({ template: "call", question: "Does it land?", dur: "30s", exposure: 5, mode: "play" });
+    await shows.launch!({ template: "seg", question: "Chat wins?", dur: "Segment", exposure: 1.5, mode: "play" });
+    expect(studio.state().exposure).toBeCloseTo(6.5);
+    // the call resolves: its 5 SOL comes off the bond, the segment's stays until the stream ends
+    resolveHooks.emit({ ...engine.current("me-test_kitchen"), status: "resolved", outcome: "YES" });
+    expect(studio.state().exposure).toBeCloseTo(1.5);
+    // a second call now fits under the cap again
+    await shows.launch!({ template: "call", question: "Again?", dur: "30s", exposure: 5, mode: "play" });
+    await studio.endLive();
+    expect(studio.state().exposure).toBeCloseTo(5);
+    studio.resetDemo?.();
+    expect(studio.state().exposure).toBe(0);
+  });
+
+  it("shows the bond as withdrawable when no market counts against it", async () => {
+    await studio.saveProfile({ name: "Test Kitchen", handle: "test_kitchen", kind: "IRL" });
+    await studio.postBond({ amount: 2000, mode: "play" });
+    expect(studio.state().withdrawable).toBeCloseTo(20);
+    await shows.launch!({ template: "call", question: "Does it land?", dur: "30s", exposure: 1, mode: "play" });
+    expect(studio.state().withdrawable).toBe(0);
   });
 });

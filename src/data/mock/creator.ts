@@ -64,11 +64,14 @@ export function createMockCreator(deps: MockCreatorDeps) {
   let coinSym: string | undefined;
   let addedMarkets: string[] = [];
   let addedPerps: string[] = [];
+  /** Exposure taken on air and not yet released: calls release on resolution, segment markets when the stream ends. */
+  let held: { id: string; kind: "call" | "market"; exp: number }[] = [];
   let seq = 0;
   const nextId = (p: string) => `${p}-${++seq}`;
 
   const set = (p: Partial<StudioState>) => {
-    state = { ...state, ...p };
+    const merged = { ...state, ...p };
+    state = { ...merged, withdrawable: merged.exposure > 0 ? 0 : merged.bond };
     const me = creators.find((c) => c.id === creatorId);
     if (me) { me.bond = state.bond; me.exposure = state.exposure; me.exposureCap = state.exposureCap; }
     emitter.emit();
@@ -119,7 +122,10 @@ export function createMockCreator(deps: MockCreatorDeps) {
   }
 
   async function endLive() {
-    set({ live: false, streamKey: undefined, streamAddress: undefined });
+    // Segment markets stop counting against the bond when the stream ends; calls release on resolution.
+    const ended = held.filter((h) => h.kind === "market").reduce((a, h) => a + h.exp, 0);
+    held = held.filter((h) => h.kind === "call");
+    set({ live: false, streamKey: undefined, streamAddress: undefined, exposure: Math.max(0, +(state.exposure - ended).toFixed(4)) });
   }
 
   async function connectGame({ game, key }: { game: string; key?: string }) {
@@ -138,7 +144,7 @@ export function createMockCreator(deps: MockCreatorDeps) {
   }
 
   async function withdrawBond({ amount, mode }: { amount: number; mode: Mode }) {
-    if (state.exposure > 0) throw new Error("Demo data: markets on your stream still count against this bond");
+    if (state.exposure > 0) throw new Error("Markets on your stream still count against this bond");
     const sol = fromUnit(amount, mode);
     if (!(sol > 0) || sol > state.bond) throw new Error("Withdraw is more than your bond");
     const bond = +(state.bond - sol).toFixed(4);
@@ -201,15 +207,15 @@ export function createMockCreator(deps: MockCreatorDeps) {
     if ((input.template === "chal" || input.template === "vote") && !coin) throw new Error("Launch your Show Coin first");
 
     const tx = sig();
-    const onAir = (r: LaunchResult): LaunchResult => {
+    const onAir = (r: LaunchResult, hold?: "call" | "market"): LaunchResult => {
       set({ exposure: +(state.exposure + input.exposure).toFixed(4) });
+      if (hold) held.push({ id: r.id, kind: hold, exp: input.exposure });
       return r;
     };
-    const marketFee = () => set({ fees30d: { ...state.fees30d, markets: state.fees30d.markets + input.exposure * PM_AMM_CREATOR_FEE } });
     switch (input.template) {
       case "call": {
         engine.setNextQuestion(stream.id, q);
-        return onAir({ kind: "call", id: engine.current(stream.id).id, tx, title: "Call is on air", body: q });
+        return onAir({ kind: "call", id: engine.current(stream.id).id, tx, title: "Call is on air", body: q }, "call");
       }
       case "seg":
       case "ou":
@@ -219,15 +225,13 @@ export function createMockCreator(deps: MockCreatorDeps) {
         segmentMarkets.push(m);
         addedMarkets.push(m.id);
         stream.markets += 1;
-        marketFee();
-        return onAir({ kind: "market", id: m.id, tx, title: "Market is on air", body: q });
+        return onAir({ kind: "market", id: m.id, tx, title: "Market is on air", body: q }, "market");
       }
       case "perp": {
         const p: Perp = { sym: nextId("ME-PERP").toUpperCase(), title: q, streamId: stream.id, mark: 50, change24h: 0, oi: 0, borrowPerHour: 0.0004, moment: false, series: [{ time: Math.floor(Date.now() / 1000), value: 50 }] };
         perps.push(p);
         addedPerps.push(p.sym);
         stream.markets += 1;
-        marketFee();
         return onAir({ kind: "perp", id: p.sym, tx, title: "Perp is on air", body: q });
       }
       case "show": {
@@ -261,6 +265,8 @@ export function createMockCreator(deps: MockCreatorDeps) {
       if (!(index >= 0 && index < list.length)) throw new Error("No such perk");
       list[index] = perk;
     }
+    // Perks are kept in holder-level order, so a new level can sit anywhere; the check then reads the sorted list.
+    list.sort((a, b) => a.hold - b.hold);
     const problem = perkProblem(list, perk);
     if (problem) throw new Error(problem);
     coin.perks = list;
@@ -280,13 +286,33 @@ export function createMockCreator(deps: MockCreatorDeps) {
     removeWhere(segmentMarkets, (m) => addedMarkets.includes(m.id));
     removeWhere(perps, (p) => addedPerps.includes(p.sym));
     profile = undefined; creatorId = undefined; streamId = undefined; coinSym = undefined;
-    addedMarkets = []; addedPerps = [];
+    addedMarkets = []; addedPerps = []; held = [];
     state = fresh();
     emitter.emit();
   }
 
-  // Fees: the creator's share of each call's losing pool, paid when the call resolves on the creator's stream.
+  /** A trade on one of the creator's own markets pays the pm-AMM creator fee on its volume (sol is the SOL-equivalent amount). */
+  function creditMarketFee(marketId: string, sol: number) {
+    if (!addedMarkets.includes(marketId)) return;
+    set({ fees30d: { ...state.fees30d, markets: state.fees30d.markets + sol * PM_AMM_CREATOR_FEE } });
+  }
+
+  /** Show Coin trading income on the sample build: a flat sample rate on each trade's SOL, shown without a percentage. */
+  function creditCoinFee(sym: string, sol: number) {
+    if (!coinSym || sym !== coinSym) return;
+    set({ fees30d: { ...state.fees30d, coin: state.fees30d.coin + sol * 0.01 } });
+  }
+
+  // A call on the creator's stream resolves: its exposure is released (oldest held call first), voided or not.
   resolveHooks.on((c) => {
+    if (streamId && c.streamId === streamId) {
+      const i = held.findIndex((h) => h.kind === "call");
+      if (i >= 0) {
+        const [h] = held.splice(i, 1);
+        set({ exposure: Math.max(0, +(state.exposure - h.exp).toFixed(4)) });
+      }
+    }
+    // Fees: the creator's share of each call's losing pool, paid when the call resolves on the creator's stream.
     if (!streamId || c.streamId !== streamId || c.voided || !c.outcome) return;
     const losing = c.outcome === "YES" ? c.noPool : c.yesPool;
     set({ fees30d: { ...state.fees30d, calls: state.fees30d.calls + losing * CREATOR_CALL_FEE } });
@@ -312,5 +338,5 @@ export function createMockCreator(deps: MockCreatorDeps) {
     launchCoin,
   };
 
-  return { studio, shows: { launch }, perks: { savePerk }, reset };
+  return { studio, shows: { launch }, perks: { savePerk }, reset, creditMarketFee, creditCoinFee };
 }

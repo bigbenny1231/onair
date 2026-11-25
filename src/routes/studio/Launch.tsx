@@ -2,8 +2,8 @@ import { useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, fmt, useOwn, useStudio } from "@/data";
-import type { CreatorKind, ShowPack } from "@/data/types";
+import { api, money, toUnit, useOwn, useStudio } from "@/data";
+import type { CreatorKind, Mode, ShowPack } from "@/data/types";
 import type { LaunchTemplate } from "@/data/services/contracts";
 import { Chip, Button, Micro, Segmented } from "@/components/ui";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -21,13 +21,13 @@ import { inputCls } from "./shared";
  * Wave 1g: market liquidity counts against the creator's bond (exposure may reach 80% of it), so a market's
  * liquidity needs a bond of 125% of it. Numbers are SOL-equivalent, like the rest of the Studio state.
  */
-function bondFit(st: { bond: number; exposure: number; exposureCap: number }, liquidity: number) {
+function bondFit(st: { bond: number; exposure: number; exposureCap: number }, liquidity: number, mode: Mode) {
   const capShare = st.bond > 0 && st.exposureCap > 0 ? st.exposureCap / st.bond : 0.8;
   const room = Math.max(0, st.exposureCap - st.exposure);
   const need = (st.exposure + liquidity) / capShare;
   const short = liquidity > room + 1e-9;
-  const sol = (v: number) => `${fmt(v, v < 10 ? 2 : 1)} SOL`;
-  const message = short ? `Your bond covers ${sol(room)} more market liquidity; this market needs a bond of ${sol(need)} (${Math.round(100 / capShare)}% of the liquidity at stake). Post ${sol(Math.max(0, need - st.bond))} more bond first.` : "";
+  const amt = (v: number) => money(toUnit(v, mode), mode);
+  const message = short ? `Your bond covers ${amt(room)} more market liquidity; this market needs a bond of ${amt(need)} (${Math.round(100 / capShare)}% of the liquidity at stake). Post ${amt(Math.max(0, need - st.bond))} more bond first.` : "";
   return { room, need, short, message };
 }
 
@@ -49,7 +49,7 @@ export function Launch() {
   const [judge, setJudge] = useState<"own" | "bridge">("own");
   const [tpl, setTpl] = useState(QUESTION_TEMPLATES[0]!.id);
   const [params, setParams] = useState<Record<string, string>>({});
-  const bond = bondFit(st, d.exp);
+  const bond = bondFit(st, d.exp, mode);
   const bridged = d.t === "call" && judge === "bridge" && !!api.shows.openBridgeCall;
   const bridgeText = bridged ? canonicalQuestionText(tpl, params) : null;
   const shown = bridgeText ?? d.q;
@@ -120,7 +120,7 @@ export function Launch() {
         <Micro className="mt-7">3 · Settings</Micro>
         <Segmented className="mt-3" value={d.dur} onChange={(v) => setD({ ...d, dur: v })} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
         <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn">You can influence this — counts against your bond</Chip></div>
-        <div className="mt-5 flex items-center justify-between gap-3 text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{d.exp.toFixed(1)} SOL</span></div>
+        <div className="mt-5 flex items-center justify-between gap-3 text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{money(toUnit(d.exp, mode), mode)}</span></div>
         <input aria-label="Max exposure" type="range" min={0.1} max={9.5} step={0.1} value={d.exp} onChange={(e) => setD({ ...d, exp: +e.target.value })} className="rng mt-1" style={{ ["--p" as string]: `${((d.exp - 0.1) / 9.4) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
         {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}
         {block && <p className="mt-4 text-[13px] text-warn">{block}{block === "Post your bond first" && <> · <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Bond</Link></>}{block === "Commit a Show pack first" && <> · <Link to="/studio/show" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Show pack</Link></>}{block === "Launch your Show Coin first" && <> · <Link to="/studio/coin" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Show Coin</Link></>}</p>}

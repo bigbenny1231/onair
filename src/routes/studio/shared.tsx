@@ -32,8 +32,8 @@ export function useStreamMarkets(streamId: string | undefined): SegmentMarket[] 
 
 /** Bond numbers in the unit the bond is shown in (points in Play on chain, SOL otherwise). */
 export function bondView(st: StudioState, mode: Mode) {
-  const u = (v: number) => (st.source === "chain" ? toUnit(v, mode) : v);
-  const unit = st.source === "chain" && mode === "play" ? "pts" : "SOL";
+  const u = (v: number) => toUnit(v, mode);
+  const unit = mode === "play" ? "pts" : "SOL";
   const d = unit === "pts" ? 0 : 1;
   const ratio = st.exposureCap > 0 ? st.exposure / st.exposureCap : 0;
   return { u, unit, d, ratio };
@@ -84,7 +84,7 @@ export function Field({ label, value, mono, secret }: { label: string; value: st
     <div>
       <div className="flex items-center justify-between text-[12.5px]"><span className="text-fg-3">{label}</span>{secret && <button onClick={() => setShow(!show)} className="grid min-h-10 place-items-center px-2 font-semibold text-fg-2 hover:text-fg-1">{show ? "Hide" : "Reveal"}</button>}</div>
       <div className="mt-1.5 flex gap-2">
-        <div className={cn("flex h-12 min-w-0 flex-1 items-center truncate rounded-[14px] bg-white/[.04] px-4 ring-1 ring-line-1", mono && "num text-[13.5px]")}>{show ? value : "•".repeat(Math.min(28, value.length))}</div>
+        <div className={cn("flex h-12 min-w-0 flex-1 items-center rounded-[14px] bg-white/[.04] px-4 ring-1 ring-line-1", mono && "num text-[13.5px]")}><span className="min-w-0 truncate">{show ? value : "•".repeat(Math.min(28, value.length))}</span></div>
         <Button variant="secondary" size="icon" aria-label={`Copy ${label}`} onClick={() => { navigator.clipboard?.writeText(value).catch(() => {}); toast({ title: `${label} copied`, tone: "neutral" }); }}><Icon name="link" size={16} /></Button>
       </div>
     </div>
@@ -96,7 +96,8 @@ export function SetupChecklist() {
   const st = useStudio();
   const own = useOwn();
   const mode = useUI((s) => s.mode);
-  const markets = useStreamMarkets(own?.stream.id).length;
+  // A demo call opens a call, not a segment market, so an exposed call also counts as a market on air.
+  const markets = useStreamMarkets(own?.stream.id).length + (st.exposure > 0 ? 1 : 0);
   const steps = setupSteps({ hasProfile: !!own, bond: st.bond, live: st.live, markets, coin: own?.coin?.sym }, mode);
   const next = nextSetupStep(steps);
   const done = steps.filter((s) => s.done).length;

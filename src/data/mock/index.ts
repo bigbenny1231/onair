@@ -170,6 +170,7 @@ export const services: Services = {
       const position: Position = { id: uid(), kind: "market", label: m.question, side, size: amount, entry: q.avg * 100, shares: q.shares, marketId: id, streamId: m.streamId, status: "pending", mode, at: Date.now() };
       ledger.add(position); await latency();
       if (side === "YES") { m.noR += sol; m.yesR = m.yesR + sol - q.shares; } else { m.yesR += sol; m.noR = m.noR + sol - q.shares; }
+      creator.creditMarketFee(id, sol);
       const tx = sig(); ledger.update(position.id, { status: "open", tx });
       return { ok: true, tx, at: Date.now(), position: { ...position, status: "open", tx } };
     },
@@ -182,6 +183,7 @@ export const services: Services = {
       const sets = (own + other - Math.sqrt((own - other) ** 2 + 4 * (other * own - k) + 4 * 0)) / 2;
       const solOut = Math.max(0, Math.min(sh, sets));
       if (p.side === "YES") { m.yesR = own - solOut; m.noR = other - solOut; } else { m.noR = own - solOut; m.yesR = other - solOut; }
+      creator.creditMarketFee(p.marketId!, solOut);
       await latency(); const proceeds = round(toUnit(solOut, p.mode), p.mode);
       ledger.update(id, { status: "closed", payout: proceeds }); ledger.credit(p.mode, proceeds, proceeds - p.size);
       return { proceeds };
@@ -244,7 +246,7 @@ export const services: Services = {
       const q = this.quote(sym, sol);
       ledger.debit(mode, toUnit(sol, mode));
       const position: Position = { id: uid(), kind: "coin", label: `$${sym}`, sym, size: Math.round(q.tokens), entry: q.avg, status: "pending", mode, at: Date.now() };
-      ledger.add(position); await latency(); const tx = sig(); supply.set(sym, q.after); ledger.update(position.id, { status: "open", tx });
+      ledger.add(position); await latency(); const tx = sig(); supply.set(sym, q.after); creator.creditCoinFee(sym, sol); ledger.update(position.id, { status: "open", tx });
       return { ok: true, tx, at: Date.now(), position: { ...position, status: "open", tx } };
     },
     async sell({ sym, tokens, mode }) {
@@ -257,7 +259,7 @@ export const services: Services = {
         if (left <= 0) break; const take = Math.min(p.size, left); left -= take; cost += take * p.entry;
         ledger.update(p.id, take >= p.size ? { size: 0, status: "closed" } : { size: p.size - take });
       }
-      supply.set(sym, q.after); const out = round(toUnit(q.sol, mode), mode);
+      supply.set(sym, q.after); creator.creditCoinFee(sym, q.sol); const out = round(toUnit(q.sol, mode), mode);
       ledger.credit(mode, out, out - toUnit(cost, mode));
       return { sol: q.sol, tx: sig() };
     },

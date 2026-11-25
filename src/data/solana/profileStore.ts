@@ -97,6 +97,8 @@ export function savePerkEdit(sym: string, base: PerkTier[], i: { index?: number;
     if (!Number.isInteger(i.index) || i.index < 0 || i.index >= list.length) throw new Error("No such perk level");
     list[i.index] = i.perk;
   }
+  // Holder levels are kept in ascending order, so a new level below the top tier lands where it belongs.
+  list.sort((a, b) => a.hold - b.hold);
   const err = checkPerkList(list);
   if (err) throw new Error(err);
   if (!storage) throw new Error("This browser keeps nothing between visits, so the perk was not saved");

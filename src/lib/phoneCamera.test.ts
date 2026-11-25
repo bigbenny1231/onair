@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { cameraSupported, publishWhip, startPhoneCamera, stopStream, whipConfigured } from "./phoneCamera";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, stopStream, swapPhoneStream, whipConfigured } from "./phoneCamera";
 
 const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
 
@@ -100,5 +100,48 @@ describe("whipConfigured", () => {
     expect(whipConfigured({ ingest: { whipUrl: "https://x/whip" } })).toBe(true);
     expect(whipConfigured({ ingest: {} })).toBe(false);
     expect(whipConfigured({})).toBe(false);
+  });
+});
+
+describe("phone hold", () => {
+  beforeEach(() => releasePhone());
+
+  it("keeps the camera and the publish session when the screen unmounts (nothing is called)", () => {
+    const stop = vi.fn();
+    const tracks = { stop: vi.fn(), kind: "video" };
+    swapPhoneStream(fakeStream([tracks]));
+    setPhoneSession({ stop });
+    // The Go live screen leaving the tab does not call anything here.
+    expect(phoneHold().stream).not.toBeNull();
+    expect(phoneHold().session).not.toBeNull();
+    expect(tracks.stop).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("releasePhone stops the session and every camera track, and clears the hold", () => {
+    const stop = vi.fn();
+    const tracks = { stop: vi.fn(), kind: "video" };
+    swapPhoneStream(fakeStream([tracks]));
+    setPhoneSession({ stop });
+    releasePhone();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(tracks.stop).toHaveBeenCalledTimes(1);
+    expect(phoneHold()).toEqual({ stream: null, session: null });
+  });
+
+  it("swapping the stream stops the previous camera but not the new one", () => {
+    const oldTrack = { stop: vi.fn(), kind: "video" };
+    const newTrack = { stop: vi.fn(), kind: "video" };
+    const a = fakeStream([oldTrack]);
+    const b = fakeStream([newTrack]);
+    swapPhoneStream(a);
+    swapPhoneStream(b);
+    expect(oldTrack.stop).toHaveBeenCalledTimes(1);
+    expect(newTrack.stop).not.toHaveBeenCalled();
+    expect(phoneHold().stream).toBe(b);
+  });
+
+  it("releasing twice is harmless", () => {
+    expect(() => { releasePhone(); releasePhone(); }).not.toThrow();
   });
 });

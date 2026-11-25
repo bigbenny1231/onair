@@ -215,6 +215,17 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     try { await post(`${d.agentsUrl.replace(/\/$/, "")}/studio/text`, await signStudio(port, "publish_text", { text }, now(), d.agentsAudience)); }
     catch (e) { throw new Error(`The wording could not be published (${errText(e)}). Nothing was opened.`); }
   }
+  /**
+   * Registers this wallet as a creator on chain with the proof worker's feed key. The key goes on chain as THIS creator's feed signer, so it
+   * must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
+   */
+  async function registerFromWorker() {
+    const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
+    if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+    const pins = d.feedKeyPins?.filter(Boolean) ?? [];
+    if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
+    await port.registerCreator(keys[0]);
+  }
   async function workerConfig() {
     if (!workerKeys) {
       const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config`);
@@ -310,13 +321,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const md = mode.get();
       const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
       const c = await port.creator(owner);
-      if (!c) {
-        if (!keys[0]) throw new Error("The proof worker has no feed key configured");
-        // The key goes on chain as THIS creator's feed signer: it must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
-        const pins = d.feedKeyPins?.filter(Boolean) ?? [];
-        if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
-        await port.registerCreator(keys[0]);
-      }
+      if (!c) await registerFromWorker();
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
       const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
@@ -345,8 +350,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // Refused before any wallet prompt or transaction: the Play minimum is 1,000 pts (10 SOL-equivalent), the Real minimum 0.1 SOL.
       if (md === "play" && amount < MIN_BOND_PLAY_PTS) throw new Error(`Bond must be at least ${MIN_BOND_PLAY_PTS.toLocaleString("en-US")} pts`);
       if (md !== "play" && amount < MIN_BOND_REAL_SOL) throw new Error(`Bond must be at least ${MIN_BOND_REAL_SOL} SOL`);
-      await ensureOwner();
-      if (!st.registered && !(await port.creator(port.owner()!))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      const owner = await ensureOwner();
+      if (!st.registered && !(await port.creator(owner))) await registerFromWorker();
       const tx = await port.postBond({ amount: toBase(md, amount), mode: md });
       await refresh();
       return { tx: tx.signature };

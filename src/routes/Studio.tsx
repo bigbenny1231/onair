@@ -50,7 +50,7 @@ export default function Studio() {
   }
 
   // Profile exists: step 1 is done, and the old and renamed tab addresses still land on a screen.
-  if (seg === "start") return <Navigate to="/studio" replace />;
+  if (seg === "start") return <Navigate to={st.bond > 0 ? "/studio" : "/studio/bond"} replace />;
   if (seg === "new-coin") return <Navigate to="/studio/coin" replace />;
   const tab: Tab = TABS.some((t) => t.v === seg) ? (seg as Tab) : "overview";
   const Screen = SCREENS[tab];

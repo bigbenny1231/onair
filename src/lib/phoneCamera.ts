@@ -125,3 +125,35 @@ export async function publishWhip(url: string, stream: MediaStream, token?: stri
 export function whipConfigured(state: { ingest?: { whipUrl?: string } }): boolean {
   return !!state.ingest?.whipUrl;
 }
+
+/**
+ * The phone's camera and its publish session are held here, not in the Go live screen, so leaving
+ * that tab does not cut the video. Only releasePhone() (End, or Stop camera) stops them.
+ */
+export interface PhoneSession { stop(): void }
+export interface PhoneHold { stream: MediaStream | null; session: PhoneSession | null }
+
+const held: PhoneHold = { stream: null, session: null };
+
+/** The live hold: read it to adopt the camera and session on mount. */
+export function phoneHold(): PhoneHold {
+  return held;
+}
+
+/** Replaces the camera stream, stopping the previous one. Pass null to stop the camera. */
+export function swapPhoneStream(next: MediaStream | null): void {
+  if (held.stream && held.stream !== next) stopStream(held.stream);
+  held.stream = next;
+}
+
+export function setPhoneSession(session: PhoneSession | null): void {
+  held.session = session;
+}
+
+/** Ends the publish session and stops the camera. Called only by End (and Stop camera). */
+export function releasePhone(): void {
+  const session = held.session;
+  held.session = null;
+  session?.stop();
+  swapPhoneStream(null);
+}

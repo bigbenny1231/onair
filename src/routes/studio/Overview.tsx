@@ -23,7 +23,7 @@ export function Overview() {
     { label: coin ? `$${coin.sym} holders` : "Show Coin", value: coin ? fmt(coin.holders) : "Not launched", sub: coin ? "from the coin's pool" : "launch it to start earning", tone: undefined },
   ];
   const rows = [
-    ...(call ? [{ key: "call", q: call.question, live: true, meta: `30-second call · ${money(toUnit(call.yesPool + call.noPool, mode), mode)} pooled` }] : []),
+    ...(call && st.live ? [{ key: "call", q: call.question, live: true, meta: `30-second call · ${money(toUnit(call.yesPool + call.noPool, mode), mode)} pooled` }] : []),
     ...markets.map((m) => ({ key: m.id, q: m.question, live: false, meta: `${m.kind} · ${money(toUnit(m.volume, mode), mode)} traded · ${m.closesIn}` })),
   ];
   return (

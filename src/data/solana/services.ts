@@ -712,7 +712,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     }
     const s0 = supply.get(sym);
     if (s0 === undefined) return { tokens: 0, avg: 0, impact: 0, after: 0 }; // pool not read yet: no number rather than a sample
-    const fee = 0.99; // 1% creator fee on the input
+    const fee = 0.99; // estimate only: the pool's own fee applies once its config is read
     const dS = tokensForCost(s0, solIn * fee);
     const tokens = dS * 1e6;
     const p0 = curvePrice(s0), p1 = curvePrice(s0 + dS);

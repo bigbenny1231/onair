@@ -33,13 +33,20 @@ function fakePort(owner: string) {
   return port;
 }
 
-function makeStudio(owner: string, storage: ProfileStorage) {
+const FEED_KEY = "7nYxq3Pm9kLrT2wVbZc8HdFs4QeUj6GaXoRi1BuK5MtE";
+
+/** A proof worker that answers /studio/config with one feed key, and nothing else. */
+const workerFetch = () => vi.fn(async (url: string) => (String(url).endsWith("/studio/config")
+  ? new Response(JSON.stringify({ feedKeys: [FEED_KEY], ingest: "rtmp" }), { status: 200 })
+  : new Response("{}", { status: 503 }))) as unknown as typeof fetch;
+
+function makeStudio(owner: string, storage: ProfileStorage, fetchImpl?: typeof fetch) {
   const port = fakePort(owner);
   const { studio } = createSolanaStudio({
     port: port as unknown as StudioPort,
     mode: { get: () => "play", subscribe: () => () => undefined },
     proofUrl: "https://proof.test",
-    fetch: vi.fn(async () => new Response("{}", { status: 503 })) as unknown as typeof fetch,
+    fetch: fetchImpl ?? (vi.fn(async () => new Response("{}", { status: 503 })) as unknown as typeof fetch),
     storage,
     requireProfile: true,
     coinLookup: () => undefined,
@@ -92,6 +99,42 @@ describe("creator profile on Solana", () => {
     await expect(studio.saveProfile({ name: "Nova Copy", handle: "novakettle", kind: "IRL" })).rejects.toThrow(/taken/);
   });
 
+  it("postBond on a fresh wallet registers the creator with the worker's feed key, then posts the bond", async () => {
+    const { studio, port } = makeStudio(OWNER, memStorage(), workerFetch());
+    await expect(studio.postBond({ amount: 1000, mode: "play" })).resolves.toMatchObject({ tx: "sig" });
+    expect(port.registerCreator).toHaveBeenCalledTimes(1);
+    expect(port.registerCreator).toHaveBeenCalledWith(FEED_KEY);
+    expect(port.postBond).toHaveBeenCalledTimes(1);
+    // registration comes before the bond, so the chain has a creator account to bond against
+    expect(port.registerCreator.mock.invocationCallOrder[0]!).toBeLessThan(port.postBond.mock.invocationCallOrder[0]!);
+  });
+
+  it("postBond does not register again when the wallet is already a creator", async () => {
+    const { studio, port } = makeStudio(OWNER, memStorage(), workerFetch());
+    const account = { feedKey: FEED_KEY, bond: { play: 0n, real: 0n }, exposure: { play: 0n, real: 0n }, slashed: { play: 0n, real: 0n }, lastExposureAt: 0, disputesOpen: 0 };
+    port.creator = vi.fn(async () => account) as unknown as typeof port.creator;
+    await studio.postBond({ amount: 1000, mode: "play" });
+    expect(port.registerCreator).not.toHaveBeenCalled();
+    expect(port.postBond).toHaveBeenCalledTimes(1);
+  });
+
+  it("postBond refuses to register from a worker the build does not trust, and posts nothing", async () => {
+    // a plain-http worker that is not loopback is not a trusted channel
+    const port = fakePort(OWNER);
+    const plain = createSolanaStudio({
+      port: port as unknown as StudioPort,
+      mode: { get: () => "play", subscribe: () => () => undefined },
+      proofUrl: "http://proof.test",
+      fetch: workerFetch(),
+      storage: memStorage(),
+      requireProfile: true,
+      coinLookup: () => undefined,
+    }).studio;
+    await expect(plain.postBond({ amount: 1000, mode: "play" })).rejects.toThrow(/trusted connection/);
+    expect(port.registerCreator).not.toHaveBeenCalled();
+    expect(port.postBond).not.toHaveBeenCalled();
+  });
+
   it("postBond below the Play minimum throws before the port is called", async () => {
     const { studio, port } = makeStudio(OWNER, memStorage());
     await expect(studio.postBond({ amount: 999, mode: "play" })).rejects.toThrow(/at least 1,000 pts/);
@@ -114,6 +157,14 @@ describe("creator profile on Solana", () => {
 
 describe("Show Coin perks on Solana", () => {
   const perk = (hold: number, name = `Level ${hold}`, desc = "A perk"): PerkTier => ({ tier: `T${hold}`, name, hold, desc, icon: "chat" });
+
+  it("a level below the top tier is inserted in holder order, not refused", () => {
+    const storage = memStorage();
+    const base = [perk(1000), perk(10000), perk(100000)];
+    const saved = savePerkEdit("ANN", base, { perk: perk(5000) }, storage);
+    expect(saved.map((p) => p.hold)).toEqual([1000, 5000, 10000, 100000]);
+    expect(loadPerks("ANN", storage)?.map((p) => p.hold)).toEqual([1000, 5000, 10000, 100000]);
+  });
 
   it("adds, replaces and merges saved perks into the coin", () => {
     const storage = memStorage();

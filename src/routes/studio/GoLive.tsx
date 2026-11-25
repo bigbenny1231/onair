@@ -7,10 +7,8 @@ import { HoldButton } from "@/components/ui/HoldButton";
 import { Lamp } from "@/components/brand/Logo";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
-import { cameraSupported, publishWhip, startPhoneCamera, stopStream, whipConfigured, type Facing } from "@/lib/phoneCamera";
+import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, swapPhoneStream, whipConfigured, type Facing } from "@/lib/phoneCamera";
 import { Field, StepRows } from "./shared";
-
-type Session = { stop(): void } | null;
 
 /** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
 export function GoLive() {
@@ -21,20 +19,21 @@ export function GoLive() {
   const [screen, setScreen] = useState(false);
   const [previewOnly, setPreviewOnly] = useState(false);
   // Phone camera
-  const [phone, setPhone] = useState<MediaStream | null>(null);
+  // The camera and any live publish session live in the phone module, so leaving this tab keeps them.
+  const [phone, setPhone] = useState<MediaStream | null>(() => phoneHold().stream);
   const [facing, setFacing] = useState<Facing>("environment");
   const [camOn, setCamOn] = useState(true);
   const [camError, setCamError] = useState<string | null>(null);
   const [camBusy, setCamBusy] = useState(false);
-  const [phoneLive, setPhoneLive] = useState(false);
-  const streamRef = useRef<MediaStream | null>(null);
-  const sessionRef = useRef<Session>(null);
+  const [phoneLive, setPhoneLive] = useState(() => !!phoneHold().session);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const sample = st.source !== "chain";
   const ing = st.ingest;
   const hashing = sample || ing?.proof === "running";
   const bondOk = st.bond > 0;
+  // The mock's goLive throws without a bond; on chain the bond can follow the go-live (postBond registers the creator).
+  const needBond = sample && !bondOk;
   const kind = st.profile?.kind;
   const gameCreator = kind === "Game stream" || kind === "Game show";
   const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
@@ -45,21 +44,12 @@ export function GoLive() {
     const v = videoRef.current;
     if (v && phone) { v.srcObject = phone; void v.play?.().catch(() => {}); }
   }, [phone]);
-  // Stop the camera and the phone's publish session when the screen goes away.
-  useEffect(() => () => {
-    sessionRef.current?.stop();
-    sessionRef.current = null;
-    stopStream(streamRef.current);
-    streamRef.current = null;
-  }, []);
-
   const startCamera = async (f: Facing) => {
     setCamError(null);
     setCamBusy(true);
     try {
       const s = await startPhoneCamera({}, f);
-      stopStream(streamRef.current);
-      streamRef.current = s;
+      swapPhoneStream(s);
       setFacing(f);
       setCamOn(true);
       setPhone(s);
@@ -69,14 +59,13 @@ export function GoLive() {
     setCamBusy(false);
   };
   const stopCamera = () => {
-    stopStream(streamRef.current);
-    streamRef.current = null;
+    swapPhoneStream(null);
     setPhone(null);
     setCamOn(true);
   };
   const toggleCam = () => {
     const next = !camOn;
-    streamRef.current?.getVideoTracks().forEach((t) => { t.enabled = next; });
+    phoneHold().stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
     setCamOn(next);
   };
 
@@ -94,9 +83,10 @@ export function GoLive() {
     if (configured) {
       const cur = api.studio.state();
       const url = cur.ingest?.whipUrl;
-      if (url && streamRef.current) {
+      const camera = phoneHold().stream;
+      if (url && camera) {
         try {
-          sessionRef.current = await publishWhip(url, streamRef.current, cur.streamKey);
+          setPhoneSession(await publishWhip(url, camera, cur.streamKey));
           setPhoneLive(true);
         } catch (e) {
           setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
@@ -119,11 +109,11 @@ export function GoLive() {
     } catch (e) {
       toast({ title: (e as Error).message, tone: "no" });
     }
-    sessionRef.current?.stop();
-    sessionRef.current = null;
+    releasePhone();
     setPhoneLive(false);
     setPreviewOnly(false);
-    stopCamera();
+    setPhone(null);
+    setCamOn(true);
     setBusy("idle");
   };
 
@@ -134,7 +124,7 @@ export function GoLive() {
           <Micro>1 · OBS or Streamlabs</Micro>
           <div className="mt-3 space-y-4">
             {st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
-            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono />}
+            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret />}
             {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
           </div>
           <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom (RTMP) or WHIP</p>
@@ -192,9 +182,10 @@ export function GoLive() {
                 </div>
               )}
               <div className="mt-4">
-                <HoldButton tone="tally" state={busy} disabled={!bondOk || busy !== "idle"} onConfirm={goLive}><Icon name="live" size={18} />Hold to go live</HoldButton>
+                <HoldButton tone="tally" state={busy} disabled={needBond || busy !== "idle"} onConfirm={goLive}><Icon name="live" size={18} />Hold to go live</HoldButton>
               </div>
-              {!bondOk && <p className="mt-3 text-[13px] text-fg-3"><Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Post your bond first</Link> before you go live.</p>}
+              {needBond && <p className="mt-3 text-[13px] text-fg-3"><Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Post your bond first</Link> before you go live.</p>}
+              {!sample && !bondOk && <p className="mt-3 text-[13px] text-fg-3"><Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Post your bond</Link> before you open markets.</p>}
             </>
           )}
         </div>

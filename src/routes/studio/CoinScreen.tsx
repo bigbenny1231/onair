@@ -14,21 +14,23 @@ import { PerkEditor } from "./PerkEditor";
 export function CoinScreen() {
   const own = useOwn();
   const [phase, setPhase] = useState<LaunchPhase>("idle");
-  if (own?.coin && phase === "launched") return <LaunchedCard coin={own.coin} onManage={() => setPhase("idle")} />;
+  // "Add a perk" on the success card opens the manager straight in the perk editor.
+  const [openAdd, setOpenAdd] = useState(false);
+  if (own?.coin && phase === "launched") return <LaunchedCard coin={own.coin} onManage={() => { setOpenAdd(true); setPhase("idle"); }} />;
   if (!own?.coin || phase !== "idle") return <LaunchWizard onPhase={setPhase} />;
-  return <CoinManager coin={own.coin} />;
+  return <CoinManager coin={own.coin} startAdding={openAdd} />;
 }
 
 const holdLabel = (hold: number) => (hold >= 1e6 ? `${hold / 1e6}M` : hold >= 1000 ? `${hold / 1000}K` : String(hold));
 
-function CoinManager({ coin: c }: { coin: Coin }) {
+function CoinManager({ coin: c, startAdding = false }: { coin: Coin; startAdding?: boolean }) {
   const mode = useUI((s) => s.mode);
   const toast = useUI((s) => s.toast);
   const st = useStudio();
   const chain = st.source === "chain";
   const [busy, setBusy] = useState(false);
   // null = closed; {} = adding; {index} = editing that holder level
-  const [editing, setEditing] = useState<{ index?: number } | null>(null);
+  const [editing, setEditing] = useState<{ index?: number } | null>(() => (startAdding ? {} : null));
 
   const collect = async (kind: "creation" | "surplus" | "migration", done: string) => {
     if (busy || !api.coins.claimFees) return;
