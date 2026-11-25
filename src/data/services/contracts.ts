@@ -256,6 +256,8 @@ export interface ShowService {
   pack(): ShowPack | undefined;
   /** Solana mode: find this wallet's newest pack again from its encrypted backup (the browser copy was lost). Undefined when there is none. */
   recoverPack?(): Promise<ShowPack | undefined>;
+  /** Solana mode: back the sealed pack up to the indexer again after a failed backup; gives the backup state. */
+  backupPack?(): Promise<{ state: "saved" | "failed"; reason?: string; at: number } | undefined>;
   /**
    * Solana mode: open ONE call whose question is a Bridge template's canonical sentence (sha256 of it goes on chain) and publish template and params
    * with it, so the creator's Bridge pins the call and judges it from the signed game feed (Grade F). Absent in mock mode.

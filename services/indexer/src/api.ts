@@ -557,7 +557,9 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // Encrypted pack backups: the browser derives a key from a wallet signature and stores ONLY ciphertext here, so losing
   // localStorage does not lose the answers. The owner is the creator that FIRST committed that hash (a later copy of the
   // hash by another creator does not make them the owner).
-  const PACK_MAX_BYTES = 8 * 1024;
+  // 96 KB of ciphertext: a sealed pack carries each question text, its template params and every opened call (callId + tx), roughly 450 B a
+  // question, so 8 KB stopped a backup at about 20 questions. Still bounded per commitment (which costs rent on chain), per wallet and per address.
+  const PACK_MAX_BYTES = 96 * 1024;
   const packPutByIp = new RateLimit(20, 60_000);
   const packPutByWallet = new RateLimit(10, 60_000);
   const packGetByIp = new RateLimit(120, 60_000);
@@ -568,7 +570,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   route("PUT", "/v1/pack-backups/:commitment", async (p, _q, req) => {
     if (!packPutByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
     const commitment = commitmentParam(p.commitment);
-    const b = (await body(req, 16 * 1024)) as { message?: unknown; signature?: unknown; ciphertext?: unknown } | null;
+    const b = (await body(req, 160 * 1024)) as { message?: unknown; signature?: unknown; ciphertext?: unknown } | null;
     if (!b || typeof b.ciphertext !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(b.ciphertext) || b.ciphertext.length % 4 !== 0) throw new HttpError(400, "ciphertext must be base64");
     const bytes = Buffer.from(b.ciphertext, "base64");
     if (bytes.length === 0 || bytes.length > PACK_MAX_BYTES) throw new HttpError(413, `ciphertext must be 1 to ${PACK_MAX_BYTES} bytes`);

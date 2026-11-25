@@ -76,6 +76,8 @@ export interface StudioPort {
   /** The fresh mint key's own signature over `message` (the screening request carries it: proof the creator holds the mint key, RT-C-4). */
   signWithMint(mint: { address: string; signer: unknown }, message: Uint8Array): Promise<Uint8Array>;
   registerCoin(i: { mint: { address: string; signer: unknown }; mode: Mode; name: string; symbol: string; uri: string; contentHash: Uint8Array }): Promise<TxResult & { coin: string; pool: string }>;
+  /** The calls on a stream with their question hash and whether this creator committed a pack answer for them (recovering a backup older than the chain). */
+  callsOfStream?(stream: string): Promise<{ call: string; questionHash: string; committed: boolean }[]>;
   /** The connected creator's registered coin, if any (its mode and quote mint are what a fund or a vote on it uses). */
   coinOf(authority: string): Promise<{ mint: string; symbol?: string; coin?: string; mode?: Mode; quoteMint?: string } | undefined>;
 
@@ -246,6 +248,11 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     async registerCoin({ mint, mode, name, symbol, uri, contentHash }) {
       const r = await actions.coins.registerCoinIx(read, { creator: signer(), baseMint: mint.signer as TransactionSigner, mode, name, symbol, uri, contentHash });
       return { ...(await send([r.ix], 600_000)), coin: r.coin, pool: r.pool };
+    },
+    async callsOfStream(stream) {
+      const s = signer();
+      const rows = await list.callsOf(A(stream));
+      return Promise.all(rows.map(async ({ address, data }) => ({ call: address, questionHash: hex(data.questionHash), committed: !!(await read.commitment(await pda.proof.commit(await creatorPda(s.address), address, COMMIT_KIND.QUESTION))) })));
     },
     async coinOf(authority) {
       const all = await list.coins();

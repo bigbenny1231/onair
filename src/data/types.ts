@@ -170,7 +170,7 @@ export interface Ride {
 
 /* ---------------- Studio / shows / resolvers / house ---------------- */
 export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string; /** Bridge-judged calls: the game template and its params, published with the question text so the relay can hand the call to the creator's Bridge. */ template?: string; params?: Record<string, unknown> }
-export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
+export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number; /** Solana mode: whether the sealed backup reached the indexer (the pack always stays on this device). */ backup?: { state: "saved" | "failed"; reason?: string; at: number } }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
 export interface Dispute { /** Solana mode: a bond or reward the ruling parked in the escrow for this wallet (SOL-equivalent): claim_dispute_refund pulls it. */ refundDue?: number; id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean; /** The stream of the disputed call, when this app knows it (the stream room lists its challenges). */ streamId?: string }

@@ -134,6 +134,16 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     }
     return false;
   }
+  /**
+   * Publish a fund title or a vote question to the agents' public text store (POST /studio/text, signed by the wallet): the chain keeps only
+   * its sha256, and every viewer reads the words back from GET /text/:hash. Throws when it is not stored, so the launch stops BEFORE any
+   * transaction (a challenge nobody can read is not worth the fee).
+   */
+  async function publishText(text: string) {
+    if (!d.agentsUrl) throw new Error("Challenges and holder votes publish their wording through the agents service (set VITE_AGENTS_URL). Nothing was opened.");
+    try { await post(`${d.agentsUrl.replace(/\/$/, "")}/studio/text`, await signStudio(port, "publish_text", { text }, now(), d.agentsAudience)); }
+    catch (e) { throw new Error(`The wording could not be published (${errText(e)}). Nothing was opened.`); }
+  }
   async function workerConfig() {
     if (!workerKeys) {
       const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/config`);
@@ -283,7 +293,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   let pack: StoredPack | undefined;
   let packOwner: string | undefined;
   /** Secrets (seed, answers) of the pack: in memory only, never in plain storage (P6-05). */
-  interface PackSecrets { seed: string; answers: Side[] }
+  interface PackSecrets { seed: string; answers: Side[]; /** packs committed before the sealed format: their salts were stored, not derived */ salts?: string[] }
   /** What the sealed blob holds: enough to rebuild the pack on another device. */
   interface PackBlob extends PackSecrets { id: string; title: string; committedAt: number; questions: { q: string; template?: string; params?: Record<string, unknown> }[]; calls: StoredPack["calls"] }
   let unlocked: PackSecrets | undefined;
@@ -296,6 +306,11 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
     if (!storage || !owner) return;
     try { const raw = storage.getItem(packKey()); if (raw) pack = JSON.parse(raw) as StoredPack; } catch { /* storage blocked */ }
+    // A pack committed before the sealed format keeps its answers and salts in plain storage: use them (no throw), and the next save seals them.
+    const legacy = pack as (StoredPack & { sealed?: string }) | undefined;
+    if (legacy && !legacy.sealed && legacy.questions.length && legacy.questions.every((q) => (q.answer === "YES" || q.answer === "NO") && typeof q.salt === "string")) {
+      unlocked = { seed: "", answers: legacy.questions.map((q) => q.answer), salts: legacy.questions.map((q) => q.salt!) };
+    }
   };
   /** The wallet signs "Onair pack key v1:<root>" once per session; the same signature on any device gives the same key. */
   async function packMaster(root: string) {
@@ -310,8 +325,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const sealed = (pack as StoredPack & { sealed?: string }).sealed;
     if (!sealed) throw new Error("This pack's answers are not on this device. Use \"Recover pack\" to bring them back from your backup");
     const blob = await unseal<PackBlob>(await packMaster(pack.root), sealed);
-    unlocked = { seed: blob.seed, answers: blob.answers };
-    const salts = await saltsOf(blob.seed, pack.questions.length);
+    unlocked = { seed: blob.seed, answers: blob.answers, ...(blob.salts ? { salts: blob.salts } : {}) };
+    const salts = blob.salts ?? (await saltsOf(blob.seed, pack.questions.length));
     pack.questions.forEach((q, i) => { q.answer = blob.answers[i]!; q.salt = salts[i]!; });
   }
   async function blobOf(): Promise<string | undefined> {
@@ -319,28 +334,51 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const b: PackBlob = { ...unlocked, id: pack.id, title: pack.title, committedAt: pack.committedAt, questions: pack.questions.map((q) => ({ q: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) })), calls: pack.calls };
     return seal(await packMaster(pack.root), b);
   }
-  /** Plain copy without answers or salts; the sealed blob carries them. */
-  const savePack = () => {
-    if (!storage || !pack) return;
-    const stripped = { ...pack, questions: pack.questions.map(({ answer: _a, salt: _s, ...rest }) => rest) };
-    try { storage.setItem(packKey(), JSON.stringify({ ...stripped, sealed: (pack as StoredPack & { sealed?: string }).sealed })); } catch { /* storage blocked */ }
-    void (async () => {
-      let sealed = (pack as StoredPack & { sealed?: string } | undefined)?.sealed;
-      try { sealed = (await blobOf()) ?? sealed; } catch { /* keep the older sealed copy */ }
-      if (!pack) return;
-      (pack as StoredPack & { sealed?: string }).sealed = sealed;
-      try { storage.setItem(packKey(), JSON.stringify({ ...stripped, sealed })); } catch { /* storage blocked */ }
-      if (sealed) void backupPack(pack.root, sealed).catch(() => undefined);
-    })();
-  };
-  /** Best effort: the indexer keeps only ciphertext (PUT /v1/pack-backups/:commitment, signed by the creator's wallet). */
+  /**
+   * Seals the pack under the wallet-derived key and writes it to storage (plain copy without answers or salts + the sealed blob), then backs the
+   * ciphertext up to the indexer. `strict` (the first save, BEFORE the commit transaction) throws when the wallet refuses the key signature or
+   * storage is unusable, so nothing is committed that this device cannot reveal later. The backup state is kept on the pack, so the user can be told
+   * when it did not go through (`pack.backup`).
+   */
+  async function persistPack(o: { strict?: boolean; backup?: boolean } = {}): Promise<void> {
+    if (!pack) return;
+    const cur = pack as StoredPack & { sealed?: string };
+    let sealed = cur.sealed;
+    try { sealed = (await blobOf()) ?? sealed; } catch (e) { if (o.strict) throw new Error(`The pack could not be sealed with your wallet (${errText(e)}). Nothing was committed.`); /* keep the older sealed copy */ }
+    if (o.strict && !sealed) throw new Error("The pack could not be sealed. Nothing was committed.");
+    cur.sealed = sealed;
+    if (storage) {
+      const stripped = { ...pack, questions: pack.questions.map(({ answer: _a, salt: _s, ...rest }) => rest) };
+      try { storage.setItem(packKey(), JSON.stringify({ ...stripped, sealed })); } catch (e) { if (o.strict) throw new Error(`This browser would not keep the pack (${errText(e)}). Nothing was committed.`); }
+    } else if (o.strict) throw new Error("This browser keeps nothing between visits, so the sealed pack could not be saved. Nothing was committed.");
+    if (o.backup !== false && sealed) await backupPack(pack.root, sealed).then(() => setBackup("saved"), (e) => setBackup("failed", errText(e)));
+  }
+  /** Fire-and-forget save for edits that happen while the show runs (calls opened, reveals). */
+  const savePack = () => { void persistPack().catch(() => undefined).then(() => showEmit()); };
+  function setBackup(state: "saved" | "failed", reason?: string) {
+    if (!pack) return;
+    (pack as StoredPack & { backup?: unknown }).backup = { state, ...(reason ? { reason } : {}), at: now() };
+    showEmit();
+  }
+  /** The indexer keeps only ciphertext (PUT /v1/pack-backups/:commitment, signed by the creator's wallet). Throws with the reason when it is not stored. */
   async function backupPack(commitment: string, sealed: string) {
-    const owner = port.owner(); if (!d.indexerUrl || !owner) return;
+    const owner = port.owner();
+    if (!d.indexerUrl) throw new Error("no indexer is configured, so the pack lives on this device only");
+    if (!owner) throw new Error("wallet not connected");
     const bytes = fromBase64(sealed);
     const ts = Math.max(Math.floor(now() / 1000), lastBackupTs + 1); lastBackupTs = ts;
     const message = JSON.stringify({ domain: PACK_BACKUP_DOMAIN, wallet: owner, commitment, ciphertextSha256: await sha256Hex(bytes), ts, nonce: hex(rand(16)) });
     const signature = hex(await port.signMessage(enc.encode(message)));
-    await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${commitment}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature, ciphertext: sealed }) });
+    // The indexer needs the commitment on chain before it takes a backup (it checks who committed it): retry a few times while it is indexed.
+    let last = "";
+    for (let i = 0; i < 6; i++) {
+      const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${commitment}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature, ciphertext: sealed }) });
+      if (r.ok) return;
+      last = ((await r.json().catch(() => ({}))) as { error?: string }).error ?? `the indexer answered ${r.status}`;
+      if (r.status !== 404) break;
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+    throw new Error(last);
   }
   const showSubs = new Set<() => void>();
   const showEmit = () => showSubs.forEach((cb) => cb());
@@ -444,6 +482,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         if (!coin) throw new Error("Launch your Show Coin first: challenges and holder votes belong to it");
         if (coin.mode && coin.mode !== md) throw new Error(`Your Show Coin lives in ${coin.mode === "real" ? "Real" : "Play"} mode: switch mode to open this`);
         const qh = await actions.proof.questionHash(text);
+        await publishText(text);
         if (input.template === "chal") {
           const goal = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
           const r = await port.createFund({ mint: coin.mint, goal, deadline: Math.floor(now() / 1000) + CHALLENGE_SECS, titleHash: qh });
@@ -473,18 +512,38 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       }));
       const root = await packRoot(qs.map((q) => unhex(q.hash)));
       const subject = await actions.proof.packSubject(owner as Address, id);
-      const tx = await port.commitPack({ subject, root });
-      pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: tx.signature, calls: {} };
+      // P6-05: the pack is sealed and written to this device BEFORE the commit transaction. The wallet's key signature is asked first: if it is refused (or
+      // storage is unusable) nothing is sent, so a committed root can never be left without its answers.
+      const before = { pack, packOwner, unlocked };
+      pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: "", calls: {} };
       packOwner = owner; unlocked = { seed, answers: qs.map((q) => q.answer) };
+      try { await persistPack({ strict: true, backup: false }); } catch (e) { ({ pack, packOwner, unlocked } = before); throw e; }
+      let tx;
+      try { tx = await port.commitPack({ subject, root }); } catch (e) {
+        // not committed: take the sealed draft back out of storage
+        try { storage?.setItem(packKey(), ""); } catch { /* ignore */ }
+        ({ pack, packOwner, unlocked } = before); throw e;
+      }
+      pack.tx = tx.signature;
       Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
-      savePack(); showEmit();
+      showEmit();
+      // the backup needs the commitment on chain; its result is kept on the pack (pack.backup) for the Show pack card to show
+      await persistPack().catch(() => undefined);
+      showEmit();
       return pack;
     },
     pack: () => { loadPack(); return pack; },
+    async backupPack() {
+      loadPack();
+      if (!pack) return undefined;
+      await ensureOwner();
+      await persistPack();
+      return (pack as StoredPack & { backup?: { state: "saved" | "failed"; reason?: string; at: number } }).backup;
+    },
     async recoverPack() {
       const owner = await ensureOwner();
       if (!d.indexerUrl || !port.commitmentsOf) return undefined;
-      const rows = (await port.commitmentsOf()).slice(0, 8);
+      const rows = (await port.commitmentsOf()).slice(0, 40);
       for (const c of rows) {
         const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${c.hash}`).catch(() => undefined);
         if (!r || !r.ok) continue;
@@ -492,12 +551,26 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         if (!b?.ciphertext) continue;
         const blob = await unseal<PackBlob>(await packMaster(c.hash), b.ciphertext).catch(() => undefined);
         if (!blob) continue;
-        const salts = await saltsOf(blob.seed, blob.questions.length);
+        const salts = blob.salts ?? (await saltsOf(blob.seed, blob.questions.length));
         const qs = await Promise.all(blob.questions.map(async (q, i) => ({ ...q, answer: blob.answers[i]!, salt: salts[i]!, hash: hex(await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(blob.answers[i]!), unhex(salts[i]!))) })));
         // the backup is only trusted if it rebuilds the root the chain holds
         if (hex(await packRoot(qs.map((q) => unhex(q.hash)))) !== c.hash) continue;
-        pack = { id: blob.id, title: blob.title, root: c.hash, questions: qs, committedAt: blob.committedAt, subject: c.subject, tx: "", calls: blob.calls ?? {}, ...({ sealed: b.ciphertext } as object) } as StoredPack;
-        packOwner = owner; unlocked = { seed: blob.seed, answers: blob.answers };
+        const calls = { ...(blob.calls ?? {}) };
+        // The backup can be older than the chain: a question opened after it was written has a call on chain already, and opening it again would reopen it.
+        if (port.callsOfStream) {
+          const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
+          if (stream) {
+            const onChain = await port.callsOfStream(stream).catch(() => []);
+            for (const [i, q] of qs.entries()) {
+              if (calls[i]) continue;
+              const qh = hex(await actions.proof.questionHash(q.q));
+              const hit = onChain.find((x) => x.questionHash === qh && x.committed);
+              if (hit) calls[i] = { callId: hit.call, tx: "" };
+            }
+          }
+        }
+        pack = { id: blob.id, title: blob.title, root: c.hash, questions: qs, committedAt: blob.committedAt, subject: c.subject, tx: "", calls, ...({ sealed: b.ciphertext } as object) } as StoredPack;
+        packOwner = owner; unlocked = { seed: blob.seed, answers: blob.answers, ...(blob.salts ? { salts: blob.salts } : {}) };
         Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
         savePack(); showEmit();
         return pack;

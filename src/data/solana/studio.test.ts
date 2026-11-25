@@ -113,7 +113,7 @@ function memStorage() {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 }
 
-function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route } = {}) {
+function setup(o: { text?: Route; relay?: Route; screen?: Route; mode?: Mode; audience?: string; agentsAudience?: string; indexer?: Route } = {}) {
   const port = fakePort();
   let md: Mode = o.mode ?? "play";
   const http = fakeHttp({
@@ -123,11 +123,12 @@ function setup(o: { relay?: Route; screen?: Route; mode?: Mode; audience?: strin
     "/studio/streams/key-abc-123456": () => ({ body: { running: true, frames: 4, lastFrameAt: T0 * 1000 } }),
     "/studio/calls": (b) => ({ body: { callId: JSON.parse(b.message).payload.callId } }),
     ...(o.screen ? { "/studio/screen-coin": o.screen } : {}),
+    ...(o.text ? { "/studio/text": o.text } : {}),
     ...(o.relay ? { "/bridges/": o.relay } : {}),
     ...(o.indexer ? { "/v1/questions$": o.indexer } : {}),
   });
   const s = createSolanaStudio({
-    port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen ? "http://agents.test" : undefined,
+    port, mode: { get: () => md, subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], agentsUrl: o.screen || o.text ? "http://agents.test" : undefined,
     relayUrl: o.relay ? "http://relay.test" : undefined, audience: o.audience, agentsAudience: o.agentsAudience, indexerUrl: o.indexer ? "http://indexer.test" : undefined, coinUriBase: "https://meta.test/", fetch: http.f, now: () => port.nowSecs() * 1000, pollMs: 60_000, storage: memStorage(),
   });
   return { port, http, ...s, setMode: (m: Mode) => { md = m; } };
@@ -460,7 +461,8 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
     await expect(shows.launch!(input("show"))).rejects.toThrow(/already open/);
   });
   it("viewer challenge: a one-milestone fund on the creator's coin, the goal from the exposure, 24 h to raise", async () => {
-    const { port, studio, shows } = setup();
+    const texts: string[] = [];
+    const { port, studio, shows } = setup({ text: (b) => { texts.push(JSON.parse(b.message).payload.text); return { body: { hash: "x" } }; } });
     await studio.goLive();
     await expect(shows.launch!(input("chal"))).rejects.toThrow(/Show Coin first/);
     port.st.coins.push({ mint: "Mint1", symbol: "KETTLE" });
@@ -472,11 +474,22 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
     expect(a).toMatchObject({ mint: "Mint1", goal: toBase("play", 150) });
     expect(a.deadline - Math.floor(port.nowSecs())).toBe(86_400);
     expect(Buffer.from(a.titleHash).toString("hex")).toBe(toHex(await actions.proof.questionHash("Does Nova finish the noodles?")));
+    expect(texts).toContain("Does Nova finish the noodles?"); // the wording is published to the text store before the fund opens
     port.coinOf = async () => ({ mint: "Mint1", mode: "real" as const });
     await expect(shows.launch!(input("chal"))).rejects.toThrow(/Real mode/);
   });
+  it("a challenge or vote whose wording cannot be published opens nothing (P6-03)", async () => {
+    const { port, studio, shows } = setup({ text: () => ({ status: 503, body: { error: "text store is full" } }) });
+    await studio.goLive();
+    port.coinOf = async () => ({ mint: "Mint1", mode: "play" as const });
+    port.createFund = vi.fn(async () => ({ ...tx(), fund: "Fund1" }));
+    port.createVote = vi.fn(async () => ({ ...tx(), vote: "Vote1" }));
+    await expect(shows.launch!(input("chal"))).rejects.toThrow(/text store is full.*Nothing was opened/);
+    await expect(shows.launch!(input("vote"))).rejects.toThrow(/Nothing was opened/);
+    expect(port.createFund).not.toHaveBeenCalled(); expect(port.createVote).not.toHaveBeenCalled();
+  });
   it("holder vote: a SIGNAL vote on the coin, its length clamped to the program's limits", async () => {
-    const { port, studio, shows } = setup();
+    const { port, studio, shows } = setup({ text: () => ({ body: { hash: "x" } }) });
     await studio.goLive();
     port.coinOf = async () => ({ mint: "Mint1", mode: "play" as const });
     port.voteLimits = async () => ({ min: 120, max: 3600 });
@@ -532,6 +545,54 @@ describe("pack secrets (P6-05)", () => {
     expect(b.shows.pack()?.questions[0]?.salt).toBeUndefined();
     await b.shows.open(0);
     expect(b.port.openQuestion).toHaveBeenCalledOnce();
+  });
+  it("seals the pack on the device BEFORE the commit transaction, and sends nothing when the wallet refuses (P6-05)", async () => {
+    const storage = memStorage(); const backups = new Map();
+    const a = mk(storage, backups);
+    await a.studio.goLive();
+    const order: string[] = [];
+    const real = a.port.signMessage;
+    a.port.signMessage = async (m) => { order.push("sign"); return real(m); };
+    a.port.commitPack = vi.fn(async (i) => { order.push("commit"); expect(JSON.parse(storage.getItem(`onair.studio.pack.${a.port.owner()}`)!).sealed).toBeTruthy(); return tx(); });
+    await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    expect(order.slice(0, 2)).toEqual(["sign", "commit"]); // the key signature comes first
+    // a wallet that refuses the key signature: nothing is committed, nothing is kept
+    const b = mk(memStorage(), new Map());
+    await b.studio.goLive();
+    b.port.signMessage = async () => { throw new Error("User rejected the request"); };
+    b.port.commitPack = vi.fn(async () => tx());
+    await expect(b.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] })).rejects.toThrow(/could not be sealed.*Nothing was committed/);
+    expect(b.port.commitPack).not.toHaveBeenCalled();
+    expect(b.shows.pack()).toBeUndefined();
+  });
+  it("tells the user when the backup did not go through, and a retry saves it (P6-05)", async () => {
+    let refuse = true;
+    const storage = memStorage();
+    const port = fakePort();
+    const http = fakeHttp({
+      "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
+      "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
+      "/v1/pack-backups/": () => (refuse ? { status: 413, body: { error: "ciphertext must be 1 to 98304 bytes" } } : { body: { ok: true } }),
+    });
+    const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], indexerUrl: "http://indexer.test", fetch: http.f, storage, now: () => port.nowSecs() * 1000, pollMs: 60_000 });
+    await s.studio.goLive();
+    const p = await s.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    expect(p.backup).toMatchObject({ state: "failed", reason: expect.stringMatching(/98304/) });
+    expect(JSON.parse(storage.getItem(`onair.studio.pack.${port.owner()}`)!).sealed).toBeTruthy(); // still kept on the device
+    refuse = false;
+    expect(await s.shows.backupPack!()).toMatchObject({ state: "saved" });
+  });
+  it("a pack committed before the sealed format still opens: its plain answers are used, not refused (P6-05)", async () => {
+    const storage = memStorage(); const port = fakePort();
+    const a = mk(storage, new Map(), port);
+    await a.studio.goLive();
+    const salt = "11".repeat(32);
+    const q = { q: "Does the boss die?", answer: "YES", salt, hash: toHex(await actions.proof.questionHash("x")) };
+    storage.setItem(`onair.studio.pack.${port.owner()}`, JSON.stringify({ id: "old", title: "old", root: "ab".repeat(32), questions: [q], committedAt: 1, subject: "S", tx: "t", calls: {} }));
+    const b = mk(storage, new Map(), port);
+    await b.shows.open(0);
+    expect(b.port.openQuestion).toHaveBeenCalledOnce();
+    expect(Buffer.from(b.port.openQuestion.mock.calls[0]![0].salt).toString("hex")).toBe(salt);
   });
   it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
     const backups = new Map();
