@@ -296,6 +296,8 @@ export async function settleCallIx(read: Reader, call: Address): Promise<Instruc
   return callsIx.getSettleCallInstruction({
     stream: c.stream, call, verdict: await pda.proof.verdict(s.creator, call), window, proofProgram: ids().proof, ride: isRung ? c.ride : undefined,
     coreConfig: await pda.core.config(), callerAuth: await pda.calls.callerAuth(), creator: s.creator, coreProgram: ids().core,
+    // N2: a house call that voids for no reveal slashes the house bond inside this instruction (the pool accounts; token program for the CPI).
+    ...(s.isHouse ? { coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(s.mode as ModeCode), disputePool: await pda.core.disputePool(s.mode as ModeCode), tokenProgram: TOKEN_PROGRAM } : {}),
   }, { programAddress: ids().calls });
 }
 

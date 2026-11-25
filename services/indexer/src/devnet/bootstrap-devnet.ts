@@ -237,6 +237,19 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null, label: "" }, { authority: house, treasury: await p.calls.treasury(0) })]));
   }
 
+  // ---- N10: the house bond (house calls refuse to open without one, HouseBondRequired) and the Real resolver pool registry + wSOL
+  // stake vault. The house bond here is the first daily claim (1,000 PTS: more can be claimed and posted each day); the Real pool is
+  // staked by 10+ resolvers at 0.5 SOL each (resolver wallets, not this script) and the house's Real bond is posted by the house
+  // authority with wSOL: both need SOL the deployer does not hand out, so they are operator steps.
+  const housePts = await client.ata(house.address, ptsMint);
+  await step("core.claim_daily(house)", housePts, () => claimDaily(client, house));
+  await step("core.post_bond(house)", async () => {
+    const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
+    return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
+  }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]));
+  await step("proof.init_real_pool", await p.proof.registryReal(), async () =>
+    client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin, mint: NATIVE_MINT, registry: await p.proof.registryReal(), stake_vault: await p.proof.stakeVaultReal() })]));
+
   // ---- quorum vaults: registry, the four Play vaults, Oracle -> markets and Tempo -> perps allowances
   await step("vaults.init_registry", await p.vaults.registry(), async () =>
     client.send([await client.ix("quorum_vaults", "init_registry", {}, { admin })]));

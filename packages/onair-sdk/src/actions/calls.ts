@@ -95,7 +95,8 @@ export async function joinRideIx(read: Reader, i: { owner: Address; signer: Tran
     signer: i.signer, config: await pda.calls.config(), stream: ride.stream, ride: i.ride, rider: await pda.calls.rider(i.ride, i.owner),
     wallet: await pda.calls.wallet(i.owner, stream.mode as ModeCode), session: viaSession ? await pda.calls.session(i.owner, i.signer.address) : undefined,
     excluded: await pda.core.excluded(i.owner), rungCall: rungOpen ? ride.rungCall : undefined,
-    ...(rungOpen ? await exposureAccounts(stream) : {}), stake: i.stake,
+    // N6: the stream's creator is always passed (its feed key cannot ride); N3 also reads the core config for a house ride's limits.
+    ...(await exposureAccounts(stream)), stake: i.stake,
   }, { programAddress: pda.programIds().calls });
 }
 
@@ -288,4 +289,12 @@ export async function sweepDisputeRemainderIx(read: Reader, call: Address): Prom
 /** Upgrade authority only: the Real per-call pot cap (lamports) and the MagicBlock validator every ER delegation is pinned to. */
 export async function setExtraConfigIx(i: { admin: TransactionSigner; realPotCap: bigint; erValidator: Address }): Promise<Instruction> {
   return ix.getSetExtraConfigInstruction({ admin: i.admin, config: await pda.calls.config(), realPotCap: i.realPotCap, erValidator: i.erValidator }, { programAddress: pda.programIds().calls });
+}
+
+/** Upgrade authority only: the house stake limits (N3, bps of the house bond's exposure cap), the Real per-wallet share of the pot cap (N4) and the reveal grace seconds (N8, 30..=600); 0 = the default of each. */
+export async function setHouseParamsIx(i: { admin: TransactionSigner; houseCallCapBps: number; houseWalletCapBps: number; houseReserveBps: number; realWalletCapBps: number; revealGraceSecs: bigint }): Promise<Instruction> {
+  return ix.getSetHouseParamsInstruction({
+    admin: i.admin, config: await pda.calls.config(), houseCallCapBps: i.houseCallCapBps, houseWalletCapBps: i.houseWalletCapBps, houseReserveBps: i.houseReserveBps,
+    realWalletCapBps: i.realWalletCapBps, revealGraceSecs: i.revealGraceSecs,
+  }, { programAddress: pda.programIds().calls });
 }
