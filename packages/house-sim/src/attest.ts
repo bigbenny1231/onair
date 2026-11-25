@@ -48,6 +48,11 @@ export interface SignedAttestation {
   move: string;
   /** Ed25519 over encodeAttest(), hex. */
   sig: string;
+  /**
+   * The gateway's decision-log line that fixed this decision (seq, prev, h), as the gateway answered it. Not part of the signature; verify()
+   * checks that it follows the log head committed with the open anchor (bind.attestHead).
+   */
+  log?: { seq: number; prev: string; h: string };
 }
 
 export const positionHashOf = (fen: string): Uint8Array => sha256(utf8ToBytes(fen));

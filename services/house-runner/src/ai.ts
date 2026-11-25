@@ -103,7 +103,9 @@ export class AiGateway {
       const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown; proof?: WitnessProof };
       if (!body.attestation || typeof body.key !== "string") throw new Error("AI gateway reply has no attestation");
       this.witness?.check(body.proof);
-      return { attestation: body.attestation, key: body.key.toLowerCase() };
+      // The log line that fixed the decision travels with the attestation into the bundle (verify() orders it after the head committed at open).
+      const rec = body.proof?.record;
+      return { attestation: rec ? { ...body.attestation, log: { seq: rec.seq, prev: rec.prev, h: rec.h } } : body.attestation, key: body.key.toLowerCase() };
     } finally {
       clearTimeout(timer);
     }

@@ -199,6 +199,9 @@ export const ATTEST_KEY_HEX = bytesToHex(gatewaySigner.publicKey);
 export const LOCAL_MODEL = { model: "gemma4:e2b", manifest: "ab".repeat(32) };
 /** fen -> attested move of the last engineAttestedBundle, so a test can stand in for the verifier's own copy of the committed model. */
 export const attestedMoves = new Map<string, string>();
+/** The gateway decision-log head a test window commits at bind. */
+export const ATTEST_HEAD = { seq: 41, h: "ab".repeat(32) };
+
 export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?: number; pinKey?: boolean; decline?: boolean; local?: boolean; modelId?: string; noModelIds?: boolean; tamper?: (a: SignedAttestation[]) => SignedAttestation[] } = {}): Promise<ReplayBundle> {
   const windowId = opts.windowId ?? 31;
   const warm = opts.warmTicks ?? 8;
@@ -209,10 +212,15 @@ export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?
   const clock = clockFor("engine-room", warm);
   const configRoot = houseConfigRoot(partsFor("engine-room", clock, extra));
   const atts: SignedAttestation[] = [];
+  let logSeq = ATTEST_HEAD.seq, logH = ATTEST_HEAD.h;
   const attest = (ply: number, fen: string, uci: string): void => {
     const a = { windowId, ply, positionHash: bytesToHex(positionHashOf(fen)), illegal: 1, modelId, move: uci };
     attestedMoves.set(fen, uci);
-    atts.push({ ...a, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, a))) });
+    // the gateway's decision-log line that fixed it (a head of seq 41 was committed at bind): consecutive records
+    logSeq += 1;
+    const log = { seq: logSeq, prev: logH, h: bytesToHex(sha256(utf8ToBytes(`${logH}|${logSeq}`))) };
+    logH = log.h;
+    atts.push({ ...a, sig: bytesToHex(gatewaySigner.sign(attestationMsg(configRoot, a))), log });
   };
   const sim = await ChessSim.create(e, { seed: seed("engine attested warm"), players: [{ kind: "input", name: "Claude Haiku 5.5" }, { kind: "input", name: "Gemini Flash-Lite" }] });
   const bindState = sim.snapshot();
@@ -233,6 +241,7 @@ export async function engineAttestedBundle(opts: { windowId?: number; warmTicks?
   const state = sim.snapshot();
   const q = ENGINE_QUESTIONS[0]!;
   const { secret, bind } = makeBind("engine-room", windowId, clock, 0, { channel: "engine-room", state: bindState }, bindHash, "nonce", extra);
+  if (opts.pinKey !== false) bind.attestHead = { ...ATTEST_HEAD };
   const inputs: WindowInput[] = [];
   const run = new EngineWindow(state, e, entropyFor(secret), inputs, q.pred, async (color, s) => {
     const got = await llm(color, s);

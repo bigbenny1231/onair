@@ -46,6 +46,12 @@ export class AttestWitness {
     return this.maxSeq;
   }
 
+  /** The newest decision-log head this runner has seen ({seq 0, zeros} before any decision): the head a window commits with its open anchor. */
+  head(): { seq: number; h: string } {
+    const r = this.seen.get(this.maxSeq);
+    return r ? { seq: r.seq, h: r.h } : { seq: 0, h: "0".repeat(64) };
+  }
+
   private note(r: WitnessRecord, persist: boolean): void {
     if (this.seen.has(r.seq)) return;
     this.seen.set(r.seq, r);

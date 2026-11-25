@@ -244,6 +244,11 @@ export abstract class HouseChannel<S> {
   protected trustLabel(): Trust {
     return "deterministic";
   }
+  /** The AI gateway's decision-log head a headline window commits with its open anchor (none for a channel without attested moves). */
+  protected attestHeadNow(): { seq: number; h: string } | undefined {
+    return undefined;
+  }
+
   /** Called when a window's bind is taken (before open_call): reset per-window state. */
   protected onBind(): void {}
   /** Extra fields for status() from the concrete channel. */
@@ -480,7 +485,9 @@ export abstract class HouseChannel<S> {
     this.attestBuf = [];
     this.onBind();
     const bindCkpt = this.signLive();
-    const bind = { nonce: bytesToHex(nonce), tick: bindTick, state: this.bindState(), checkpoint: bindCkpt };
+    // A headline window also pins the AI gateway's decision-log head as of now (before any of its LLM moves is decided): it goes into the open anchor.
+    const attestHead = this.attestHeadNow();
+    const bind = { nonce: bytesToHex(nonce), tick: bindTick, state: this.bindState(), checkpoint: bindCkpt, ...(attestHead ? { attestHead } : {}) };
     const secret = bindSecret({ channel: this.name, windowId, configRoot: this.deps.configRoot, bindTick, bindStateHash: this.liveStateHash(), nonce });
     const openAtMs = Math.round(at);
     const lockGuess = openAtMs + OPEN_MS;
@@ -539,7 +546,7 @@ export abstract class HouseChannel<S> {
     // The commitment binds the call's address when the chain adapter knows it (a 32-byte base58 address), so it cannot be reused for another call.
     const callAddr = this.deps.chain.callFor?.(this.name, windowId);
     const callBytes = callAddr ? base58Decode(callAddr) : null;
-    const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) })), callBytes && callBytes.length === 32 ? callBytes : undefined));
+    const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) })), callBytes && callBytes.length === 32 ? callBytes : undefined, o.bind.attestHead));
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
     const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
     this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, trust: o.trust, openAnchor, round, inputs: [], display: o.trust !== "deterministic" ? { trust: o.trust } : {} };

@@ -301,6 +301,10 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return this.attestFailedAt === 0 || this.deps.clock.now() - this.attestFailedAt >= this.attestRetryMs;
   }
 
+  protected attestHeadNow(): { seq: number; h: string } | undefined {
+    return this.attestKey && this.gateway?.witness ? this.gateway.witness.head() : undefined;
+  }
+
   protected onBind(): void {
     this.attestGap = false;
   }

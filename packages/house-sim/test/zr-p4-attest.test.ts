@@ -262,3 +262,42 @@ describe("P4-11 the headline schedule is applied inside the sim", () => {
     expect(headlineOverlaps(schedule, Date.UTC(2026, 11, 1, 2, 0, 1), Date.UTC(2026, 11, 1, 2, 5, 0))).toBe(false);
   });
 });
+
+describe("final integration: the gateway's decision-log head is committed with the open anchor", () => {
+  it("is part of the anchor, so a window with another (or no) head cannot match the anchor posted on chain", async () => {
+    const b = await engineAttestedBundle();
+    expect(b.bind!.attestHead).toBeDefined();
+    const o = pinOpts(b);
+    const honest = await verify(b, { ...o, expectedAttestKey: ATTEST_KEY_HEX });
+    expect(failed(honest)).toEqual([]);
+    const anchor = honest.openAnchor!;
+    // the chain's anchor pins the head: the same window with the head swapped for another, or removed, does not match it
+    const swapped = clone(b);
+    swapped.bind!.attestHead = { seq: 40, h: "cd".repeat(32) };
+    expect(failed(await verify(swapped, { ...o, expectedOpenAnchor: anchor }))).toContain("open message and bind checkpoint match the commitment posted on chain at open");
+    const dropped = clone(b);
+    delete dropped.bind!.attestHead;
+    const r = await verify(dropped, { ...o, expectedOpenAnchor: anchor });
+    expect(failed(r)).toContain("attested LLM moves need the gateway log head committed with the open anchor");
+    expect(r.ok).toBe(false);
+    // without a head the anchor preimage is the old one; with it, the new one differs
+    const bc = b.bind!.checkpoint!;
+    const msg = encodeCheckpoint({ channel: b.channel, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) });
+    const open = hexToBytes(honest.openAnchor!);
+    expect(bytesToHex(openAnchorCommitment(new Uint8Array(1), digest(msg), CALL))).not.toBe(bytesToHex(openAnchorCommitment(new Uint8Array(1), digest(msg), CALL, b.bind!.attestHead)));
+    expect(open.length).toBe(32);
+  }, 300_000);
+  it("an attestation decided before the committed head, out of play order, or with no log record fails verify", async () => {
+    const b = await engineAttestedBundle();
+    const o = pinOpts(b);
+    const early = clone(b);
+    early.attestations![0]!.log!.seq = b.bind!.attestHead!.seq; // not after the head
+    expect(failed(await verify(early, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    const unordered = clone(b);
+    [unordered.attestations![1]!.log, unordered.attestations![2]!.log] = [unordered.attestations![2]!.log, unordered.attestations![1]!.log];
+    expect(failed(await verify(unordered, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    const nolog = clone(b);
+    delete nolog.attestations![3]!.log;
+    expect(failed(await verify(nolog, o))).toContain("every attestation carries a decision-log record");
+  }, 300_000);
+});

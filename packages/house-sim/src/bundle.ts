@@ -95,6 +95,11 @@ export interface ReplayBundle {
      * be the bound state's hash, so a fictitious world cannot be bound; sha256(open message || its digest) is committed on chain at open.
      */
     checkpoint?: LiveCheckpoint;
+    /**
+     * Final integration: the AI gateway's decision-log head ({seq, h}) at the bind tick, for a headline window. It is part of the open anchor's
+     * preimage, so it is committed on chain with the anchor. Every attestation of the window carries a log record after it.
+     */
+    attestHead?: { seq: number; h: string };
   };
   /**
    * P4-01: gateway attestations of every LLM move from the bind tick to the window's end (Engine Room headline games). Pinned by the

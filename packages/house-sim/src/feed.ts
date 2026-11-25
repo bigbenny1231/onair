@@ -15,6 +15,8 @@ export const TAG_SECRET = "ONAIR/HOUSE/SECRET/v1";
 export const TAG_BIND = "ONAIR/HOUSE/BIND/v1";
 export const TAG_CONFIG = "ONAIR/HOUSE/CONFIG/v1";
 export const TAG_OPEN_ANCHOR = "ONAIR/HOUSE/OPENANCHOR/v1";
+/** Final integration: marks the AI gateway's decision-log head inside the open anchor's preimage. */
+export const TAG_ATTEST_HEAD = "ONAIR/HOUSE/ATTESTHEAD/v1";
 
 export const OUTCOME = { YES: 1, NO: 2, VOID: 3 } as const;
 export type OutcomeCode = (typeof OUTCOME)[keyof typeof OUTCOME];
@@ -139,9 +141,16 @@ export function bindSecret(p: { channel: ChannelName; windowId: number; configRo
  * open message (so it cannot be re-signed with another lock, question or openTick) and the public checkpoint the bound world hangs off.
  * On chain: onair_proof commit_questions(kind CONFIG_ROOT, subject = base58(this hash), hash = this hash) under the house creator.
  */
-export function openAnchorCommitment(openMsg: Uint8Array, bindCheckpointDigest: Uint8Array, call?: Uint8Array): Uint8Array {
+export function openAnchorCommitment(openMsg: Uint8Array, bindCheckpointDigest: Uint8Array, call?: Uint8Array, attestHead?: { seq: number; h: string }): Uint8Array {
   // With the call's address (32 bytes) the commitment cannot be reused for another call (P4-02); without it the legacy preimage.
-  return call ? sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest, call) : sha256(utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest);
+  const base = call ? [utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest, call] : [utf8ToBytes(TAG_OPEN_ANCHOR), openMsg, bindCheckpointDigest];
+  if (!attestHead) return sha256(...base);
+  // A headline window also commits the AI gateway's decision-log head at the bind tick: sha256(... || TAG_ATTEST_HEAD || u64 seq || [32] h). The
+  // head is then public before the window's first LLM move is decided, so a gateway whose log was rewritten or truncated cannot show the same
+  // head later, and every attestation of the window must carry a log record after it (verify()).
+  const h = hexToBytes(attestHead.h);
+  if (h.length !== 32) throw new Error("attestation log head must be 32 bytes");
+  return sha256(...base, new ByteWriter().ascii(TAG_ATTEST_HEAD).u64(attestHead.seq).bytes(h, 32).finish());
 }
 
 /** Window entropy = sha256(drand round signature || window secret). */

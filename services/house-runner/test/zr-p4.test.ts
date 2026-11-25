@@ -116,6 +116,10 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     expect((bundle.display as { trust?: string }).trust).toBe("gateway-attested");
     expect(bundle.attestations!.length).toBeGreaterThanOrEqual(bundle.inputs.length);
     expect(new Set(bundle.attestations!.map((a) => a.ply)).size).toBe(bundle.attestations!.length); // one per ply
+    // final integration: the gateway's decision-log head at the bind goes into the open anchor; every attestation carries the log line after it
+    const head = bundle.bind!.attestHead!;
+    expect(head).toMatchObject({ seq: expect.any(Number), h: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(bundle.attestations!.every((a) => !!a.log && a.log.seq > head.seq)).toBe(true);
     // the key and the fingerprint are committed in the config root
     expect(bundle.configParts.find((p) => p.key === "gateway.attest.key")!.value).toBe(GW_PUB);
     expect(bundle.configParts.find((p) => p.key === "gateway.fingerprint")!.value).toBe(FP);

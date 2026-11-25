@@ -410,6 +410,23 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     if (bind) {
       check("bind state is for this channel", bind.state.channel === ch);
       check("bind nonce is 32 bytes", /^[0-9a-f]{64}$/i.test(bind.nonce));
+      // Final integration: the gateway's decision-log head at the bind tick is part of the open anchor (committed on chain with it). A window whose
+      // LLM moves are attested must carry it when pinned to a call, and every attestation's log record must come after it, in play order.
+      const atts = bundle.attestations ?? [];
+      if (bind.attestHead) {
+        check("attestation log head is well formed", Number.isSafeInteger(bind.attestHead.seq) && bind.attestHead.seq >= 0 && /^[0-9a-f]{64}$/i.test(bind.attestHead.h));
+        let last = bind.attestHead.seq;
+        let ordered = true, withLog = true;
+        for (const a of [...atts].sort((x, y) => x.ply - y.ply)) {
+          if (!a.log || !Number.isSafeInteger(a.log.seq) || !/^[0-9a-f]{64}$/i.test(a.log.h) || !/^[0-9a-f]{64}$/i.test(a.log.prev)) { withLog = false; continue; }
+          if (a.log.seq <= last) ordered = false;
+          last = a.log.seq;
+        }
+        check("every attestation carries a decision-log record", withLog);
+        check("every attestation was decided after the log head committed with the open anchor, in play order", ordered, `head seq ${bind.attestHead.seq}`);
+      } else if (opts.call && atts.length > 0) {
+        check("attested LLM moves need the gateway log head committed with the open anchor", false, "bundle.bind.attestHead is missing");
+      }
       const bc = bind.checkpoint;
       if (opts.call || opts.expectedOpenAnchor) check("bind carries the signed live checkpoint it was taken at", !!bc, "the bound world must hang off a public checkpoint");
       check("bind was taken no later than the call's lock time", Number.isSafeInteger(bind.tick) && bind.tick <= tickAtMs(ch, clock!, bundle.open.lockAtMs) && bind.tick <= bundle.startTick, `${bind.tick}`);
@@ -425,7 +442,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
         check("bind checkpoint signed by the feed key", verifySig(pk, bcMsg, bc.sig));
         check("bind checkpoint is at the bind tick", bc.tick === bind.tick && bc.tick <= bundle.open.openTick, `${bc.tick} vs ${bind.tick} / open ${bundle.open.openTick}`);
         check("bind checkpoint is the bound state's hash (the world is the public one)", bc.stateHash.toLowerCase() === bytesToHex(ev!.bindHash), `${bc.stateHash.slice(0, 16)} vs ${bytesToHex(ev!.bindHash).slice(0, 16)}`);
-        openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(bcMsg), opts.call?.pubkey));
+        openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(bcMsg), opts.call?.pubkey, bind.attestHead));
         if (opts.expectedOpenAnchor !== undefined) {
           anchorOk = openAnchor === opts.expectedOpenAnchor.toLowerCase();
           check("open message and bind checkpoint match the commitment posted on chain at open", anchorOk, `${openAnchor.slice(0, 16)} vs ${opts.expectedOpenAnchor.slice(0, 16)}`);
