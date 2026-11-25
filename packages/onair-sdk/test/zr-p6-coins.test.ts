@@ -2,7 +2,7 @@
  * P6-02 / P6-03: SDK builders for the coin governance and fund instructions. The account order is checked against the IDL's
  * own account list (name by name), so a program change that moves an account fails here.
  */
-import { address, createNoopSigner, type Address, type Instruction } from "@solana/kit";
+import { address, createNoopSigner, getAddressEncoder, type Address, type Instruction } from "@solana/kit";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { actions, pda, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, NATIVE_MINT, type Reader } from "../src";
@@ -22,6 +22,8 @@ async function fixture() {
   const read = {
     coin: async (a: Address) => (a === coin ? { baseMint: BASE, quoteMint: NATIVE_MINT, creator: CREATOR, holderFund, pool: POOL, dbcConfig: DBCCFG, nextVote: 3n, nextFund: 2n } : null),
     ownerOf: async (a: Address) => (a === NATIVE_MINT ? TOKEN_PROGRAM : TOKEN_2022_PROGRAM),
+    // a token account whose owner wallet (bytes 32..64) is W: the payee the spend builders read
+    raw: async () => { const data = new Uint8Array(165); data.set(getAddressEncoder().encode(W), 32); return { owner: TOKEN_PROGRAM, data }; },
   } as unknown as Reader;
   return { coin, holderFund, read };
 }
@@ -91,10 +93,11 @@ describe("creator fund builders", () => {
       expect(k[n.indexOf("pool")]).toBe(POOL);
     }
     const vote = await pda.coins.vote(coin, 0n);
-    const hb = await actions.coins.holderBaseSpendIx(read, { coin, vote, destination: W });
+    const hb = await actions.coins.holderBaseSpendIx(read, { coin, vote, destination: W, payer: createNoopSigner(W) });
     expect(keys(hb).length).toBe(names("holder_base_spend").length);
     expect(keys(hb)[names("holder_base_spend").indexOf("holder_base")]).toBe(await pda.coins.holderBase(coin));
-    const fs = await actions.coins.fundSpendIx(read, { coin, vote, destination: W });
+    const fs = await actions.coins.fundSpendIx(read, { coin, vote, destination: W, payer: createNoopSigner(W) });
+    expect(keys(hb)[names("holder_base_spend").indexOf("payee_approval")]).toBe(await pda.coins.payeeApproval(coin, W));
     expect(keys(fs).length).toBe(names("fund_spend").length);
   });
   it("a missing coin is refused with a plain message", async () => {
