@@ -143,7 +143,7 @@ describe("P4-01 a separate attestation signer", () => {
       seen.push(`${url} ${init.headers?.authorization ?? ""}`);
       if (url === "http://gw/v1/fingerprint") return { ok: true, status: 200, json: async () => ({ hash: "ab".repeat(32), attestKey: null }) };
       if (url === "http://signer/v1/fingerprint") return { ok: true, status: 200, json: async () => ({ hash: "cd".repeat(32), attestKey: "ee".repeat(32), headline: { cloudModelIds: ["m"], local: null }, attestLogHead: { seq: 0, h: "0".repeat(64) } }) };
-      if (url === "http://signer/v1/attest/headline_move") return { ok: true, status: 200, json: async () => ({ attestation: { windowId: 1, ply: 2, positionHash: "00".repeat(32), illegal: 0, modelId: "m", move: "e2e4", sig: "00" }, key: "EE".repeat(32) }) };
+      if (url === "http://signer/v1/attest/headline_move") return { ok: true, status: 200, json: async () => { const log = { seq: 1, prev: "0".repeat(64), h: "aa".repeat(32) }; return { attestation: { windowId: 1, ply: 2, positionHash: "00".repeat(32), historyHash: "11".repeat(32), mode: "cloud", log, illegal: 0, modelId: "m", move: "e2e4", sig: "00" }, key: "EE".repeat(32), proof: { record: log, head: { seq: 1, h: log.h } } }; } };
       return { ok: false, status: 404, json: async () => ({}) };
     };
     const g = new AiGateway({ url: "http://gw/", token: "main-token", fetchImpl: fetchImpl as never, attestUrl: "http://signer/", attestToken: "signer-token" });

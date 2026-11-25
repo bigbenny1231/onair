@@ -10,7 +10,7 @@ import { afterAll } from "vitest";
 
 afterAll(() => closeEngine());
 
-async function run(bundle: any, over: { calls?: Record<string, Partial<CallView>>; index?: number; rounds?: (stream: string, index: number, n: number) => number[]; engine?: boolean } = {}) {
+async function run(bundle: any, over: { calls?: Record<string, Partial<CallView>>; gap?: Record<number, Partial<CallView>>; index?: number; rounds?: (stream: string, index: number, n: number) => number[]; engine?: boolean } = {}) {
   const callAddr = getAddressDecoder().decode(new Uint8Array(32).fill(9));
   const secretHash = bytesToHex(sha256(concatBytes(utf8ToBytes("ONAIR_WINDOW_V1\0"), new Uint8Array(32).fill(9), Uint8Array.from(Buffer.from(bundle.secret, "hex")))));
   const call: Partial<CallView> = { stream: "S", index: over.index ?? 0, questionHash: bundle.open.questionHash, lockAt: bundle.open.lockAtMs / 1000, drandRound: bundle.drand.round, secretHash, openedAt: 1_700_000_100 };
@@ -20,6 +20,7 @@ async function run(bundle: any, over: { calls?: Record<string, Partial<CallView>
     call: async (a: string) => (over.calls?.[a] ?? call) as CallView, stream: async () => ({ creator: "C", isHouse: true }), feedKey: async () => getAddressDecoder().decode(signer.publicKey),
     verdict: async () => ({ evidenceRoot: bundle.verdict.checkpointRoot, outcome }),
     configCommit: async (_c: string, root: string) => (root === bundle.configRoot ? { hash: bundle.configRoot, committedAt: 1_700_000_000 } : { hash: root, committedAt: 1_700_000_101 }),
+    callAt: async (_s: string, i: number) => ({ address: `gap${i}`, view: over.gap?.[i] as CallView | undefined }),
     callRoundsBefore: async (stream: string, index: number, n: number) => { asked.push({ index, n }); return over.rounds ? over.rounds(stream, index, n) : []; },
   } as unknown as ChainPort;
   const anchor = (await sim.verify(bundle as never, { chains: [beacon.chain as never], ...(over.engine ? { engine: engine() as never } : {}), call: { pubkey: new Uint8Array(32).fill(9), secretHash } })).openAnchor;
@@ -65,11 +66,21 @@ describe("Higher or Lower: the pack seed round is the lock round of the call bef
     const seed = (b.question as { seed: { round: number; call?: string } }).seed;
     seed.call = "SeedCall";
     // call 10 is window 3, so the pack's first window is call 7; two extra calls (5 and 6) came after the seed call 4, so counting would name call 6
-    const calls = { SeedCall: { stream: "S", index: 4, drandRound: seed.round } };
-    const ok = await run(b, { index: 10, calls, rounds: () => [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] });
+    // ZR5 (L7): the seed call must be the LATEST one that locked: the extra calls 5 and 6 were opened and voided by the operator before lock (phase VOIDED, reason OPERATOR)
+    const calls = { SeedCall: { stream: "S", index: 4, drandRound: seed.round, phase: 2 } };
+    const gap = { 5: { stream: "S", index: 5, drandRound: 1, phase: 3, voidReason: 4 }, 6: { stream: "S", index: 6, drandRound: 1, phase: 3, voidReason: 4 } };
+    const ok = await run(b, { index: 10, calls, gap, rounds: () => [1, 1, 1, 1, 1, 1, 1, 1, 1, 1] });
     expect(ok.r.ok).toBe(true);
     expect(ok.r.seedPinned).toBeUndefined();
     expect(ok.asked).toHaveLength(0); // no counting needed
+    // an extra call between that DID lock (the operator naming an older locked call than the latest): a failure, with the latest locked call's round expected
+    const locked = await run(b, { index: 10, calls, gap: { ...gap, 6: { stream: "S", index: 6, drandRound: 77, phase: 1 } } });
+    expect(locked.r.ok).toBe(false);
+    expect(locked.r.detail ?? "").toMatch(/not the latest call that locked/);
+    // the calls between cannot be read: replayed, the seed reported as not pinned, never as a mismatch
+    const unread = await run(b, { index: 10, calls, gap: { 5: gap[5] } });
+    expect(unread.r.ok).toBe(true);
+    expect(unread.r.seedPinned).toBe(false);
     // the named call locked at another round, is on another stream, or is not before the pack: a failure
     for (const [bad, why] of [[{ stream: "S", index: 4, drandRound: seed.round + 1 }, /not the lock round of the call it names/], [{ stream: "Other", index: 4, drandRound: seed.round }, /another stream/], [{ stream: "S", index: 8, drandRound: seed.round }, /not before the pack's first window/]] as const) {
       const r = await run(b, { index: 10, calls: { SeedCall: bad } });
