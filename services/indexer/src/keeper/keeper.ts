@@ -36,11 +36,10 @@
  *   sending   (P5-02) every transaction carries a priority fee (KEEPER_PRIORITY_MICROLAMPORTS), is re-sent with the same
  *             blockhash every `rebroadcastMs` until it confirms or its blockhash expires, then retried once on a fresh
  *             blockhash; independent items of a phase run `concurrency` at a time instead of one after the other.
- *   hooks still waiting on program changes (add after those merge and the SDK / IDL sync): P1-05 (Call.ride_claims_open:
- *             close_call must also wait for it to reach 0, or the 90 day escape), P1-11 (close_verdict, close_panel,
- *             close_dispute, sweep_dispute_remainder: permissionless after the 30 day CLAIM_GRACE), P2-06
- *             (close_void_window at void_at + VOID_REFUND_SECS). Each is one more method in close-ix.ts plus one more
- *             branch in closeouts().
+ *   P1 hooks (merged): close_call waits for Call.ride_claims_open == 0 (or the 90 day escape) and for the dispute remainder:
+ *             penalize_house_void (house no-reveal void), claim_seed_dispute (overturned house verdict, Sentinel seed) and
+ *             sweep_dispute_remainder run first; close_panel / close_dispute / close_verdict follow their grace periods.
+ *             P2-06 needs no close_void_window crank (a void market's refunds close it).
  *   marks     (own loop, runPokes) poke_mark every open perp every 5 s until its cut_ts, so the mark
  *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
@@ -94,7 +93,34 @@ export interface KeeperOptions {
 }
 
 /** Only the fields the closeouts phase reads; the shared CallAccount type predates them. */
-interface CloseCall { stream: string; phase: number; open_positions: number; exposure: bigint; settled_at: bigint; rent_payer: string; outcome: number; ride: string }
+interface CloseCall {
+  stream: string; phase: number; open_positions: number; exposure: bigint; settled_at: bigint; rent_payer: string; outcome: number; ride: string;
+  // appended by P1 (ride_claims_open, void_penalty*, remainder_swept, seed_dispute_claimed, void_reason)
+  ride_claims_open?: number; remainder_swept?: boolean; void_reason?: number; void_penalty?: bigint; void_penalty_paid?: bigint; void_penalty_set?: boolean;
+  seed_each?: bigint; seed_dispute_claimed?: boolean;
+}
+/** onair_calls RIDE_CLAIM_ESCAPE_SECS / SWEEP_WINDOW_SECS; onair_proof CLAIM_GRACE_SECS / DISPUTE_CLOSE_GRACE_SECS. */
+export const RIDE_CLAIM_ESCAPE_SECS = 90 * 24 * 3600;
+export const SWEEP_WINDOW_SECS = 100 * 24 * 3600;
+export const PROOF_CLAIM_GRACE_SECS = 30 * 24 * 3600;
+export const DISPUTE_CLOSE_GRACE_SECS = 120 * 24 * 3600;
+const VOID_NO_REVEAL = 1, VOID_STALE = 5;
+
+/** The verdict overturned a call's own (original) outcome: its dispute budget, seed share and riders' claims exist. */
+export function overturnedAgainst(verdict: VerdictAccount | null, outcome: number): boolean {
+  return !!verdict && verdict.status === VERDICT_STATUS.OVERTURNED && Number(outcome) === Number(verdict.original_outcome) && Number(verdict.outcome) !== Number(verdict.original_outcome);
+}
+/** P1-05 ride_claims_done: no rider still holds an overturn claim (or the 90 day escape passed). close_call waits for it. */
+export function rideClaimsDone(verdict: VerdictAccount | null, c: Pick<CloseCall, "outcome" | "ride_claims_open" | "settled_at">, now: number): boolean {
+  return !overturnedAgainst(verdict, c.outcome) || Number(c.ride_claims_open ?? 0) === 0 || now > Number(c.settled_at) + RIDE_CLAIM_ESCAPE_SECS;
+}
+/** P1-11 remainder_pending: a dispute budget or house void penalty is still owed, so sweep_dispute_remainder must run before close_call. */
+export function remainderPending(verdict: VerdictAccount | null, c: CloseCall, isHouse: boolean, now: number): boolean {
+  if (now > Number(c.settled_at) + SWEEP_WINDOW_SECS) return false;
+  const withhold = c.phase === PHASE.VOIDED && (c.void_reason === VOID_NO_REVEAL || c.void_reason === VOID_STALE);
+  const penalty = isHouse && withhold && (!c.void_penalty_set || BigInt(c.void_penalty ?? 0n) > BigInt(c.void_penalty_paid ?? 0n));
+  return overturnedAgainst(verdict, c.outcome) || penalty;
+}
 interface ClosePositionAcc { call: string; claimed: boolean; dispute_claimed: boolean; rent_payer: string }
 interface RideAcc { stream: string; status: number; riders: number; total_shares: bigint; rung_call: string; rent_payer: string; bust_call: string }
 interface RidePositionAcc { ride: string; shares: bigint; bust_shares: bigint; cashed_out: boolean; dispute_claimed: boolean; rent_payer: string }
@@ -396,7 +422,7 @@ export class Keeper {
         }
         for (const [i, wallet] of p.members.entries()) {
           if (p.settled_mask & (1 << i)) continue;
-          out.push(await this.act("settle_seat", `${panel}:${i}`, async () => [await this.ixs.settleSeat(panel, await this.client.pdas.proof.resolver(wallet))], 200_000));
+          out.push(await this.act("settle_seat", `${panel}:${i}`, async () => [await this.ixs.settleSeat(panel, wallet)], 200_000));
         }
       } catch (e) {
         // one item that keeps throwing must not stop the rest of the phase
@@ -490,6 +516,59 @@ export class Keeper {
     const budget = { left: this.opt.closeBudget };
     out.push(...(await this.closeCalls(now, budget)));
     out.push(...(await this.closeRides(now, budget)));
+    out.push(...(await this.closeProof(now, budget)));
+    return out;
+  }
+
+  /** Calls whose Sentinel seed claim was already tried (it can legitimately owe nothing; do not retry every pass). */
+  private readonly seedTried = new Set<string>();
+
+  /**
+   * P1-11: onair_proof rent. close_panel (tallied, every seat settled, 30 d after it closed, verdict FINAL / OVERTURNED),
+   * close_dispute (ruled, no refund owed, 120 d after the ruling) and close_verdict (FINAL / OVERTURNED 30 d ago, no dispute
+   * account left, subject gone or finished). The programs re-check everything; these mirrors only spare refused sends.
+   */
+  private async closeProof(now: number, budget: { left: number }): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    const settled = (v: VerdictAccount) => v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED;
+    for (const { address: panel, data: p } of await this.client.accounts<PanelAccount & { rent_payer: string }>("onair_proof", "Panel")) {
+      if (budget.left <= 0) break;
+      try {
+        if (!p.tallied || now < Number(p.closes_at) + PROOF_CLAIM_GRACE_SECS) continue;
+        const full = p.members.length >= 16 ? 0xffff : (1 << p.members.length) - 1;
+        if ((p.settled_mask & full) !== full) continue;
+        const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
+        if (!v || !settled(v)) continue;
+        budget.left--;
+        out.push(await this.act("close_panel", panel, async () => [await this.closeIx.closePanel({ panel, verdict: p.verdict, rentReceiver: p.rent_payer })], 150_000));
+      } catch (e) { this.log("keeper close skipped", { panel, error: (e as Error).message }); }
+    }
+    for (const { address: dispute, data: d } of await this.client.accounts<DisputeAccount & { refund_owed: bigint; ruled_at: bigint }>("onair_proof", "Dispute")) {
+      if (budget.left <= 0) break;
+      try {
+        if (d.status === DISPUTE_STATUS.OPEN || BigInt(d.refund_owed ?? 0n) !== 0n || !Number(d.ruled_at) || now < Number(d.ruled_at) + DISPUTE_CLOSE_GRACE_SECS) continue;
+        budget.left--;
+        out.push(await this.act("close_dispute", dispute, async () => [await this.closeIx.closeDispute({ dispute, disputer: d.disputer })], 150_000));
+      } catch (e) { this.log("keeper close skipped", { dispute, error: (e as Error).message }); }
+    }
+    for (const { address: verdict, data: v } of await this.client.accounts<VerdictAccount & { rent_payer: string }>("onair_proof", "Verdict")) {
+      if (budget.left <= 0) break;
+      try {
+        if (!settled(v) || now < Number(v.settled_at) + PROOF_CLAIM_GRACE_SECS) continue;
+        if (await this.client.existsOwned("onair_proof", await this.client.pdas.proof.dispute(verdict))) continue; // closed first (120 d)
+        const raw = await this.client.fetchRaw(v.subject);
+        // the subject must be gone, or a finished call (the program reads Call.phase >= 2): a market or a live call keeps its verdict
+        const gone = !raw;
+        let finishedCall = false;
+        if (raw && raw.data.length > CALL_PHASE_OFFSET) {
+          const disc = this.client.codec("onair_calls").accountDiscriminator("Call");
+          finishedCall = disc.every((b, i) => raw.data[i] === b) && raw.data[CALL_PHASE_OFFSET]! >= 2;
+        }
+        if (!gone && !finishedCall) continue;
+        budget.left--;
+        out.push(await this.act("close_verdict", verdict, async () => [await this.closeIx.closeVerdict({ verdict, subject: v.subject, rentReceiver: v.rent_payer })], 150_000));
+      } catch (e) { this.log("keeper close skipped", { verdict, error: (e as Error).message }); }
+    }
     return out;
   }
 
@@ -534,8 +613,32 @@ export class Keeper {
           acts.push(a);
           if (a.ok) open--;
         }
-        // close_call: no position left, no deferred exposure, claims over (the program re-checks all three).
-        if (budget.left > 0 && open <= 0 && BigInt(c.exposure ?? 0n) === 0n && over) {
+        // P1-05 / P1-11: once claims are over (and the riders' claims are done) the Sentinel seed takes its share of an overturned
+        // house verdict, a house no-reveal void slashes the bond, and the dispute remainder goes to the forfeit counter: close_call waits for it.
+        const isWithhold = c.phase === PHASE.VOIDED && (c.void_reason === VOID_NO_REVEAL || c.void_reason === VOID_STALE);
+        const ridesDone = rideClaimsDone(verdict, c, now);
+        let swept = !!c.remainder_swept;
+        if (over && ridesDone && !swept && budget.left > 0) {
+          if (s.is_house && isWithhold && !c.void_penalty_set) {
+            budget.left--;
+            const a = await this.act("penalize_house_void", call, async () => [await this.closeIx.penalizeHouseVoid({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 300_000);
+            acts.push(a);
+          }
+          if (s.is_house && overturnedAgainst(verdict, c.outcome) && BigInt(c.seed_each ?? 0n) > 0n && !c.seed_dispute_claimed && !this.seedTried.has(call) && budget.left > 0) {
+            this.seedTried.add(call);
+            budget.left--;
+            acts.push(await this.act("claim_seed_dispute", call, async () => [await this.closeIx.claimSeedDispute({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 400_000));
+          }
+          if (budget.left > 0 && remainderPending(verdict, c, s.is_house, now) && (!s.is_house || !isWithhold || c.void_penalty_set)) {
+            budget.left--;
+            const a = await this.act("sweep_dispute_remainder", call, async () => [await this.closeIx.sweepDisputeRemainder({ stream: c.stream, call, creator: s.creator })], 200_000);
+            acts.push(a);
+            swept = a.ok;
+          } else if (!remainderPending(verdict, c, s.is_house, now)) swept = true;
+        }
+        const remainderOk = swept || !remainderPending(verdict, c, s.is_house, now);
+        // close_call: no position left, no deferred exposure, claims over, riders' claims done, remainder swept (the program re-checks all).
+        if (budget.left > 0 && open <= 0 && BigInt(c.exposure ?? 0n) === 0n && over && ridesDone && remainderOk) {
           budget.left--;
           acts.push(await this.act("close_call", call, async () => [await this.closeIx.closeCall({ stream: c.stream, call, rentReceiver: c.rent_payer })], 200_000));
         }

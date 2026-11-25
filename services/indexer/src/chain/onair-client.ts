@@ -241,6 +241,18 @@ export class OnairClient {
       frames: (creator: string, subject: string) => this.pda("onair_proof", ["frames", pubkeyBytes(creator), pubkeyBytes(subject)]),
       commit: (creator: string, subject: string, kind: number) => this.pda("onair_proof", ["commit", pubkeyBytes(creator), pubkeyBytes(subject), u8(kind)]),
       resolver: (wallet: string) => this.pda("onair_proof", ["resolver", pubkeyBytes(wallet)]),
+      /** P1-01: the Real-mode resolver pool (wSOL stake) is a second registry / stake vault, with its own resolver PDAs. */
+      registryReal: () => this.pda("onair_proof", ["resolvers_real"]),
+      stakeVaultReal: () => this.pda("onair_proof", ["stake_vault_real"]),
+      resolverReal: (wallet: string) => this.pda("onair_proof", ["resolver_real", pubkeyBytes(wallet)]),
+      /** The registry / resolver / stake vault of `mode`'s pool (0 Play PTS, 1 Real wSOL). */
+      registryOf: (mode: number) => this.pda("onair_proof", [mode === 1 ? "resolvers_real" : "resolvers"]),
+      resolverOf: (mode: number, wallet: string) => this.pda("onair_proof", [mode === 1 ? "resolver_real" : "resolver", pubkeyBytes(wallet)]),
+      stakeVaultOf: (mode: number) => this.pda("onair_proof", [mode === 1 ? "stake_vault_real" : "stake_vault"]),
+      /** P1-09: the dispute floor lives in FLOOR_SHARDS shards; a subject writes shard `subject[0] % 16`. */
+      floor: (index: number) => this.pda("onair_proof", ["floor", u8(index)]),
+      floorFor: (subject: string) => this.pda("onair_proof", ["floor", u8(pubkeyBytes(subject)[0]! % FLOOR_SHARDS)]),
+      floors: () => Promise.all(Array.from({ length: FLOOR_SHARDS }, (_, i) => this.pda("onair_proof", ["floor", u8(i)]))),
       panel: (verdict: string, kind: number) => this.pda("onair_proof", ["panel", pubkeyBytes(verdict), u8(kind)]),
       dispute: (verdict: string) => this.pda("onair_proof", ["dispute", pubkeyBytes(verdict)]),
       /** DrawSnapshot: registry weights frozen when a panel slot is committed; closed by draw_panel or a lapse. */
@@ -295,6 +307,13 @@ export class OnairClient {
       return linkCreator(String(m.data.market_link));
     }
     throw new Error(`cannot tell who owns subject ${subject}`);
+  }
+
+  /** ProofConfig.cluster_tag: the 32 bytes every settle message is bound to (zero until the admin sets one). */
+  async clusterTag(): Promise<Uint8Array> {
+    const cfg = await this.account<{ cluster_tag: ArrayLike<number> }>("onair_proof", await this.pdas.proof.config(), "ProofConfig");
+    if (!cfg) throw new Error("proof config does not exist");
+    return Uint8Array.from(cfg.cluster_tag);
   }
 
   /** Verdict PDA of a subject (call or market link). */
@@ -743,10 +762,19 @@ export const SETTLE_DOMAIN = utf8("ONAIR_SETTLE_V1\0");
 export const WINDOW_DOMAIN = utf8("ONAIR_WINDOW_V1\0");
 export const COMMIT_Q_DOMAIN = utf8("ONAIR_COMMIT_Q1\0");
 
-/** settle_feed's signed message, 123 bytes. */
-export function settleMessage(proofProgram: string, grade: number, mode: number, subject: string, outcome: number, evidenceRoot: Uint8Array, drandRound: bigint | number): Uint8Array {
+/** onair_proof params::FLOOR_SHARDS. */
+export const FLOOR_SHARDS = 16;
+/** Length of settle_feed's signed message since P1-14: 123 bytes of fields + the 32-byte cluster tag. */
+export const SETTLE_MSG_LEN = 155;
+
+/**
+ * settle_feed's signed message, 155 bytes. `clusterTag` is ProofConfig.cluster_tag (32 bytes, read it with
+ * OnairClient.clusterTag()); a message signed for another tag is refused on chain. Omitted = the zero tag (the default).
+ */
+export function settleMessage(proofProgram: string, grade: number, mode: number, subject: string, outcome: number, evidenceRoot: Uint8Array, drandRound: bigint | number, clusterTag: Uint8Array = new Uint8Array(32)): Uint8Array {
   if (evidenceRoot.length !== 32) throw new Error("evidence root must be 32 bytes");
-  return concat(SETTLE_DOMAIN, pubkeyBytes(proofProgram), u8(grade), u8(mode), pubkeyBytes(subject), u8(outcome), evidenceRoot, u64le(drandRound));
+  if (clusterTag.length !== 32) throw new Error("cluster tag must be 32 bytes");
+  return concat(SETTLE_DOMAIN, pubkeyBytes(proofProgram), u8(grade), u8(mode), pubkeyBytes(subject), u8(outcome), evidenceRoot, u64le(drandRound), clusterTag);
 }
 
 export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;

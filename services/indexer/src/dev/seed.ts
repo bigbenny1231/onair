@@ -220,13 +220,14 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const baseMint = await generateKeyPairSigner();
   const { name, symbol, uri } = SEED.coin;
   const metaHash = sha256(Buffer.concat([Buffer.from(name), Buffer.from([0]), Buffer.from(symbol), Buffer.from([0]), Buffer.from(uri)]));
+  const contentHash = sha256("local seed: house coin content");
   await client.send([await client.ix("onair_coins", "attest_screening", {
-    base_mint: baseMint.address, creator: house.address, approved: true, risk_flags: 0, meta_hash: [...metaHash], rationale_hash: [...sha256("local seed: house coin")], ttl_secs: 3600n,
+    base_mint: baseMint.address, creator: house.address, approved: true, risk_flags: 0, meta_hash: [...metaHash], rationale_hash: [...sha256("local seed: house coin")], ttl_secs: 3600n, content_hash: [...contentHash],
   }, { screener: keeper })]);
   const playConfig = dbcConfigs[0]!.address;
   const [hi, lo] = cmp(bytes(baseMint.address), bytes(ptsMint)) > 0 ? [baseMint.address, ptsMint] : [ptsMint, baseMint.address];
   const pool = await client.pda(SEED_PROGRAMS.dbc, ["pool", bytes(playConfig), bytes(hi), bytes(lo)]);
-  await client.send([await client.ix("onair_coins", "register_coin", { mode: 0, name, symbol, uri }, {
+  await client.send([await client.ix("onair_coins", "register_coin", { mode: 0, name, symbol, uri, content_hash: [...contentHash] }, {
     creator: house, base_mint: baseMint, quote_mint: ptsMint, dbc_config: playConfig, pool,
     base_vault: await client.pda(SEED_PROGRAMS.dbc, ["token_vault", bytes(baseMint.address), bytes(pool)]),
     quote_vault: await client.pda(SEED_PROGRAMS.dbc, ["token_vault", bytes(ptsMint), bytes(pool)]), quote_token_program: TOKEN_PROGRAM,

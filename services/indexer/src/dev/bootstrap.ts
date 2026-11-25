@@ -71,7 +71,7 @@ export async function bootstrapLocalChain(client: OnairClient, opts: { admin?: K
   const houseCreator = await p.core.creator(house!.address);
   const houseStreams = {} as LocalChain["houseStreams"];
   for (const [i, ch] of HOUSE_CHANNELS.entries()) {
-    await client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null }, { authority: house!, treasury: await p.calls.treasury(0) })]);
+    await client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null, label: "" }, { authority: house!, treasury: await p.calls.treasury(0) })]);
     houseStreams[ch] = await p.calls.stream(house!.address, i);
   }
 
@@ -80,7 +80,7 @@ export async function bootstrapLocalChain(client: OnairClient, opts: { admin?: K
   const creator = await p.core.creator(creatorAuth!.address);
   const bondFrom = await claimDaily(client, creatorAuth!);
   await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: creatorAuth!, from: bondFrom, bond_vault: await p.core.bondVault(0) })]);
-  await client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: creatorAuth!, treasury: await p.calls.treasury(0) })]);
+  await client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null, label: "" }, { authority: creatorAuth!, treasury: await p.calls.treasury(0) })]);
   const creatorStream = await p.calls.stream(creatorAuth!.address, 0);
 
   return { admin: admin, keeper: keeper!, verdictKey: verdictKey!, house: house!, houseFeed: houseFeed!, houseCreator, houseStreams, creatorAuth: creatorAuth!, creatorFeed: creatorFeed!, creator, creatorStream, recipients: [r1!, r2!, r3!] };

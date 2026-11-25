@@ -234,7 +234,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   for (const [i, ch] of HOUSE_CHANNELS.entries()) {
     houseStreams[ch] = await p.calls.stream(house.address, i);
     await step(`calls.create_stream(house ${ch})`, houseStreams[ch], async () =>
-      client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null }, { authority: house, treasury: await p.calls.treasury(0) })]));
+      client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null, label: "" }, { authority: house, treasury: await p.calls.treasury(0) })]));
   }
 
   // ---- quorum vaults: registry, the four Play vaults, Oracle -> markets and Tempo -> perps allowances
@@ -293,7 +293,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
     }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: demo.auth, from: demoPts, bond_vault: await p.core.bondVault(0) })]));
     await step("calls.create_stream(demo creator)", creatorStream, async () =>
-      client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]));
+      client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null, label: "" }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]));
     demoCreator = { creator, stream: creatorStream };
   }
 

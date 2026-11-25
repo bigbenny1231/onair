@@ -79,6 +79,8 @@ export interface AttestArgs {
   creator?: string;
   /** Appended (wave 2): sha256(name || 0 || symbol || 0 || uri) as 64 hex (onair_coins meta_hash). */
   metaHash?: string;
+  /** P3-07: sha256(metadata sha256 | image sha256) as 64 hex (onair_coins content_hash); register_coin must repeat it. */
+  contentHash?: string;
 }
 export interface VerdictArgs {
   subject: string;

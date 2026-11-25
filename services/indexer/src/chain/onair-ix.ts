@@ -66,6 +66,8 @@ export interface SettleFeedParams {
   window: string | null;
   /** The subject call's Stream (null: the subject is no call); read from chain when omitted. */
   stream?: string | null;
+  /** ProofConfig.cluster_tag the message is bound to; read from chain when omitted. */
+  clusterTag?: Uint8Array;
 }
 
 export interface AiVerdictParams {
@@ -209,9 +211,12 @@ export class OnairIx {
     return OnairIx.withRemaining(ix, await this.realOpenAccounts(mode));
   }
 
-  /** Trailing accounts of a Real-mode open (open_call, create_market): the resolver registry; none for Play. */
+  /**
+   * Trailing accounts of a Real-mode open (open_call, create_market, place_call, join_ride): the Real resolver registry
+   * (P1-01: wSOL stake pool `resolvers_real`, not the Play pool); none for Play.
+   */
   async realOpenAccounts(mode: number): Promise<string[]> {
-    return mode === MODE_REAL ? [await this.client.pdas.proof.registry()] : [];
+    return mode === MODE_REAL ? [await this.client.pdas.proof.registryReal()] : [];
   }
 
   /** Accounts open_call needs to draw a Sentinel seed through the standing allowance. */
@@ -285,13 +290,14 @@ export class OnairIx {
 
   /** Ed25519 precompile + settle_feed: the signed settle message must sit in the same transaction. */
   async settleFeed(p: SettleFeedParams): Promise<Instruction[]> {
-    const msg = settleMessage(this.client.ids.onair_proof, p.grade, p.mode, p.subject, p.outcome, p.evidenceRoot, p.drandRound);
+    // P1-14: the signed message ends with ProofConfig.cluster_tag (given, else read from chain)
+    const msg = settleMessage(this.client.ids.onair_proof, p.grade, p.mode, p.subject, p.outcome, p.evidenceRoot, p.drandRound, p.clusterTag ?? (await this.client.clusterTag()));
     const pre = ed25519Instruction(p.feed.publicKey, p.feed.sign(msg), msg);
     const settle = await this.client.ix(
       "onair_proof",
       "settle_feed",
       { subject: p.subject, grade_: p.grade, mode: p.mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, drand_round: p.drandRound },
-      { payer: p.payer, creator: p.creator, window: p.window },
+      { payer: p.payer, creator: p.creator, window: p.window, floor_shard: await this.client.pdas.proof.floorFor(p.subject) },
     );
     return [pre, OnairIx.withRemaining(settle, await this.verdictSubjectAccounts(p.subject, p.stream))];
   }
@@ -328,7 +334,11 @@ export class OnairIx {
       "onair_proof",
       "post_ai_verdict",
       { subject: p.subject, mode, outcome_: p.outcome, evidence_root: p.evidenceRoot, models_agree: p.modelsAgree, confidence_bps: p.confidenceBps },
-      { verdict_key: p.verdictKey, creator, verdict, snapshot: pending ? await this.client.pdas.proof.snapshot(verdict) : null },
+      {
+        verdict_key: p.verdictKey, creator, verdict, snapshot: pending ? await this.client.pdas.proof.snapshot(verdict) : null,
+        // P1-01: the registry is the mode's pool; P1-09: the subject's dispute-floor shard
+        registry: await this.client.pdas.proof.registryOf(mode), floor_shard: await this.client.pdas.proof.floorFor(p.subject),
+      },
     );
     // Wave 1e: the subject (and a call's Stream) trail the IDL accounts so the program can check the mode.
     return OnairIx.withRemaining(ix, await this.verdictSubjectAccounts(p.subject, stream));
@@ -359,7 +369,10 @@ export class OnairIx {
       from: o.from ?? (await this.client.ata(o.disputer.address, mint)),
       escrow: await this.client.pdas.proof.escrow(v.mode),
       subject: o.subject,
+      registry: await this.client.pdas.proof.registryOf(v.mode),
       snapshot: await this.client.pdas.proof.snapshot(verdict),
+      // P1-10: a Real-mode dispute names the disputer's Profile (it must hold an eligibility pass)
+      disputer_profile: v.mode === MODE_REAL ? await this.client.pdas.core.profile(o.disputer.address) : null,
     });
   }
 
@@ -367,10 +380,13 @@ export class OnairIx {
     const creator = o.verdictCreator ?? (await this.client.subjectCreator(o.subject));
     const verdictAddr = await this.client.pdas.proof.verdict(creator, o.subject);
     const dispute = await this.client.pdas.proof.dispute(verdictAddr);
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdictAddr, "Verdict");
+    if (!v) throw new Error(`no verdict for ${o.subject}`);
     return this.client.ix("onair_proof", "draw_panel", { kind: o.kind }, {
       payer: o.payer,
       verdict: verdictAddr,
       creator,
+      registry: await this.client.pdas.proof.registryOf(v.mode),
       dispute: (await this.client.existsOwned("onair_proof", dispute)) ? dispute : null,
       panel: await this.client.pdas.proof.panel(verdictAddr, o.kind),
       ...(await this.snapshotAccounts(verdictAddr)),
@@ -382,8 +398,11 @@ export class OnairIx {
    * The registry (seat locks released) is resolved from its IDL seed, like every PDA here.
    */
   async lapseReview(verdict: string): Promise<Instruction> {
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
+    if (!v) throw new Error(`verdict ${verdict} does not exist`);
     return this.client.ix("onair_proof", "lapse_review", {}, {
       verdict,
+      registry: await this.client.pdas.proof.registryOf(v.mode),
       panel: await this.client.pdas.proof.panel(verdict, PANEL_KIND.REVIEW),
       ...(await this.snapshotAccounts(verdict)),
     });
@@ -404,6 +423,7 @@ export class OnairIx {
     return this.client.ix("onair_proof", "lapse_dispute", {}, {
       verdict,
       dispute,
+      registry: await this.client.pdas.proof.registryOf(d.mode),
       panel: await this.client.pdas.proof.panel(verdict, PANEL_KIND.DISPUTE),
       ...(await this.snapshotAccounts(verdict)),
       creator: v.creator,
@@ -422,15 +442,20 @@ export class OnairIx {
 
   /** Re-commits a panel draw slot whose slot hash aged out of SlotHashes (anyone may crank it); refills the snapshot. */
   async recommitPanelSlot(verdict: string): Promise<Instruction> {
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
+    if (!v) throw new Error(`verdict ${verdict} does not exist`);
     return this.client.ix("onair_proof", "recommit_panel_slot", {}, {
       verdict,
-      registry: await this.client.pdas.proof.registry(),
+      registry: await this.client.pdas.proof.registryOf(v.mode),
       snapshot: await this.client.pdas.proof.snapshot(verdict),
     });
   }
 
   async tallyPanel(panel: string, verdict: string): Promise<Instruction> {
-    return this.client.ix("onair_proof", "tally_panel", {}, { panel, verdict });
+    const v = await this.client.account<VerdictAccount>("onair_proof", verdict, "Verdict");
+    if (!v) throw new Error(`verdict ${verdict} does not exist`);
+    // P1-09: a tally reads (and may raise) the subject's dispute-floor shard
+    return this.client.ix("onair_proof", "tally_panel", {}, { panel, verdict, floor_shard: await this.client.pdas.proof.floorFor(v.subject) });
   }
 
   async ruleDispute(o: { subject: string; panel: string; payer: TransactionSigner }): Promise<Instruction> {
@@ -457,8 +482,15 @@ export class OnairIx {
     });
   }
 
-  async settleSeat(panel: string, resolver: string): Promise<Instruction> {
-    return this.client.ix("onair_proof", "settle_seat", {}, { panel, resolver });
+  /** settle_seat for `wallet`'s seat: the registry and resolver PDA are those of the panel's own pool (Play or Real). */
+  async settleSeat(panel: string, wallet: string): Promise<Instruction> {
+    const p = await this.client.account<{ mode: number }>("onair_proof", panel, "Panel");
+    if (!p) throw new Error(`panel ${panel} does not exist`);
+    return this.client.ix("onair_proof", "settle_seat", {}, {
+      panel, resolver: await this.client.pdas.proof.resolverOf(p.mode, wallet), registry: await this.client.pdas.proof.registryOf(p.mode),
+      // the Profile the seat's reward is booked to is derived from the resolver's wallet
+      profile: await this.client.pdas.core.profile(wallet),
+    });
   }
 
   /* ---------------- quorum_vaults ---------------- */
@@ -486,11 +518,11 @@ export class OnairIx {
 
   /* ---------------- onair_coins ---------------- */
 
-  async attestScreening(o: { screener: TransactionSigner; baseMint: string; creator: string; approved: boolean; riskFlags: number; metaHash: Uint8Array; rationaleHash: Uint8Array; ttlSecs: bigint }): Promise<Instruction> {
+  async attestScreening(o: { screener: TransactionSigner; baseMint: string; creator: string; approved: boolean; riskFlags: number; metaHash: Uint8Array; rationaleHash: Uint8Array; ttlSecs: bigint; contentHash?: Uint8Array }): Promise<Instruction> {
     return this.client.ix(
       "onair_coins",
       "attest_screening",
-      { base_mint: o.baseMint, creator: o.creator, approved: o.approved, risk_flags: o.riskFlags, meta_hash: o.metaHash, rationale_hash: o.rationaleHash, ttl_secs: o.ttlSecs },
+      { base_mint: o.baseMint, creator: o.creator, approved: o.approved, risk_flags: o.riskFlags, meta_hash: o.metaHash, rationale_hash: o.rationaleHash, ttl_secs: o.ttlSecs, content_hash: o.contentHash ?? new Uint8Array(32) },
       { screener: o.screener },
     );
   }

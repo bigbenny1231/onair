@@ -45,6 +45,8 @@ export interface ScreeningResult {
   bound?: { description: string; uri: string | null; metadataSha256: string | null; imageSha256: string | null; links: string[]; contentAddressed: boolean };
   /** The URI that was screened (the one the coin registers with). */
   uri?: string;
+  /** P3-07: the digest register_coin must repeat (sha256 of the metadata and image digests); null when nothing was fetched. */
+  contentHash?: string | null;
 }
 
 /** Names that would read as Onair, Sntry, Solana or a house channel. */
@@ -247,12 +249,13 @@ export class ScreeningSwarm {
       links: c.links ?? [],
     };
     const hash = rationaleHash({ v: 2, kind: "coin_screening", mint: c.mint, symbol: c.symbol, name: c.name, bound, checks, model, status }).hex;
-    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, bound: { ...bound, contentAddressed: meta?.contentVerified === true }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
+    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, contentHash: contentHashHex(bound), bound: { ...bound, contentAddressed: meta?.contentVerified === true }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
     // A wallet without a bond (or an excluded one) can never register a coin: its failure is answered, not attested, so
     // free wallets cannot make the screener key pay fees and rent for attestation accounts.
     const attestable = c.creatorBonded && !c.creatorExcluded;
     if (status !== "held" && attestable) {
-      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}) };
+      const contentHash = contentHashHex(bound);
+      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}), ...(contentHash ? { contentHash } : {}) };
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
       } catch (err) {
@@ -330,6 +333,17 @@ export class ScreeningSwarm {
 }
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/**
+ * onair_coins content_hash (P3-07): sha256(metadata JSON sha256 | image sha256) as 64 hex. A missing image counts as 32 zero bytes.
+ * attest_screening stores it, register_coin must repeat it and Coin.content_hash keeps it, so a client that fetches the URI
+ * again compares the bytes it got with the chain. Null when the metadata was never fetched (nothing to bind).
+ */
+export function contentHashHex(bound: { metadataSha256: string | null; imageSha256: string | null } | undefined): string | null {
+  if (!bound?.metadataSha256) return null;
+  const img = bound.imageSha256 ? Buffer.from(bound.imageSha256, "hex") : Buffer.alloc(32);
+  return createHash("sha256").update(Buffer.concat([Buffer.from(bound.metadataSha256, "hex"), img])).digest("hex");
+}
 
 /** onair_coins meta_hash: sha256(name || 0 || symbol || 0 || uri), as 64 hex. register_coin checks it. */
 export function metaHashHex(name: string, symbol: string, uri: string): string {

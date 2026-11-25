@@ -301,6 +301,8 @@ export class SolanaChainAdapter implements ChainAdapter {
       approved: args.passed,
       riskFlags: 0,
       metaHash: args.metaHash ? hash32(args.metaHash, "metaHash") : new Uint8Array(32),
+      // a passing attestation needs a non-zero content hash (ContentMismatch otherwise at register); nothing fetched = nothing bound
+      contentHash: args.contentHash ? hash32(args.contentHash, "contentHash") : undefined,
       rationaleHash: hash32(args.resultHash, "resultHash"),
       ttlSecs: this.ttl,
     });
