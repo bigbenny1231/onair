@@ -33,11 +33,17 @@ export interface ChainStreamInfo {
 export interface ChainCreatorInfo {
   authority: string;
   feedKey: string;
+  /** the creator's bond in base units (lamports for Real; Play points for Play): real stake only counts in `real` */
+  bond: { play: bigint; real: bigint };
 }
+/** A finished system-program transfer found by signature (the creator's prepayment of its frame fees). */
+export interface ChainTransfer { ok: boolean; from: string; to: string; lamports: number; blockTime: number | null }
 export interface ChainReader {
   readCall(callId: string): Promise<ChainCallInfo | null>;
   readStream(stream: string): Promise<ChainStreamInfo | null>;
   readCreator(creator: string): Promise<ChainCreatorInfo | null>;
+  /** The SUCCESSFUL system transfers of a transaction (null when it is not found). */
+  readTransfers?(signature: string): Promise<ChainTransfer[] | null>;
 }
 
 const dec = getAddressDecoder();
@@ -54,7 +60,9 @@ export function decodeStream(d: Uint8Array): ChainStreamInfo {
 }
 export function decodeCreator(d: Uint8Array): ChainCreatorInfo {
   if (d.length < 8 + 64 || !same(d, CREATOR_DISCRIMINATOR)) throw new Error("not a Creator account");
-  return { authority: dec.decode(d.subarray(8, 40)), feedKey: dec.decode(d.subarray(40, 72)) };
+  // Creator layout (idls/onair_core.json): authority 8, feed_key 40, is_house 72, bond [play u64, real u64] at 73
+  const v = d.length >= 89 ? new DataView(d.buffer, d.byteOffset, d.byteLength) : null;
+  return { authority: dec.decode(d.subarray(8, 40)), feedKey: dec.decode(d.subarray(40, 72)), bond: { play: v ? v.getBigUint64(73, true) : 0n, real: v ? v.getBigUint64(81, true) : 0n } };
 }
 
 export function solanaChainReader(o: { rpcUrl: string; coreProgramId: string; callsProgramId?: string; commitment?: Commitment }): ChainReader {
@@ -70,5 +78,15 @@ export function solanaChainReader(o: { rpcUrl: string; coreProgramId: string; ca
     readCall: async (id) => { const d = await get(id, callsProgram); return d && decodeCall(d); },
     readStream: async (id) => { const d = await get(id, callsProgram); return d && decodeStream(d); },
     readCreator: async (id) => { const d = await get(id, o.coreProgramId); return d && decodeCreator(d); },
+    readTransfers: async (signature) => {
+      const tx = (await rpc.getTransaction(signature as never, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: (o.commitment ?? "confirmed") as never }).send().catch(() => null)) as unknown as {
+        blockTime: number | bigint | null; meta: { err: unknown } | null; transaction: { message: { instructions: { program?: string; parsed?: { type?: string; info?: { source?: string; destination?: string; lamports?: number | string } } }[] } };
+      } | null;
+      if (!tx) return null;
+      if (!tx.meta || tx.meta.err !== null) return [];
+      return tx.transaction.message.instructions
+        .filter((i) => i.program === "system" && i.parsed?.type === "transfer" && i.parsed.info?.source && i.parsed.info.destination)
+        .map((i) => ({ ok: true, from: i.parsed!.info!.source!, to: i.parsed!.info!.destination!, lamports: Number(i.parsed!.info!.lamports), blockTime: tx.blockTime === null ? null : Number(tx.blockTime) }));
+    },
   };
 }

@@ -213,8 +213,8 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
   return pda;
 }
 
-/** `tier`: a Real-mode stream's creator has a real-money bond behind it ("bonded"); a Play creator is free to make ("open"). The payer budget treats them apart. */
-interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "open" | "bonded" }
+/** `tier`: "bonded" = the creator's REAL on-chain bond is at least the configured minimum (the payer covers its frame proofs); "credit" = no such bond, the creator prepays. */
+interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "credit" | "bonded" }
 
 /** The worker calls this layer needs (ProofWorker satisfies it). */
 export interface StudioWorker {
@@ -255,6 +255,12 @@ export interface StudioOptions {
   /** on-chain checks (set when the worker commits roots on chain) */
   chain?: ChainReader;
   limits?: Partial<StudioLimits>;
+  /** the real bond (lamports) that makes a creator covered by the payer; 0 = every creator is covered */
+  minBondLamports?: number;
+  /** the payer's address, where an uncovered creator sends its prepayment (published in GET /studio/config) */
+  payerAddress?: string;
+  /** what one call costs the payer, published so the app can prepay exactly that */
+  callFeeLamports?: number;
 }
 
 export class StudioSessions {
@@ -274,7 +280,24 @@ export class StudioSessions {
   private verify<P>(body: unknown, action: string) { return verifyStudioRequest<P>(body, action, this.nowS(), this.guard, 300, this.o.audience); }
 
   config() {
-    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind };
+    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
+  }
+
+  /**
+   * A creator without a real bond prepays the frame fees from its own wallet: it sends lamports to the payer and posts the transaction signature here
+   * (signed by the same wallet). The transfer must be a SUCCESSFUL system transfer FROM this wallet TO the payer, and counts once. The credit pays for that
+   * wallet's later open_call requests (one `callFeeLamports` each).
+   */
+  async addCredit(body: unknown) {
+    const r = this.verify<{ feeTx?: unknown }>(body, "add_credit");
+    const sig = r.payload.feeTx;
+    if (typeof sig !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(sig)) throw new InputError("payload.feeTx must be the signature of your fee transfer");
+    if (!this.o.budget || !this.o.chain?.readTransfers || !this.o.payerAddress) throw new InputError("this worker does not take prepaid fees");
+    const transfers = await this.o.chain.readTransfers(sig);
+    if (!transfers) throw new InputError("that transaction was not found on chain yet; wait a moment and retry");
+    const paid = transfers.filter((t) => t.ok && t.from === r.authority && t.to === this.o.payerAddress).reduce((n, t) => n + t.lamports, 0);
+    if (paid <= 0) throw new InputError("that transaction did not send lamports from your wallet to the worker's payer");
+    try { return { credit: this.o.budget.addCredit(r.authority, paid, sig), callFeeLamports: this.o.callFeeLamports ?? 0 }; } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
   }
 
   /** Closes sessions that are idle or too old (called on every start and on a timer). Returns how many. */
@@ -303,7 +326,7 @@ export class StudioSessions {
     if (hist.length && now - hist.at(-1)! < this.limits.minStartIntervalMs) throw new InputError("start a session at most once every few seconds; wait and retry");
     if (hist.length >= this.limits.maxStartsPerHour) throw new InputError("too many sessions from this wallet this hour");
     let creator: string;
-    let tier: "open" | "bonded" = "open";
+    let tier: "credit" | "bonded" = "bonded";
     if (this.o.chain) {
       const st = await this.o.chain.readStream(stream);
       if (!st) throw new InputError("that stream does not exist on chain");
@@ -313,8 +336,9 @@ export class StudioSessions {
       if (!cr) throw new InputError("register your creator account before you start a session");
       if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey)) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
       creator = st.creator;
-      tier = st.mode === 1 ? "bonded" : "open";
-    } else creator = await creatorPda(r.authority, this.o.coreProgram);
+      // the payer covers a creator only against REAL stake: the creator's real bond must reach the configured minimum
+      tier = (this.o.minBondLamports ?? 0) <= 0 || (cr.bond?.real ?? 0n) >= BigInt(this.o.minBondLamports!) ? "bonded" : "credit";
+    } else creator = await creatorPda(r.authority, this.o.coreProgram); // no chain reader (a logging worker): nothing is paid, so nothing is gated
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
     const streamId = `studio-${randomBytes(6).toString("hex")}`;

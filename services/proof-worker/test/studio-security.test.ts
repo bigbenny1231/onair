@@ -44,7 +44,7 @@ describe("OFF-PROOF-BRIDGE-8/9 Studio sessions are bound to the chain", () => {
   const STREAM = A(10); const CALL = A(11); const CREATOR = A(12);
   const chain = (over: { authority?: string; callStream?: string; outcome?: number; feedKey?: string; isHouse?: boolean } = {}): ChainReader => ({
     readStream: async (a) => (a === STREAM ? { authority: over.authority ?? w.address, operator: A(0), creator: CREATOR, mode: 0, isHouse: over.isHouse ?? false } : null),
-    readCreator: async () => ({ authority: w.address, feedKey: over.feedKey ?? "Feed" }),
+    readCreator: async () => ({ authority: w.address, feedKey: over.feedKey ?? "Feed", bond: { play: 0n, real: 0n } }),
     readCall: async (a) => (a === CALL ? { stream: over.callStream ?? STREAM, openedAt: 1000, lockAt: 1012, watchStartsAt: 1012, watchEndsAt: 1042, outcome: over.outcome ?? 0 } : null),
   });
   const now = () => Math.floor(Date.now() / 1000);

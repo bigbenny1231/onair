@@ -66,7 +66,7 @@ export function callView(rec: CallRecord, base = "") {
  *   GET  /calls/:callId/proof/:hash     inclusion proof for one frame (or /proof?index=N)
  *   GET  /calls/:callId/clip            the 12 s clip cut at window close (video/mp4)
  * Studio (PROOF_STUDIO=on; wallet-signed requests from the creator's browser, see studio.ts):
- *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls
+ *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls, POST /studio/credit (prepaid frame fees of a creator without a bond)
  * Internal (Bearer PROOF_WORKER_TOKEN; indexer and Studio backend):
  *   POST   /streams          {streamId, creator?, source: {kind:"url", url} | {kind:"livekit", room, identity}}
  *   GET    /streams/:id
@@ -144,6 +144,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
+        if (method === "POST" && path === "/studio/credit") return json(res, 200, await st.addCredit(await body(req)));
         if (method === "POST" && path === "/studio/calls") return json(res, 200, callView((await st.openCall(await body(req))) as CallRecord, opts.publicBase));
         const k = /^\/studio\/streams\/([A-Za-z0-9_-]{8,128})$/.exec(path);
         if (method === "GET" && k) {

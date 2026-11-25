@@ -37,7 +37,7 @@ export interface Config {
   /** Read X-Forwarded-For (last element) from private peers only; set when the port is reachable through the proxy alone. */
   trustProxy: boolean;
   studio: {
-    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; openShare: number; walletShare: number; firstCalls: number; guaranteeShare: number; file: string };
+    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; walletShare: number; minBondLamports: number; file: string };
     ipLimit: { burst: number; refillS: number };
     ingest: "livekit" | "rtmp";
     livekitInput: "rtmp" | "whip";
@@ -125,13 +125,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             dailyLamports: num(env.PROOF_PAYER_DAILY_LAMPORTS, 500_000_000, "PROOF_PAYER_DAILY_LAMPORTS"),
             perWalletCalls: num(env.PROOF_PAYER_WALLET_DAILY_CALLS, 400, "PROOF_PAYER_WALLET_DAILY_CALLS"),
             lamportsPerCall: num(env.PROOF_PAYER_LAMPORTS_PER_CALL, 2_500_000, "PROOF_PAYER_LAMPORTS_PER_CALL", 1),
-            // the share of the day a free-to-make (Play) creator wallet may use alone, and all of them together; Real-bonded creators have the rest (1 = no bound)
-            // openShare: all Play creators together; walletShare: one of them. Every wallet's first PROOF_PAYER_FIRST_CALLS calls of a day come from a reserved
-            // slice (PROOF_PAYER_GUARANTEE_SHARE of the day) no matter what the rest used, so throwaway wallets cannot lock a newcomer out.
-            openShare: Number(env.PROOF_PAYER_OPEN_SHARE ?? 0.5) || 0.5,
-            walletShare: Number(env.PROOF_PAYER_WALLET_SHARE ?? 0.1) || 0.1,
-            firstCalls: num(env.PROOF_PAYER_FIRST_CALLS, 5, "PROOF_PAYER_FIRST_CALLS"),
-            guaranteeShare: Number(env.PROOF_PAYER_GUARANTEE_SHARE ?? 0.2) || 0.2,
+            // Free coverage needs a real on-chain creator bond of at least PROOF_PAYER_MIN_BOND_LAMPORTS (0.1 SOL; 0 = everyone is covered, for a localnet):
+            // a farm of wallets then costs real stake. One bonded wallet may use PROOF_PAYER_WALLET_SHARE of the day. A creator without a bond prepays its
+            // calls from its own wallet (POST /studio/credit), so it is never locked out and never costs the payer anything.
+            walletShare: Number(env.PROOF_PAYER_WALLET_SHARE ?? 0.2) || 0.2,
+            minBondLamports: num(env.PROOF_PAYER_MIN_BOND_LAMPORTS, 100_000_000, "PROOF_PAYER_MIN_BOND_LAMPORTS"),
             file: env.PROOF_PAYER_BUDGET_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/payer-budget.json`,
           },
           replayFile: env.PROOF_STUDIO_REPLAY_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/studio-replay.log`,
