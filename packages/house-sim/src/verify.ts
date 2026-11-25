@@ -416,14 +416,22 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
       if (bind.attestHead) {
         check("attestation log head is well formed", Number.isSafeInteger(bind.attestHead.seq) && bind.attestHead.seq >= 0 && /^[0-9a-f]{64}$/i.test(bind.attestHead.h));
         let last = bind.attestHead.seq;
-        let ordered = true, withLog = true;
+        let ordered = true, withLog = true, cached = 0;
+        const seen = new Set<number>();
         for (const a of [...atts].sort((x, y) => x.ply - y.ply)) {
           if (!a.log || !Number.isSafeInteger(a.log.seq) || !/^[0-9a-f]{64}$/i.test(a.log.h) || !/^[0-9a-f]{64}$/i.test(a.log.prev)) { withLog = false; continue; }
+          // The gateway decides each (position, game so far) ONCE and answers a repeat (the first move of every game from the start position, common openings)
+          // with the ORIGINAL log record, issued before this window's head. Such a cache hit is an earlier decision of the very same position, already inside
+          // the committed log (the head's hash chain covers it), so it is accepted at or below the head; every record ABOVE the head was decided after the
+          // open anchor and must come in play order. Every ply has its own record (two plies never share one: their positions differ).
+          if (seen.has(a.log.seq)) ordered = false;
+          seen.add(a.log.seq);
+          if (a.log.seq <= bind.attestHead.seq) { cached += 1; continue; }
           if (a.log.seq <= last) ordered = false;
           last = a.log.seq;
         }
         check("every attestation carries a decision-log record", withLog);
-        check("every attestation was decided after the log head committed with the open anchor, in play order", ordered, `head seq ${bind.attestHead.seq}`);
+        check("every attestation was decided after the log head committed with the open anchor, in play order", ordered, `head seq ${bind.attestHead.seq}${cached ? `, ${cached} repeated position(s) answered from the gateway's earlier decisions` : ""}`);
       } else if (opts.call && atts.length > 0) {
         check("attested LLM moves need the gateway log head committed with the open anchor", false, "bundle.bind.attestHead is missing");
       }

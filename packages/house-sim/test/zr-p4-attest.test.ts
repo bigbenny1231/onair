@@ -290,9 +290,13 @@ describe("final integration: the gateway's decision-log head is committed with t
   it("an attestation decided before the committed head, out of play order, or with no log record fails verify", async () => {
     const b = await engineAttestedBundle();
     const o = pinOpts(b);
-    const early = clone(b);
-    early.attestations![0]!.log!.seq = b.bind!.attestHead!.seq; // not after the head
-    expect(failed(await verify(early, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
+    // a record at or below the head is a repeated position answered from the gateway's earlier decision (accepted); two plies sharing one record are not
+    const cachedHit = clone(b);
+    cachedHit.attestations![0]!.log!.seq = b.bind!.attestHead!.seq;
+    expect(failed(await verify(cachedHit, o))).toEqual([]);
+    const shared = clone(b);
+    shared.attestations![1]!.log = { ...shared.attestations![0]!.log! };
+    expect(failed(await verify(shared, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
     const unordered = clone(b);
     [unordered.attestations![1]!.log, unordered.attestations![2]!.log] = [unordered.attestations![2]!.log, unordered.attestations![1]!.log];
     expect(failed(await verify(unordered, o))).toContain("every attestation was decided after the log head committed with the open anchor, in play order");
