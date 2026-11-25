@@ -358,6 +358,19 @@ export class OnairClient {
     } else {
       Object.assign(out, { sentinel_vault: null, sentinel_allowance: null, sentinel_treasury: null, escrow: null, grantee_auth: null, token_program: null });
     }
+    // P1-04 / N2: a house call with players that voids for no reveal slashes the operator's stake inside settle_call / void_forward (core bond vault ->
+    // dispute pool), so a house stream always carries those accounts and the legacy Token program (without them the void fails MissingCoreAccounts).
+    // A creator stream takes none of them.
+    if (stream.is_house) {
+      Object.assign(out, {
+        core_vault_auth: await this.pdas.core.vaultAuth(),
+        bond_vault: await this.pdas.core.bondVault(mode),
+        dispute_pool: await this.pdas.core.disputePool(mode),
+        token_program: TOKEN_PROGRAM,
+      });
+    } else {
+      Object.assign(out, { core_vault_auth: null, bond_vault: null, dispute_pool: null });
+    }
     return out;
   }
 

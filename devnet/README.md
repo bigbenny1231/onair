@@ -54,7 +54,10 @@ Devnet only. Nothing here may ever hold mainnet funds.
    caps in PTS: Oracle to markets 2000, Tempo to perps 1500 by default; they are set once at init, later changes are a quorum proposal)
    and `DEVNET_FUND_SOL` (JSON, SOL per operational key, e.g. `{"keeper":3}`). The coins screening key is its own key
    (`screening.json`), not the keeper's. The demo creator (`--demo-creator`) is three resumable steps (claim, bond, stream), so a
-   run that failed in between is finished by the next one.
+   run that failed in between is finished by the next one. `--real-pool` (off by default; it spends devnet SOL, about 7.2 SOL with the
+   defaults) stakes the Real resolver pool with 10 generated resolver keys at 0.5 SOL each (`resolver-real-0..9`, written to the same
+   ops key directory, mode 600) and posts the house's Real bond (2 wSOL), so Real mode can be tried without manual steps; each step is
+   skipped once done. Run it only once the deployer holds the SOL.
 5. **Put the operational keys on the server.** Decrypt `devnet/ops-keys.enc` on your own machine and copy the files to
    the servers, never into the repo or a chat:
 

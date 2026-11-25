@@ -37,11 +37,14 @@ import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairC
 import { OnairIx } from "../chain/onair-ix.ts";
 import { claimDaily, PTS } from "../dev/local.ts";
 import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
-import { createDbcConfig, SEED_PROGRAMS, setAllowance, VAULTS } from "../dev/seed.ts";
+import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, VAULTS } from "../dev/seed.ts";
 
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const LAMPORTS = 1_000_000_000;
+/** onair_calls set_house_params defaults (HOUSE_CALL_CAP_BPS 25%, HOUSE_WALLET_CAP_BPS 5%, HOUSE_RESERVE_BPS 10%, REAL_WALLET_CAP_BPS 25%, REVEAL_GRACE_DEFAULT_SECS 120). */
+export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+
 const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -59,6 +62,14 @@ export interface DevnetBootstrapOptions {
   fundSol?: Partial<typeof DEFAULT_FUND_SOL>;
   allowancePts?: Partial<typeof DEFAULT_ALLOWANCE_PTS>;
   demoCreator?: boolean;
+  /**
+   * OFF by default (it spends real devnet SOL): stakes the Real resolver pool with `realPool.resolvers` (10) generated resolver keys at
+   * `stakeSol` (0.5) each and posts the house's Real bond (`houseBondSol`, 2) in wSOL, so Real mode can be exercised without manual steps.
+   * The resolver keys are written to the same ops key directory as every other key (mode 600, reused on a re-run, never printed).
+   * Needs about resolvers x (stakeSol + 0.1) + houseBondSol + 0.1 SOL on the deployer on top of the usual funding (about 7.2 SOL by default).
+   * CLI: --real-pool. Each step is skipped once done, so a re-run only tops up what is missing.
+   */
+  realPool?: { resolvers?: number; stakeSol?: number; houseBondSol?: number };
   repoRoot?: string;
   log?: (s: string) => void;
 }
@@ -78,6 +89,8 @@ export interface DevnetBootstrapResult {
   dbcConfig: { play: string; real: string };
   accounts: { config: Record<string, string>; created: string[]; skipped: string[] };
   demoCreator?: { creator: string; stream: string };
+  /** Public addresses of the generated Real resolver keys (--real-pool); the keys themselves stay in the ops key directory. */
+  realPool?: Record<string, string>;
 }
 
 /** Writes keys under `dir` (mode 600), reusing a file that exists. Never overwrites. */
@@ -250,8 +263,48 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
     const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
     return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
   }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]));
-  await step("proof.init_real_pool", await p.proof.registryReal(), async () =>
-    client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin, mint: NATIVE_MINT, registry: await p.proof.registryReal(), stake_vault: await p.proof.stakeVaultReal() })]));
+
+  // ---- optional (--real-pool): the Real resolver pool and the house's Real bond (N10). Spends devnet SOL: off unless asked for.
+  const realPoolKeys: Record<string, string> = {};
+  if (o.realPool) {
+    const n = o.realPool.resolvers ?? 10;
+    const stake = BigInt(Math.round((o.realPool.stakeSol ?? 0.5) * LAMPORTS));
+    const bondLamports = BigInt(Math.round((o.realPool.houseBondSol ?? 2) * LAMPORTS));
+    const wsolIxs = async (wallet: KeyPairSigner, amount: bigint) => {
+      const { ix: createAta, ata } = await ensureAtaIx(client, wallet, wallet.address, NATIVE_MINT);
+      const tdata = new Uint8Array(12); tdata.set([2, 0, 0, 0]); tdata.set(u64le(amount), 4);
+      const transfer = { programAddress: SYSTEM_PROGRAM, accounts: [{ address: wallet.address, role: AccountRole.WRITABLE_SIGNER, signer: wallet }, { address: ata, role: AccountRole.WRITABLE }], data: tdata } as Instruction;
+      const sync = { programAddress: TOKEN_PROGRAM, accounts: [{ address: ata, role: AccountRole.WRITABLE }], data: Uint8Array.of(17) } as Instruction; // SyncNative
+      return { ixs: [createAta, transfer, sync], ata };
+    };
+    const topUp = async (label: string, who: string, want: bigint) => {
+      const have = BigInt((await client.rpc.getBalance(address(who)).send()).value);
+      if (have >= want) return;
+      const adminLeft = BigInt((await client.rpc.getBalance(admin.address).send()).value);
+      if (adminLeft < want - have + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(adminLeft) / LAMPORTS} SOL, cannot fund ${label} (--real-pool needs about ${n} x ${Number(stake) / LAMPORTS + 0.1} + ${Number(bondLamports) / LAMPORTS} SOL)`);
+      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(want - have), 4);
+      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(who), role: AccountRole.WRITABLE }], data } as Instruction]);
+      log(`funded ${label} ${who} with ${Number(want - have) / LAMPORTS} SOL`);
+    };
+    for (let i = 0; i < n; i++) {
+      const name = `resolver-real-${i}`;
+      const wallet = await ks.get(name);
+      realPoolKeys[name] = wallet.address;
+      await step(`proof.stake_resolver_real[${i}]`, await p.proof.resolverReal(wallet.address), async () => {
+        await topUp(name, wallet.address, stake + BigInt(LAMPORTS / 10)); // the stake plus rent for the profile, resolver and token accounts and fees
+        const { ixs } = await wsolIxs(wallet, stake);
+        await client.send([...ixs, await client.ix("onair_proof", "stake_resolver_real", {}, { wallet, from: await client.ata(wallet.address, NATIVE_MINT), registry: await p.proof.registryReal(), stake_vault: await p.proof.stakeVaultReal() })], { payer: wallet });
+      });
+    }
+    await step("core.post_bond(house, real)", async () => {
+      const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
+      return !!c && BigInt(c.bond[1] ?? 0) >= bondLamports;
+    }, async () => {
+      await topUp("house (real bond)", house.address, bondLamports + BigInt(LAMPORTS / 10));
+      const { ixs, ata } = await wsolIxs(house, bondLamports);
+      await client.send([...ixs, await client.ix("onair_core", "post_bond", { mode: 1, amount: bondLamports }, { authority: house, from: ata, bond_vault: await p.core.bondVault(1) })], { payer: house });
+    });
+  }
 
   // ---- quorum vaults: registry, the four Play vaults, Oracle -> markets and Tempo -> perps allowances
   await step("vaults.init_registry", await p.vaults.registry(), async () =>
@@ -283,6 +336,11 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
     await step(`dbc.create_config(${mode})`, dbcCfg[mode].address, () =>
       createDbcConfig(client, { dbc, config: dbcCfg[mode], quote, admin, feeClaimer, eventAuthority, curveFile, mode }));
+  // P1 round 2 (N3 / N4 / N8): the house exposure caps and the reveal grace, set to the programs' defaults explicitly so the numbers are on chain.
+  await step("calls.set_house_params", async () => {
+    const c = await client.account<{ house_call_cap_bps?: number }>("onair_calls", await p.calls.config(), "CallsConfig");
+    return !!c && Number(c.house_call_cap_bps ?? 0) > 0;
+  }, async () => client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]));
   }
   await step("coins.init_config", await client.pda("onair_coins", ["coins_config"]), async () =>
     client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
@@ -330,6 +388,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       created, skipped,
     },
     ...(demoCreator ? { demoCreator } : {}),
+    ...(o.realPool ? { realPool: realPoolKeys } : {}),
   };
 }
 
@@ -350,6 +409,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}) });
   const result = await bootstrapDevnet(client, {
     admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
+    realPool: args.includes("--real-pool") ? {} : undefined,
     feeRecipients: process.env.DEVNET_FEE_RECIPIENTS?.split(",").map((s) => s.trim()).filter(Boolean),
     fundSol: process.env.DEVNET_FUND_SOL ? JSON.parse(process.env.DEVNET_FUND_SOL) : undefined,
     allowancePts: process.env.DEVNET_ALLOWANCE_PTS ? Object.fromEntries(Object.entries(JSON.parse(process.env.DEVNET_ALLOWANCE_PTS) as Record<string, number>).map(([k, v]) => [k, BigInt(v)])) : undefined,
