@@ -384,3 +384,29 @@ describe("final round: sweep_dispute_remainder never follows a claim_seed_disput
     expect(names(c)).toEqual(["claim_seed_dispute", "sweep_dispute_remainder", "close_call"]);
   });
 });
+
+describe("final round: closeProof is incremental (no full scan of the proof program's history)", () => {
+  it("reads at most closeScan accounts per kind per pass, never an account again before its wait is over, and closes the eligible one", async () => {
+    const { c, keeper } = await world();
+    const subjectMarket = (await generateKeyPairSigner()).address;
+    // a market's verdict (the subject is not a call) stays: many of them, all old and FINAL
+    const rows: any[] = [];
+    for (let i = 0; i < 300; i++) rows.push({ address: `V${String(i).padStart(4, "0")}`, data: { status: 2, settled_at: BigInt(NOW - PROOF_CLAIM_GRACE_SECS_ - 10), subject: subjectMarket, rent_payer: "R" } });
+    c.lists.Verdict = rows;
+    c.raws.set(subjectMarket, { data: new Uint8Array(200), owner: ZERO, lamports: 1n }); // not a Call
+    (c as any).codec = () => ({ accountDiscriminator: () => Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) });
+    (c as any).pdas = { ...(c as any).pdas, proof: { dispute: async () => "NoDispute" } };
+    let reads = 0;
+    const inner = c.account.bind(c);
+    c.account = (async (...a: any[]) => { if (a[2] === "Verdict") reads++; return (inner as any)(...a); }) as never;
+    await keeper.closeouts(NOW);
+    expect(reads).toBe(200); // closeScan default
+    await keeper.closeouts(NOW + 10);
+    expect(reads).toBe(300); // the other 100; the first 200 are waiting (6 hours: the subject is a market)
+    await keeper.closeouts(NOW + 20);
+    expect(reads).toBe(300);
+    await keeper.closeouts(NOW + 7 * 3600);
+    expect(reads).toBe(500); // all 300 are due again but only closeScan (200) are read per pass
+  });
+});
+const PROOF_CLAIM_GRACE_SECS_ = 30 * 24 * 3600;

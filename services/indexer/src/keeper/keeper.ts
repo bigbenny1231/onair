@@ -629,47 +629,77 @@ export class Keeper {
    * close_dispute (ruled, no refund owed, 120 d after the ruling) and close_verdict (FINAL / OVERTURNED 30 d ago, no dispute
    * account left, subject gone or finished). The programs re-check everything; these mirrors only spare refused sends.
    */
+  private readonly proofCursor = new Map<string, string>();
+
+  /**
+   * Incremental like closeCalls: addresses only (a zero-length dataSlice), then at most `closeScan` due accounts of each kind are read in full
+   * from a rotating cursor. An account that needs nothing waits (a verdict whose subject is a live market or call: CLOSE_RECHECK_SECS times 6, a
+   * young one until its grace is over) before it is looked at again, so the cost of a pass no longer grows with the chain's history.
+   * `handle` returns the actions taken and, when nothing is due, the unix second to look again.
+   */
+  private async proofScan<T>(kind: "Panel" | "Dispute" | "Verdict", now: number, budget: { left: number }, handle: (address: string, data: T) => Promise<{ acts: KeeperAction[]; again?: number }>): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    const prefix = `proof:${kind}:`;
+    let addrs: string[];
+    try { addrs = [...new Set(await this.client.addresses("onair_proof", kind))].sort(); } catch (e) { this.log("keeper close skipped", { scan: kind, error: (e as Error).message }); return out; }
+    const live = new Set(addrs);
+    for (const k of this.closeDue.keys()) if (k.startsWith(prefix) && !live.has(k.slice(prefix.length))) this.closeDue.delete(k);
+    const due = addrs.filter((a) => (this.closeDue.get(prefix + a) ?? 0) <= now);
+    const cursor = this.proofCursor.get(kind) ?? "";
+    const start = due.findIndex((a) => a > cursor);
+    const pick = (start < 0 ? due : [...due.slice(start), ...due.slice(0, start)]).slice(0, this.opt.closeScan);
+    if (pick.length) this.proofCursor.set(kind, pick[pick.length - 1]!);
+    for (const address of pick) {
+      if (budget.left <= 0) break;
+      try {
+        const data = await this.client.account<T>("onair_proof", address, kind);
+        if (!data) { this.closeDue.set(prefix + address, now + CLOSE_RECHECK_SECS); continue; }
+        const r = await handle(address, data);
+        out.push(...r.acts);
+        this.closeDue.set(prefix + address, r.acts.length ? 0 : Math.max(now + CLOSE_RECHECK_SECS, r.again ?? 0));
+      } catch (e) {
+        this.closeDue.set(prefix + address, now + CLOSE_RECHECK_SECS);
+        this.log("keeper close skipped", { [kind.toLowerCase()]: address, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
   private async closeProof(now: number, budget: { left: number }): Promise<KeeperAction[]> {
     const out: KeeperAction[] = [];
     const settled = (v: VerdictAccount) => v.status === VERDICT_STATUS.FINAL || v.status === VERDICT_STATUS.OVERTURNED;
-    for (const { address: panel, data: p } of await this.client.accounts<PanelAccount & { rent_payer: string }>("onair_proof", "Panel")) {
-      if (budget.left <= 0) break;
-      try {
-        if (!p.tallied || now < Number(p.closes_at) + PROOF_CLAIM_GRACE_SECS) continue;
-        const full = p.members.length >= 16 ? 0xffff : (1 << p.members.length) - 1;
-        if ((p.settled_mask & full) !== full) continue;
-        const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
-        if (!v || !settled(v)) continue;
-        budget.left--;
-        out.push(await this.act("close_panel", panel, async () => [await this.closeIx.closePanel({ panel, verdict: p.verdict, rentReceiver: p.rent_payer })], 150_000));
-      } catch (e) { this.log("keeper close skipped", { panel, error: (e as Error).message }); }
-    }
-    for (const { address: dispute, data: d } of await this.client.accounts<DisputeAccount & { refund_owed: bigint; ruled_at: bigint }>("onair_proof", "Dispute")) {
-      if (budget.left <= 0) break;
-      try {
-        if (d.status === DISPUTE_STATUS.OPEN || BigInt(d.refund_owed ?? 0n) !== 0n || !Number(d.ruled_at) || now < Number(d.ruled_at) + DISPUTE_CLOSE_GRACE_SECS) continue;
-        budget.left--;
-        out.push(await this.act("close_dispute", dispute, async () => [await this.closeIx.closeDispute({ dispute, disputer: d.disputer })], 150_000));
-      } catch (e) { this.log("keeper close skipped", { dispute, error: (e as Error).message }); }
-    }
-    for (const { address: verdict, data: v } of await this.client.accounts<VerdictAccount & { rent_payer: string }>("onair_proof", "Verdict")) {
-      if (budget.left <= 0) break;
-      try {
-        if (!settled(v) || now < Number(v.settled_at) + PROOF_CLAIM_GRACE_SECS) continue;
-        if (await this.client.existsOwned("onair_proof", await this.client.pdas.proof.dispute(verdict))) continue; // closed first (120 d)
-        const raw = await this.client.fetchRaw(v.subject);
-        // the subject must be gone, or a finished call (the program reads Call.phase >= 2): a market or a live call keeps its verdict
-        const gone = !raw;
-        let finishedCall = false;
-        if (raw && raw.data.length > CALL_PHASE_OFFSET) {
-          const disc = this.client.codec("onair_calls").accountDiscriminator("Call");
-          finishedCall = disc.every((b, i) => raw.data[i] === b) && raw.data[CALL_PHASE_OFFSET]! >= 2;
-        }
-        if (!gone && !finishedCall) continue;
-        budget.left--;
-        out.push(await this.act("close_verdict", verdict, async () => [await this.closeIx.closeVerdict({ verdict, subject: v.subject, rentReceiver: v.rent_payer })], 150_000));
-      } catch (e) { this.log("keeper close skipped", { verdict, error: (e as Error).message }); }
-    }
+    out.push(...(await this.proofScan<PanelAccount & { rent_payer: string }>("Panel", now, budget, async (panel, p) => {
+      const at = Number(p.closes_at) + PROOF_CLAIM_GRACE_SECS;
+      if (!p.tallied || now < at) return { acts: [], again: p.tallied ? at : undefined };
+      const full = p.members.length >= 16 ? 0xffff : (1 << p.members.length) - 1;
+      if ((p.settled_mask & full) !== full) return { acts: [] };
+      const v = await this.client.account<VerdictAccount>("onair_proof", p.verdict, "Verdict");
+      if (!v || !settled(v)) return { acts: [] };
+      budget.left--;
+      return { acts: [await this.act("close_panel", panel, async () => [await this.closeIx.closePanel({ panel, verdict: p.verdict, rentReceiver: p.rent_payer })], 150_000)] };
+    })));
+    out.push(...(await this.proofScan<DisputeAccount & { refund_owed: bigint; ruled_at: bigint }>("Dispute", now, budget, async (dispute, d) => {
+      const at = Number(d.ruled_at) + DISPUTE_CLOSE_GRACE_SECS;
+      if (d.status === DISPUTE_STATUS.OPEN || BigInt(d.refund_owed ?? 0n) !== 0n || !Number(d.ruled_at) || now < at) return { acts: [], again: Number(d.ruled_at) ? at : undefined };
+      budget.left--;
+      return { acts: [await this.act("close_dispute", dispute, async () => [await this.closeIx.closeDispute({ dispute, disputer: d.disputer })], 150_000)] };
+    })));
+    out.push(...(await this.proofScan<VerdictAccount & { rent_payer: string }>("Verdict", now, budget, async (verdict, v) => {
+      const at = Number(v.settled_at) + PROOF_CLAIM_GRACE_SECS;
+      if (!settled(v) || now < at) return { acts: [], again: settled(v) ? at : undefined };
+      if (await this.client.existsOwned("onair_proof", await this.client.pdas.proof.dispute(verdict))) return { acts: [] }; // closed first (120 d)
+      const raw = await this.client.fetchRaw(v.subject);
+      // the subject must be gone, or a finished call (the program reads Call.phase >= 2): a market or a live call keeps its verdict
+      const gone = !raw;
+      let finishedCall = false;
+      if (raw && raw.data.length > CALL_PHASE_OFFSET) {
+        const disc = this.client.codec("onair_calls").accountDiscriminator("Call");
+        finishedCall = disc.every((b, i) => raw.data[i] === b) && raw.data[CALL_PHASE_OFFSET]! >= 2;
+      }
+      if (!gone && !finishedCall) return { acts: [], again: now + 6 * CLOSE_RECHECK_SECS };
+      budget.left--;
+      return { acts: [await this.act("close_verdict", verdict, async () => [await this.closeIx.closeVerdict({ verdict, subject: v.subject, rentReceiver: v.rent_payer })], 150_000)] };
+    })));
     return out;
   }
 
@@ -682,7 +712,7 @@ export class Keeper {
     for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) addrs.push(...(await this.client.addresses("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])));
     const live = new Set(addrs);
     addrs.splice(0, addrs.length, ...[...live].sort());
-    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !k.startsWith("coin:") && !k.startsWith("damm:") && !live.has(k)) this.closeDue.delete(k);
+    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !k.startsWith("coin:") && !k.startsWith("damm:") && !k.startsWith("proof:") && !live.has(k)) this.closeDue.delete(k);
     if (!addrs.length) return out;
     const due = addrs.filter((a) => (this.closeDue.get(a) ?? 0) <= now);
     const start = due.findIndex((a) => a > this.callCursor);
