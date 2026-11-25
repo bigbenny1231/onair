@@ -28,6 +28,7 @@ export default function Home() {
     <>
       <Hero />
       <Page className="relative z-10 -mt-4 space-y-24 md:-mt-8 md:space-y-32">
+        <StartShow />
         <ClosingSoon />
         <Deferred h={900}><Trending /></Deferred>
         <Deferred h={800}><LiveGrid /></Deferred>
@@ -50,6 +51,16 @@ function Deferred({ children, h }: { children: React.ReactNode; h: number }) {
     io.observe(el); return () => io.disconnect();
   }, []);
   return <div ref={ref} style={on ? undefined : { minHeight: h }}>{on ? children : null}</div>;
+}
+
+/* ================= START YOUR SHOW ================= */
+function StartShow() {
+  return (
+    <section className="surface flex flex-col gap-4 rounded-[24px] p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6 md:p-7">
+      <p className="min-w-0 text-[17px] font-semibold leading-snug tracking-[-0.01em] text-fg-1 md:text-[20px]">Go live, put calls on air and launch your own Show Coin.</p>
+      <Link to="/studio" className="w-full shrink-0 sm:w-auto"><Button variant="tally" size="lg" className="w-full sm:w-auto"><Icon name="studio" size={16} />Start your show</Button></Link>
+    </section>
+  );
 }
 
 /* ================= HERO ================= */

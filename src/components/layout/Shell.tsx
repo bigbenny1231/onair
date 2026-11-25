@@ -70,9 +70,10 @@ export function Header() {
         )}
         <div className="ml-auto flex items-center gap-2 md:gap-3">
           <button onClick={() => setPalette(true)} className="hidden h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-line-1 bg-white/[.03] px-2.5 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex xl:justify-start xl:pl-3 xl:pr-2" aria-label="Search (Command K)"><Icon name="command" size={14} /><span className="hidden items-center gap-2 xl:flex"><span>Search streams, markets…</span><Kbd>⌘K</Kbd></span></button>
+          {!studio && <Link to="/studio" aria-label="Go live" className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-tally-soft px-2.5 text-[13px] font-semibold text-tally transition hover:bg-tally/15 md:hidden"><Icon name="live" size={14} /><span className="hidden min-[400px]:inline">Go live</span></Link>}
           <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Icon name="command" size={17} /></button>
           {studio ? <button onClick={() => nav("/")} aria-label="Viewer" className="hidden h-9 shrink-0 items-center md:flex gap-1.5 rounded-full border border-line-1 px-2.5 text-[13px] font-semibold text-fg-2 hover:text-fg-1 xl:px-3"><Icon name="arrowLeft" size={14} /><span className="hidden xl:inline">Viewer</span></button>
-            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Create</Link>}
+            : <Link to="/studio" className="hidden h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-tally-soft px-3 text-[13px] font-semibold text-tally transition hover:bg-tally/15 md:flex"><Icon name="live" size={14} />Go live</Link>}
           <ModeSwitch />
           <span className="hidden sm:block"><Balance /></span>
         </div>
