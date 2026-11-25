@@ -45,8 +45,8 @@ export interface ScreeningResult {
   bound?: { description: string; uri: string | null; metadataSha256: string | null; imageSha256: string | null; links: string[]; contentAddressed: boolean };
   /** The URI that was screened (the one the coin registers with). */
   uri?: string;
-  /** P3-07: the digest register_coin must repeat (sha256 of the metadata and image digests); null when nothing was fetched. */
-  contentHash?: string | null;
+  /** P3-07: the digest register_coin must repeat (sha256 of the metadata and image digests). */
+  contentHash?: string;
 }
 
 /** Names that would read as Onair, Sntry, Solana or a house channel. */
@@ -255,7 +255,7 @@ export class ScreeningSwarm {
     const attestable = c.creatorBonded && !c.creatorExcluded;
     if (status !== "held" && attestable) {
       const contentHash = contentHashHex(bound);
-      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}), ...(contentHash ? { contentHash } : {}) };
+      const args = { mint: c.mint, passed: status === "passed", resultHash: hash, creator: c.creator, ...(c.uri !== undefined ? { metaHash: metaHashHex(c.name, c.symbol, c.uri) } : {}), contentHash };
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
       } catch (err) {
@@ -337,12 +337,13 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 /**
  * onair_coins content_hash (P3-07): sha256(metadata JSON sha256 | image sha256) as 64 hex. A missing image counts as 32 zero bytes.
  * attest_screening stores it, register_coin must repeat it and Coin.content_hash keeps it, so a client that fetches the URI
- * again compares the bytes it got with the chain. Null when the metadata was never fetched (nothing to bind).
+ * again compares the bytes it got with the chain. A coin whose metadata was never fetched binds the zero digests (a fixed value), so Coin.content_hash still exists.
  */
-export function contentHashHex(bound: { metadataSha256: string | null; imageSha256: string | null } | undefined): string | null {
-  if (!bound?.metadataSha256) return null;
-  const img = bound.imageSha256 ? Buffer.from(bound.imageSha256, "hex") : Buffer.alloc(32);
-  return createHash("sha256").update(Buffer.concat([Buffer.from(bound.metadataSha256, "hex"), img])).digest("hex");
+export function contentHashHex(bound: { metadataSha256: string | null; imageSha256: string | null } | undefined): string {
+  // nothing fetched (no uri, or the host did not answer) binds the zero digests: a fixed, non-zero value (the program refuses an all-zero hash)
+  const meta = bound?.metadataSha256 ? Buffer.from(bound.metadataSha256, "hex") : Buffer.alloc(32);
+  const img = bound?.imageSha256 ? Buffer.from(bound.imageSha256, "hex") : Buffer.alloc(32);
+  return createHash("sha256").update(Buffer.concat([meta, img])).digest("hex");
 }
 
 /** onair_coins meta_hash: sha256(name || 0 || symbol || 0 || uri), as 64 hex. register_coin checks it. */

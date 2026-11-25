@@ -161,7 +161,7 @@ describe.skipIf(!ENABLED)("Creator Studio on solana-test-validator", () => {
     const precompile: Instruction = { programAddress: address("Ed25519SigVerify111111111111111111111111111"), accounts: [], data: bridgeProto.ed25519InstructionData(bridge.publicKey, sig, msg) };
     // Wave 1e: the subject call and its Stream trail the IDL accounts (the program checks the verdict's mode).
     const settleFeed = withRemaining(proofClient.getSettleFeedInstruction({
-      payer: keeper, proofConfig: await pda.proof.config(), creator: creatorPda, verdict: await pda.proof.verdict(creatorPda, address(q1.callId)), instructions: INSTRUCTIONS_SYSVAR,
+      payer: keeper, proofConfig: await pda.proof.config(), creator: creatorPda, verdict: await pda.proof.verdict(creatorPda, address(q1.callId)), floorShard: await pda.proof.floorFor(address(q1.callId)), instructions: INSTRUCTIONS_SYSVAR,
       subject: address(q1.callId), grade: GRADE.FEED, mode: 0, outcome: OUTCOME.YES, evidenceRoot: evidence, drandRound: 0n,
     }, { programAddress: PROGRAM_IDS.proof }), await verdictSubjectAccounts(o.read, address(q1.callId)));
     await send([precompile, settleFeed], keeper);

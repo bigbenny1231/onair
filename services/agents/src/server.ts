@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { canonicalJson } from "./canonical.js";
 import type { Logger } from "./log.js";
 import { EventError, type Runner } from "./runner.js";
+import { contentHashHex } from "./screening/swarm.js";
 import bs58 from "bs58";
 import { clientIp as peerKey } from "./clientip.js";
 import { corsHeaders, DailyCap, RateLimiter, ReplayGuard, TextStore, verifyMintPossession, verifyStudioRequest, type CreatorFactsReader, type MintStatusReader } from "./studio.js";
@@ -214,7 +215,7 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
           inFlight++;
           try { recheck = await runner.swarm.recheckMetadata(sm[1]!); } finally { inFlight--; }
         }
-        return send(res, 200, { mint: rec.mint, status: rec.status, resultHash: rec.resultHash, uri: rec.uri ?? null, bound: rec.bound ?? null, checks: rec.checks, tx: rec.tx ?? null, ...(recheck ? { recheck } : {}) }, cors);
+        return send(res, 200, { mint: rec.mint, status: rec.status, resultHash: rec.resultHash, uri: rec.uri ?? null, bound: rec.bound ?? null, contentHash: rec.contentHash ?? (rec.bound ? contentHashHex(rec.bound) : null), checks: rec.checks, tx: rec.tx ?? null, ...(recheck ? { recheck } : {}) }, cors);
       }
       if (!authorized(req, token)) return send(res, 401, { error: "unauthorized" });
       if (req.method === "POST" && url.pathname === "/events") return send(res, 200, await runner.handle(await body(req)));

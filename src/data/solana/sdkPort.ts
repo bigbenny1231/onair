@@ -538,17 +538,19 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const owner = signer();
       const p = await read.perpPosition(A(position)); const pm = p && (await read.perpMarket(p.market));
       if (!pm) throw new Error("Position not found");
-      const closeIxs = async () => [await actions.trade.pokeMarkIx(read, p.market), ...(await actions.trade.closePerpIx(read, { owner, position: A(position) }))];
-      // The program has no payout floor on a close, so the dry run is the limit (RT-E-8): refuse when it pays out less than the user's tolerance allows
-      // from what they saw. An exit is never blocked just because a dry run is unavailable.
+      const closeIxs = async (minPayout?: bigint) => [await actions.trade.pokeMarkIx(read, p.market), ...(await actions.trade.closePerpIx(read, { owner, position: A(position), minPayout }))];
+      // P2-03 / P6-12: close_with_limit puts the payout floor on chain. The floor comes from the payout the user saw (the on-screen quote), less their
+      // slippage tolerance; with no quote it is the dry run's payout less the tolerance. An exit is never blocked just because a dry run is unavailable.
       const refKey = `pc|${position}`;
       const seen = refGet(refKey);
+      let floor: bigint | undefined;
       try {
         const gain = await simGain(await closeIxs(), owner, await tokenAddr(owner.address, pm.mint), await tokenBal(owner.address, pm.mint), 400_000);
         if (seen !== undefined && gain * 10_000n < seen * BigInt(10_000 - slippageBps())) { refs.delete(refKey); throw new Error("The payout moved against you since you saw it. Nothing was sent. Check the position and try again."); }
         refPut(refKey, gain);
-      } catch (e) { if (seen !== undefined && /moved against you/.test((e as Error).message)) throw e; }
-      const { r, delta } = await withDelta(owner.address, pm.mint, async () => retryLagging(async () => send(await closeIxs())));
+        floor = ((seen ?? gain) * BigInt(10_000 - slippageBps())) / 10_000n;
+      } catch (e) { if (seen !== undefined && /moved against you/.test((e as Error).message)) throw e; floor = seen !== undefined ? (seen * BigInt(10_000 - slippageBps())) / 10_000n : undefined; }
+      const { r, delta } = await withDelta(owner.address, pm.mint, async () => retryLagging(async () => send(await closeIxs(floor))));
       refs.delete(refKey);
       return { ...r, out: delta, unwrapped: await unwrapIfReal(m) };
     },
@@ -726,7 +728,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const coin = await pda.coins.coin(A(mint));
       const v = await read.vote(A(vote));
       if (!v) throw new Error("This vote is not on chain");
-      return send([await (kind === "base" ? actions.coins.holderBaseSpendIx(read, { coin, vote: A(vote), destination: v.target }) : actions.coins.fundSpendIx(read, { coin, vote: A(vote), destination: v.target }))]);
+      return send([await (kind === "base" ? actions.coins.holderBaseSpendIx(read, { coin, vote: A(vote), destination: v.target, payer: signer() }) : actions.coins.fundSpendIx(read, { coin, vote: A(vote), destination: v.target, payer: signer() }))]);
     },
   };
 

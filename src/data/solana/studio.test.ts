@@ -255,7 +255,7 @@ describe("Bond", () => {
 });
 
 describe("Launch coin", () => {
-  const passed = (b: any) => ({ body: { status: "passed", checks: [{ id: "creator_bonded", pass: true }], signer: "Screen1111", tx: "attest-sig", reasons: [], echo: JSON.parse(b.message) } });
+  const passed = (b: any) => ({ body: { status: "passed", checks: [{ id: "creator_bonded", pass: true }], signer: "Screen1111", tx: "attest-sig", contentHash: "ab".repeat(32), reasons: [], echo: JSON.parse(b.message) } });
 
   it("signs the agents audience into screen_coin when configured (409 and 503 answers reach the error toast as thrown messages)", async () => {
     let seen: any;

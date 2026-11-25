@@ -260,7 +260,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
       const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
       const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));
-      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[] }>(
+      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[]; contentHash?: string }>(
         `${d.agentsUrl}/studio/screen-coin`, { ...signedReq, mintSignature },
       );
       set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
@@ -268,7 +268,9 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (r.status === "held" || !r.tx) throw new Error("Screening is holding this coin for review; nothing was launched");
       yield { step: "Name and ticker screened", ok: true };
       yield { step: `Screening attested on chain by ${short(r.signer ?? "")}`, ok: true };
-      const reg = await port.registerCoin({ mint, mode: md, name, symbol: sym, uri });
+      // P3-07 / P6-09: register_coin repeats the digest the screener attested (sha256 of the metadata and image bytes it judged).
+      if (!r.contentHash || !/^[0-9a-f]{64}$/.test(r.contentHash)) throw new Error("Screening did not return the content digest it attested; nothing was launched");
+      const reg = await port.registerCoin({ mint, mode: md, name, symbol: sym, uri, contentHash: unhex(r.contentHash) });
       yield { step: "Coin registered with onair_coins", ok: true };
       yield { step: "DBC pool opened", ok: true };
       set({ coinLaunched: sym });
@@ -426,7 +428,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         quietRefresh();
         return input.template === "perp" && r.perp
           ? { kind: "perp", id: r.perp, tx: r.perpTx ?? r.signature, title: "Season perp is on air", body: "Opened with liquidity from the Oracle vault; holders can long or short it" }
-          : { kind: "market", id: r.market, tx: r.signature, title: "Market is on air", body: "Opened with liquidity from the Oracle vault" };
+          : { kind: "market", id: r.market, tx: r.signature, title: "Market is on air", body: [r.seededNote ?? "Opened with liquidity from the Oracle vault", r.perpBlocked].filter(Boolean).join(". ") };
       }
       case "show": {
         loadPack();
