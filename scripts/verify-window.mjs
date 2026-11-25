@@ -168,7 +168,8 @@ if (chain) {
   if (chain.evidenceRoot) say(lower(chain.evidenceRoot) === lower(r.checkpointRoot ?? ""), "the checkpoint root is the evidence root of the verdict on chain");
   if (chain.outcome) {
     // the house signed (and the replay reproduces) the ORIGINAL outcome: once a dispute overturned the verdict (status 4) the chain holds the corrected one
-    const overturned = Number(chain.verdictStatus) === 4 && !!chain.originalOutcome;
+    // R4 (NF-A): a LAPSED dispute (FINAL, VOID over an original YES / NO) settles the call on the original outcome too
+    const overturned = !!chain.originalOutcome && (Number(chain.verdictStatus) === 4 || (Number(chain.verdictStatus) === 2 && chain.outcome === "VOID" && chain.originalOutcome !== "VOID"));
     const expected = overturned ? chain.originalOutcome : chain.outcome;
     say(expected === r.outcome, `the replay ends ${r.outcome} and the verdict on chain is ${chain.outcome}${overturned ? ` (overturned by a dispute; the house signed ${chain.originalOutcome}, which is what the replay is compared with)` : ""}`);
   }

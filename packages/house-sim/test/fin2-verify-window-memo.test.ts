@@ -62,6 +62,11 @@ describe("authenticateMemoTx / checkDayMemoChain / houseSignedOutcome (pure)", (
     expect(houseSignedOutcome({ status: 4, outcome: 2, original_outcome: 1 })).toBe("YES");
     expect(houseSignedOutcome({ status: 4, outcome: 2, original_outcome: 0 })).toBe("NO");
   });
+  it("a lapsed dispute (FINAL, VOID over YES / NO) settles on the original outcome (R4 NF-A)", () => {
+    expect(houseSignedOutcome({ status: 2, outcome: 3, original_outcome: 1 })).toBe("YES");
+    expect(houseSignedOutcome({ status: 2, outcome: 3, original_outcome: 2 })).toBe("NO");
+    expect(houseSignedOutcome({ status: 2, outcome: 3, original_outcome: 0 })).toBe("VOID");
+  });
 });
 
 async function world() {

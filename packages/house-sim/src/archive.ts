@@ -124,8 +124,12 @@ export function checkDayMemoChain(rows: SignatureRow[], day: string, signature: 
   return { ok: true, detail: `the only digest memo of ${day} in the scanned history`, note: mine.prevRoot === "0".repeat(64) ? "no earlier digest in the scanned history (prevRoot is the zero root: the first day)" : "no earlier digest in the scanned history to check prevRoot against" };
 }
 
-/** The outcome the house's replay must end in: the verdict's ORIGINAL outcome once a dispute overturned it, else the verdict's outcome. */
+/**
+ * The outcome the house's replay must end in: the verdict's ORIGINAL outcome once a dispute overturned it, or once a dispute LAPSED (R4 NF-A: FINAL, outcome VOID,
+ * original YES / NO: the call then settles on the original outcome), else the verdict's outcome.
+ */
 export function houseSignedOutcome(v: { status: number; outcome: number; original_outcome?: number }): "YES" | "NO" | "VOID" | "" {
-  const code = v.status === 4 && Number(v.original_outcome ?? 0) ? Number(v.original_outcome) : Number(v.outcome);
+  const orig = Number(v.original_outcome ?? 0);
+  const code = (v.status === 4 && orig) || (v.status === 2 && Number(v.outcome) === 3 && (orig === 1 || orig === 2)) ? orig : Number(v.outcome);
   return (["", "YES", "NO", "VOID"][code] ?? "") as "YES" | "NO" | "VOID" | "";
 }
