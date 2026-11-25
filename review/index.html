@@ -101,7 +101,7 @@ function fixedCoverAtEnd(doc, win, route) {
 }
 async function load(route) {
   f.src = "about:blank"; await sleep(60);
-  await new Promise(r => { f.onload = r; f.src = base + "?nosting#" + route; setTimeout(r, 7000); });
+  await new Promise(r => { f.onload = r; f.src = base + "?nosting&t=" + Date.now() + "#" + route; setTimeout(r, 7000); });
   await sleep(2800);
   return f.contentWindow;
 }
