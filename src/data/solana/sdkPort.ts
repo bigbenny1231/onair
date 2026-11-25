@@ -436,7 +436,9 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       const pool = coin && (await read.virtualPool(coin.pool));
       if (!coin || !pool) return undefined;
       const cfg = await read.poolConfig(coin.dbcConfig).catch(() => null);
-      const dbc = cfg ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
+      // A migrated or full pool no longer swaps on its curve: its quote is not exact (undefined falls back to the estimate and the label drops).
+      const done = pool.poolState.isMigrated !== 0 || (cfg ? pool.poolState.quoteReserve >= cfg.migrationQuoteThreshold : false);
+      const dbc = cfg && !done ? dbcMath.dbcView(cfg, { sqrtPrice: pool.poolState.sqrtPrice }) : undefined;
       return { quoteReserve: pool.poolState.quoteReserve, ...(dbc ? { dbc } : {}) };
     },
     async verdict(subject) {

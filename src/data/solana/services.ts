@@ -417,6 +417,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
   /** The pool's own curve, fee and price when it was read and its fee is the flat base fee: quotes from it are exact (P6-23), the rest are estimates. */
   const dbcViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
   const QUOTE_PER_SOL: Record<Mode, number> = { play: 1e8, real: 1e9 };
+  /** A decimal amount in whole units as an exact integer of base units (no float multiplication): 0.29 SOL is 290_000_000, not 289_999_999. */
+  const baseUnits = (x: number, perUnit: number): bigint => {
+    const dec = Math.round(Math.log10(perUnit));
+    const [i, f = ""] = Math.max(0, x).toFixed(dec).split(".");
+    return BigInt(i! + f.padEnd(dec, "0").slice(0, dec));
+  };
   /** Inverse of the curve's area: SOL raised = 1e-2 x s^2.6 / 2.6 (s in millions, onair_math curve.rs). */
   const supplyAtRaise = (raisedSol: number) => Math.pow(Math.max(0, raisedSol) * 2.6 * 100, 1 / 2.6);
   async function refreshSupply(sym: string, md: Mode) {
@@ -598,7 +604,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const v = dbcViews.get(sym);
     const mdq = mode.get();
     if (v && solIn > 0) {
-      const r = dbcMath.dbcBuy(v, BigInt(Math.floor(solIn * QUOTE_PER_SOL[mdq])));
+      const r = dbcMath.dbcBuy(v, baseUnits(solIn, QUOTE_PER_SOL[mdq]));
       if (r) {
         const tokens = Number(r.out) / 10 ** COIN_DECIMALS;
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
@@ -616,7 +622,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
     const v = dbcViews.get(sym);
     if (v && tokens > 0) {
-      const r = dbcMath.dbcSell(v, BigInt(Math.floor(tokens * 10 ** COIN_DECIMALS)));
+      const r = dbcMath.dbcSell(v, baseUnits(tokens, 10 ** COIN_DECIMALS));
       if (r) {
         const sol = Number(r.out) / QUOTE_PER_SOL[mode.get()];
         const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
