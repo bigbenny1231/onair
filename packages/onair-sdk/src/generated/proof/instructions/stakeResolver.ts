@@ -310,7 +310,7 @@ export async function getStakeResolverInstructionAsync<
   if (!accounts.profile.value) {
     accounts.profile.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([112, 114, 111, 102, 105, 108, 101]),
@@ -327,7 +327,7 @@ export async function getStakeResolverInstructionAsync<
   if (!accounts.excluded.value) {
     accounts.excluded.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([101, 120, 99, 108, 117, 100, 101, 100]),

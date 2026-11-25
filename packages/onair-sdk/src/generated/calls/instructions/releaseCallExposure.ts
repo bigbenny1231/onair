@@ -56,7 +56,7 @@ export type ReleaseCallExposureInstruction<
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -239,7 +239,7 @@ export function getReleaseCallExposureInstruction<
   // Resolve default values.
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
 
   return Object.freeze({

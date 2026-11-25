@@ -68,7 +68,7 @@ export type ClaimDisputePayoutInstruction<
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -360,7 +360,7 @@ export async function getClaimDisputePayoutInstructionAsync<
   if (!accounts.dispute.value) {
     accounts.dispute.value = await getProgramDerivedAddress({
       programAddress:
-        "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">,
+        "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([100, 105, 115, 112, 117, 116, 101]),
@@ -377,7 +377,7 @@ export async function getClaimDisputePayoutInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -392,7 +392,7 @@ export async function getClaimDisputePayoutInstructionAsync<
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
 
   return Object.freeze({
@@ -684,7 +684,7 @@ export function getClaimDisputePayoutInstruction<
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
 
   return Object.freeze({

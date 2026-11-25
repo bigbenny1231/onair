@@ -1,5 +1,5 @@
 {
-  "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+  "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   "metadata": {
     "name": "quorum_vaults",
     "version": "0.1.0",
@@ -583,7 +583,7 @@
           "docs": [
             "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
           ],
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "program_data"

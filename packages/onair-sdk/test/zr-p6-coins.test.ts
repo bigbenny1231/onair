@@ -12,9 +12,9 @@ const names = (ix: string) => idl.instructions.find((i) => i.name === ix)!.accou
 
 const W = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
 const CREATOR = address("4qXyczAr5DuBVaHUwmZT5Xt6hgQ6RwqBYcFGtrv8QEph");
-const BASE = address("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ");
-const POOL = address("4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug");
-const DBCCFG = address("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+const BASE = address("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q");
+const POOL = address("BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy");
+const DBCCFG = address("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho");
 
 async function fixture() {
   const coin = await pda.coins.coin(BASE);

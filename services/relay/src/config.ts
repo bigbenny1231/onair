@@ -84,7 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     chatRefillMs: Number(env.RELAY_CHAT_REFILL_MS ?? 2000),
     chatMaxLen: Number(env.RELAY_CHAT_MAX_LEN ?? 280),
     publicOrigin: normalizeRelayOrigin(env.RELAY_PUBLIC_ORIGIN),
-    proofProgramId: env.ONAIR_PROOF_PROGRAM_ID ?? programIdFrom(env.ONAIR_PROGRAM_IDS) ?? "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+    proofProgramId: env.ONAIR_PROOF_PROGRAM_ID ?? programIdFrom(env.ONAIR_PROGRAM_IDS) ?? "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
     settleToken: env.RELAY_SETTLE_TOKEN ?? "",
     settleUrl: env.RELAY_SETTLE_URL ?? "",
     corsOrigin: env.RELAY_CORS_ORIGIN ?? "",

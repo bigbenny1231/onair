@@ -150,7 +150,7 @@ describe("P5-08 relay archives signed house events", () => {
   it("is served at /house/archive/<channel>/<windowId>.json (404 for unknown)", async () => {
     const h = new HouseHub({ feedUrl: "", httpUrl: "", log });
     window(h, 7);
-    const server = createRelayServer({ house: h, chat: new ChatHub({ origin: "wss://r.test", moderator: new LoggingModerator(log), burst: 5, refillMs: 1000, maxLen: 100, log }), bridge: new BridgeHub({ indexer: { enabled: false } as any, rooms: { publish: () => {} }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log }), settleToken: "t", corsOrigin: "", maxSocketsPerIp: 8, log });
+    const server = createRelayServer({ house: h, chat: new ChatHub({ origin: "wss://r.test", moderator: new LoggingModerator(log), burst: 5, refillMs: 1000, maxLen: 100, log }), bridge: new BridgeHub({ indexer: { enabled: false } as any, rooms: { publish: () => {} }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log }), settleToken: "t", corsOrigin: "", maxSocketsPerIp: 8, log });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {
@@ -174,7 +174,7 @@ describe("P5-16 the published fixture feed key", () => {
   });
   function hub(allow?: boolean) {
     let asked = 0;
-    const h = new BridgeHub({ allowFixtureKey: allow, indexer: { enabled: true, creatorByFeedKey: async () => (asked++, undefined) } as any, rooms: { publish: () => {} }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log });
+    const h = new BridgeHub({ allowFixtureKey: allow, indexer: { enabled: true, creatorByFeedKey: async () => (asked++, undefined) } as any, rooms: { publish: () => {} }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log });
     return { h, asked: () => asked };
   }
   it("BridgeHub.open refuses it by default, before any indexer lookup", async () => {

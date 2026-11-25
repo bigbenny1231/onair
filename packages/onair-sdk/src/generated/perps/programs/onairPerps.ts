@@ -87,7 +87,7 @@ import {
 import { findEscrowPda, findGranteeAuthPda, findPerpMarketPda } from "../pdas";
 
 export const ONAIR_PERPS_PROGRAM_ADDRESS =
-  "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH" as Address<"52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH">;
+  "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC" as Address<"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC">;
 
 export enum OnairPerpsAccount {
   PerpMarket,
@@ -356,7 +356,7 @@ export function identifyOnairPerpsInstruction(
 }
 
 export type ParsedOnairPerpsInstruction<
-  TProgram extends string = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH",
+  TProgram extends string = "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC",
 > =
   | ({
       instructionType: OnairPerpsInstruction.Close;

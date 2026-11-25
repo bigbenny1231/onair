@@ -68,7 +68,7 @@ export type PlaceCallInstruction<
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -372,7 +372,7 @@ export function getPlaceCallInstruction<
   // Resolve default values.
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =

@@ -7,7 +7,7 @@ use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 
-declare_id!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+declare_id!("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho");
 
 // Generated from idls/pm_amm_cpi.json, the subset of the upstream IDL we call (see
 // scripts/chain/trim_pm_amm_idl.py); idls/pm_amm.json is the full upstream IDL.

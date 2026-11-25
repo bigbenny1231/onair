@@ -8,7 +8,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{transfer_checked, TransferChecked};
 use onair_math::calls as m;
 
-declare_id!("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo");
+declare_id!("7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk");
 
 pub mod contexts;
 pub mod errors;

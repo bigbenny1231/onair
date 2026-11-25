@@ -63,7 +63,7 @@ export type InitConfigInstruction<
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TAccountProgram extends string | AccountMeta<string> =
-    "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+    "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
   TAccountProgramData extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
@@ -233,7 +233,7 @@ export async function getInitConfigInstructionAsync<
   }
   if (!accounts.program.value) {
     accounts.program.value =
-      "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+      "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW" as Address<"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW">;
   }
 
   return Object.freeze({
@@ -377,7 +377,7 @@ export function getInitConfigInstruction<
   }
   if (!accounts.program.value) {
     accounts.program.value =
-      "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+      "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW" as Address<"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW">;
   }
 
   return Object.freeze({

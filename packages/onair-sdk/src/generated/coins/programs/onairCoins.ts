@@ -189,7 +189,7 @@ import {
 } from "../pdas";
 
 export const ONAIR_COINS_PROGRAM_ADDRESS =
-  "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+  "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW" as Address<"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW">;
 
 export enum OnairCoinsAccount {
   Coin,
@@ -962,7 +962,7 @@ export function identifyOnairCoinsInstruction(
 }
 
 export type ParsedOnairCoinsInstruction<
-  TProgram extends string = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+  TProgram extends string = "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
 > =
   | ({
       instructionType: OnairCoinsInstruction.AssertHolderLevel;

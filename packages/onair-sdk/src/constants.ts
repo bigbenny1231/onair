@@ -5,13 +5,13 @@
 import { address, type Address } from "@solana/kit";
 
 export const PROGRAM_IDS = {
-  core: address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"),
-  calls: address("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"),
-  markets: address("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"),
-  perps: address("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"),
-  coins: address("FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"),
-  proof: address("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"),
-  vaults: address("4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"),
+  core: address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"),
+  calls: address("7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk"),
+  markets: address("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho"),
+  perps: address("D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC"),
+  coins: address("2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"),
+  proof: address("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"),
+  vaults: address("BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"),
   /** Partner programs. */
   pmAmm: address("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"),
   dbc: address("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"),

@@ -220,7 +220,7 @@ describe("Bridge feeds", () => {
   const setup = (opts: Partial<ConstructorParameters<typeof BridgeHub>[0]> = {}) => {
     const f0 = key("bridge");
     const lines: Record<string, unknown>[] = [];
-    const hub = new BridgeHub({ indexer: fakeIndexer(toBase58(f0.publicKey)), rooms: { publish: (l) => void lines.push(l) }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log, now: () => 2000, ...opts });
+    const hub = new BridgeHub({ indexer: fakeIndexer(toBase58(f0.publicKey)), rooms: { publish: (l) => void lines.push(l) }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log, now: () => 2000, ...opts });
     return { hub, lines };
   };
 
@@ -396,5 +396,5 @@ describe("relay server", () => {
 });
 
 function setup0() {
-  return new BridgeHub({ indexer: fakeIndexer(), rooms: { publish: () => {} }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log });
+  return new BridgeHub({ indexer: fakeIndexer(), rooms: { publish: () => {} }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log });
 }

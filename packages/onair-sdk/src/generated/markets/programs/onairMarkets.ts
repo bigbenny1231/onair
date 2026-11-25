@@ -86,7 +86,7 @@ import {
 } from "../pdas";
 
 export const ONAIR_MARKETS_PROGRAM_ADDRESS =
-  "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg" as Address<"B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg">;
+  "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho" as Address<"HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho">;
 
 export enum OnairMarketsAccount {
   MarketLink,
@@ -307,7 +307,7 @@ export function identifyOnairMarketsInstruction(
 }
 
 export type ParsedOnairMarketsInstruction<
-  TProgram extends string = "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg",
+  TProgram extends string = "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho",
 > =
   | ({
       instructionType: OnairMarketsInstruction.CollectLiquidity;

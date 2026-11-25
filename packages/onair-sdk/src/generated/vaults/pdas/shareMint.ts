@@ -25,7 +25,7 @@ export async function findShareMintPda(
 ): Promise<ProgramDerivedAddress> {
   const {
     programAddress:
-      programAddressInput = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">,
+      programAddressInput = "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">,
   } = config;
   const programAddress =
     typeof programAddressInput === "string"

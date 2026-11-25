@@ -53,7 +53,7 @@ describe("OFF-PROOF-BRIDGE-12", () => {
     const f0 = key("bridge");
     const feedKey = toBase58(f0.publicKey);
     const indexer = { enabled: true, base: "x", creatorByFeedKey: async (k: string) => (k === feedKey ? { id: "C".repeat(43), feedKey: k, authority: "A".repeat(43) } : undefined), streamsOf: async () => [], roomsFor: async () => ({ rooms: [], mode: "play" }) } as unknown as IndexerClient;
-    const hub = new BridgeHub({ indexer, rooms: { publish: () => {} }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log: () => {}, now: () => 2000 });
+    const hub = new BridgeHub({ indexer, rooms: { publish: () => {} }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log: () => {}, now: () => 2000 });
     const probe = feed("00".repeat(32));
     const s = new Sock();
     const on = (await hub.open(s, new URLSearchParams({ feedKey: probe.feedKey, sessionId: probe.sid })))!;

@@ -10,7 +10,7 @@ use anchor_spl::token::{self, Mint, Token, TokenAccount};
 use anchor_spl::token_2022::Token2022;
 use anchor_spl::token_interface as ti;
 
-declare_id!("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+declare_id!("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"config";
@@ -187,13 +187,13 @@ fn init_profile_if_new(profile: &mut Profile, wallet: Pubkey, bump: u8) {
 
 /// onair_markets program (Anchor.toml). Wave 1g: its CALLER_AUTH PDA may add and release exposure, so a market's
 /// Oracle liquidity sits on the creator's bond like a call's pot (no config field: the PDA is derived).
-pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho");
 
 /// onair_calls and onair_proof program ids (Anchor.toml). `initialize` refuses any other pair, so the cached
 /// CALLER_AUTH PDAs in Config can never point at a wrong program. The one place the ids are written (onair_proof
 /// re-exports them); pinned against `onair_calls::ID` / `onair_proof::ID` by tests/litesvm/tests/audit_core_proof.rs.
-pub const CALLS_PROGRAM_ID: Pubkey = pubkey!("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo");
-pub const PROOF_PROGRAM_ID: Pubkey = pubkey!("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ");
+pub const CALLS_PROGRAM_ID: Pubkey = pubkey!("7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk");
+pub const PROOF_PROGRAM_ID: Pubkey = pubkey!("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q");
 
 /// onair_proof ProofConfig: seed and the byte offset of `dispute_window` (8-byte discriminator included). `update_config`
 /// refuses a bond cooldown shorter than it. Pinned by tests/litesvm/tests/audit_core_proof.rs.

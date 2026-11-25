@@ -86,7 +86,7 @@ const sameBytes = (d: Uint8Array, disc: Uint8Array) => disc.every((b, i) => d[i]
 
 /** Program ids the reader checks account owners against (defaults: the repo's ids; override with ONAIR_PROGRAM_IDS). */
 export interface ChainProgramIds { calls: string; core: string; proof: string }
-export const DEFAULT_CHAIN_PROGRAMS: ChainProgramIds = { calls: "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo", core: "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo", proof: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" };
+export const DEFAULT_CHAIN_PROGRAMS: ChainProgramIds = { calls: "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk", core: "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79", proof: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" };
 
 /**
  * CallChain over plain JSON-RPC (no SDK import: the SDK is TypeScript source with bundler-style imports that plain Node

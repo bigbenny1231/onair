@@ -6,7 +6,7 @@ import { digest, ed25519InstructionData, evidenceRoot, eventMessage, programIdBy
 import { BridgeHub } from "../src/bridge.ts";
 import { isScoreEvent, rememberScore, scoreForSettle } from "../src/feed-value.ts";
 
-const PID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+const PID = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
 const CREATOR = "Creator111111111111111111111111111111111111";
 const key = keyFromSeed(sha256(utf8ToBytes("onair-relay-fin-off")));
 const flush = () => new Promise((r) => setTimeout(r, 10));

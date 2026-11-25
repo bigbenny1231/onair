@@ -127,7 +127,7 @@ describe("sealing, the day ledger and the HTTP routes", () => {
     const house = new HouseHub({ feedUrl: "", httpUrl: "", log, archiveSealMs: 10, now: () => t });
     window(house, 5); window(house, 6);
     await new Promise((r) => setTimeout(r, 40));
-    const server = createRelayServer({ house, chat: { origin: "wss://r.test" } as never, bridge: new BridgeHub({ indexer: { enabled: false } as never, rooms: { publish: () => {} }, proofProgramId: "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", log }), settleToken: "t", corsOrigin: "", maxSocketsPerIp: 8, log });
+    const server = createRelayServer({ house, chat: { origin: "wss://r.test" } as never, bridge: new BridgeHub({ indexer: { enabled: false } as never, rooms: { publish: () => {} }, proofProgramId: "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", log }), settleToken: "t", corsOrigin: "", maxSocketsPerIp: 8, log });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     try {

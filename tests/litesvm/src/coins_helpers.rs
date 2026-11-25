@@ -22,7 +22,7 @@ pub const TOKEN: Pubkey = spl_token::ID;
 pub const TOKEN_2022: Pubkey = anchor_spl::token_2022::ID;
 pub const DBC_ID: Pubkey = solana_pubkey::pubkey!("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN");
 pub const MOCK_GRANTEE_ID: Pubkey = solana_pubkey::pubkey!("ArSCzmPbctkn66HwdyMNdPKyoXyxviSU6xwpWB8dQvcN");
-pub const ONAIR_CORE_ID: Pubkey = solana_pubkey::pubkey!("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+pub const ONAIR_CORE_ID: Pubkey = solana_pubkey::pubkey!("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 
 pub fn so_path(name: &str) -> String {
     format!("{}/../../target/deploy/{}.so", env!("CARGO_MANIFEST_DIR"), name)

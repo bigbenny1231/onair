@@ -1,5 +1,5 @@
 {
-  "address": "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+  "address": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
   "metadata": {
     "name": "onair_coins",
     "version": "0.1.0",
@@ -2662,7 +2662,7 @@
           "docs": [
             "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
           ],
-          "address": "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
+          "address": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"
         },
         {
           "name": "program_data"
@@ -2879,38 +2879,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }

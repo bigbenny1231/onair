@@ -79,7 +79,7 @@ describe("Studio POSTs are rate limited per client address", () => {
     const sessions = new StudioSessions({
       ingress: rtmpIngress({ listenUrl: "rtmp://127.0.0.1:{port}/live/{streamKey}", publicUrl: "rtmp://x:{port}/live", portBase: 40100, ports: 1 }),
       worker: { startStream: () => ({}), stopStream: async () => true, streamInfo: () => undefined, openCall: (c: unknown) => c } as never,
-      feedKeys: [], coreProgram: address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"),
+      feedKeys: [], coreProgram: address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"),
     });
     const server = createProofServer({} as never, {} as never, "tok", undefined, { studio: sessions, trustProxy: true, studioIpLimit: { burst: 3, refillS: 1000 }, now: () => 1_000_000 });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

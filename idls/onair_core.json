@@ -1,5 +1,5 @@
 {
-  "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+  "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   "metadata": {
     "name": "onair_core",
     "version": "0.1.0",
@@ -683,7 +683,7 @@
           "docs": [
             "This program; its ProgramData names the upgrade authority, the only wallet that may initialize."
           ],
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "program_data"

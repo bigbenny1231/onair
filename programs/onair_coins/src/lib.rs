@@ -23,7 +23,7 @@ use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, Tran
 pub mod events;
 pub use events::*;
 
-declare_id!("FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs");
+declare_id!("2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW");
 
 declare_program!(dbc);
 

@@ -16,7 +16,7 @@ import { LoggingModerator } from "../src/moderation.ts";
 import { createRelayServer } from "../src/server.ts";
 import { SettleStore } from "../src/settle-store.ts";
 
-const PID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+const PID = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
 const key = (l: string) => keyFromSeed(sha256(utf8ToBytes(`rt-fix-${l}`)));
 const flush = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 class Sock {

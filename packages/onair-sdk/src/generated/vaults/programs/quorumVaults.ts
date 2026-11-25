@@ -138,7 +138,7 @@ import {
 } from "../pdas";
 
 export const QUORUM_VAULTS_PROGRAM_ADDRESS =
-  "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+  "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
 
 export enum QuorumVaultsAccount {
   Allowance,
@@ -743,7 +743,7 @@ export function identifyQuorumVaultsInstruction(
 }
 
 export type ParsedQuorumVaultsInstruction<
-  TProgram extends string = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+  TProgram extends string = "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
 > =
   | ({
       instructionType: QuorumVaultsInstruction.Approve;

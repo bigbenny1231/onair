@@ -66,7 +66,7 @@ export type KnockoutInstruction<
   TAccountTempoTreasury extends string | AccountMeta<string> = string,
   TAccountGranteeAuth extends string | AccountMeta<string> = string,
   TAccountQuorumVaultsProgram extends string | AccountMeta<string> =
-    "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+    "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -329,7 +329,7 @@ export async function getKnockoutInstructionAsync<
   if (!accounts.allowance.value) {
     accounts.allowance.value = await getProgramDerivedAddress({
       programAddress:
-        "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">,
+        "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([97, 108, 108, 111, 119, 97, 110, 99, 101]),
@@ -342,9 +342,9 @@ export async function getKnockoutInstructionAsync<
         ),
         getBytesEncoder().encode(
           new Uint8Array([
-            59, 230, 38, 123, 202, 243, 251, 1, 75, 35, 63, 177, 34, 252, 50,
-            79, 247, 77, 53, 108, 129, 71, 211, 48, 131, 51, 138, 140, 143, 144,
-            48, 172,
+            179, 247, 47, 90, 19, 169, 232, 82, 59, 207, 68, 65, 77, 154, 228,
+            205, 76, 73, 35, 196, 110, 150, 82, 94, 143, 115, 222, 159, 94, 173,
+            253, 119,
           ]),
         ),
       ],
@@ -355,7 +355,7 @@ export async function getKnockoutInstructionAsync<
   }
   if (!accounts.quorumVaultsProgram.value) {
     accounts.quorumVaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
@@ -616,7 +616,7 @@ export function getKnockoutInstruction<
   // Resolve default values.
   if (!accounts.quorumVaultsProgram.value) {
     accounts.quorumVaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =

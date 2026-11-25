@@ -6,22 +6,22 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-onair_core = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
-onair_calls = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"
-onair_markets = "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"
-onair_perps = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"
-onair_coins = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
-onair_proof = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
-quorum_vaults = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+onair_core = "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+onair_calls = "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk"
+onair_markets = "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho"
+onair_perps = "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC"
+onair_coins = "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"
+onair_proof = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"
+quorum_vaults = "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
 
 [programs.devnet]
-onair_core = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
-onair_calls = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"
-onair_markets = "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"
-onair_perps = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"
-onair_coins = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"
-onair_proof = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
-quorum_vaults = "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+onair_core = "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+onair_calls = "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk"
+onair_markets = "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho"
+onair_perps = "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC"
+onair_coins = "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"
+onair_proof = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"
+quorum_vaults = "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
 
 [provider]
 cluster = "localnet"

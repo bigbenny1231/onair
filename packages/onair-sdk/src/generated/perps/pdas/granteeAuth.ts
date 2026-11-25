@@ -19,7 +19,7 @@ export async function findGranteeAuthPda(
 ): Promise<ProgramDerivedAddress> {
   const {
     programAddress:
-      programAddressInput = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH" as Address<"52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH">,
+      programAddressInput = "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC" as Address<"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC">,
   } = config;
   const programAddress =
     typeof programAddressInput === "string"

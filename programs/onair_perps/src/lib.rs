@@ -14,7 +14,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 use onair_math::perps::{self as pm, Side};
 
-declare_id!("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH");
+declare_id!("D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC");
 
 use onair_core::Config as CoreConfig;
 use onair_markets::pm_amm::accounts::Market as PmMarket;

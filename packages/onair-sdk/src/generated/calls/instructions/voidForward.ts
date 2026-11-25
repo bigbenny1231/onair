@@ -63,7 +63,7 @@ export type VoidForwardInstruction<
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TAccountTreasury extends string | AccountMeta<string> = string,
   TAccountSentinelVault extends string | AccountMeta<string> = string,
   TAccountSentinelAllowance extends string | AccountMeta<string> = string,
@@ -72,7 +72,7 @@ export type VoidForwardInstruction<
   TAccountGranteeAuth extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountVaultsProgram extends string | AccountMeta<string> =
-    "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+    "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountCoreVaultAuth extends string | AccountMeta<string> = string,
   TAccountBondVault extends string | AccountMeta<string> = string,
@@ -475,11 +475,11 @@ export async function getVoidForwardInstructionAsync<
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.vaultsProgram.value) {
     accounts.vaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
 
   return Object.freeze({
@@ -890,11 +890,11 @@ export function getVoidForwardInstruction<
   // Resolve default values.
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.vaultsProgram.value) {
     accounts.vaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
 
   return Object.freeze({

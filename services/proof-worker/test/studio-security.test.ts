@@ -6,7 +6,7 @@ import type { ChainReader } from "../src/chain/calls.js";
 import { rtmpIngress, STUDIO_DOMAIN, StudioSessions, verifyStudioRequest, ReplayGuard } from "../src/studio.js";
 import { tmp } from "./helpers.js";
 
-const CORE = address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+const CORE = address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 const A = (n: number) => getAddressDecoder().decode(new Uint8Array(32).fill(n));
 function wallet() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

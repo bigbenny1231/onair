@@ -222,7 +222,7 @@ import {
 } from "../pdas";
 
 export const ONAIR_CALLS_PROGRAM_ADDRESS =
-  "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo" as Address<"F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo">;
+  "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk" as Address<"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk">;
 
 export enum OnairCallsAccount {
   Call,
@@ -1295,7 +1295,7 @@ export function identifyOnairCallsInstruction(
 }
 
 export type ParsedOnairCallsInstruction<
-  TProgram extends string = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo",
+  TProgram extends string = "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk",
 > =
   | ({
       instructionType: OnairCallsInstruction.CashOut;

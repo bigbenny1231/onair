@@ -163,7 +163,7 @@ import {
 } from "../pdas";
 
 export const ONAIR_CORE_PROGRAM_ADDRESS =
-  "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
 
 export enum OnairCoreAccount {
   Config,
@@ -780,7 +780,7 @@ export function identifyOnairCoreInstruction(
 }
 
 export type ParsedOnairCoreInstruction<
-  TProgram extends string = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+  TProgram extends string = "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
 > =
   | ({
       instructionType: OnairCoreInstruction.AddExposure;

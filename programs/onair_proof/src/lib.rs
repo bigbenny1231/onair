@@ -16,7 +16,7 @@ use anchor_spl::token::{self, Mint, Token, TokenAccount};
 use onair_core::program::OnairCore;
 use onair_core::{Config as CoreConfig, Creator, Profile};
 
-declare_id!("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ");
+declare_id!("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q");
 
 pub mod seeds {
     pub const VERDICT: &[u8] = b"verdict";

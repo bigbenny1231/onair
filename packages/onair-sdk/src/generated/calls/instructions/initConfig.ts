@@ -59,7 +59,7 @@ export type InitConfigInstruction<
   TProgram extends string = typeof ONAIR_CALLS_PROGRAM_ADDRESS,
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountProgram extends string | AccountMeta<string> =
-    "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo",
+    "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk",
   TAccountProgramData extends string | AccountMeta<string> = string,
   TAccountConfig extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
@@ -231,7 +231,7 @@ export async function getInitConfigInstructionAsync<
   // Resolve default values.
   if (!accounts.program.value) {
     accounts.program.value =
-      "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo" as Address<"F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo">;
+      "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk" as Address<"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk">;
   }
   if (!accounts.config.value) {
     accounts.config.value = await findConfigPda({ programAddress });
@@ -378,7 +378,7 @@ export function getInitConfigInstruction<
   // Resolve default values.
   if (!accounts.program.value) {
     accounts.program.value =
-      "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo" as Address<"F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo">;
+      "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk" as Address<"7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =

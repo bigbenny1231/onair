@@ -226,7 +226,7 @@ import {
 } from "../pdas";
 
 export const ONAIR_PROOF_PROGRAM_ADDRESS =
-  "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">;
+  "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">;
 
 export enum OnairProofAccount {
   Commitment,
@@ -1155,7 +1155,7 @@ export function identifyOnairProofInstruction(
 }
 
 export type ParsedOnairProofInstruction<
-  TProgram extends string = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+  TProgram extends string = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
 > =
   | ({
       instructionType: OnairProofInstruction.CancelUnstakeResolver;

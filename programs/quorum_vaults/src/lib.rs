@@ -19,7 +19,7 @@ use onair_math::vault as vm;
 pub mod events;
 pub use events::*;
 
-declare_id!("4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug");
+declare_id!("BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy");
 
 pub mod seeds {
     pub const VAULT: &[u8] = b"vault";

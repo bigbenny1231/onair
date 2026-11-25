@@ -25,7 +25,7 @@ class Sock {
   send = (m: string) => void this.out.push(JSON.parse(m));
   close = (code?: number, reason?: string) => void (this.closed = [code, reason]);
 }
-const PID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+const PID = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
 const CREATOR = "Creator111111111111111111111111111111111111";
 const log = () => {};
 

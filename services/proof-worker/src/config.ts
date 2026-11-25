@@ -117,7 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             portBase: num(env.PROOF_STUDIO_RTMP_PORT_BASE, 1955, "PROOF_STUDIO_RTMP_PORT_BASE", 1),
             ports: num(env.PROOF_STUDIO_RTMP_PORTS, 8, "PROOF_STUDIO_RTMP_PORTS", 1),
           },
-          coreProgramId: s(env.ONAIR_CORE_PROGRAM_ID) ?? "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+          coreProgramId: s(env.ONAIR_CORE_PROGRAM_ID) ?? "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
           callsProgramId: s(env.ONAIR_CALLS_PROGRAM_ID) ?? undefined,
           audience: s(env.PROOF_STUDIO_AUDIENCE) ?? undefined,
           // the payer's daily spend cap (P6-15): 0 turns a limit off

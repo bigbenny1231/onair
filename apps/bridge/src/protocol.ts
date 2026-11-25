@@ -16,7 +16,7 @@ import { bytesToHex, canonicalJson, concatBytes, equalBytes, fromBase58, hexToBy
 /* ---------------- constants ---------------- */
 
 /** onair_proof program id (declare_id! in programs/onair_proof/src/lib.rs). Overridable per deployment. */
-export const PROOF_PROGRAM_ID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+export const PROOF_PROGRAM_ID = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
 export const ED25519_PROGRAM_ID = "Ed25519SigVerify111111111111111111111111111";
 
 export const SETTLE_DOMAIN = new Uint8Array([...new TextEncoder().encode("ONAIR_SETTLE_V1"), 0]);

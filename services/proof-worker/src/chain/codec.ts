@@ -3,8 +3,8 @@ import { AccountRole, address, getAddressDecoder, getAddressEncoder, getProgramD
 import { checkCommitArgs, type CommitFramesArgs } from "./adapter.js";
 
 /** Program ids from declare_id! in programs/onair_core and programs/onair_proof. */
-export const ONAIR_CORE_PROGRAM_ID = address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
-export const ONAIR_PROOF_PROGRAM_ID = address("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ");
+export const ONAIR_CORE_PROGRAM_ID = address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
+export const ONAIR_PROOF_PROGRAM_ID = address("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q");
 export const SYSTEM_PROGRAM_ID = address("11111111111111111111111111111111");
 
 const sha = (s: string) => createHash("sha256").update(s).digest();

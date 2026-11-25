@@ -7,7 +7,7 @@ import { CREATOR_DISCRIMINATOR } from "./codec.js";
  * packages/onair-sdk/src/generated/calls/accounts (call.ts, stream.ts; Anchor discriminator first) and are
  * covered by test/chain-calls.test.ts. Every account is checked for its owner program and discriminator.
  */
-export const ONAIR_CALLS_PROGRAM_ID = "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo";
+export const ONAIR_CALLS_PROGRAM_ID = "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk";
 export const CALL_DISCRIMINATOR = Uint8Array.from([62, 231, 169, 58, 154, 150, 83, 196]);
 export const STREAM_DISCRIMINATOR = Uint8Array.from([166, 224, 59, 4, 202, 10, 186, 83]);
 
