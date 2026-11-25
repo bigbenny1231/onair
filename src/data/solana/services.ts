@@ -463,6 +463,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     f.status === FUND_STATUS.DONE ? "done" : f.status === FUND_STATUS.FAILED ? "failed" : f.raised >= f.goal ? "funded" : "raising";
   /** onair_coins PAYEE_TIMELOCK_SECS (48 h) and the fund timers refund() reads. */
   const PAYEE_TIMELOCK_MS = 48 * 3_600_000;
+  /** onair_coins ANTI_SNIPE_SECS (R4 NF-B): a veto staked in the last 5 minutes of an open vote counts once, not twice */
+  const ANTI_SNIPE_MS = 300_000;
   const FUND_STALL_MS = 30 * 86_400_000;
   const FAIL_GRACE_MS = 10 * 86_400_000;
   /** release_milestone: a passed holder vote the backers have not approved (2/3 of the outside money) waits this long after it passed, then counts as failed. */
@@ -489,7 +491,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
         chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
           ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
-            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: !v.consumed && (v.vetoFloor ?? 0n) > 0n && ((v.status === VOTE_STATUS.PASSED && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS) || (open && t < v.endsAt)), ...(open ? { vetoWhileOpen: true } : { timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS }), ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
+            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: !v.consumed && (v.vetoFloor ?? 0n) > 0n && ((v.status === VOTE_STATUS.PASSED && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS) || (open && t < v.endsAt)), ...(open ? { vetoWhileOpen: true, vetoDoubles: t < v.endsAt - ANTI_SNIPE_MS } : { timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS }), ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
             : {}), tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
       };
     }));

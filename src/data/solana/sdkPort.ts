@@ -4,7 +4,7 @@
  * key when the wallet is an extension (one approval, then local signing up to the cap). Play needs points
  * in the internal onair_calls Wallet: a call tops it up from the PTS token account in the same approval.
  */
-import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, VOTE_STATUS, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
+import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, COMMIT_KIND, decode, endSessionIxs, fromBase, marketsClient, perpsClient, ensureAtaIx, MODE, modeMint, modeName, Onair, OUTCOME, PANEL_KIND, pda, planSession, proofClient, RIDE_STATUS, sessionKeyFromBytes, subjectCreator, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, VAULT_KIND, VOTE_ACTION, unwrapSolIxs, wrapSolIxs } from "@onair/sdk";
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
@@ -721,7 +721,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       for (const { address: a, data: v } of rows) {
         const lock = owner ? await safe(async () => read.voteLock(await pda.coins.lock(a, A(owner)))) : undefined;
         const vs = owner && (v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND) ? await safe(async () => read.vetoStake(await pda.coins.vetoStake(a, A(owner)))) : undefined;
-        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, passedAt: Number(v.passedAt) * 1000, vetoFloor: v.vetoFloor, ...(vs && vs.amount > 0n ? { vetoStake: { amount: vs.amount, unlocksAt: Number(vs.unlocksAt) * 1000 } } : {}), vetoNeeded: vetoStillNeeded(v), ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
+        out.push({ address: a, id: Number(v.id), action: v.action, questionHash: hex(v.questionHash), target: v.target, amount: v.amount, param: Number(v.param), endsAt: Number(v.endsAt) * 1000, status: v.status, tally: [v.tally[0]!, v.tally[1]!], voters: v.voters, consumed: v.consumed, passedAt: Number(v.passedAt) * 1000, vetoFloor: v.vetoFloor, ...(vs && vs.amount > 0n ? { vetoStake: { amount: vs.amount, unlocksAt: Number(vs.unlocksAt) * 1000 } } : {}), vetoNeeded: vetoStillNeeded(v), ...(v.lastVetoer && v.lastVetoer !== "11111111111111111111111111111111" ? { lastVetoer: v.lastVetoer } : {}), ...(lock && lock.amount > 0n ? { lock: { option: lock.option, amount: lock.amount, unlocksAt: Number(lock.unlocksAt) * 1000 } } : {}) });
       }
       return out.sort((x, y) => y.id - x.id);
     },
@@ -811,12 +811,13 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
 }
 
 /**
- * R3-5: what is still missing, in tokens from all vetoers together, for a veto to cancel this spend. While the vote is OPEN a stake counts twice and
- * the vote is vetoed at execute_vote when 2 x early > yes; after it passed a stake counts once and 2 x early + late must exceed the whole yes tally.
+ * R3-5 / R4 (NF-B): what is still missing, in tokens from all vetoers together, for a veto to cancel this spend. A stake made while the vote is open and
+ * at least ANTI_SNIPE_SECS before it ends counts twice ("early"); one made in the vote's last window or after it passed counts once ("late"). The veto
+ * cancels when 2 x early + late exceeds the yes tally: at execute_vote for stakes made while the vote was open, at once for later ones.
  */
 export function vetoStillNeeded(v: { status: number; tally: readonly bigint[]; vetoStaked: bigint; vetoEarly: bigint }): bigint {
   const yes = v.tally[0]!;
   const late = v.vetoStaked > v.vetoEarly ? v.vetoStaked - v.vetoEarly : 0n;
-  const need = v.status === VOTE_STATUS.OPEN ? yes / 2n + 1n - v.vetoEarly : yes - 2n * v.vetoEarly - late + 1n;
+  const need = yes - 2n * v.vetoEarly - late + 1n;
   return need > 0n ? need : 0n;
 }

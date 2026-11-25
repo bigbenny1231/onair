@@ -47,6 +47,8 @@ export interface CoinVoteView {
   address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
   endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint; /** the owner's own veto stake on this vote (tokens held in its escrow until unlocksAt) */ vetoStake?: { amount: bigint; unlocksAt: number }; /** tokens still missing, from all vetoers together, for a veto to cancel the spend (R3-5: an early stake counts twice, a late one once) */ vetoNeeded?: bigint;
   lock?: { option: number; amount: bigint; unlocksAt: number };
+  /** the vetoer whose stake was the latest counted against this vote (what VoteVetoed reports as `vetoer`); absent until one staked */
+  lastVetoer?: string;
 }
 /** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
 export interface CoinFundView {
