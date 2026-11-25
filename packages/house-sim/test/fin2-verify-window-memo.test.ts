@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getAddressDecoder } from "@solana/kit";
 import { bytesToHex, concatBytes, hexToBytes, sha256, utf8ToBytes } from "../src/bytes.ts";
 import { lockRound } from "../src/drand.ts";
-import { archiveMerkleRoot, archiveWindowLeaf, authenticateMemoTx, checkDayMemoChain, houseSignedOutcome } from "../src/archive.ts";
+import { archiveMerkleRoot, archiveWindowLeaf, authenticateDigestRows, authenticateMemoTx, checkDayMemoChain, houseSignedOutcome, scanKeeperHistory, type AuthDigest, type SignatureRow } from "../src/archive.ts";
 import { verify } from "../src/verify.ts";
 import { beacon, botballBundle, hiloBundle, LOCK_AT, seed, signer } from "./helpers.ts";
 
@@ -46,16 +46,61 @@ describe("authenticateMemoTx / checkDayMemoChain / houseSignedOutcome (pure)", (
     expect(authenticateMemoTx(txOf(memo, [KEEPER]), []).detail).toMatch(/no house keeper is pinned/);
     expect(authenticateMemoTx(null, [KEEPER]).ok).toBe(false);
   });
-  it("requires exactly one successful digest memo for the day, and the previous day's root as prevRoot", () => {
-    const m = (day: string, root: string, prev: string) => `[80] onair-archive-v1 ${day} 3 ${root} ${prev}`;
+  it("requires exactly one authenticated digest for the day (an identical re-post counts once), and the previous day's root as prevRoot", () => {
+    const d = (signature: string, day: string, root: string, prevRoot: string, count = 3): AuthDigest => ({ signature, signer: KEEPER, memo: { day, count, root, prevRoot } });
     const prevRoot = "bb".repeat(32), root = "cc".repeat(32);
-    const rows = [{ signature: "S2", memo: m(DAY, root, prevRoot) }, { signature: "S1", memo: m("2026-11-24", prevRoot, "00".repeat(32)) }, { signature: "X", memo: null }];
+    const digests = [d("S2", DAY, root, prevRoot), d("S1", "2026-11-24", prevRoot, "00".repeat(32))];
     const mine = `onair-archive-v1 ${DAY} 3 ${root} ${prevRoot}`;
-    expect(checkDayMemoChain(rows, DAY, "S2", mine)).toMatchObject({ ok: true });
-    expect(checkDayMemoChain([...rows, { signature: "S3", memo: m(DAY, "dd".repeat(32), prevRoot) }], DAY, "S2", mine).ok).toBe(false); // a second digest for the day
-    expect(checkDayMemoChain([...rows, { signature: "S3", memo: m(DAY, "dd".repeat(32), prevRoot), err: { InstructionError: 1 } }], DAY, "S2", mine).ok).toBe(true); // a failed one does not count
-    expect(checkDayMemoChain(rows, DAY, "S9", mine).ok).toBe(false); // the unique memo is another tx
-    expect(checkDayMemoChain(rows, DAY, "S2", `onair-archive-v1 ${DAY} 3 ${root} ${"ee".repeat(32)}`).detail).toMatch(/chain is broken/);
+    expect(checkDayMemoChain(digests, DAY, "S2", mine)).toMatchObject({ ok: true });
+    expect(checkDayMemoChain([...digests, d("S3", DAY, "dd".repeat(32), prevRoot)], DAY, "S2", mine).detail).toMatch(/different digests/); // a fork
+    // ZR5 (L2): the poster's first post landed after a timeout and the next tick posted the same text again: one digest, either signature
+    const dup = [...digests, d("S2b", DAY, root, prevRoot)];
+    expect(checkDayMemoChain(dup, DAY, "S2", mine)).toMatchObject({ ok: true });
+    expect(checkDayMemoChain(dup, DAY, "S2b", mine)).toMatchObject({ ok: true });
+    expect(checkDayMemoChain(digests, DAY, "S9", mine).ok).toBe(false); // the digest is another tx
+    expect(checkDayMemoChain(digests, DAY, "S2", `onair-archive-v1 ${DAY} 3 ${root} ${"ee".repeat(32)}`).ok).toBe(false);
+    expect(checkDayMemoChain([d("S1", "2026-11-24", prevRoot, "00".repeat(32))], DAY, "S2", mine).detail).toMatch(/no authenticated digest/);
+    const noPrev = [d("S2", DAY, root, "ee".repeat(32))];
+    expect(checkDayMemoChain([...noPrev, d("S1", "2026-11-24", prevRoot, "00".repeat(32))], DAY, "S2", `onair-archive-v1 ${DAY} 3 ${root} ${"ee".repeat(32)}`).detail).toMatch(/chain is broken/);
+  });
+  it("M3: only transactions the keeper signed count: a stranger's digest memo that merely lists the keeper is ignored, an RPC failure is not silent", async () => {
+    const m = (root: string, prev = "00".repeat(32)) => `onair-archive-v1 ${DAY} 2 ${root} ${prev}`;
+    const real = m("aa".repeat(32)), fake = m("99".repeat(32));
+    const rows: SignatureRow[] = [
+      { signature: "FAKE", memo: `[${fake.length}] ${fake}` }, { signature: "REAL", memo: `[${real.length}] ${real}` },
+      { signature: "FAILED", memo: `[${real.length}] ${real}`, err: { InstructionError: 1 } }, { signature: "PLAIN", memo: null },
+    ];
+    const txsBy: Record<string, unknown> = { FAKE: txOf(fake, [STRANGER]), REAL: txOf(real, [KEEPER]) };
+    const res = await authenticateDigestRows(rows, [KEEPER], async (sig) => txsBy[sig] as never);
+    expect(res.digests.map((x) => x.signature)).toEqual(["REAL"]);
+    expect(res.ignored).toBe(1);
+    expect(checkDayMemoChain(res.digests, DAY, "REAL", real)).toMatchObject({ ok: true });
+    await expect(authenticateDigestRows(rows, [KEEPER], async () => { throw new Error("rpc down"); })).rejects.toThrow(/rpc down/);
+  });
+  it("L5: every pinned keeper's history is scanned, paged back to the start of the day", async () => {
+    const KEEPER2 = STRANGER;
+    const mk = (n: number, base: number): SignatureRow[] => Array.from({ length: n }, (_, i) => ({ signature: `${base}-${i}`, blockTime: 10_000 - (base * 1000 + i) }));
+    const calls: string[] = [];
+    // keeper 1 is busy: 2500 rows (3 pages of 1000); keeper 2 holds one row
+    const all1 = mk(2500, 1);
+    const getSigs = async (k: string, o: { limit: number; before?: string }) => {
+      calls.push(`${k === KEEPER ? "k1" : "k2"}${o.before ? ":" + o.before : ""}`);
+      if (k !== KEEPER) return [{ signature: "K2ROW", blockTime: 9_000 }];
+      const at = o.before ? all1.findIndex((r) => r.signature === o.before) + 1 : 0;
+      return all1.slice(at, at + o.limit);
+    };
+    const full = await scanKeeperHistory(getSigs, [KEEPER, KEEPER2, KEEPER], 0);
+    expect(full.complete).toBe(true);
+    expect(full.rows.length).toBe(2501);
+    expect(full.rows.some((r) => r.signature === "K2ROW")).toBe(true); // the second keeper's history is read too
+    expect(calls.filter((c) => c.startsWith("k1")).length).toBe(3); // paged until the end, not stopped at page 1 (and a repeated keeper is read once)
+    // stops once a row is older than the day's start
+    const stop = await scanKeeperHistory(getSigs, [KEEPER], 10_000 - 1500);
+    expect(stop.complete).toBe(true);
+    expect(stop.rows.length).toBeLessThan(2500);
+    // a page limit that runs out is reported, not hidden
+    const capped = await scanKeeperHistory(getSigs, [KEEPER], 0, { maxPages: 2 });
+    expect(capped.complete).toBe(false);
   });
   it("an overturned verdict is compared with the original outcome", () => {
     expect(houseSignedOutcome({ status: 2, outcome: 1, original_outcome: 0 })).toBe("YES");
@@ -86,13 +131,14 @@ describe("scripts/verify-window.mjs: the digest memo is authenticated", () => {
   // what the mock RPC serves: signature -> tx, and the keeper's history
   const txs = new Map<string, unknown>();
   let history: { signature: string; err?: unknown; memo?: string; blockTime?: number }[] = [];
+  const historyBy = new Map<string, typeof history>();
   beforeAll(async () => {
     server = createServer((req, res) => {
       let body = "";
       req.on("data", (d) => (body += d));
       req.on("end", () => {
         const q = JSON.parse(body);
-        const result = q.method === "getTransaction" ? (txs.get(q.params[0]) ?? null) : q.method === "getSignaturesForAddress" ? history : null;
+        const result = q.method === "getTransaction" ? (txs.get(q.params[0]) ?? null) : q.method === "getSignaturesForAddress" ? (historyBy.get(q.params[0]) ?? history) : null;
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify({ jsonrpc: "2.0", id: q.id, result }));
       });
@@ -126,7 +172,7 @@ describe("scripts/verify-window.mjs: the digest memo is authenticated", () => {
     history = [{ signature: "SIG_OK", memo: `[${memo.length}] ${memo}`, blockTime: 1 }];
     const ok = await run(...base, "--rpc", url, "--memo-tx", "SIG_OK");
     expect(ok.stdout).toMatch(/OK .*signed by the house keeper/);
-    expect(ok.stdout).toMatch(/OK .*exactly one digest memo/);
+    expect(ok.stdout).toMatch(/OK .*exactly one digest exists/);
     expect(ok.stdout).toMatch(/RESULT: every requested check passed/);
     expect(ok.status).toBe(0);
     // found by itself from the keeper's history when no signature is given
@@ -147,8 +193,35 @@ describe("scripts/verify-window.mjs: the digest memo is authenticated", () => {
     history = [{ signature: "SIG_2", memo: `[${forgedRoot.length}] ${forgedRoot}`, blockTime: 2 }, ...history];
     const twice = await run(...base, "--rpc", url, "--memo-tx", "SIG_OK");
     expect(twice.status).toBe(1);
-    expect(twice.stdout).toMatch(/2 successful digest memos/);
+    expect(twice.stdout).toMatch(/different digests/);
     history = history.slice(1);
+
+    // 3b. ZR5 M3: a stranger's digest memo that merely lists the keeper (it shows in the keeper's history) no longer breaks the day
+    const strangerMemo = `onair-archive-v1 ${DAY} 2 ${"77".repeat(32)} ${"00".repeat(32)}`;
+    txs.set("SIG_STRANGER", txOf(strangerMemo, [STRANGER]));
+    history = [{ signature: "SIG_STRANGER", memo: `[${strangerMemo.length}] ${strangerMemo}`, blockTime: 3 }, ...history];
+    const poisoned = await run(...base, "--rpc", url, "--memo-tx", "SIG_OK");
+    expect(poisoned.stdout).toMatch(/RESULT: every requested check passed/);
+    expect(poisoned.stdout).toMatch(/not signed by the keeper or did not succeed: ignored/);
+    const poisonedAuto = await run(...base, "--rpc", url); // auto-discovery finds one memo, not two
+    expect(poisonedAuto.status, poisonedAuto.stdout).toBe(0);
+    // ZR5 L2: the same digest posted twice by the keeper (the first landed after a timeout) is still one digest
+    txs.set("SIG_OK2", txOf(memo, [KEEPER]));
+    history = [{ signature: "SIG_OK2", memo: `[${memo.length}] ${memo}`, blockTime: 4 }, ...history];
+    const dupe = await run(...base, "--rpc", url, "--memo-tx", "SIG_OK");
+    expect(dupe.stdout).toMatch(/posted 2 times with identical text/);
+    expect(dupe.status, dupe.stdout).toBe(0);
+    expect((await run(...base, "--rpc", url)).status).toBe(0);
+    history = history.filter((r) => r.signature === "SIG_OK");
+
+    // 3c. ZR5 L5: the memo was signed by the stream's authority (the second pinned keeper): that keeper's history is scanned too
+    const KEEPER2 = STRANGER;
+    txs.set("SIG_K2", txOf(memo, [KEEPER2]));
+    historyBy.set(KEEPER, []);
+    historyBy.set(KEEPER2, [{ signature: "SIG_K2", memo: `[${memo.length}] ${memo}`, blockTime: 5 }]);
+    const two = await run("--bundle", bundle, "--chain", put("chain-2k.json", { ...chain, keepers: [KEEPER, KEEPER2] }), "--archive", put("win.json", win), "--proof", put("proof.json", proof), "--rpc", url);
+    expect(two.status, two.stdout).toBe(0);
+    historyBy.clear();
 
     // 4. a keeper that is not pinned for this call
     const nokeeper = await run("--bundle", bundle, "--chain", put("chain-nk.json", { ...chain, keepers: undefined }), "--archive", put("win.json", win), "--proof", put("proof.json", proof), "--rpc", url, "--memo-tx", "SIG_OK");
@@ -162,6 +235,10 @@ describe("scripts/verify-window.mjs: the digest memo is authenticated", () => {
     const over = await run("--bundle", bundle, "--chain", put("chain-over.json", { ...chain, outcome: corrected, verdictStatus: 4, originalOutcome: outcome }));
     expect(over.status).toBe(0);
     expect(over.stdout).toMatch(/overturned by a dispute/);
+    // R4 NF-A: a LAPSED dispute (FINAL, VOID over the original YES / NO) settles on the original outcome: the replay is compared with it, not with VOID
+    const lapsed = await run("--bundle", bundle, "--chain", put("chain-lapsed.json", { ...chain, outcome: "VOID", verdictStatus: 2, originalOutcome: outcome }));
+    expect(lapsed.status, lapsed.stdout).toBe(0);
+    expect(lapsed.stdout).toMatch(/overturned by a dispute; the house signed/);
     const notOver = await run("--bundle", bundle, "--chain", put("chain-not.json", { ...chain, outcome: corrected, verdictStatus: 2 }));
     expect(notOver.status).toBe(1);
   }, 600_000);

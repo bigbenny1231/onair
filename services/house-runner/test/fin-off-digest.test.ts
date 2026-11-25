@@ -51,6 +51,30 @@ describe("archive digest poster", () => {
     expect(await p.tick()).toEqual(["2026-11-22", "2026-11-23"]);
     expect(parseArchiveMemo(memos[0]!)!.day).toBe("2026-11-22");
   });
+  it("ZR5 L2: a post that threw but landed is found on chain and not posted again; one that did not land is retried with the same text", async () => {
+    const days = { "2026-11-22": { leaves: [leaf(1)], complete: true } };
+    const landed: string[] = [];
+    let attempts = 0;
+    const stateFile = join(mkdtempSync(join(tmpdir(), "digest-")), "state.json");
+    const mk = (findMemo?: (t: string) => Promise<string | null>) => new ArchiveDigestPoster({
+      relayUrl: "http://relay", fetch: relay(days), stateFile, findMemo,
+      postMemo: async (t) => { attempts += 1; landed.push(t); throw new Error("timeout waiting for confirmation"); },
+    });
+    await expect(mk().tick()).rejects.toThrow(/timeout/); // it landed all the same
+    expect(attempts).toBe(1);
+    // restart (the pending text is on disk): the chain has it, so nothing is posted again
+    const p2 = mk(async (t) => (landed.includes(t) ? "SIG_LANDED" : null));
+    expect(await p2.tick()).toEqual(["2026-11-22"]);
+    expect(attempts).toBe(1);
+    expect(p2.status().last).toMatchObject({ day: "2026-11-22", signature: "SIG_LANDED" });
+    // a post that did not land is retried, with the identical text
+    const days2 = { "2026-11-23": { leaves: [leaf(2)], complete: true } };
+    const texts: string[] = [];
+    const p3 = new ArchiveDigestPoster({ relayUrl: "http://relay", fetch: relay(days2), findMemo: async () => null, postMemo: async (t) => { texts.push(t); if (texts.length === 1) throw new Error("rpc down"); return "S"; } });
+    await expect(p3.tick()).rejects.toThrow(/rpc down/);
+    expect(await p3.tick()).toEqual(["2026-11-23"]);
+    expect(texts[0]).toBe(texts[1]);
+  });
   it("memo text is the format house-sim parses, and a relay that is down or empty posts nothing", async () => {
     expect(parseArchiveMemo(memoOf({ day: "2026-11-22", count: 2, root: "cd".repeat(32) }, "ef".repeat(32)))).toMatchObject({ count: 2 });
     const none = new ArchiveDigestPoster({ relayUrl: "http://relay", fetch: (async () => ({ ok: true, status: 200, json: async () => ({ days: [] }) })) as never, postMemo: async () => { throw new Error("never"); } });

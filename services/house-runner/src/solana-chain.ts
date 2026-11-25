@@ -204,6 +204,17 @@ export class SolanaHouseChain implements ChainAdapter {
     return (await this.client.send([ix], { payer: keeper, computeUnits: 60_000 })).signature;
   }
 
+  /**
+   * ZR5 (L2): the signature of a successful memo with exactly `text` among the keeper's latest transactions (null when none): lets the digest poster
+   * confirm that a post which threw (a timeout can still land) did land, before it posts the same day again.
+   */
+  async findMemo(text: string): Promise<string | null> {
+    const { keeper } = await this.ready();
+    const rows = (await this.client.rpc.getSignaturesForAddress(keeper.address as never, { limit: 100, commitment: "confirmed" }).send()) as unknown as { signature: string; err: unknown; memo: string | null }[];
+    const hit = rows.find((r) => (r.err === null || r.err === undefined) && typeof r.memo === "string" && r.memo.split("; ").some((m) => m.replace(/^\[\d+\]\s/, "") === text));
+    return hit?.signature ?? null;
+  }
+
   /** Like enqueue, but resolves with the step's value (undefined when it failed; the failure is logged and kept in `failures`). */
   private enqueueValue<T>(lane: string, name: string, step: () => Promise<T>): Promise<T | undefined> {
     const prev = this.queues.get(lane) ?? Promise.resolve();

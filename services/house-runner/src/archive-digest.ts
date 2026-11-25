@@ -16,6 +16,11 @@ export interface DigestPosterOptions {
   relayUrl: string;
   /** Sends a memo with the house keeper as signer and fee payer; resolves with the signature. */
   postMemo: (text: string) => Promise<string>;
+  /**
+   * ZR5 (L2): looks for an already landed successful memo with exactly this text in the keeper's recent history (resolves its signature, or null). After a
+   * post that threw (a timeout can still land), the next tick asks this BEFORE posting the same day again, so the day is not posted twice.
+   */
+  findMemo?: (text: string) => Promise<string | null>;
   stateFile?: string;
   fetch?: typeof fetch;
   now?: () => number;
@@ -28,12 +33,18 @@ export const memoOf = (d: { day: string; count: number; root: string }, prevRoot
 
 export class ArchiveDigestPoster {
   private posted: PostedDay[] = [];
+  /** The text of a post that threw and may still have landed. */
+  private pending: { day: string; text: string } | null = null;
   private readonly o: DigestPosterOptions;
   private running = false;
   constructor(o: DigestPosterOptions) {
     this.o = o;
     if (o.stateFile && existsSync(o.stateFile)) {
-      try { this.posted = (JSON.parse(readFileSync(o.stateFile, "utf8")) as { posted?: PostedDay[] }).posted ?? []; } catch { this.posted = []; }
+      try {
+        const j = JSON.parse(readFileSync(o.stateFile, "utf8")) as { posted?: PostedDay[]; pending?: { day: string; text: string } | null };
+        this.posted = j.posted ?? [];
+        this.pending = j.pending ?? null;
+      } catch { this.posted = []; }
     }
   }
   private save(): void {
@@ -41,7 +52,7 @@ export class ArchiveDigestPoster {
     try {
       mkdirSync(dirname(this.o.stateFile), { recursive: true });
       const tmp = `${this.o.stateFile}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ posted: this.posted.slice(-400) }));
+      writeFileSync(tmp, JSON.stringify({ posted: this.posted.slice(-400), pending: this.pending }));
       renameSync(tmp, this.o.stateFile);
     } catch (e) { this.o.log?.(`archive digest state not saved: ${(e as Error).message}`); }
   }
@@ -72,7 +83,19 @@ export class ArchiveDigestPoster {
         const root = archiveMerkleRoot(d.leaves.map((l) => l.leaf));
         if (root !== d.root || d.count !== d.leaves.length) throw new Error(`the relay's digest for ${day} does not match its own leaves; nothing posted`);
         const prevRoot = this.posted.at(-1)?.root ?? ZERO;
-        const signature = await this.o.postMemo(memoOf({ day, count: d.count, root }, prevRoot));
+        const text = memoOf({ day, count: d.count, root }, prevRoot);
+        let signature: string | null = null;
+        // a post that threw may have landed: confirm on chain before sending the same day again (an identical re-post is tolerated by verifiers, but not free)
+        if (this.pending && this.pending.day === day && this.pending.text === text && this.o.findMemo) {
+          signature = await this.o.findMemo(text).catch(() => null);
+          if (signature) this.o.log?.(`archive digest for ${day} had already landed (${signature}): not posted again`);
+        }
+        if (!signature) {
+          this.pending = { day, text };
+          this.save();
+          signature = await this.o.postMemo(text);
+        }
+        this.pending = null;
         this.posted.push({ day, root, count: d.count, prevRoot, signature, at: (this.o.now ?? Date.now)() });
         this.save();
         out.push(day);

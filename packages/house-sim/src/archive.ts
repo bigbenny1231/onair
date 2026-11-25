@@ -73,7 +73,7 @@ export interface ParsedMemoTx {
   transaction?: { message?: { accountKeys?: ({ pubkey?: string; signer?: boolean } | string)[]; instructions?: { program?: string; programId?: string; parsed?: unknown }[] } };
 }
 /** A row of `getSignaturesForAddress` (the memo field reads `[<len>] <text>`, several memos joined by `; `). */
-export interface SignatureRow { signature: string; err?: unknown; memo?: string | null }
+export interface SignatureRow { signature: string; err?: unknown; memo?: string | null; blockTime?: number | null }
 
 /** The memo text(s) a getSignaturesForAddress row carries. */
 export function memosOfSignatureRow(row: SignatureRow): string[] {
@@ -101,27 +101,99 @@ export function authenticateMemoTx(tx: ParsedMemoTx | null | undefined, keepers:
 }
 
 /**
- * Over the keeper's own signature history: exactly one successful digest memo for `day` may exist, and it must be `signature`; and when the previous day's
- * memo is in the scanned history, the memo's prevRoot must be that day's root (the days form a chain: a re-posted or forked day is visible). `rows` is the
- * keeper's getSignaturesForAddress history (newest first), as far as it was scanned.
+ * ZR5 (L5): the signature history of EVERY pinned keeper (the memo may be signed by the stream's authority rather than its operator), each paged back until a
+ * row is older than `sinceSec` (unix seconds) or the history ends. `complete` is false only when `maxPages` ran out first (a very busy keeper): the caller must
+ * say so, since a day's digest could be missing from an incomplete scan. Rows are de-duplicated by signature.
  */
-export function checkDayMemoChain(rows: SignatureRow[], day: string, signature: string, memoText: string): { ok: boolean; detail: string; note?: string } {
-  const digests: { signature: string; memo: NonNullable<ReturnType<typeof parseArchiveMemo>> }[] = [];
-  for (const r of rows) {
-    if (r.err !== null && r.err !== undefined) continue;
-    for (const t of memosOfSignatureRow(r)) { const m = parseArchiveMemo(t); if (m) digests.push({ signature: r.signature, memo: m }); }
+export async function scanKeeperHistory(
+  getSigs: (keeper: string, o: { limit: number; before?: string }) => Promise<SignatureRow[]>,
+  keepers: string[],
+  sinceSec: number,
+  o: { pageSize?: number; maxPages?: number } = {},
+): Promise<{ rows: SignatureRow[]; complete: boolean }> {
+  const pageSize = o.pageSize ?? 1000, maxPages = o.maxPages ?? 400;
+  const bySig = new Map<string, SignatureRow>();
+  let complete = true;
+  for (const keeper of new Set(keepers)) {
+    let before: string | undefined;
+    let done = false;
+    for (let page = 0; page < maxPages && !done; page++) {
+      const part = await getSigs(keeper, { limit: pageSize, ...(before ? { before } : {}) });
+      for (const r of part) if (!bySig.has(r.signature)) bySig.set(r.signature, r);
+      const oldest = part.at(-1)?.blockTime;
+      if (part.length < pageSize || (oldest !== undefined && oldest !== null && oldest < sinceSec)) done = true;
+      else before = part.at(-1)!.signature;
+    }
+    if (!done) complete = false;
   }
+  return { rows: [...bySig.values()], complete };
+}
+
+/** A digest memo that passed `authenticateMemoTx` (a successful transaction, one memo instruction, signed by a pinned keeper). */
+export interface AuthDigest { signature: string; memo: NonNullable<ReturnType<typeof parseArchiveMemo>>; signer: string }
+
+/**
+ * ZR5 (M3): `getSignaturesForAddress(keeper)` lists every successful transaction that MENTIONS the keeper, not only the ones it signed, so a row's
+ * memo text proves nothing (anyone can post a fake digest memo and name the keeper as a read-only account). Every candidate row that carries a digest
+ * memo is therefore fetched (`fetchTx` = getTransaction jsonParsed) and counted only when `authenticateMemoTx` accepts it; everything else is ignored.
+ * `concurrency` bounds the parallel fetches. A fetch that fails (RPC error) throws: a day must not be judged on a partial history.
+ */
+export async function authenticateDigestRows(
+  rows: SignatureRow[],
+  keepers: string[],
+  fetchTx: (signature: string) => Promise<ParsedMemoTx | null | undefined>,
+  concurrency = 6,
+): Promise<{ digests: AuthDigest[]; ignored: number }> {
+  const cands: SignatureRow[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if ((r.err !== null && r.err !== undefined) || seen.has(r.signature)) continue;
+    if (memosOfSignatureRow(r).some((t) => parseArchiveMemo(t))) { seen.add(r.signature); cands.push(r); }
+  }
+  const digests: AuthDigest[] = [];
+  let ignored = 0;
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= cands.length) return;
+      const r = cands[i]!;
+      const auth = authenticateMemoTx(await fetchTx(r.signature), keepers);
+      const memo = auth.ok ? parseArchiveMemo(auth.memo!) : null;
+      if (auth.ok && memo) digests.push({ signature: r.signature, memo, signer: auth.signer! });
+      else ignored += 1;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, cands.length)) }, worker));
+  return { digests, ignored };
+}
+
+const sameDigest = (a: AuthDigest["memo"], b: AuthDigest["memo"]) => a.day === b.day && a.count === b.count && a.root === b.root && a.prevRoot === b.prevRoot;
+
+/**
+ * Over the AUTHENTICATED digests of the house keeper(s) (see `authenticateDigestRows`): the day must have one digest. An honest duplicate (the poster's first
+ * post landed after a timeout and the next tick posted the same text again, L2) is the SAME digest and is accepted; a second digest with another root, count
+ * or prevRoot is a fork and fails. `signature` must be one of the day's posts, and when the previous day's digest is in the history, the memo's prevRoot must
+ * be that day's root (the days form a chain).
+ */
+export function checkDayMemoChain(digests: AuthDigest[], day: string, signature: string, memoText: string): { ok: boolean; detail: string; note?: string } {
   const forDay = digests.filter((d) => d.memo.day === day);
-  if (forDay.length !== 1) return { ok: false, detail: `the house keeper posted ${forDay.length} successful digest memos for ${day} (exactly one is required)` };
-  if (forDay[0]!.signature !== signature) return { ok: false, detail: `the only digest memo of ${day} in the keeper's history is another transaction (${forDay[0]!.signature})` };
+  if (forDay.length === 0) return { ok: false, detail: `no authenticated digest memo for ${day} in the keeper's history` };
+  if (forDay.some((d) => !sameDigest(d.memo, forDay[0]!.memo))) return { ok: false, detail: `the house keeper posted different digests for ${day} (a fork: ${forDay.map((d) => d.memo.root.slice(0, 8)).join(", ")}); exactly one digest is required` };
+  if (!forDay.some((d) => d.signature === signature)) return { ok: false, detail: `the digest memo of ${day} in the keeper's history is another transaction (${forDay[0]!.signature})` };
   const mine = parseArchiveMemo(memoText);
   if (!mine) return { ok: false, detail: "the memo is not an onair-archive-v1 digest" };
-  const before = digests.filter((d) => d.memo.day < day).sort((a, b) => (a.memo.day < b.memo.day ? 1 : -1));
-  if (before.length) {
-    if (mine.prevRoot !== before[0]!.memo.root) return { ok: false, detail: `the memo's prevRoot is not the root of the previous digest (${before[0]!.memo.day}): the day chain is broken` };
-    return { ok: true, detail: `the only digest memo of ${day}; it chains to ${before[0]!.memo.day}` };
+  if (!sameDigest(mine, forDay[0]!.memo)) return { ok: false, detail: "the memo text is not the one the keeper posted" };
+  const dup = forDay.length > 1 ? ` (posted ${forDay.length} times with identical text)` : "";
+  const prevDays = digests.filter((d) => d.memo.day < day);
+  if (prevDays.length) {
+    const lastDay = prevDays.reduce((m, d) => (d.memo.day > m ? d.memo.day : m), "");
+    const prev = prevDays.filter((d) => d.memo.day === lastDay);
+    if (prev.some((d) => !sameDigest(d.memo, prev[0]!.memo))) return { ok: false, detail: `the house keeper posted different digests for the previous day ${lastDay} (a fork)` };
+    if (mine.prevRoot !== prev[0]!.memo.root) return { ok: false, detail: `the memo's prevRoot is not the root of the previous digest (${lastDay}): the day chain is broken` };
+    return { ok: true, detail: `the only digest of ${day}${dup}; it chains to ${lastDay}` };
   }
-  return { ok: true, detail: `the only digest memo of ${day} in the scanned history`, note: mine.prevRoot === "0".repeat(64) ? "no earlier digest in the scanned history (prevRoot is the zero root: the first day)" : "no earlier digest in the scanned history to check prevRoot against" };
+  return { ok: true, detail: `the only digest of ${day}${dup} in the scanned history`, note: mine.prevRoot === "0".repeat(64) ? "no earlier digest in the scanned history (prevRoot is the zero root: the first day)" : "no earlier digest in the scanned history to check prevRoot against" };
 }
 
 /**

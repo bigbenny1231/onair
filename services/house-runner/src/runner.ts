@@ -164,7 +164,7 @@ export class HouseRunner {
         : new LoggingChainAdapter({ file: `${cfg.dataDir}/chain-calls.jsonl`, log: this.log }));
     if (cfg.archiveDigestRelayUrl && this.chain instanceof SolanaHouseChain) {
       const chain = this.chain;
-      (this as { digest?: ArchiveDigestPoster }).digest = new ArchiveDigestPoster({ relayUrl: cfg.archiveDigestRelayUrl, postMemo: (t) => chain.postMemo(t), stateFile: `${cfg.dataDir}/archive-digest.json`, log: this.log });
+      (this as { digest?: ArchiveDigestPoster }).digest = new ArchiveDigestPoster({ relayUrl: cfg.archiveDigestRelayUrl, postMemo: (t) => chain.postMemo(t), findMemo: (t) => chain.findMemo(t), stateFile: `${cfg.dataDir}/archive-digest.json`, log: this.log });
     }
     this.gateway = o.gateway !== undefined ? o.gateway : cfg.aiGatewayUrl ? new AiGateway({ url: cfg.aiGatewayUrl, token: cfg.aiGatewayToken, deadlineMs: cfg.aiDeadlineMs, ...(cfg.aiAttestUrl ? { attestUrl: cfg.aiAttestUrl, attestToken: cfg.aiAttestToken } : {}) }) : null;
     this.parts = configParts(cfg, this.beacon.chain, !!this.gateway);

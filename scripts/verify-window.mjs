@@ -28,8 +28,9 @@
  *   --archive <file>           the saved relay archive window (GET <relay>/house/archive/<channel>/<windowId>.json)
  *   --proof <file>             the relay's inclusion proof (GET <relay>/house/archive/proof/<channel>/<windowId>.json)
  *   --memo-tx <signature>      (with --rpc) the on-chain daily digest memo. It is AUTHENTICATED: the transaction must have succeeded, carry exactly one memo,
- *                              be signed by the house keeper, and be the only successful digest memo of that day in the keeper's history (whose prevRoot
- *                              must chain to the previous day's root when that is in the history). Without --memo-tx the script finds it itself from the
+ *                              be signed by the house keeper, and be the only digest of that day in the keepers' histories (an identical re-post counts once; every candidate
+ *                              memo is fetched and authenticated, so a stranger's memo that merely lists the keeper is ignored; the prevRoot must chain to the
+ *                              previous day's root when that is in the history). Without --memo-tx the script finds it itself from the
  *                              keeper's history when --rpc is given.
  *   --keeper <address>         the house keeper (repeatable), pinned from a source the operator does not control. Default with --rpc: the call's stream
  *                              operator and authority read from the chain. With --chain: the "keeper"/"keepers" field.
@@ -205,28 +206,27 @@ if (archiveFile) {
     say(false, "the memo text is authenticated", "a memo copied as text proves nothing (any wallet can post one); use --memo-tx with --rpc, or --allow-unauthenticated-memo to accept that");
     memo = undefined;
   }
-  // the keeper's recent history (newest first, back to the start of the proof's day): used to find the memo and to check there is exactly one for the day
-  let history = null;
-  const scanHistory = async () => {
-    if (history || !rpc || !keepers.length || !proof?.day) return history;
-    const dayStart = Date.parse(`${proof.day}T00:00:00Z`) / 1000;
-    const rows = [];
-    let before;
-    for (let page = 0; page < 60; page++) {
-      const part = await rpcCall("getSignaturesForAddress", [keepers[0], { limit: 1000, commitment: "confirmed", ...(before ? { before } : {}) }]);
-      rows.push(...part);
-      if (part.length < 1000 || (part.at(-1)?.blockTime ?? Infinity) < dayStart) break;
-      before = part.at(-1).signature;
-    }
-    history = rows;
-    return rows;
+  // ZR5 (M3, L5): the history of EVERY pinned keeper, paged back to the day before the proof's day (the previous digest chains to it). A row of
+  // getSignaturesForAddress only says the transaction MENTIONS the keeper, so every candidate digest row is fetched and authenticated (succeeded, one memo,
+  // signed by a pinned keeper); the others are ignored and cannot make a day unverifiable.
+  let digests = null;
+  const authenticatedDigests = async () => {
+    if (digests || !rpc || !keepers.length || !proof?.day) return digests;
+    const since = Date.parse(`${proof.day}T00:00:00Z`) / 1000 - 86400;
+    const scan = await arch.scanKeeperHistory((k, o) => rpcCall("getSignaturesForAddress", [k, { ...o, commitment: "confirmed" }]), keepers, since);
+    if (!scan.complete) note("the keeper history scan stopped at its page limit before it reached the start of that day: a digest memo could be missing from it");
+    const fetchTx = (sig) => rpcCall("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+    const res = await arch.authenticateDigestRows(scan.rows, keepers, fetchTx);
+    if (res.ignored) note(`${res.ignored} transaction(s) in the keeper's history carry a digest-looking memo but were not signed by the keeper or did not succeed: ignored`);
+    digests = res.digests;
+    return digests;
   };
   if (!memo && rpc && (memoSig || (keepers.length && proof?.day))) {
     try {
       if (!memoSig) {
-        const rows = await scanHistory();
-        const found = rows.filter((r) => (r.err === null || r.err === undefined) && arch.memosOfSignatureRow(r).some((t) => arch.parseArchiveMemo(t)?.day === proof.day));
-        if (found.length !== 1) say(false, "the day's digest memo is found on chain", `${found.length} successful digest memos for ${proof.day} in the keeper's history (exactly one is required)`);
+        const found = (await authenticatedDigests()).filter((d) => d.memo.day === proof.day);
+        const distinct = new Set(found.map((d) => `${d.memo.count} ${d.memo.root} ${d.memo.prevRoot}`));
+        if (!found.length || distinct.size !== 1) say(false, "the day's digest memo is found on chain", `${found.length} authenticated digest memos (${distinct.size} distinct) for ${proof.day} in the keepers' history (exactly one digest is required)`);
         else memoSig = found[0].signature;
       }
       if (memoSig) {
@@ -237,9 +237,8 @@ if (archiveFile) {
           memo = auth.memo;
           authenticated = true;
           if (proof?.day) {
-            const hist = await scanHistory();
-            const u = arch.checkDayMemoChain(hist, proof.day, memoSig, memo);
-            say(u.ok, "exactly one digest memo exists for that day and the days chain", u.detail);
+            const u = arch.checkDayMemoChain(await authenticatedDigests(), proof.day, memoSig, memo);
+            say(u.ok, "exactly one digest exists for that day (an identical re-post counts once) and the days chain", u.detail);
             if (u.note) note(u.note);
             if (!u.ok) authenticated = false;
           }
