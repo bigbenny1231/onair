@@ -330,6 +330,8 @@ services:
       # Per-address limits (POST /v1/questions, WebSocket clients) use the client address Caddy puts in X-Forwarded-For.
       INDEXER_TRUST_PROXY: ${INDEXER_TRUST_PROXY:-true}
       INDEXER_WS_MAX_PER_IP: ${INDEXER_WS_MAX_PER_IP:-20}
+      INDEXER_FOLLOWS_PUBLIC: ${INDEXER_FOLLOWS_PUBLIC:-false}
+      INDEXER_FOLLOW_SESSION_TTL_S: ${INDEXER_FOLLOW_SESSION_TTL_S:-7200}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
       HOST: 0.0.0.0

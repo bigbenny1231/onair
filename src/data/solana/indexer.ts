@@ -79,14 +79,23 @@ export class Indexer {
   commitments(creator: string, kind: number, from: number, to: number): Promise<{ address: string; subject: string; hash: string; committedAt: number }[] | undefined> {
     return this.get(`/v1/commitments?creator=${encodeURIComponent(creator)}&kind=${kind}&from=${Math.max(1, Math.floor(from))}&to=${Math.floor(to)}`);
   }
-  /** A signed write (follow / unfollow): the body is the exact signed message and its hex signature. Throws the indexer's own error text. */
-  async signed(method: "POST" | "DELETE" | "PUT", path: string, body: unknown): Promise<void> {
+  /** A signed write (follow / unfollow, a follows session): the body is the exact signed message and its hex signature. Throws the indexer's own error text; answers its JSON. */
+  async signed(method: "POST" | "DELETE" | "PUT", path: string, body: unknown): Promise<Record<string, unknown> | undefined> {
     if (!this.base) throw new Error("Connect the indexer first");
     const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error ?? `The indexer answered ${r.status}`);
+    const out = (await r.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+    if (!r.ok) throw new Error((out as { error?: string } | undefined)?.error ?? `The indexer answered ${r.status}`);
+    return out;
   }
-  /** The streams a wallet follows (public). */
-  follows = (wallet: string) => this.get<{ stream: string; since: number }[]>(`/v1/follows/${wallet}`);
+  /** The streams a wallet follows, read with the wallet's session token (private: the indexer answers nobody else). "unauthorized" = no valid session (expired, or the indexer restarted). */
+  async followsMe(token: string): Promise<{ stream: string; since: number }[] | "unauthorized" | undefined> {
+    if (!this.base) return undefined;
+    try {
+      const r = await this.f(`${this.base.replace(/\/$/, "")}/v1/follows/me`, { headers: { authorization: `Bearer ${token}` } });
+      if (r.status === 401) return "unauthorized";
+      return r.ok ? ((await r.json()) as { stream: string; since: number }[]) : undefined;
+    } catch { return undefined; }
+  }
   /** The push socket: the same host, ws or wss. */
   get wsUrl() { return this.base ? this.base.replace(/^http/, "ws").replace(/\/$/, "") : undefined; }
   catalog = () => this.get<Catalog>("/v1/catalog");

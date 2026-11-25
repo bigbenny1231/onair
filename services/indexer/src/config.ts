@@ -16,6 +16,9 @@ export interface IndexerConfig {
   finalityMs: number;
   wsMaxPerIp: number;
   trustProxy: boolean;
+  /** INDEXER_FOLLOWS_PUBLIC=true: GET /v1/follows/:wallet and the follows:<wallet> topic are public again (default: private, read with a session token). */
+  followsPublic: boolean;
+  followSessionTtlS: number;
 }
 
 /** ws(s) URL next to an http(s) RPC URL; solana-test-validator serves websockets on port + 1. */
@@ -52,6 +55,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     finalityMs: Number(env.INDEXER_FINALITY_MS ?? 4000),
     wsMaxPerIp: Number(env.INDEXER_WS_MAX_PER_IP ?? 20),
     trustProxy: env.INDEXER_TRUST_PROXY !== "false",
+    followsPublic: env.INDEXER_FOLLOWS_PUBLIC === "true",
+    followSessionTtlS: Number(env.INDEXER_FOLLOW_SESSION_TTL_S ?? 7200) || 7200,
   };
 }
 

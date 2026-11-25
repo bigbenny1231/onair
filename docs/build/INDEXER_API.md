@@ -207,7 +207,14 @@ The browser stores a wallet-key-encrypted copy of a pack's answers so losing loc
   `{ "domain": "onair-follow-v1", "wallet", "stream", "action": "follow" | "unfollow" (must match the method), "ts", "nonce" }`
   signed by `wallet` (same freshness and replay rules as `POST /v1/questions`; send a random `nonce` so two identical actions in
   one second are not taken for a replay). The stream must be indexed; at most 200 streams per wallet (409 past it).
-- `GET /v1/follows/:wallet` returns `[{ stream, since }]` (public, like the on-chain accounts it points at).
+- **Follows are private.** `POST /v1/follows/session` takes `{ message, signature }` with `message` JSON `{ domain: "onair-follows-session-v1", wallet, ts, nonce }`
+  signed by the wallet (the same freshness and replay rules as the other signed messages) and answers `{ token, expiresAt }`: a random bearer token (kept as its sha256, in
+  memory, so an indexer restart asks the wallet again), valid `INDEXER_FOLLOW_SESSION_TTL_S` (default 7200 s), at most 8 per wallet. `POST` / `DELETE /v1/follows` answer with a
+  fresh `session` too (the wallet signed anyway). `GET /v1/follows/me` with `Authorization: Bearer <token>` returns `[{ stream, since }]` of THAT wallet (401 without a valid
+  token, `Cache-Control: private, no-store`). `GET /v1/follows/:wallet` answers only with that wallet's own token. The WebSocket topic `follows:<wallet>` needs the token too:
+  send `{ "subscribe": ["follows:<wallet>"], "token": "<token>" }`. `INDEXER_FOLLOWS_PUBLIC=true` makes the per-wallet list and the topic public again (the old behaviour).
+  The web app reads with the token inside its existing UI: the signature of a follow / unfollow starts the session, a wallet that signs silently starts one itself, and a
+  wallet that would show a popup is never asked just to read (it shows this device's own copy of the list).
 - WebSocket topics: `live:<stream>` and `follows:<wallet>` push `{ "type": "live", "stream", "call", "at" }` when the stream opens a
   call after 10 minutes without one (`follows:<wallet>` for every stream that wallet follows).
 
