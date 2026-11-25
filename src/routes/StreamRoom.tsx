@@ -101,8 +101,8 @@ function Room({ s }: { s: Stream }) {
             <Link to="/live" className="press grid h-9 w-9 place-items-center rounded-full bg-white/[.05] text-fg-2 hover:text-fg-1 md:hidden" aria-label="Back to Live"><Icon name="chevronLeft" size={18} /></Link>
             <CreatorMark name={c.name} hue={c.hue} size={48} live verified={c.verified} />
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-[19px] font-semibold tracking-[-0.02em] md:text-[22px]">{s.title}</h1>
-              <div className="truncate text-[13px] text-fg-3">{c.name} · {s.category} · <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /></div>
+              <h1 className="line-clamp-2 text-[19px] font-semibold leading-tight tracking-[-0.02em] md:text-[22px]">{s.title}</h1>
+              <div className="mt-0.5 text-[13px] leading-snug text-fg-3">{c.name} · {s.category} · <Ticker value={s.viewers} format={(v) => `${compact(v)} watching`} /></div>
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex w-full items-center gap-2 md:w-auto">
@@ -121,7 +121,7 @@ function Room({ s }: { s: Stream }) {
           </div>
 
           {s.coin && <CoinEntry sym={s.coin} streamId={s.id} className="mt-4" />}
-          <Segmented className="mt-4 w-full md:hidden" value={tab} onChange={setTab} options={[{ v: "call", l: <><Icon name="call" size={15} />Call</> }, { v: "markets", l: "Markets" }, { v: "chat", l: <><Icon name="chat" size={15} />Chat</> }, ...(s.coin ? [{ v: "coin" as const, l: <><Coin sym={s.coin} size={16} />${s.coin}</> }] : [])]} />
+          <Segmented className="mt-4 w-full md:hidden [&>button]:px-2 sm:[&>button]:px-4" value={tab} onChange={setTab} options={[{ v: "call", l: <><Icon name="call" size={15} />Call</> }, { v: "markets", l: "Markets" }, { v: "chat", l: <><Icon name="chat" size={15} />Chat</> }, ...(s.coin ? [{ v: "coin" as const, l: <><Coin sym={s.coin} size={16} />${s.coin}</> }] : [])]} />
           <div data-b="panel" className={cn("mt-5", tab !== "call" && "hidden md:block")}><CallPanel call={call} streamId={s.id} />
             {s.renderer === "botball" && <CoachStrip streamId={s.id} className="mt-3" />}
             {s.bust && <div className="mt-4"><RidePanel streamId={s.id} /></div>}</div>

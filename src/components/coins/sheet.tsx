@@ -46,7 +46,7 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
             style={on ? { background: tint(c.hue, 12), ["--tw-ring-color" as string]: c.hue } : undefined}>
             <div className="flex items-center justify-between"><span className="text-[10.5px] font-bold uppercase tracking-[.12em]" style={{ color: on ? c.hue : "#a6a6b2" }}>{t.p.tier}</span><Icon name={t.p.icon} size={14} className={on ? "" : "text-fg-3"} style={on ? { color: c.hue } : undefined} /></div>
             <div className="num mt-1 text-[17px] font-semibold tracking-[-0.02em]">{money(t.cost, mode)}</div>
-            <div className="mt-0.5 truncate text-[11.5px] text-fg-3">{t.p.name}</div>
+            <div className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-fg-3">{t.p.name}</div>
           </button>); })}
         {!targets.length && <div className="col-span-2 rounded-[14px] bg-white/[.03] p-3 text-[13px] text-fg-2">You're at the top level. Buy more any time to back {v.cr.name}.</div>}
       </div>
@@ -60,7 +60,7 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
         <div className="text-[10.5px] font-bold uppercase tracking-[.12em] text-fg-3">What you'll get</div>
         <div className="mt-2 flex items-center gap-3">
           <Coin sym={sym} size={34} />
-          <div className="num min-w-0 flex-1 whitespace-nowrap text-[19px] font-semibold tracking-[-0.02em]">+{compact(Math.round(q.tokens))} <span className="text-[13px] font-medium text-fg-3">${sym}</span></div>
+          <div className="num min-w-0 flex-1 text-[19px] font-semibold leading-tight tracking-[-0.02em]">+{compact(Math.round(q.tokens))} <span className="text-[13px] font-medium text-fg-3">${sym}</span></div>
           <AnimatePresence mode="popLayout"><motion.span key={lvlAfter.idx} initial={{ y: 8, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -8, opacity: 0 }} transition={spring.snappy}><LevelPill c={c} idx={lvlAfter.idx} size="sm" /></motion.span></AnimatePresence>
         </div>
         <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>You'll hold {compact(Math.round(after))}</span><span>avg {pxPer1K(q.avg, mode)} / 1K</span></div>
