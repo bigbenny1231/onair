@@ -65,7 +65,8 @@ export class SolanaChainReader implements ChainReader {
 
   async vaults() {
     const ix = await this.viaIndexer("/v1/vault-state", (r) => ({ address: str(r.address), kind: Number(r.kind), mode: Number(r.mode), free: big(r.free), reserved: big(r.reserved), outstanding: big(r.outstanding), paused: Boolean(r.paused), totalLoss: big(r.totalLoss) }));
-    if (ix) return ix;
+    // An empty vault list means the indexer has not caught up (the vaults exist from deployment): read the chain instead.
+    if (ix && ix.length > 0) return ix;
     const rows = await this.client.accounts<Record<string, unknown>>("quorum_vaults", "Vault");
     return rows.map((r) => ({
       address: r.address,
