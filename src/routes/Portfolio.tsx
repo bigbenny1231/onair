@@ -28,6 +28,13 @@ export default function Portfolio() {
   const hitRate = past.total + calls.length ? Math.round(((past.won + won) / (past.total + calls.length)) * 100) : 0;
   return (
     <Page className="pt-8">
+      <section className="surface mb-6 flex flex-col gap-4 rounded-[24px] p-5 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-tally-soft text-tally"><Icon name="studio" size={18} /></span>
+          <div className="min-w-0"><div className="text-[15px] font-semibold">Run your own show</div><div className="text-[13px] text-fg-3">Go live, take calls and launch a Show Coin.</div></div>
+        </div>
+        <Link to="/studio" className="w-full shrink-0 sm:w-auto"><Button variant="tally" size="lg" className="w-full sm:w-auto"><Icon name="studio" size={16} />Open Creator Studio</Button></Link>
+      </section>
       <section className={cn("relative overflow-hidden rounded-[28px] p-6 md:p-9", "surface")}>
         <motion.div key={mode} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn("pointer-events-none absolute -right-32 -top-40 h-[420px] w-[420px] rounded-full blur-[100px]", mode === "play" ? "bg-play/20" : "bg-real/20")} />
         <div className="relative flex flex-wrap items-start justify-between gap-4">
