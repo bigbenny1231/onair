@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Onair layout check</title>
+<style>
+  body{margin:0;background:#111;color:#ddd;font:13px/1.4 system-ui,sans-serif}
+  #bar{padding:6px 8px;background:#222}
+  iframe{border:0;display:block;background:#000}
+  #out{white-space:pre-wrap;font:11px/1.35 ui-monospace,monospace;padding:8px}
+</style></head>
+<body>
+<div id="bar">status: <span id="st">idle</span></div>
+<iframe id="f"></iframe>
+<pre id="out"></pre>
+<script>
+/* Query: ?b=before|after & w=390 & h=844 & routes=a,b & y=0 & mode=scan|view
+   scan: loads every route (the list below plus every tab in the app's tab bar), scrolls through it,
+   and reports overlaps, clipped text and sideways overflow.
+   view: shows one route at one scroll position, for screenshots. */
+const q = new URLSearchParams(location.search);
+const build = q.get("b") || "before";
+const base = build === "after" ? "after/index.html" : "../index.html";
+const W = +(q.get("w") || 390), H = +(q.get("h") || 844);
+const mode = q.get("mode") || "scan";
+const DEFAULT = "/,/live,/live/botball,/live/hilo,/live/engine-room,/live/pulse-main,/live/city-walk,/markets,/markets/BOTS-SWEEP,/coins,/coins/BOTS,/studio,/studio/launch,/studio/bond,/studio/show,/resolvers,/kit";
+let ROUTES = (q.get("routes") || DEFAULT).split(",");
+try { localStorage.setItem("onair.onboarded","1"); sessionStorage.setItem("onair.sting","1"); } catch(e) {}
+const f = document.getElementById("f"), out = document.getElementById("out"), st = document.getElementById("st");
+f.style.width = W + "px"; f.style.height = H + "px";
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function visible(el, win) {
+  for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+    const cs = win.getComputedStyle(e);
+    if (cs.display === "none" || cs.visibility === "hidden" || +cs.opacity < 0.08) return false;
+  }
+  return true;
+}
+function label(el) {
+  const t = (el.getAttribute("aria-label") || el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+  return (el.tagName.toLowerCase() + (t ? ` "${t.slice(0, 40)}"` : ""));
+}
+function ownText(el) { for (const n of el.childNodes) if (n.nodeType === 3 && n.textContent.trim()) return true; return false; }
+function clipRect(el, win) {
+  const r = el.getBoundingClientRect(); let L = r.left, T = r.top, R = r.right, B = r.bottom;
+  for (let e = el.parentElement; e && e !== win.document.documentElement; e = e.parentElement) {
+    const cs = win.getComputedStyle(e);
+    if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+      const p = e.getBoundingClientRect();
+      if (cs.overflowX !== "visible") { L = Math.max(L, p.left); R = Math.min(R, p.right); }
+      if (cs.overflowY !== "visible") { T = Math.max(T, p.top); B = Math.min(B, p.bottom); }
+    }
+  }
+  return { L, T, R, B };
+}
+function isFixed(el, win) { for (let e = el; e && e.nodeType === 1; e = e.parentElement) { const p = win.getComputedStyle(e).position; if (p === "fixed" || p === "sticky") return true; } return false; }
+function scanView(doc, win, route, y) {
+  const found = []; const vw = win.innerWidth, vh = win.innerHeight;
+  const els = [...doc.querySelectorAll("body *")].filter(el => {
+    if (["SCRIPT","STYLE","NOSCRIPT","CANVAS","VIDEO","IMG"].includes(el.tagName) || el instanceof win.SVGElement) return false;
+    const interactive = el.matches("button,a,input,select,textarea,[role=tab],[role=radio],[role=button]");
+    if (!interactive && !ownText(el)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return false;
+    if (el.closest("[aria-hidden=true]")) return false;
+    return visible(el, win);
+  });
+  const rects = els.map(el => ({ el, c: clipRect(el, win), fixed: isFixed(el, win) })).filter(o => o.c.R - o.c.L > 2 && o.c.B - o.c.T > 2);
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const a = rects[i], b = rects[j];
+    if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+    if (a.fixed !== b.fixed) continue;
+    const L = Math.max(a.c.L, b.c.L), R = Math.min(a.c.R, b.c.R), T = Math.max(a.c.T, b.c.T), B = Math.min(a.c.B, b.c.B);
+    if (R - L < 3 || B - T < 3) continue;
+    const area = (R - L) * (B - T), small = Math.min((a.c.R - a.c.L) * (a.c.B - a.c.T), (b.c.R - b.c.L) * (b.c.B - b.c.T));
+    if (area / small < 0.15) continue;
+    const top = doc.elementFromPoint((L + R) / 2, (T + B) / 2);
+    const onTop = top && (a.el.contains(top) ? a.el : b.el.contains(top) ? b.el : null);
+    if (!onTop) continue;
+    const under = onTop === a.el ? b.el : a.el;
+    found.push({ kind: "overlap", route, y, top: label(onTop), covered: label(under), at: [Math.round(L), Math.round(T)] });
+  }
+  for (const o of rects) {
+    const el = o.el; const cs = win.getComputedStyle(el);
+    if (!ownText(el)) continue;
+    if ((cs.textOverflow === "ellipsis" || cs.overflowX === "hidden") && el.scrollWidth > el.clientWidth + 2) found.push({ kind: "clipped-text", route, y, el: label(el), w: el.clientWidth, needs: el.scrollWidth });
+  }
+  for (const o of rects) if (o.c.R > vw + 1 || o.c.L < -1) found.push({ kind: "off-screen", route, y, el: label(o.el), L: Math.round(o.c.L), R: Math.round(o.c.R) });
+  return found;
+}
+function fixedCoverAtEnd(doc, win, route) {
+  const nav = doc.querySelector("nav[aria-label=Tabs]"); if (!nav || !visible(nav, win)) return [];
+  const nr = nav.getBoundingClientRect(); const res = [];
+  doc.querySelectorAll("main button, main a, main [role=tab], footer a, main h1, main h2, main h3, main p").forEach(el => {
+    if (!visible(el, win)) return; const r = el.getBoundingClientRect();
+    if (r.height > 2 && r.bottom > nr.top + 4 && r.top < nr.bottom) {
+      const top = doc.elementFromPoint(Math.min(Math.max(r.left + r.width / 2, 1), win.innerWidth - 1), Math.min(r.top + r.height / 2, win.innerHeight - 1));
+      if (top && nav.contains(top)) res.push({ kind: "under-tab-bar-at-end", route, el: label(el) });
+    }
+  });
+  return res;
+}
+async function load(route) {
+  f.src = "about:blank"; await sleep(60);
+  await new Promise(r => { f.onload = r; f.src = base + "?nosting#" + route; setTimeout(r, 7000); });
+  await sleep(2800);
+  return f.contentWindow;
+}
+function dedupe(list) { const seen = new Set(); return list.filter(x => { const k = JSON.stringify({ ...x, y: 0, at: 0 }); if (seen.has(k)) return false; seen.add(k); return true; }); }
+(async () => {
+  if (mode === "view") {
+    const win = await load(ROUTES[0]); const y = +(q.get("y") || 0);
+    if (y) { win.scrollTo(0, y); await sleep(1000); }
+    st.textContent = "ready " + build + " " + W + " " + ROUTES[0] + " y=" + y; return;
+  }
+  const all = []; const done = new Set();
+  for (let i = 0; i < ROUTES.length; i++) {
+    const route = ROUTES[i]; if (done.has(route)) continue; done.add(route);
+    st.textContent = `${build} ${W}px scanning ${route}`;
+    const win = await load(route); const doc = win.document;
+    if (!q.get("routes")) doc.querySelectorAll("nav[aria-label=Tabs] a[href^='#/']").forEach(a => { const r = a.getAttribute("href").slice(1); if (!ROUTES.includes(r)) ROUTES.push(r); });
+    const total = doc.documentElement.scrollHeight;
+    if (doc.documentElement.scrollWidth > win.innerWidth + 1) all.push({ kind: "page-scrolls-sideways", route, by: doc.documentElement.scrollWidth - win.innerWidth });
+    for (let y = 0; y < total; y += Math.round(H * 0.8)) {
+      win.scrollTo(0, y); await sleep(500);
+      all.push(...scanView(doc, win, route, Math.round(win.scrollY)));
+      if (win.scrollY + H >= total - 2) break;
+    }
+    win.scrollTo(0, total); await sleep(600); all.push(...fixedCoverAtEnd(doc, win, route));
+  }
+  const res = dedupe(all);
+  st.textContent = `done ${build} ${W}px: ${res.length} findings`;
+  out.textContent = "RESULT\n" + res.map(r => JSON.stringify(r)).join("\n");
+})();
+</script>
+</body></html>
