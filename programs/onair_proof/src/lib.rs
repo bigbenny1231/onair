@@ -193,7 +193,13 @@ pub mod params {
     /// P1-02 (market subjects): the longest a MarketLink verdict other than VOID may be written after the market's `end_ts`
     /// (2 hours). Beyond it a market can only void (a VOID verdict now, or `void_stale` after 2 days), so open-to-final stays
     /// under EXIT_DELAY_SECS for markets too (it was unbounded for them).
-    pub const MARKET_VERDICT_LATEST_SECS: i64 = 2 * 3600;
+    /// R3-9: this is only the DEFAULT now (3 hours; it was 2): `ProofConfig.market_verdict_secs` (admin: `set_market_verdict_secs`)
+    /// replaces it, and a resolver outage that outlasts it still only voids the market (the exit delay is the hard ceiling).
+    pub const MARKET_VERDICT_LATEST_SECS: i64 = 3 * 3600;
+    /// R3-9: the most a configured market verdict bound may leave for the dispute window and the exit delay: the bound is
+    /// refused when `EXIT_DELAY_SECS <= max(VERDICT_LATEST_SECS, bound) + dispute_window + MARKET_VERDICT_MARGIN_SECS`.
+    pub const MARKET_VERDICT_MARGIN_SECS: i64 = 900;
+    pub const MARKET_VERDICT_MIN_SECS: i64 = 3600;
     /// N8: the longest reveal grace onair_calls lets its admin configure (`CallsConfig.reveal_grace_secs`, default 120 s); the
     /// latest-verdict bound above uses it, so any configured grace keeps open-to-final under EXIT_DELAY_SECS. Pinned equal to
     /// `onair_calls::state::REVEAL_GRACE_MAX_SECS` by a test.
@@ -233,6 +239,8 @@ pub struct SubjectInfo {
     /// The subject's pot read raw (a call's pools, a market's Oracle liquidity); None while it is unknowable
     /// (a call delegated to the ER keeps stale pools on the base layer).
     pub pot: Option<u64>,
+    /// R3-9: the subject is a MarketLink (its latest-verdict bound is configurable, see `check_subject_mode`).
+    pub is_market: bool,
 }
 
 /// The mode of a verdict's subject, the time window a verdict on it may be written in, and its pot, read from the
@@ -262,6 +270,7 @@ pub fn subject_info(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<Subj
             latest: Some(end_ts.saturating_add(params::MARKET_VERDICT_LATEST_SECS)),
             window_end: end_ts,
             pot: u64_at(&data, params::MARKET_LINK_LP_OFFSET).ok(),
+            is_market: true,
         }));
     }
     let so = params::CALL_STREAM_OFFSET;
@@ -291,6 +300,7 @@ pub fn subject_info(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<Subj
             latest: Some(watch_ends_at.saturating_add(params::VERDICT_LATEST_SECS)),
             window_end: watch_ends_at,
             pot,
+            is_market: false,
         }));
     }
     Ok(None)
@@ -313,8 +323,12 @@ pub fn subject_mode(subject: &Pubkey, rem: &[AccountInfo]) -> Result<Option<u8>>
 
 /// Checks mode and readiness (and, P1-02, that a non-VOID Call verdict is not later than `latest`); gives the
 /// subject's info when it has one.
-fn check_subject_mode(subject: &Pubkey, mode: u8, outcome_: u8, rem: &[AccountInfo]) -> Result<Option<SubjectInfo>> {
-    if let Some(i) = subject_info(subject, rem)? {
+fn check_subject_mode(subject: &Pubkey, mode: u8, outcome_: u8, rem: &[AccountInfo], market_secs: i64) -> Result<Option<SubjectInfo>> {
+    if let Some(mut i) = subject_info(subject, rem)? {
+        // R3-9: a market's bound is the configured one
+        if i.is_market {
+            i.latest = Some(i.window_end.saturating_add(market_secs));
+        }
         require!(i.mode == mode, ProofError::BadMode);
         let t = now()?;
         require!(t >= i.not_before, ProofError::SubjectNotReady);
@@ -653,6 +667,16 @@ pub struct ProofConfig {
     pub ai_fast_max_pot: [u64; 2],
     /// P1-14: the cluster's genesis hash; closes the settle message.
     pub cluster_tag: [u8; 32],
+    // ---- appended (final round 3, R3-9) ----
+    /// Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`).
+    pub market_verdict_secs: i64,
+}
+
+impl ProofConfig {
+    /// R3-9: the effective market verdict bound.
+    pub fn market_secs(&self) -> i64 {
+        if self.market_verdict_secs == 0 { params::MARKET_VERDICT_LATEST_SECS } else { self.market_verdict_secs }
+    }
 }
 
 /// P1-09: one of FLOOR_SHARDS shards of the dispute floor (the latest `dispute_ends_at` of any PROVISIONAL verdict
@@ -1076,7 +1100,7 @@ pub mod onair_proof {
 
     /// Admin: the zero-residual round's tunables (kept apart from `update_params` so its signature stays): the Real
     /// resolver stake (P1-01), the notice window (P1-10), the AI fast-path pot ceilings (P1-15) and the cluster tag
-    /// the settle message ends with (P1-14: the cluster's genesis hash).
+    /// the settle message ends with (P1-14; R3-8: an existing non-zero tag is never replaced, all-zero keeps it).
     pub fn update_extra_params(
         ctx: Context<UpdateParams>,
         real_resolver_stake: u64,
@@ -1086,14 +1110,45 @@ pub mod onair_proof {
     ) -> Result<()> {
         require!(real_resolver_stake > 0, ProofError::BadParams);
         require!((0..=3_600).contains(&notice_secs), ProofError::BadParams);
-        // N7: replay protection is never switched off: an all-zero tag is refused.
-        require!(cluster_tag != [0u8; 32], ProofError::BadParams);
         let c = &mut ctx.accounts.proof_config;
+        // R3-8: a live (non-zero) cluster tag is never replaced here: passing a stale or placeholder tag while changing
+        // another parameter used to silently re-key the cluster and void every in-flight signed settle message. All-zero
+        // means "keep the current tag"; a tag may be set only while none is live (a config that predates N7). Replay
+        // protection is still never switched off: all-zero with no tag set is refused.
+        if cluster_tag == [0u8; 32] {
+            require!(c.cluster_tag != [0u8; 32], ProofError::BadParams);
+        } else if c.cluster_tag != [0u8; 32] {
+            require!(cluster_tag == c.cluster_tag, ProofError::ClusterTagLive);
+        } else {
+            c.cluster_tag = cluster_tag;
+        }
         c.real_resolver_stake = real_resolver_stake;
         c.notice_secs = notice_secs;
         c.ai_fast_max_pot = ai_fast_max_pot;
-        c.cluster_tag = cluster_tag;
+        let cluster_tag = c.cluster_tag;
         emit!(ExtraParamsUpdated { real_resolver_stake, notice_secs, ai_fast_max_pot, cluster_tag });
+        Ok(())
+    }
+
+    /// Admin (R3-9): how long after a market's end a non-VOID verdict may still be written (0 = the 3 h default). A resolver
+    /// outage shorter than this just delays the verdict; a longer one voids the market (the holders get their 0.5 refund),
+    /// because a verdict later than the exit delay allows could outlive every resolver who could hear its dispute. The
+    /// bound is therefore capped so that `EXIT_DELAY_SECS > max(VERDICT_LATEST_SECS, bound) + dispute_window + 15 min`.
+    pub fn set_market_verdict_secs(ctx: Context<UpdateParams>, secs: i64) -> Result<()> {
+        let c = &mut ctx.accounts.proof_config;
+        if secs != 0 {
+            require!(secs >= params::MARKET_VERDICT_MIN_SECS, ProofError::BadParams);
+            require!(
+                params::EXIT_DELAY_SECS
+                    > params::VERDICT_LATEST_SECS
+                        .max(secs)
+                        .saturating_add(c.dispute_window)
+                        .saturating_add(params::MARKET_VERDICT_MARGIN_SECS),
+                ProofError::DisputeWindowTooLong
+            );
+        }
+        c.market_verdict_secs = secs;
+        emit!(MarketVerdictSecsSet { secs: c.market_secs() });
         Ok(())
     }
 
@@ -1115,7 +1170,7 @@ pub mod onair_proof {
         // verdict after watch end + VERDICT_LATEST_SECS), so no verdict can outlive every resolver who could hear it.
         require!(
             params::EXIT_DELAY_SECS
-                > params::VERDICT_LATEST_SECS.max(params::MARKET_VERDICT_LATEST_SECS).saturating_add(dispute_window),
+                > params::VERDICT_LATEST_SECS.max(ctx.accounts.proof_config.market_secs()).saturating_add(dispute_window),
             ProofError::DisputeWindowTooLong
         );
         let c = &mut ctx.accounts.proof_config;
@@ -1243,7 +1298,7 @@ pub mod onair_proof {
     ) -> Result<()> {
         require!(mode <= 1, ProofError::BadMode);
         require!(valid_outcome(answer), ProofError::BadOutcome);
-        let info = check_subject_mode(&subject, mode, answer, ctx.remaining_accounts)?;
+        let info = check_subject_mode(&subject, mode, answer, ctx.remaining_accounts, ctx.accounts.proof_config.market_secs())?;
         let c = &mut ctx.accounts.commitment;
         require!(!c.revealed, ProofError::AlreadyRevealed);
         // Grade C means the answer was sealed before air: a commitment posted at or after the subject's lock (a
@@ -1329,7 +1384,7 @@ pub mod onair_proof {
         require!(grade_ == grade::FEED || grade_ == grade::REPLAY, ProofError::BadGrade);
         require!(mode <= 1, ProofError::BadMode);
         require!(valid_outcome(outcome_), ProofError::BadOutcome);
-        let info = check_subject_mode(&subject, mode, outcome_, ctx.remaining_accounts)?;
+        let info = check_subject_mode(&subject, mode, outcome_, ctx.remaining_accounts, ctx.accounts.proof_config.market_secs())?;
         let creator = &ctx.accounts.creator;
         if grade_ == grade::REPLAY {
             // N2: a drand-derived (replay) outcome is YES or NO, never VOID: a VOID "verdict" would refund a call the house
@@ -1395,7 +1450,7 @@ pub mod onair_proof {
         require!(mode <= 1, ProofError::BadMode);
         require!(valid_outcome(outcome_), ProofError::BadOutcome);
         require!(confidence_bps <= 10_000, ProofError::BadParams);
-        let info = check_subject_mode(&subject, mode, outcome_, ctx.remaining_accounts)?;
+        let info = check_subject_mode(&subject, mode, outcome_, ctx.remaining_accounts, ctx.accounts.proof_config.market_secs())?;
         let cfg = &ctx.accounts.proof_config;
         // P1-15: the fast path (a verdict that is PROVISIONAL at once, challengeable only inside the dispute window)
         // is for pots up to ai_fast_max_pot[mode]; a bigger pot, or one that cannot be read (a call delegated to the
@@ -3146,6 +3201,10 @@ pub struct RealPoolCreated {
     pub stake_vault: Pubkey,
 }
 #[event]
+pub struct MarketVerdictSecsSet {
+    pub secs: i64,
+}
+#[event]
 pub struct ExtraParamsUpdated {
     pub real_resolver_stake: u64,
     pub notice_secs: i64,
@@ -3293,4 +3352,6 @@ pub enum ProofError {
     SubjectStillLive,
     #[msg("The dispute window is too long for the resolver exit delay")]
     DisputeWindowTooLong,
+    #[msg("A live cluster tag cannot be replaced")]
+    ClusterTagLive,
 }

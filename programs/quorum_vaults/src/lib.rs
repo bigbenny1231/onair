@@ -103,7 +103,7 @@ pub const SOLO_UP_QUEUED_BPS: u16 = 50;
 /// The premium over NAV that the anchor charges decays linearly to zero over this long (NF-3), and a further
 /// mark-down re-anchors from the decayed value, so slow drift never keeps deposits priced at a stale high NAV.
 pub const DEPOSIT_ANCHOR_SECS: i64 = 86_400;
-/// NF-4: quorum marks are also bounded cumulatively: within one window nav_adjust stays within QUORUM_WINDOW_BPS of base
+/// NF-4 / R3-4: quorum marks are also bounded cumulatively: nav_adjust stays within QUORUM_WINDOW_BPS of base
 /// NAV of where it was when the window began (per-step cap alone allowed +/-25% every 300 s).
 pub const QUORUM_DRIFT_WINDOW: i64 = 86_400;
 pub const QUORUM_WINDOW_BPS: u16 = 2_500;
@@ -171,6 +171,20 @@ pub struct Vault {
     /// nav_adjust when the current quorum-mark window started, and when it started.
     pub quorum_anchor_adjust: i64,
     pub quorum_anchor_at: i64,
+}
+
+/// R3-4: the reference the quorum-mark window cap is measured from at `now`: the stored anchor moved toward the live
+/// `nav_adjust` by QUORUM_WINDOW_BPS of base NAV per QUORUM_DRIFT_WINDOW (never past it). A vault that never had a quorum
+/// mark (`quorum_anchor_at == 0`) starts from its current `nav_adjust`.
+pub fn vault_quorum_anchor(v: &Vault, base: u64, now: i64) -> i64 {
+    if v.quorum_anchor_at == 0 {
+        return v.nav_adjust;
+    }
+    let elapsed = now.saturating_sub(v.quorum_anchor_at).clamp(0, QUORUM_DRIFT_WINDOW) as i128;
+    let allowance = base as i128 * QUORUM_WINDOW_BPS as i128 / vm::BPS as i128;
+    let catch_up = allowance * elapsed / QUORUM_DRIFT_WINDOW as i128;
+    let gap = v.nav_adjust as i128 - v.quorum_anchor_adjust as i128;
+    (v.quorum_anchor_adjust as i128 + gap.clamp(-catch_up, catch_up)) as i64
 }
 
 impl Vault {
@@ -826,12 +840,15 @@ pub mod quorum_vaults {
                 require!(now.saturating_sub(v.nav_marked_at) >= MIN_MARK_INTERVAL, VaultError::MarkTooSoon);
                 let base = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, 0).ok_or(VaultError::MathOverflow)?;
                 require!(vm::mark_within(base, v.nav_adjust, p.adjust, QUORUM_MAX_STEP_BPS), VaultError::MarkTooLarge);
-                // NF-4: and within QUORUM_WINDOW_BPS of where the quorum-mark window started
-                if now.saturating_sub(v.quorum_anchor_at) >= QUORUM_DRIFT_WINDOW {
-                    v.quorum_anchor_adjust = v.nav_adjust;
-                    v.quorum_anchor_at = now;
-                }
-                require!(vm::mark_within(base, v.quorum_anchor_adjust, p.adjust, QUORUM_WINDOW_BPS), VaultError::MarkTooLarge);
+                // NF-4 / R3-4: and within QUORUM_WINDOW_BPS of a reference that catches up with nav_adjust at that many bps per
+                // QUORUM_DRIFT_WINDOW, linearly (carry-over accounting, not a fixed window that restarts all at once: two
+                // 25% marks 300 s apart across a window boundary used to move NAV about +56%). A quorum that has just spent
+                // its allowance regains it only as time passes, so any interval of T seconds moves NAV at most
+                // QUORUM_WINDOW_BPS x (1 + T / 24 h) of base NAV, about +0.35% more than one window's cap at a 300 s spacing.
+                let anchor = vault_quorum_anchor(v, base, now);
+                require!(vm::mark_within(base, anchor, p.adjust, QUORUM_WINDOW_BPS), VaultError::MarkTooLarge);
+                v.quorum_anchor_adjust = anchor;
+                v.quorum_anchor_at = now;
                 let nav_after = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, p.adjust).ok_or(VaultError::NegativeNav)?;
                 let nav_before = v.nav()?;
                 v.note_mark(nav_before, nav_after, now);
