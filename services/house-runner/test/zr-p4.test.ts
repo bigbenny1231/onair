@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   attestationMsg,
+  headlineModelPartValue,
   bytesToHex,
   encodeCheckpoint,
   digest,
@@ -40,23 +41,41 @@ const GW_PUB = bytesToHex(gatewayKey.publicKey);
 const FP = "ab".repeat(32);
 const failed = (r: { checks: { name: string; ok: boolean }[] }) => r.checks.filter((c) => !c.ok).map((c) => c.name);
 
-/** A stand-in for the AI gateway: fingerprint, and single-shot signed moves (the last legal move), like services/ai-gateway. */
-function fakeGateway(o: { key?: string | null } = {}) {
-  const decided = new Map<string, string>();
-  const state = { down: false, asked: 0, plies: new Map<number, number>() };
+const LOCAL = { model: "gemma4:e2b", manifest: "cd".repeat(32), modelId: `ollama:gemma4:e2b@sha256:${"cd".repeat(32)}`, part: headlineModelPartValue("gemma4:e2b", "cd".repeat(32)) };
+
+/**
+ * A stand-in for the AI gateway: fingerprint, and single-shot signed moves (the last legal move), like services/ai-gateway. The legal moves are
+ * the sim's own (`legal` is set by the test), as the real gateway derives them from the FEN; each answer carries a hash-chained log proof.
+ */
+function fakeGateway(o: { key?: string | null; local?: boolean } = {}) {
+  const decided = new Map<string, { move: string; seq: number; prev: string; h: string }>();
+  const log: { seq: number; prev: string; h: string }[] = [];
+  const state = { down: false, asked: 0, plies: new Map<number, number>(), modes: [] as string[], rewrite: false, legal: (): string[] => [], bodies: [] as Record<string, unknown>[] };
+  const head = () => (log.length ? { seq: log.length, h: log[log.length - 1]!.h } : { seq: 0, h: "0".repeat(64) });
   const fetchImpl = async (url: string, init: { body?: string }) => {
     if (state.down) return { ok: false, status: 503, json: async () => ({}) };
-    if (url.endsWith("/v1/fingerprint")) return { ok: true, status: 200, json: async () => ({ hash: FP, attestKey: o.key === undefined ? GW_PUB : o.key, models: {}, prompts: {} }) };
+    if (url.endsWith("/v1/fingerprint")) return { ok: true, status: 200, json: async () => ({ hash: FP, attestKey: o.key === undefined ? GW_PUB : o.key, models: {}, prompts: {}, headline: { cloudModelIds: ["claude-haiku-5-5"], local: o.local ? LOCAL : null }, attestLogHead: head() }) };
     if (url.endsWith("/v1/attest/headline_move")) {
       state.asked += 1;
-      const b = JSON.parse(init.body!) as { configRoot: string; windowId: number; ply: number; fen: string; legalMoves: string[] };
+      const b = JSON.parse(init.body!) as { configRoot: string; windowId: number; ply: number; fen: string; mode?: string; history: string[] };
+      state.bodies.push(b as never);
+      state.modes.push(b.mode ?? "cloud");
       state.plies.set(b.ply, (state.plies.get(b.ply) ?? 0) + 1);
       const posHash = bytesToHex(positionHashOf(b.fen));
-      const key = `${posHash}|${b.ply}`;
-      if (!decided.has(key)) decided.set(key, b.legalMoves[b.legalMoves.length - 1]!);
-      const a = { windowId: b.windowId, ply: b.ply, positionHash: posHash, illegal: 0, modelId: "claude-haiku-5-5", move: decided.get(key)! };
+      const key = `${b.mode}|${posHash}|${b.history.join(" ")}`;
+      if (!decided.has(key)) {
+        const legal = state.legal();
+        const prev = log.length ? log[log.length - 1]!.h : "0".repeat(64);
+        const rec = { seq: log.length + 1, prev, h: bytesToHex(sha256(utf8ToBytes(`${prev}|${log.length + 1}|${key}`))) };
+        log.push(rec);
+        decided.set(key, { move: legal[legal.length - 1]!, ...rec });
+      }
+      const d = decided.get(key)!;
+      const a = { windowId: b.windowId, ply: b.ply, positionHash: posHash, illegal: 0, modelId: b.mode === "local" ? LOCAL.modelId : "claude-haiku-5-5", move: d.move };
       const sig = bytesToHex(gatewayKey.sign(attestationMsg(hexToBytes(b.configRoot), a)));
-      return { ok: true, status: 200, json: async () => ({ attestation: { ...a, sig }, key: GW_PUB }) };
+      // a gateway that rewrote its log (an operator re-rolling) answers with a different line for a seq the runner saw
+      const record = state.rewrite ? { seq: d.seq, prev: d.prev, h: "ee".repeat(32) } : { seq: d.seq, prev: d.prev, h: d.h };
+      return { ok: true, status: 200, json: async () => ({ attestation: { ...a, sig }, key: GW_PUB, proof: { record, head: state.rewrite ? { seq: log.length, h: "ee".repeat(32) } : head() } }) };
     }
     if (url.endsWith("/v1/run")) return { ok: false, status: 503, json: async () => ({}) };
     return { ok: false, status: 404, json: async () => ({}) };
@@ -64,6 +83,12 @@ function fakeGateway(o: { key?: string | null } = {}) {
   return { fetchImpl, state };
 }
 const gatewayOf = (fetchImpl: ReturnType<typeof fakeGateway>["fetchImpl"]) => new AiGateway({ url: "http://gateway.test", deadlineMs: 2000, fetchImpl });
+
+class PlayChain extends LoggingChainAdapter {
+  override modeFor(): "play" {
+    return "play";
+  }
+}
 
 class RealChain extends LoggingChainAdapter {
   override modeFor(): "play" {
@@ -77,8 +102,9 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     const env = await makeEnv({
       channels: ["engine-room"],
       overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
-      cfg: { headlineUtc: "" },
+      cfg: { headlineUtc: "", headlineRealStreams: "independent-key" },
     });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
     expect(env.runner.gateway!.attestKey).toBe(GW_PUB);
     await env.runUntil(T0 + 55_000, 500);
     const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
@@ -93,14 +119,115 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     // the key and the fingerprint are committed in the config root
     expect(bundle.configParts.find((p) => p.key === "gateway.attest.key")!.value).toBe(GW_PUB);
     expect(bundle.configParts.find((p) => p.key === "gateway.fingerprint")!.value).toBe(FP);
-    const r = await verify(bundle, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot), expectedGatewayFingerprint: FP });
+    expect(bundle.configParts.find((p) => p.key === "gateway.headline.model-ids")!.value).toBe("claude-haiku-5-5");
+    expect(bundle.configParts.find((p) => p.key === "gateway.headline.model")!.value).toBe("none");
+    const base = { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot), expectedGatewayFingerprint: FP };
+    // a key only the operator named is not an independent check: without the independent key the label is operator-trusted
+    const solo = await verify(bundle, base);
+    expect(failed(solo)).toEqual([]);
+    expect(solo.trust).toBe("operator-trusted");
+    const r = await verify(bundle, { ...base, expectedAttestKey: GW_PUB });
     expect(failed(r)).toEqual([]);
     expect(r.trust).toBe("gateway-attested");
+    expect(r.attestCheck).toBe("expected-key");
     expect((env.runner.engineRoom!.status() as { trust: { current: string; played: Record<string, number> } }).trust.played["gateway-attested"]).toBeGreaterThan(0);
     // an operator who re-rolled: a second attestation for a ply, or another move under the same signature, fails verify
     const tampered = JSON.parse(JSON.stringify(bundle)) as ReplayBundle;
     tampered.attestations![0]!.move = tampered.attestations![0]!.move === "a2a3" ? "a2a4" : "a2a3";
     expect(failed(await verify(tampered, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey) }))[0]).toMatch(/signed by the pinned gateway key/);
+    // the request carried only the position and the game: no legal list, no deadline (the gateway derives and decides them)
+    const sent = gw.state.bodies[0]!;
+    expect(sent.legalMoves).toBeUndefined();
+    expect(sent.deadlineMs).toBeUndefined();
+    expect(Array.isArray(sent.history)).toBe(true);
+  }, 240_000);
+
+  it("by default (HEADLINE_REAL_STREAMS=off) a Real-mode stream takes no call on the headline game, even with a gateway key: a key the operator chose proves nothing against the operator", async () => {
+    const gw = fakeGateway();
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
+      cfg: { headlineUtc: "" },
+    });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
+    expect(env.runner.cfg.headlineRealStreams).toBe("off");
+    await env.runUntil(T0 + 40_000, 500);
+    expect(env.of("phase", "engine-room").filter((e) => e.phase === "open")).toHaveLength(0);
+    expect(gw.state.asked).toBe(0);
+    expect((env.runner.engineRoom!.status() as { headline: { realStreams: string; independent: boolean } }).headline).toMatchObject({ realStreams: "off", independent: false });
+  }, 120_000);
+
+  it("a Play-mode stream still airs and takes calls on the headline game by default, labelled operator-trusted (the feature is not cut)", async () => {
+    const gw = fakeGateway();
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, chain: new PlayChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
+      cfg: { headlineUtc: "" },
+    });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
+    await env.runUntil(T0 + 55_000, 500);
+    const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
+    expect(open).toBeDefined();
+    expect(open.trust).toBe("operator-trusted");
+  }, 240_000);
+
+  it("HEADLINE_REAL_STREAMS=rederivable: the local model plays under its own name, its manifest is committed, every move re-derives and the window is gateway-attested by rederivation", async () => {
+    const gw = fakeGateway({ local: true });
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: LOCAL.model }, { kind: "input", name: LOCAL.model }] },
+      cfg: { headlineUtc: "", headlineRealStreams: "rederivable" },
+    });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
+    expect(env.runner.cfg.headlineModels).toEqual([LOCAL.model, LOCAL.model]);
+    await env.runUntil(T0 + 55_000, 500);
+    expect(gw.state.modes.every((m) => m === "local")).toBe(true);
+    const bundle = JSON.parse(readFileSync(join(env.dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
+    expect(bundle.configParts.find((p) => p.key === "gateway.headline.model")!.value).toBe(LOCAL.part);
+    expect(bundle.configParts.find((p) => p.key === "gateway.headline.model-ids")!.value).toBe(LOCAL.modelId);
+    expect(bundle.configParts.find((p) => p.key === "chess.headline-models")!.value).toBe(`${LOCAL.model},${LOCAL.model}`);
+    const legalAt = new Map<string, string>();
+    const rederiveMove = async (ctx: { fen: string; legal: string[]; model: string; manifest: string }) => {
+      expect(ctx.model).toBe(LOCAL.model);
+      expect(ctx.manifest).toBe(LOCAL.manifest);
+      const m = ctx.legal[ctx.legal.length - 1]!; // the fake model's rule: the last legal move (the order is the sim's own)
+      legalAt.set(ctx.fen, m);
+      return m;
+    };
+    const r = await verify(bundle, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot), rederiveMove });
+    expect(failed(r)).toEqual([]);
+    expect(r.trust).toBe("gateway-attested");
+    expect(r.attestCheck).toBe("rederived");
+    expect(legalAt.size).toBeGreaterThan(5);
+  }, 240_000);
+
+  it("HEADLINE_REAL_STREAMS=rederivable without a local model on the gateway falls back to no Real-mode headline calls", async () => {
+    const gw = fakeGateway({ local: false });
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "a" }, { kind: "input", name: "b" }] },
+      cfg: { headlineUtc: "", headlineRealStreams: "rederivable" },
+    });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
+    await env.runUntil(T0 + 40_000, 500);
+    expect(env.of("phase", "engine-room").filter((e) => e.phase === "open")).toHaveLength(0);
+  }, 120_000);
+
+  it("a gateway whose decision log was rewritten (a re-roll) is refused by the runner's own witness: the ply is not attested and the Real-mode window voids", async () => {
+    const gw = fakeGateway();
+    const env = await makeEnv({
+      channels: ["engine-room"],
+      overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
+      cfg: { headlineUtc: "", headlineRealStreams: "independent-key" },
+    });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
+    await env.runUntil(T0 + 30_000, 500);
+    expect(env.of("phase", "engine-room").some((e) => e.phase === "open")).toBe(true);
+    gw.state.rewrite = true;
+    await env.runUntil(T0 + 70_000, 500);
+    const voids = env.of("verdict", "engine-room").filter((e) => e.outcome === "VOID");
+    expect(voids.length).toBeGreaterThan(0);
+    expect(String(voids[0]!.reason)).toMatch(/not attested/);
   }, 240_000);
 
   it("a gateway that is down on a Real-mode stream opens nothing; a window already playing is voided (never played on an unattested move)", async () => {
@@ -108,8 +235,9 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     const env = await makeEnv({
       channels: ["engine-room"],
       overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
-      cfg: { headlineUtc: "" },
+      cfg: { headlineUtc: "", headlineRealStreams: "independent-key" },
     });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
     await env.runUntil(T0 + 30_000, 500); // window 1 is open and about to start
     gw.state.down = true; // the gateway goes away mid-window
     await env.runUntil(T0 + 60_000, 500);
@@ -137,7 +265,8 @@ describe("P4-11 the headline game starts at the first game boundary and is attes
   it("a game that ends before the first window starts leads to the headline pair inside the bind-to-start replay, and the window verifies", async () => {
     const gw = fakeGateway();
     // 16:00 UTC is the headline hour (T0 is exactly 16:00 UTC), the house engines are playing, and their game is over.
-    const env = await makeEnv({ channels: ["engine-room"], overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl) }, cfg: { headlineUtc: "16:00" } });
+    const env = await makeEnv({ channels: ["engine-room"], overrides: { engine, chain: new RealChain(), gateway: gatewayOf(gw.fetchImpl) }, cfg: { headlineUtc: "16:00", headlineRealStreams: "independent-key" } });
+    gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
     const ch = env.runner.engineRoom!;
     ch.sim.state.result = "1-0";
     ch.sim.state.rest = 0;
@@ -146,7 +275,7 @@ describe("P4-11 the headline game starts at the first game boundary and is attes
     expect(ch.sim.state.next).toBeNull();
     const bundle = JSON.parse(readFileSync(join(env.dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
     expect(bundle.configParts.find((p) => p.key === "chess.headline-schedule")!.value).toContain("16:00");
-    const r = await verify(bundle, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot) });
+    const r = await verify(bundle, { engine, chains: [testBeacon.chain], expectedFeedKey: bytesToHex(testSigner.publicKey), expectedConfigRoot: bytesToHex(env.runner.configRoot), expectedAttestKey: GW_PUB });
     expect(failed(r)).toEqual([]);
     expect(r.trust).toBe("gateway-attested");
   }, 240_000);

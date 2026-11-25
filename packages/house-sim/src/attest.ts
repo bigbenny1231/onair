@@ -129,6 +129,7 @@ export function attestedMoveProvider(p: {
     if (a.windowId !== p.windowId) throw new Error(`attestation for tick ${ply} is for window ${a.windowId}, not ${p.windowId}`);
     if (a.positionHash.toLowerCase() !== bytesToHex(positionHashOf(sim.fen()))) throw new Error(`attestation for tick ${ply} is for another position`);
     if (!a.modelId) throw new Error(`attestation for tick ${ply} names no model`);
+    if (a.modelId === "none" && a.move !== ATTEST_DECLINE) throw new Error(`attestation for tick ${ply} names no model for a move`);
     if (p.allowedModelIds && !p.allowedModelIds.includes(a.modelId)) throw new Error(`attestation for tick ${ply} names model ${a.modelId}, which the committed config does not list`);
     const legal = sim.legalMoves();
     let uci: string;

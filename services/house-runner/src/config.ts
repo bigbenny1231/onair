@@ -21,12 +21,22 @@ export interface RunnerConfig {
    */
   headlineWindows: boolean;
   /**
+   * HEADLINE_REAL_STREAMS (P4-01): whether Real-mode streams take calls on LLM headline games. Independence is required, because a signature by
+   * the key the operator named proves nothing against the operator:
+   *   "off" (default): Play-mode streams only. Play-mode headline games are unchanged (Claude and Gemini through the gateway).
+   *   "rederivable": the headline game is played by the gateway's pinned LOCAL model (greedy decoding, manifest digest committed in the config
+   *      root); anyone re-derives every move (VerifyOptions.rederiveMove). Needs GATEWAY_HEADLINE_LOCAL_MODEL / _MANIFEST on the gateway.
+   *   "independent-key": cloud models, but the attestation key is held by a signer the operator does not control, and the web verifies against
+   *      that key from an independent source (VerifyOptions.expectedAttestKey). The runner cannot check that; the operator asserts it.
+   */
+  headlineRealStreams: "off" | "rederivable" | "independent-key";
+  /**
    * The longest an open may take from the bind to the lock, ms (OPEN_TIMEOUT_MS, default OPEN_MS + the open_call timeout = 22000). Committed
    * in the config root (part `timing`): the chain's lock_at must land within it and verify() bounds its bind replay by it (P4-06).
    */
   openTimeoutMs: number;
   /**
-   * P4-05: stop opening house calls when `max` of the last `of` locked windows (within `cooldownMs`) were voided after lock. The ledger's
+   * P4-05: stop opening house calls when `max` of the last `of` locked windows were voided after lock, until `cooldownMs` have passed since the NEWEST of them (the program's rule: the record starts over then). The ledger's
    * on-chain cap of P1-04 is 3 in 20 (HOUSE_VOID_RATE_MAX / HOUSE_VOID_RATE_OF): these are the DEFAULTS, read from VOID_CAP_MAX, VOID_CAP_OF
    * and VOID_COOLDOWN_MS so the runner follows whatever the program is deployed with.
    */
@@ -50,6 +60,12 @@ function intIn(v: string | undefined, dflt: number, min: number, max: number, na
   const n = Number(v);
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} must be an integer from ${min} to ${max}`);
   return n;
+}
+
+function realStreamsOf(v: string | undefined): RunnerConfig["headlineRealStreams"] {
+  const t = (v ?? "off").trim().toLowerCase();
+  if (t === "off" || t === "rederivable" || t === "independent-key") return t;
+  throw new Error("HEADLINE_REAL_STREAMS must be off, rederivable or independent-key");
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -85,6 +101,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     headlineModels: [env.HEADLINE_WHITE_MODEL ?? "claude-haiku-5-5", env.HEADLINE_BLACK_MODEL ?? "gemini-flash"],
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
     headlineWindows: env.HEADLINE_WINDOWS !== "false",
+    headlineRealStreams: realStreamsOf(env.HEADLINE_REAL_STREAMS),
     openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 22_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
     voidCap: { max: intIn(env.VOID_CAP_MAX, 3, 0, 1000, "VOID_CAP_MAX"), of: intIn(env.VOID_CAP_OF, 20, 1, 1000, "VOID_CAP_OF"), cooldownMs: intIn(env.VOID_COOLDOWN_MS, 3_600_000, 1000, 7 * 86_400_000, "VOID_COOLDOWN_MS") },
     feedWorker: env.FEED_WORKER !== "false",

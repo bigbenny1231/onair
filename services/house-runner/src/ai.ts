@@ -10,6 +10,7 @@
  * Only status "ok" (a model answered and its output passed the gateway's schema check) is used; any other status
  * falls back to the house's own scripted coach / engine, which are part of the committed config.
  */
+import type { AttestWitness, WitnessProof } from "./attest-witness.ts";
 import { CARD_IDS, coachPrompt, isCardId, scriptedPick, type Coach, type CoachContext, type CoachPick, type SignedAttestation, type UciClient } from "@onair/house-sim";
 
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
@@ -31,6 +32,13 @@ export class AiGateway {
   attestKey: string | null = null;
   /** The gateway fingerprint hash (routes, prompts, models, screens), set by loadFingerprint(). */
   fingerprintHash: string | null = null;
+  /** The model ids a cloud attestation may name (committed in the config root), and the re-derivable local model (null = not offered). */
+  headlineCloudIds: string[] = [];
+  localHeadline: { model: string; manifest: string; modelId: string; part: string } | null = null;
+  /** Why the last loadFingerprint() failed (a log that contradicts the runner's witness is named here). */
+  fingerprintError: string | null = null;
+  /** The runner's own record of the gateway's decision log (set by the runner); null = not checked. */
+  witness: AttestWitness | null = null;
 
   /**
    * P4-04 / P4-01: reads GET /v1/fingerprint. The hash and the attestation key go into the house config root, so the AI behind the coach
@@ -45,12 +53,19 @@ export class AiGateway {
       if (this.token) headers.authorization = `Bearer ${this.token}`;
       const res = await this.fetchImpl(`${this.url}/v1/fingerprint`, { method: "GET", headers, signal: ctl.signal });
       if (!res.ok) return false;
-      const body = (await res.json()) as { hash?: unknown; attestKey?: unknown };
+      const body = (await res.json()) as { hash?: unknown; attestKey?: unknown; headline?: { cloudModelIds?: unknown; local?: { model?: unknown; manifest?: unknown; modelId?: unknown; part?: unknown } | null }; attestLogHead?: { seq: number; h: string } | null };
       if (typeof body.hash !== "string" || !/^[0-9a-f]{64}$/i.test(body.hash)) return false;
+      const ids = body.headline?.cloudModelIds;
+      this.headlineCloudIds = Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : [];
+      const l = body.headline?.local;
+      this.localHeadline = l && typeof l.model === "string" && typeof l.manifest === "string" && typeof l.modelId === "string" && typeof l.part === "string" ? { model: l.model, manifest: l.manifest, modelId: l.modelId, part: l.part } : null;
+      // A gateway whose decision log is behind what this runner saw has been truncated or rewritten: its attestation key is not pinned then.
+      if (this.witness && typeof body.attestKey === "string") this.witness.checkStartHead(body.attestLogHead ?? null);
       this.fingerprintHash = body.hash.toLowerCase();
       this.attestKey = typeof body.attestKey === "string" && /^[0-9a-f]{64}$/i.test(body.attestKey) ? body.attestKey.toLowerCase() : null;
       return true;
-    } catch {
+    } catch (e) {
+      this.fingerprintError = e instanceof Error ? e.message : String(e);
       return false;
     } finally {
       clearTimeout(timer);
@@ -58,18 +73,20 @@ export class AiGateway {
   }
 
   /** P4-01: asks the gateway for its single-shot, signed model move at a position (POST /v1/attest/headline_move). Rejects on any failure. */
-  async attestMove(p: { configRoot: string; windowId: number; ply: number; gameId: string; fen: string; side: "white" | "black"; legalMoves: string[]; history: string[]; deadlineMs?: number }): Promise<{ attestation: SignedAttestation; key: string }> {
+  async attestMove(p: { configRoot: string; windowId: number; ply: number; fen: string; history: string[]; mode?: "cloud" | "local"; deadlineMs?: number }): Promise<{ attestation: SignedAttestation; key: string }> {
     const ctl = new AbortController();
     const ms = p.deadlineMs ?? this.deadlineMs;
     const timer = setTimeout(() => ctl.abort(new Error(`AI gateway deadline ${ms} ms`)), ms);
     try {
       const headers: Record<string, string> = { "content-type": "application/json" };
       if (this.token) headers.authorization = `Bearer ${this.token}`;
+      // The gateway derives the legal moves from the FEN and applies its own committed deadline: only the position and the game go in.
       const { deadlineMs: _d, ...rest } = p;
-      const res = await this.fetchImpl(`${this.url}/v1/attest/headline_move`, { method: "POST", headers, body: JSON.stringify({ ...rest, deadlineMs: ms }), signal: ctl.signal });
+      const res = await this.fetchImpl(`${this.url}/v1/attest/headline_move`, { method: "POST", headers, body: JSON.stringify(rest), signal: ctl.signal });
       if (!res.ok) throw new Error(`AI gateway HTTP ${res.status}`);
-      const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown };
+      const body = (await res.json()) as { attestation?: SignedAttestation; key?: unknown; proof?: WitnessProof };
       if (!body.attestation || typeof body.key !== "string") throw new Error("AI gateway reply has no attestation");
+      this.witness?.check(body.proof);
       return { attestation: body.attestation, key: body.key.toLowerCase() };
     } finally {
       clearTimeout(timer);
@@ -184,7 +201,8 @@ export async function llmMove(p: {
       try {
         const out = await p.gateway.run({
           job: "headline_chess",
-          input: { gameId: "house-engine-room", fen: p.fen, side: p.side ?? (p.moves.length % 2 === 0 ? "white" : "black"), legalMoves: p.legal.slice(0, 256), history: p.moves.slice(-600) },
+          // The gateway derives the legal moves from the FEN and needs the whole game (it must replay to the FEN).
+          input: { gameId: "house-engine-room", fen: p.fen, side: p.side ?? (p.moves.length % 2 === 0 ? "white" : "black"), history: p.moves },
           requestId: `house-chess-${p.moves.length}-${attempt + 1}`,
           deadlineMs: left,
         });

@@ -12,6 +12,7 @@ import {
   ENGINE_VERSION,
   datasetRootHex,
   derivePack,
+  hiloPackId,
   engineFallbackMove,
   EngineWindow,
   headlineOverlaps,
@@ -227,7 +228,17 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   private attestFailedAt = 0;
   readonly attestRetryMs = 20_000;
 
-  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean; schedule?: HeadlineSchedule | null; attestKey?: string | null }) {
+  /**
+   * P4-01: how Real-mode streams may take calls on LLM headline games (see RunnerConfig.headlineRealStreams). "off": never. "rederivable": the
+   * pinned local model plays and the verifier re-derives every move. "independent-key": cloud models, key held by an independent signer.
+   */
+  private readonly realStreams: "off" | "rederivable" | "independent-key";
+  /** The re-derivable local model the gateway reported (null = none). */
+  private readonly local: { model: string; manifest: string; modelId: string } | null;
+  /** The model ids a cloud attestation may name (committed in the config root). */
+  private readonly cloudIds: string[];
+
+  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean; schedule?: HeadlineSchedule | null; attestKey?: string | null; realStreams?: "off" | "rederivable" | "independent-key"; local?: { model: string; manifest: string; modelId: string } | null; cloudIds?: string[] }) {
     super("engine-room", deps);
     this.headlineWindows = opts.headlineWindows ?? true;
     this.engine = opts.engine;
@@ -236,6 +247,9 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     this.headlineUtc = opts.headlineUtc;
     this.schedule = opts.schedule !== undefined ? opts.schedule : opts.gateway && opts.headlineUtc ? { utc: opts.headlineUtc, durationMs: 3_600_000, models: opts.headlineModels } : null;
     this.attestKey = opts.attestKey ?? null;
+    this.realStreams = opts.realStreams ?? "off";
+    this.local = opts.local ?? null;
+    this.cloudIds = opts.cloudIds ?? [];
   }
 
   async init(seed?: Uint8Array, players: [PlayerCfg, PlayerCfg] = HOUSE_ENGINES): Promise<void> {
@@ -265,6 +279,24 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return this.deps.chain.modeFor?.(this.name) !== "play";
   }
 
+  /**
+   * P4-01: an independent check of the attested moves exists (the verifier can re-derive them, or an independent signer holds the key).
+   * Without it a gateway signature only proves "signed by the key the operator named", so Real-mode streams take no headline calls.
+   */
+  private realIndependent(): boolean {
+    if (this.realStreams === "rederivable") return !!this.local;
+    return this.realStreams === "independent-key";
+  }
+
+  private askMode(): "cloud" | "local" {
+    return this.realStreams === "rederivable" && this.local ? "local" : "cloud";
+  }
+
+  /** Attestations may be relied on for this stream: Play streams always (operator-trusted label), Real streams only with an independent check. */
+  private attestUsable(): boolean {
+    return this.attestOn() && (!this.attestRequired() || this.realIndependent());
+  }
+
   private attestHealthy(): boolean {
     return this.attestFailedAt === 0 || this.deps.clock.now() - this.attestFailedAt >= this.attestRetryMs;
   }
@@ -277,7 +309,7 @@ export class EngineChannel extends HouseChannel<EngineSave> {
    * The model's move for an input player, attested by the gateway (single-shot: asking again gives the same answer). Null when the gateway
    * could not give a checkable attestation; the caller then plays the engine fallback and the window is not attested.
    */
-  private async attestedMove(color: "w" | "b", sim: ChessSim): Promise<{ uci: string; illegal: number } | null> {
+  private async attestedMove(sim: ChessSim): Promise<{ uci: string; illegal: number } | null> {
     const gw = this.gateway!;
     const ply = sim.state.tick;
     const fen = sim.fen();
@@ -285,9 +317,10 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     const wid = this.attestWindowId();
     const configRoot = bytesToHex(this.deps.configRoot);
     try {
-      const got = await gw.attestMove({ configRoot, windowId: wid ?? this.nextWindowId, ply, gameId: `engine-room-${sim.state.gameNo}`, fen, side: color === "w" ? "white" : "black", legalMoves: legal.slice(0, 256), history: sim.state.moves.slice(-600) });
+      const got = await gw.attestMove({ configRoot, windowId: wid ?? this.nextWindowId, ply, fen, history: sim.state.moves, mode: this.askMode() });
       const a = got.attestation;
       if (got.key !== this.attestKey) throw new Error("the gateway signs with another key than the one committed in the config root");
+      if (this.askMode() === "local" ? a.modelId !== this.local!.modelId : !this.cloudIds.includes(a.modelId) && a.move !== ATTEST_DECLINE) throw new Error(`the attestation names model ${a.modelId}, which the config root does not commit`);
       if (a.ply !== ply || a.windowId !== (wid ?? this.nextWindowId) || a.positionHash.toLowerCase() !== bytesToHex(positionHashOf(fen))) throw new Error("the attestation is for another ply, window or position");
       if (!verifyAttestationSig(this.attestKey!, this.deps.configRoot, a)) throw new Error("the attestation signature does not verify");
       if (a.move !== ATTEST_DECLINE && !legal.includes(a.move)) throw new Error("the attested move is not legal");
@@ -305,8 +338,8 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   /** Moves for input players (the headline game): the attested model move, else the LLM through the gateway, engine fallback. */
   private provider(record: ((color: "w" | "b", uci: string, illegal: number) => void) | null): MoveProvider {
     return async (color, sim) => {
-      if (this.attestOn()) {
-        const got = await this.attestedMove(color, sim);
+      if (this.attestUsable()) {
+        const got = await this.attestedMove(sim);
         if (got) {
           record?.(color, got.uci, got.illegal);
           return got;
@@ -394,29 +427,30 @@ export class EngineChannel extends HouseChannel<EngineSave> {
    * Real-mode stream) it may not: Play mode only, labelled operator-trusted. The game itself always airs live.
    */
   private headlineAllowed(): boolean {
-    return this.attestOn() || this.headlineCallsAllowed();
+    return this.attestUsable() || this.headlineCallsAllowed();
   }
 
   protected canOpen(): boolean {
     if (!this.headlineInvolved()) return true;
-    if (this.attestOn()) return !this.attestRequired() || this.attestHealthy();
+    if (this.attestUsable()) return !this.attestRequired() || this.attestHealthy();
     return this.headlineCallsAllowed();
   }
 
+  /** "gateway-attested" now means independently checkable (re-derivable or independent key); a Play stream's signed moves are still operator-trusted. */
   protected trustLabel(): Trust {
     if (!this.headlineInvolved()) return "deterministic";
-    return this.attestOn() && !this.attestGap ? "gateway-attested" : "operator-trusted";
+    return this.attestOn() && !this.attestGap && this.realIndependent() ? "gateway-attested" : "operator-trusted";
   }
 
   /** RT-C-5: never play a window on a headline game that cannot be verified (any mode), however it got queued. */
   protected windowForbidden(): string | null {
     if (this.headlineInvolved() && !this.headlineAllowed()) return "an LLM headline game is on or queued on a Real-mode stream without gateway attestation";
-    if (this.attestOn() && this.attestRequired() && this.attestGap) return "an LLM headline move was not attested by the gateway on a Real-mode stream";
+    if (this.attestUsable() && this.attestRequired() && this.attestGap) return "an LLM headline move was not attested by the gateway on a Real-mode stream";
     return null;
   }
 
   protected statusExtra(): Record<string, unknown> {
-    return { headline: { schedule: this.schedule, attested: this.attestOn(), attestKey: this.attestKey, gatewayHealthy: this.attestHealthy(), llmGameOn: this.sim.state.players.some((p) => p.kind === "input") } };
+    return { headline: { schedule: this.schedule, attested: this.attestOn(), realStreams: this.realStreams, independent: this.realIndependent(), attestKey: this.attestKey, gatewayHealthy: this.attestHealthy(), llmGameOn: this.sim.state.players.some((p) => p.kind === "input") } };
   }
 
   protected makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial } {
@@ -489,7 +523,6 @@ export class HiloChannel extends HouseChannel<HiloSave> {
   /** Derive from the dataset and a beacon, store and commit a fresh pack. */
   async newPack(): Promise<void> {
     this.packNo += 1;
-    const packId = `hilo-${new Date(this.deps.clock.now()).toISOString().slice(0, 10)}-${this.packNo}-${Math.floor(this.deps.clock.now() / 1000)}`;
     let beacon = this.lastBeacon;
     if (!beacon) {
       // Nothing locked yet on this channel: an already published round, a few seconds old, fetched and BLS-verified.
@@ -497,6 +530,8 @@ export class HiloChannel extends HouseChannel<HiloSave> {
       const round = Math.max(1, roundAt(chain, this.deps.clock.now() - 6_000));
       beacon = { round, sig: await this.deps.beacon.get(round) };
     }
+    // The pack id is derived from the seed round, never free text (P4-03): the round is the only free variable and it is a chain-fixed lock round.
+    const packId = hiloPackId(beacon.round);
     const seed: PackSeed = { round: beacon.round, signature: beacon.sig, packId, count: this.packSize };
     const { pack, secrets } = derivePack(SAMPLE_FACT_SETS, seed, `Higher or Lower Live #${this.packNo}`);
     this.deps.store.writeJson(`private/packs/${packId}.json`, { pack, secrets, seed });

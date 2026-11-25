@@ -58,11 +58,13 @@ describe("Engine Room channel", () => {
       if (url.endsWith("/v1/fingerprint")) return { ok: false, status: 503, json: async () => ({}) };
       calls += 1;
       expect(url).toBe("http://gateway.test/v1/run");
-      const body = JSON.parse(init.body!) as { job: string; requestId: string; input: { legalMoves: string[]; side: string } };
+      const body = JSON.parse(init.body!) as { job: string; requestId: string; input: { legalMoves?: string[]; side: string; history: string[] } };
       expect(body.job).toBe("headline_chess");
       const attempt = Number(/-(\d+)$/.exec(body.requestId)![1]);
       const legal = envRef.env!.runner.engineRoom!.sim.legalMoves();
-      expect(body.input.legalMoves).toEqual(legal.slice(0, 256));
+      // the runner sends the position and the whole game; the gateway derives the legal moves itself (P4-01)
+      expect(body.input.legalMoves).toBeUndefined();
+      expect(body.input.history).toEqual(envRef.env!.runner.engineRoom!.sim.state.moves);
       return { ok: true, status: 200, json: async () => ({ status: "ok", output: { move: attempt === 1 ? "a1a1" : legal[legal.length - 1] } }) };
     };
     const gateway = new AiGateway({ url: "http://gateway.test", deadlineMs: 2000, fetchImpl });

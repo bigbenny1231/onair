@@ -32,7 +32,9 @@ describe("RT-C-1: the played window's secret is derived from the pre-beacon live
     };
     const r = await verify(b, opts);
     expect(r.checks.filter((c) => !c.ok)).toEqual([]);
-    expect(r.pinned).toBe(true);
+    // P4-02: pinned needs the open anchor read from chain
+    expect(r.pinned).toBe(false);
+    expect((await verify(b, { ...opts, expectedOpenAnchor: r.openAnchor! })).pinned).toBe(true);
     // Move the bound world: the secret no longer derives from it.
     const moved = { ...b, bind: { ...b.bind!, nonce: bytesToHex(sha256(utf8ToBytes("other nonce"))) } };
     const r2 = await verify(moved, opts);

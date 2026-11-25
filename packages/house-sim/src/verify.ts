@@ -328,7 +328,7 @@ export async function verify(bundle: ReplayBundle, opts: VerifyOptions = {}): Pr
     const fallbackNodes = fallbackNodesFromParts(bundle.configParts);
     const rederivedPlies = new Set<number>();
     const mkAttested = (withInputs: boolean) => () => attestedMoveProvider({
-      attestations: attestMap, key: attestKey!, configRoot: configRootBytes, windowId: bundle.windowId, engine: opts.engine!, fallbackNodes, used: usedPlies, allowedModelIds: allowedIds,
+      attestations: attestMap, key: attestKey!, configRoot: configRootBytes, windowId: bundle.windowId, engine: opts.engine!, fallbackNodes, used: usedPlies, allowedModelIds: allowedIds && !localModel ? [...allowedIds, "none"] : allowedIds,
       ...(opts.rederiveMove && localModel ? { rederive: { fn: opts.rederiveMove, model: localModel.model, manifest: localModel.manifest, done: rederivedPlies } } : {}),
       ...(withInputs ? { inputs: bundle.inputs, startTick: bundle.startTick } : {}),
     });

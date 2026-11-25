@@ -20,6 +20,7 @@ import {
   encodeCheckpoint,
   hexToBytes,
   lockRound,
+  base58Decode,
   openAnchorCommitment,
   OPEN_MS,
   randomBytes,
@@ -535,7 +536,10 @@ export abstract class HouseChannel<S> {
     for (const a of this.attestBuf) if (a.windowId === windowId) recorder.addAttestation(a);
     this.attestBuf = [];
     const bc = o.bind.checkpoint!;
-    const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) }))));
+    // The commitment binds the call's address when the chain adapter knows it (a 32-byte base58 address), so it cannot be reused for another call.
+    const callAddr = this.deps.chain.callFor?.(this.name, windowId);
+    const callBytes = callAddr ? base58Decode(callAddr) : null;
+    const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) })), callBytes && callBytes.length === 32 ? callBytes : undefined));
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
     const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
     this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, trust: o.trust, openAnchor, round, inputs: [], display: o.trust !== "deterministic" ? { trust: o.trust } : {} };
@@ -752,12 +756,28 @@ export abstract class HouseChannel<S> {
     if (this.recent.length > 100) this.recent.splice(0, this.recent.length - 100);
   }
 
+  /** Voids at or before this time no longer count: the program cleared its record after the cooloff (P4-05). */
+  private voidResetAt = -1;
+
   /** The rolling post-lock void rate: the last `of` locked windows no older than the cooldown. */
   voidRate(now: number): { locked: number; postLockVoids: number; rate: number; cap: { max: number; of: number; cooldownMs: number }; atCap: boolean } {
     const cap = this.deps.voidCap ?? DEFAULT_VOID_CAP;
-    const live = this.recent.filter((r) => now - r.at < cap.cooldownMs).slice(-cap.of);
-    const postLockVoids = live.filter((r) => r.postLockVoid).length;
-    return { locked: live.length, postLockVoids, rate: live.length ? postLockVoids / live.length : 0, cap, atCap: cap.max > 0 && postLockVoids >= cap.max };
+    // The program's rule (house_void_gate): the last `of` resolved calls count; once `max` of them voided the stream is closed until `cooldownMs`
+    // after the NEWEST void, and then the record starts over (voids before that moment no longer count). Never age voids one by one.
+    let live = this.recent.filter((r) => r.at > this.voidResetAt).slice(-cap.of);
+    let voids = live.filter((r) => r.postLockVoid);
+    let atCap = cap.max > 0 && voids.length >= cap.max;
+    if (atCap) {
+      const newest = Math.max(...voids.map((r) => r.at));
+      if (now - newest >= cap.cooldownMs) {
+        this.voidResetAt = newest;
+        live = this.recent.filter((r) => r.at > this.voidResetAt).slice(-cap.of);
+        voids = live.filter((r) => r.postLockVoid);
+        atCap = false;
+      }
+    }
+    const postLockVoids = voids.length;
+    return { locked: live.length, postLockVoids, rate: live.length ? postLockVoids / live.length : 0, cap, atCap };
   }
 
   /** The window id a ply played right now belongs to (the window being opened or played), or null outside any window. */

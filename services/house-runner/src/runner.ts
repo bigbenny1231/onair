@@ -39,9 +39,12 @@ import {
   type FeedSigner,
   type HeadlineSchedule,
   type PlayerCfg,
+  HEADLINE_MODEL_IDS_PART,
+  HEADLINE_MODEL_PART,
 } from "@onair/house-sim";
 import { nodeStockfishTransport } from "@onair/house-sim/node";
 import { AiCoach, AiGateway } from "./ai.ts";
+import { AttestWitness } from "./attest-witness.ts";
 import type { FeedEvent, HouseChannel } from "./channel.ts";
 import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
 import type { RunnerConfig } from "./config.ts";
@@ -75,7 +78,7 @@ export function headlineScheduleOf(cfg: Pick<RunnerConfig, "headlineUtc" | "head
  * Public config parts hashed into the house config root posted before air. `gw` is what the AI gateway reported at startup (P4-04): its
  * fingerprint (routes, prompts, models, screens) and the key that attests headline moves (P4-01); verify() pins both.
  */
-export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels"> & Partial<Pick<RunnerConfig, "openTimeoutMs" | "headlineUtc">>, chain: DrandChain, aiEnabled: boolean, gw: { fingerprint: string | null; attestKey: string | null } = { fingerprint: null, attestKey: null }): ConfigPart[] {
+export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineModels"> & Partial<Pick<RunnerConfig, "openTimeoutMs" | "headlineUtc">>, chain: DrandChain, aiEnabled: boolean, gw: { fingerprint: string | null; attestKey: string | null; modelIds?: string[]; modelPart?: string | null } = { fingerprint: null, attestKey: null }): ConfigPart[] {
   return [
     { key: "sim.version", value: SIM_VERSION },
     { key: "sim.physics", value: PHYSICS_VERSION },
@@ -85,6 +88,10 @@ export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineMode
     { key: HEADLINE_SCHEDULE_PART, value: headlineScheduleValue(headlineScheduleOf({ headlineUtc: cfg.headlineUtc ?? "", headlineModels: cfg.headlineModels }, aiEnabled)) },
     { key: GATEWAY_FINGERPRINT_PART, value: gw.fingerprint ?? "none" },
     { key: ATTEST_KEY_PART, value: gw.attestKey ?? "none" },
+    // P4-01: the model ids a gateway attestation may name, and (when the headline game is played by the re-derivable local model) that model's
+    // manifest digest, prompt and decoding parameters: verify() checks both and can re-derive every move from them.
+    { key: HEADLINE_MODEL_IDS_PART, value: gw.attestKey && gw.modelIds && gw.modelIds.length ? [...gw.modelIds].sort().join(",") : "none" },
+    { key: HEADLINE_MODEL_PART, value: gw.attestKey && gw.modelPart ? gw.modelPart : "none" },
     { key: FALLBACK_NODES_PART, value: String(LLM_FALLBACK_NODES) },
     { key: "questions.botball", value: bytesToHex(tableHash(BOTBALL_QUESTIONS)) },
     { key: "questions.engine-room", value: bytesToHex(tableHash(ENGINE_QUESTIONS)) },
@@ -99,7 +106,7 @@ export function configParts(cfg: Pick<RunnerConfig, "coachModel" | "headlineMode
 }
 
 export class HouseRunner {
-  readonly cfg: RunnerConfig;
+  cfg: RunnerConfig;
   readonly clock: Clock;
   readonly signer: FeedSigner;
   readonly beacon: BeaconSource;
@@ -119,6 +126,7 @@ export class HouseRunner {
   /** The feed on its own thread (cfg.feedWorker), otherwise `server` serves it in-process. */
   host: FeedWorkerHost | null = null;
   port = 0;
+  private witness: AttestWitness | null = null;
   private engine: UciClient | null = null;
   private ownsEngine = false;
   private timers: NodeJS.Timeout[] = [];
@@ -156,8 +164,15 @@ export class HouseRunner {
     this.configRoot = houseConfigRoot(this.parts);
   }
 
-  private gatewayPins(): { fingerprint: string | null; attestKey: string | null } {
-    return { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null };
+  /** True when the headline game is played by the gateway's pinned local model (HEADLINE_REAL_STREAMS=rederivable and the gateway offers one). */
+  private usesLocalHeadline(): boolean {
+    return this.cfg.headlineRealStreams === "rederivable" && !!this.gateway?.localHeadline && !!this.gateway.attestKey;
+  }
+
+  private gatewayPins(): { fingerprint: string | null; attestKey: string | null; modelIds: string[]; modelPart: string | null } {
+    const g = this.gateway;
+    const local = this.usesLocalHeadline() ? g!.localHeadline! : null;
+    return { fingerprint: g?.fingerprintHash ?? null, attestKey: g?.attestKey ?? null, modelIds: local ? [local.modelId] : g?.headlineCloudIds ?? [], modelPart: local ? local.part : null };
   }
 
   onEvent(fn: (e: FeedEvent) => void): void {
@@ -190,7 +205,14 @@ export class HouseRunner {
   async init(): Promise<void> {
     // P4-04 / P4-01: pin what the AI gateway is (fingerprint) and the key that signs headline moves, before the config root is computed.
     if (this.gateway) {
+      // The runner's own copy of the gateway's decision log (see attest-witness.ts): a log that was truncated or rewritten is refused.
+      this.witness = new AttestWitness(`${this.cfg.dataDir}/attest-witness.jsonl`);
+      this.gateway.witness = this.witness;
       const ok = await this.gateway.loadFingerprint();
+      if (!ok && this.gateway.fingerprintError) this.log(`AI gateway refused: ${this.gateway.fingerprintError}`);
+      if (this.cfg.headlineRealStreams === "rederivable" && !this.usesLocalHeadline()) this.log("HEADLINE_REAL_STREAMS=rederivable but the gateway offers no pinned local headline model (GATEWAY_HEADLINE_LOCAL_MODEL / _MANIFEST) or no attestation key: Real-mode streams take no headline calls");
+      // The re-derivable game is played by the local model: say so in the committed schedule, never under the cloud models' names.
+      if (this.usesLocalHeadline()) this.cfg = { ...this.cfg, headlineModels: [this.gateway.localHeadline!.model, this.gateway.localHeadline!.model] };
       this.log(ok ? `AI gateway fingerprint ${this.gateway.fingerprintHash!.slice(0, 16)}…, move attestation ${this.gateway.attestKey ? "on" : "off"}` : "AI gateway fingerprint unreadable at start: nothing pinned, headline moves are operator-trusted");
     }
     this.parts = configParts(this.cfg, this.beacon.chain, !!this.gateway, this.gatewayPins());
@@ -206,7 +228,7 @@ export class HouseRunner {
       this.engine = this.overrides.engine ?? new UciClient(nodeStockfishTransport());
       this.ownsEngine = !this.overrides.engine;
       await this.engine.init();
-      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc, headlineWindows: this.cfg.headlineWindows, schedule: headlineScheduleOf(this.cfg, !!this.gateway), attestKey: this.gateway?.attestKey ?? null });
+      this.engineRoom = new EngineChannel(deps, { engine: this.engine, gateway: this.gateway, headlineModels: this.cfg.headlineModels, headlineUtc: this.cfg.headlineUtc, headlineWindows: this.cfg.headlineWindows, schedule: headlineScheduleOf(this.cfg, !!this.gateway), attestKey: this.gateway?.attestKey ?? null, realStreams: this.cfg.headlineRealStreams, local: this.usesLocalHeadline() ? this.gateway!.localHeadline : null, cloudIds: this.gateway?.headlineCloudIds ?? [] });
       await this.engineRoom.init(this.overrides.seed, this.overrides.chessPlayers);
       this.channels.push(this.engineRoom as HouseChannel<unknown>);
     }
