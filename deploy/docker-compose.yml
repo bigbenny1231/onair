@@ -356,6 +356,7 @@ services:
       KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
       KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
       KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
+      DAMM_V2_CONFIGS: ${DAMM_V2_CONFIGS:-}
     volumes:
       # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.
       - ./keys/keeper/keeper.json:/keys/keeper.json:ro

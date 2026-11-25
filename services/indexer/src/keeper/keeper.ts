@@ -44,6 +44,7 @@
  *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
  */
+import { resolveDammVault, type DammConfigEntry, type DammHistory } from "./damm.ts";
 import type { TransactionSigner } from "@solana/kit";
 import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
@@ -92,6 +93,10 @@ export interface KeeperOptions {
   closeScan?: number;
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
   withdrawBatch?: number;
+  /** DAMM v2 configs DBC migrates to (DAMM_V2_CONFIGS), for deriving a graduated coin's pool (keeper/damm.ts). Unset: found from the migration transaction. */
+  dammConfigs?: DammConfigEntry[];
+  /** History reads for finding the migration transaction (tests; default: the client's RPC). */
+  dammHistory?: DammHistory;
 }
 
 /** Only the fields the closeouts phase reads; the shared CallAccount type predates them. */
@@ -174,6 +179,8 @@ export class Keeper {
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
   private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "closeScan" | "withdrawBatch">>;
+  private readonly dammConfigs: DammConfigEntry[];
+  private readonly dammHistory?: DammHistory;
   private closePasses = 0;
   private passes = 0;
   private lastGood: { chain: number; wall: number } | null = null;
@@ -187,6 +194,8 @@ export class Keeper {
     this.log = o.log ?? (() => undefined);
     this.clock = o.now ?? (() => o.client.now());
     this.closeIx = new CloseIx(o.client);
+    this.dammConfigs = o.dammConfigs ?? [];
+    this.dammHistory = o.dammHistory;
     this.opt = {
       priorityMicroLamports: o.priorityMicroLamports ?? 0,
       rebroadcastMs: o.rebroadcastMs ?? 2000,
@@ -523,6 +532,7 @@ export class Keeper {
     out.push(...(await this.closeRides(now, budget)));
     out.push(...(await this.closeProof(now, budget)));
     out.push(...(await this.syncHolderBases(now, budget)));
+    out.push(...(await this.bindDammVaults(now, budget)));
     return out;
   }
 
@@ -552,6 +562,54 @@ export class Keeper {
         out.push(await this.act("sync_holder_base", coin, async () => [await this.closeIx.syncHolderBase(coin)], 100_000));
       } catch (e) {
         this.closeDue.set(`coin:${coin}`, now + CLOSE_RECHECK_SECS);
+        this.log("keeper close skipped", { coin, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
+  private dammCursor = "";
+  /** Coins whose DAMM vault is bound (or never will be: not DAMM v2): not read again in this process. */
+  private readonly dammDone = new Set<string>();
+
+  /** How often a coin that has not graduated (or whose pool is not readable yet) is looked at again. */
+  static readonly DAMM_RECHECK_SECS = 600;
+
+  /**
+   * NF-7: a graduated coin's migrated DAMM v2 pool holds liquidity, not circulating supply; bind_damm_vault tells the Coin which vault, so
+   * vote floors stop counting it. Round robin over the coins; a coin whose DBC pool has not migrated is looked at again in DAMM_RECHECK_SECS.
+   * The vault is derived and read from chain first (keeper/damm.ts); if it cannot be verified nothing is bound. Binding is for the admin or
+   * the keeper key: any other signer is refused by the program and logged.
+   */
+  private async bindDammVaults(now: number, budget: { left: number }): Promise<KeeperAction[]> {
+    const out: KeeperAction[] = [];
+    let addrs: string[];
+    try { addrs = [...new Set(await this.client.addresses("onair_coins", "Coin"))].sort(); } catch { return out; }
+    const due = addrs.filter((a) => !this.dammDone.has(a) && (this.closeDue.get(`damm:${a}`) ?? 0) <= now);
+    const start = due.findIndex((a) => a > this.dammCursor);
+    const pick = (start < 0 ? due : [...due.slice(start), ...due.slice(0, start)]).slice(0, this.opt.closeScan);
+    if (pick.length) this.dammCursor = pick[pick.length - 1]!;
+    for (const coin of pick) {
+      if (budget.left <= 0) break;
+      try {
+        const c = await this.client.account<{ base_mint: string; quote_mint: string; dbc_config: string; pool: string; damm_base_vault: string }>("onair_coins", coin, "Coin");
+        if (!c) { this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS); continue; }
+        if (c.damm_base_vault && c.damm_base_vault !== DEFAULT_PUBKEY) { this.dammDone.add(coin); continue; }
+        const r = await resolveDammVault(this.client, c, this.dammConfigs, { history: this.dammHistory });
+        if (!r.ok) {
+          if (r.final) this.dammDone.add(coin);
+          else this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);
+          if (!/not migrated yet|no DBC pool/.test(r.reason)) this.log("keeper: DAMM vault not bound", { coin, reason: r.reason });
+          continue;
+        }
+        budget.left--;
+        const a = await this.act("bind_damm_vault", coin, async () => [await this.client.ix("onair_coins", "bind_damm_vault", {}, { coin, damm_vault: r.vault, signer: this.signer })], 100_000);
+        this.log("keeper: DAMM vault found", { coin, vault: r.vault, pool: r.pool, via: r.via, bound: a.ok });
+        if (a.ok) this.dammDone.add(coin);
+        else this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);
+        out.push(a);
+      } catch (e) {
+        this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);
         this.log("keeper close skipped", { coin, error: (e as Error).message });
       }
     }
@@ -619,7 +677,7 @@ export class Keeper {
     for (const phase of [PHASE.SETTLED, PHASE.VOIDED]) addrs.push(...(await this.client.addresses("onair_calls", "Call", [{ offset: CALL_PHASE_OFFSET, bytes: base58Encode(Uint8Array.of(phase)) }])));
     const live = new Set(addrs);
     addrs.splice(0, addrs.length, ...[...live].sort());
-    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !k.startsWith("coin:") && !live.has(k)) this.closeDue.delete(k);
+    for (const k of this.closeDue.keys()) if (!k.startsWith("ride:") && !k.startsWith("coin:") && !k.startsWith("damm:") && !live.has(k)) this.closeDue.delete(k);
     if (!addrs.length) return out;
     const due = addrs.filter((a) => (this.closeDue.get(a) ?? 0) <= now);
     const start = due.findIndex((a) => a > this.callCursor);
