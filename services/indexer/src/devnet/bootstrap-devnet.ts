@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { address, createKeyPairSignerFromBytes, generateKeyPairSigner, AccountRole, type Instruction, type KeyPairSigner } from "@solana/kit";
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, u64le, type ProgramIds } from "../chain/onair-client.ts";
-import { OnairIx } from "../chain/onair-ix.ts";
+import { DEFAULT_BLOCKING_MASK, OnairIx } from "../chain/onair-ix.ts";
 import { claimDaily, PTS } from "../dev/local.ts";
 import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
 import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, VAULTS } from "../dev/seed.ts";
@@ -347,7 +347,7 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       params: {
         screening_key: screeningKey.address, keeper: keeper.address, dbc_config: [dbcCfg.play.address, dbcCfg.real.address], quote_mint: [ptsMint, NATIVE_MINT],
         ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
-        min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
+        min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n, blocking_risk_mask: DEFAULT_BLOCKING_MASK,
       },
     }, { admin }), [dbcCfg.play.address, dbcCfg.real.address])], { computeUnits: 400_000 }));
 

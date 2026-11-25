@@ -16,7 +16,7 @@ import { AccountRole, address, generateKeyPairSigner, type Address, type Instruc
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { ASSOCIATED_TOKEN_PROGRAM, base58Decode, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_PROGRAM, u64le } from "../chain/onair-client.ts";
 import type { LocalChain } from "./bootstrap.ts";
-import { latestCut, OnairIx } from "../chain/onair-ix.ts";
+import { DEFAULT_BLOCKING_MASK, latestCut, OnairIx } from "../chain/onair-ix.ts";
 import { airdrop, claimDaily, PTS } from "./local.ts";
 
 export const SEED_PROGRAMS = {
@@ -214,7 +214,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
     params: {
       screening_key: keeper.address, keeper: keeper.address, dbc_config: dbcConfigs.map((c) => c.address), quote_mint: [ptsMint, NATIVE_MINT],
       ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
-      min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
+      min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n, blocking_risk_mask: DEFAULT_BLOCKING_MASK,
     },
   }, { admin }), dbcConfigs.map((c) => c.address))]);
   const baseMint = await generateKeyPairSigner();

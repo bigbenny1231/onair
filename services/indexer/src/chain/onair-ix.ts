@@ -631,6 +631,9 @@ export class OnairIx {
   }
 }
 
+/** onair_coins risk_mask::DEFAULT_BLOCKING_MASK: SCAM, IMPERSONATION, HATE_OR_HARASSMENT, SEXUAL_CONTENT, COPYRIGHT_OR_TRADEMARK, MISLEADING_CLAIMS (bits 0..5); the advisory flags (parody, needs review, political) stay registrable. */
+export const DEFAULT_BLOCKING_MASK = 0b11_1111;
+
 /** quorum_vaults VaultKind.Oracle and the pm-AMM program onair_markets CPIs into (the IDL's pm_amm_program address). */
 export const ORACLE_VAULT_KIND = 1;
 export const PM_AMM_PROGRAM = address("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");

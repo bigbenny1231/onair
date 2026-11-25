@@ -16,6 +16,14 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   BadMode: "This verdict is for the other mode (Play vs Real) than the call or market it settles.",
   // onair_core: exposure past the bond's cap (calls, rides and, from wave 1g, market liquidity).
   ExposureCapExceeded: `The creator's bond does not cover this much at stake: exposure may reach ${DEFAULT_EXPOSURE_CAP_BPS / 100}% of the bond, so market liquidity needs a bond of ${MARKET_BOND_PCT}% of it. Post more bond or use a smaller amount.`,
+  // onair_calls (P1 round 2): the house exposure caps, the dispute remainder sweep, the feed-key bar.
+  HouseCallCap: "This house call has reached the most it can take. Try the next one.",
+  WalletCap: "You have reached the most one wallet can put on this call. Try the next one.",
+  HouseHeadroom: "The house's bond has no room left for a bigger stake right now. Try a smaller one, or the next call.",
+  FeedKeyBarred: "This creator's feed key cannot also play on their own streams.",
+  RemainderSwept: "The leftover dispute budget of this call was already swept, so this claim is closed.",
+  DisputeRequired: "This overturned verdict's dispute account has to come with the sweep.",
+  BadParams: "That setting is outside the allowed range.",
   // onair_markets (wave 1g): void refunds and stale markets.
   RefundNotReady: "The market cannot cover this refund yet: refunds pay from paired YES and NO. Try a smaller amount, or again later as other holders refund.",
   RefundWindowOpen: "Holders can still refund this void market (for 7 days from its end or void), so its liquidity cannot be collected yet.",
@@ -71,8 +79,8 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   SkewFeeMissing: "A seed price away from 50% costs a small fee, paid on the first liquidity deposit. Pass the token account that pays it.",
   NotFunder: "Only the market's creator or Onair can fund this market.",
   PoolPriceOutOfBand: "The pool price has moved outside 45% to 55%, so you can't add more of your own liquidity right now.",
-  TooManyCreatorDeposits: "You can add liquidity to your own market only a few times. Ask Onair to top it up.",
-  TopupWindowClosed: "Top-ups to a market you fund yourself are only open in the first minutes after it opens.",
+  TooManyCreatorDeposits: "You can add liquidity to your own market at most 3 times. Ask Onair to top it up.",
+  TopupWindowClosed: "Top-ups to a market you fund yourself are only open for the first 15 minutes after it opens.",
   MarketDrawCap: "This market already holds its share of the Tempo vault's allowance. Try a smaller position, or wait for positions to close.",
   Slippage: "The price moved past your limit. Try again.",
 };
