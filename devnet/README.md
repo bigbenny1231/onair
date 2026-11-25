@@ -23,15 +23,25 @@ Devnet only. Nothing here may ever hold mainnet funds.
   rotation (step 2) is merged. The same goes for `request-bootstrap` after the deploy.
 - `devnet-authority` (manual, never on a push): hands the upgrade authority to a multisig, see "Upgrade authority" below.
 
+## Workflow ordering (off-chain round 2)
+
+`devnet-keys`, `devnet-deploy`, `devnet-bootstrap` and `devnet-authority` never run at the same time: each starts with `scripts/ci/wait-devnet-chain.sh`, which waits only for unfinished runs (in progress, queued,
+waiting, pending, requested) of the OTHER chain workflows with a smaller run id, so simultaneous starts cannot deadlock and queued runs count. When `gh` cannot answer, the run counts as busy and fails after
+`WAIT_MINUTES`; without `GITHUB_RUN_ID` it fails. A stuck older run (for example one waiting for an environment reviewer) holds the newer ones until it is approved or cancelled.
+
+The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded by the bootstrap; fund its address by hand, sized to `PROOF_PAYER_DAILY_LAMPORTS` (default 0.5 SOL a day, deploy/README.md).
+
 ## Order
 
 1. **Fund the deployer.** Send devnet SOL to the `deployer` address in `pubkeys.json`
    (https://faucet.solana.com, or any devnet SOL you hold). Needs from the owner: the SOL.
-   About 38 SOL of program rent (the 7 `.so` files at 1.25x headroom total about 5.4 MB), about 6 SOL more while
-   the largest upload buffer is open (refunded), and about 8 SOL for the bootstrap (5 SOL funds the operational
-   keys, the rest is account rent and a reserve). Plan on 55 SOL in the wallet before step 3 (`node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build; the repo variable `DEVNET_PROGRAM_HEADROOM_PCT`, default 125, sets the `--max-len` headroom: 100 saves about 8 SOL but means a redeploy when a program grows); the bootstrap checks
+   For the current build (7 `.so` files, 4.82 MB, at the default 125% `--max-len` headroom): about 42.0 SOL of program rent that stays locked, about 6.6 SOL more while the largest
+   upload buffer (`onair_calls`) is open (refunded), and about 7.4 SOL for the bootstrap (5.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees,
+   0.15 SOL for the five house-bond funder wallets). Plan on 56 SOL in the wallet before step 3 (65 with the optional `--real-pool`, 8.1 SOL more; the minimum is about 50 SOL if the buffer
+   refund lands before the bootstrap starts). `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build; the repo variable `DEVNET_PROGRAM_HEADROOM_PCT`,
+   default 125, sets the `--max-len` headroom: 100 saves about 8 SOL but means a redeploy when a program grows. The bootstrap checks
    its own need and says what is missing. The faucet hands out a few SOL per request, so this may take several.
-2. **Rotate the program ids and rebuild.** Run `node scripts/chain/rotate-ids.mjs` on the branch that is going to
+2. **Rotate the program ids and rebuild.** Already applied on this branch (`node scripts/chain/rotate-ids.mjs --check` exits 0; run the script again only if `pubkeys.json` changes). The script, run on the branch that is going to
    deploy (it rewrites every old Onair id to the one in `pubkeys.json`, regenerates the fixtures that embed ids as
    bytes, and is idempotent; `--check` lists what is left). Commit the result and merge it. The programs get rebuilt by
    `devnet-deploy` itself (`declare_id!` is compiled in), and its test step runs every program test at the new ids;
