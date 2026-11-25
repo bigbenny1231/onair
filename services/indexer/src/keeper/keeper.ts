@@ -775,7 +775,10 @@ export class Keeper {
     });
     results.forEach((r, k) => {
       // acted on: look again next pass; nothing to do yet (grace, claims pending): wait before reading it again
-      this.closeDue.set(finished[k]!.address, r.length ? 0 : now + CLOSE_RECHECK_SECS);
+      const addr = finished[k]!.address;
+      // a seed claim waiting for its retry is looked at again then, not after the hour
+      const seedWait = !this.seedDone.has(addr) ? this.seedRetryAt.get(addr) : undefined;
+      this.closeDue.set(addr, r.length ? 0 : seedWait ?? now + CLOSE_RECHECK_SECS);
       out.push(...r);
     });
     return out;
