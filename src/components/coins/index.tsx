@@ -83,7 +83,9 @@ export const ShowCoinTip = ({ align }: { align?: "left" | "right" }) => (
 /** Small flair next to a chat name: the coin + level. */
 export function HolderFlair({ sym, idx }: { sym: string; idx: number }) {
   const c = coins.find((x) => x.sym === sym); if (!c || idx < 0) return null;
-  return <span className="mr-1 inline-flex translate-y-[2px] items-center gap-1 rounded-full py-px pl-px pr-1.5 align-baseline text-[10px] font-bold uppercase tracking-[.06em]" style={{ color: c.hue, background: tint(c.hue, 14) }} title={`$${sym} ${c.perks[idx].tier}`}><Coin sym={sym} size={13} />{c.perks[idx].tier}</span>;
+  // A new Show Coin has 3 levels, but chat flair can ask for a higher one: clamp instead of reading undefined.
+  const perk = c.perks[Math.min(idx, c.perks.length - 1)]; if (!perk) return null;
+  return <span className="mr-1 inline-flex translate-y-[2px] items-center gap-1 rounded-full py-px pl-px pr-1.5 align-baseline text-[10px] font-bold uppercase tracking-[.06em]" style={{ color: c.hue, background: tint(c.hue, 14) }} title={`$${sym} ${perk.tier}`}><Coin sym={sym} size={13} />{perk.tier}</span>;
 }
 
 /** "Unlock with $NOVA" — the single call to action for every locked perk. */
@@ -278,7 +280,7 @@ export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string })
 /* ================= explainer (home, coin page, onboarding) ================= */
 
 export const STEPS = [
-  { icon: "showcoin" as const, t: "Back a creator", b: "Each creator can launch a Show Coin. Buying it backs them directly." },
+  { icon: "showcoin" as const, t: "Back a creator", b: "Any creator can launch a Show Coin from Studio. Holding it unlocks perks in their streams." },
   { icon: "gift" as const, t: "Unlock perks", b: "Hold more, level up: badges, votes on what happens next, holder-only calls." },
   { icon: "call" as const, t: "Buy in one tap", b: "Pick a level, hold to confirm. Sell back anytime; the price moves." },
 ];
@@ -302,7 +304,7 @@ export function RisksDisclosure({ sym, className, defaultOpen }: { sym: string; 
     ["Price follows a curve", `Every buy nudges the $${sym} price up and every sell nudges it down. Early backers pay less.`],
     ["Perks follow what you hold", "Your level updates the moment your balance changes. Sell below a level and its perks lock again."],
     ["Sell anytime", "Sell back to the curve whenever you want. You may get back less than you paid."],
-    ["Graduation", "At 47M sold the coin moves to an open pool and its liquidity is locked for good."],
+    ["Graduation", "At 47M tokens sold (85 SOL, 8,500 points in Play) the coin graduates to an open pool and its liquidity is locked forever."],
     ["For perks, not a payout", "Show Coins are for perks and backing creators. Nothing here promises you'll get back more than you paid."],
   ];
   return (

@@ -83,7 +83,7 @@ function Hero() {
         <div className="grid items-end gap-8 lg:grid-cols-[1fr_400px]">
           <AnimatePresence mode="wait">
             <motion.div key={s.id} initial="a" animate="b" exit="c" variants={{ a: {}, b: { transition: { staggerChildren: 0.08 } }, c: {} }}>
-              <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }}><OnAirBug viewers={s.viewers} segment={s.segment} /></motion.div>
+              <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }}><OnAirBug viewers={s.viewers} segment={s.segment} steady={s.kind === "creator"} /></motion.div>
               <motion.h1 variants={{ a: { opacity: 0, y: 40, filter: "blur(8px)" }, b: { opacity: 1, y: 0, filter: "blur(0px)", transition: { duration: 0.9, ease: ease.out } }, c: { opacity: 0, y: -10 } }} className="display mt-5 max-w-[900px] text-d1 text-balance">{s.title.split(" · ")[0]}</motion.h1>
               <motion.p variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-4 max-w-[520px] text-[17px] leading-relaxed text-fg-2 md:text-[19px]">{s.tagline}</motion.p>
               <motion.div variants={{ a: { opacity: 0, y: 14 }, b: { opacity: 1, y: 0 }, c: { opacity: 0 } }} className="mt-7 flex flex-wrap items-center gap-x-5 gap-y-4">
@@ -127,7 +127,7 @@ function HeroCall({ s }: { s: Stream }) {
 }
 
 /* ================= SECTION SCAFFOLD ================= */
-export function SectionHead({ n, kicker, title, sub, to, cta = "See all", right }: { n?: string; kicker?: string; title: ReactNode; sub?: string; to?: string; cta?: string; right?: ReactNode }) {
+export function SectionHead({ n, kicker, title, sub, to, cta = "See all", right }: { n?: string; kicker?: string; title: ReactNode; sub?: ReactNode; to?: string; cta?: string; right?: ReactNode }) {
   return (
     <motion.header initial={{ opacity: 0, y: 18 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, margin: "-80px" }} transition={{ duration: 0.7, ease: ease.out }} className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
       <div className="min-w-0">
@@ -259,7 +259,8 @@ function CoinsSection() {
   const ranked = [...coinL].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <section>
-      <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin. Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges." to="/coins" cta="All Show Coins" />
+      <SectionHead n="04" kicker="Show Coins" title="Back the creators you watch." sub="A Show Coin is a creator's own coin on a bonding curve that graduates at 47M tokens (85 SOL, 8,500 points in Play). Hold it to unlock perks in their streams: votes on what happens next, holder-only calls, badges."
+        right={<div className="flex flex-wrap items-center gap-3"><Link to="/studio/start" className="press group flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 transition-colors hover:border-line-3 hover:bg-white/[.04] hover:text-fg-1">Launch yours<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link><Link to="/coins" className="press group flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 transition-colors hover:border-line-3 hover:bg-white/[.04] hover:text-fg-1">All Show Coins<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link></div>} />
       <ShowCoinSteps className="mt-8" />
       <div className="mt-8 flex items-center justify-between gap-3">
         <Segmented size="sm" value={by} onChange={setBy} options={[{ v: "rising", l: <><Icon name="trendUp" size={13} />Rising</> }, { v: "held", l: <><Icon name="users" size={13} />Most holders</> }]} />
@@ -282,7 +283,7 @@ function CreatorsSection() {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <section>
-      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub="Every creator posts a fair-play bond, so rigging a moment always costs more than it pays." right={<RailControls target={ref} />} />
+      <SectionHead n="05" kicker="Creators" title="Bonded. Verified. On air." sub={<>Every creator posts a fair-play bond (exposure capped at 80% of it) and can launch a Show Coin. <Link to="/studio/start" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Become a creator</Link></>} right={<RailControls target={ref} />} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-8 md:px-8">
         {creators.map((c) => { const s = streams.find((x) => x.creatorId === c.id); const on = following[c.id]; return (
           <div key={c.id} className="surface relative flex w-[236px] shrink-0 snap-start flex-col items-center rounded-[22px] px-5 pb-5 pt-6 text-center">

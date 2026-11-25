@@ -12,8 +12,12 @@
 import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
-import type { Mode, ShowPack, Side } from "../types";
+import type { Coin, CreatorProfile, Mode, OwnCreator, ProfileInput, ShowPack, Side } from "../types";
+import { creators, streams } from "../fixtures";
+import { hueFor, profileToCreator, profileToStream, streamIdFor, validateProfile } from "../creatorProfile";
+import { MIN_BOND_PLAY_PTS } from "../math";
 import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
+import { claimHandle, handleHolder, loadProfile, storeProfile, type ProfileStorage } from "./profileStore";
 import type { StudioPort } from "./studioPort";
 
 export interface StudioDeps {
@@ -43,6 +47,10 @@ export interface StudioDeps {
   now?: () => number;
   pollMs?: number;
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
+  /** The Show Coin for a ticker (the coin catalog, with saved perks); undefined when the app does not know it. */
+  coinLookup?: (sym: string) => Coin | undefined;
+  /** The app (index.ts) sets this: goLive is refused until the creator has saved a profile. Off by default so the chain-only flows keep their behaviour. */
+  requireProfile?: boolean;
 }
 
 export const STUDIO_DOMAIN = "onair-studio-v1";
@@ -65,6 +73,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const LAPSE_SECS = 6 * 3600;
 /** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
 const DISPUTE_LAPSED = 3;
+/** Smallest real bond a creator can post (SOL). Play's minimum is MIN_BOND_PLAY_PTS points. */
+const MIN_BOND_REAL_SOL = 0.1;
 
 /** A same-origin path, https, or a loopback address: where a MITM cannot put its own answers in. */
 export function trustedChannel(url: string): boolean {
@@ -100,7 +110,34 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   };
   const subs = new Set<() => void>();
   const emit = () => subs.forEach((cb) => cb());
-  const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; emit(); };
+  /** The connected creator's profile: its handle (the stream id is me-<handle>) and the wallet whose profile is installed. */
+  let ownHandle: string | undefined;
+  let profileOwner: string | undefined;
+  /** Keeps the own creator's fixture row on the chain figures, so own() reads the same numbers as the state. */
+  const patchOwn = () => {
+    const c = ownHandle ? creators.find((x) => x.id === streamIdFor(ownHandle!)) : undefined;
+    if (!c) return;
+    c.bond = st.bond; c.exposure = st.exposure; c.exposureCap = st.exposureCap; c.coin = st.coinSym;
+  };
+  const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; patchOwn(); emit(); };
+  const upsert = <T extends { id: string }>(list: T[], row: T) => { const i = list.findIndex((x) => x.id === row.id); if (i >= 0) list[i] = row; else list.push(row); };
+  const removeById = <T extends { id: string }>(list: T[], id: string) => { for (let i = list.length - 1; i >= 0; i--) if (list[i]!.id === id) list.splice(i, 1); };
+  /** Puts the profile's creator and stream rows into the catalog fixtures (and takes out the previous handle's), then mirrors it in the state. */
+  function installProfile(p: CreatorProfile | undefined) {
+    const coin = st.coinSym ? d.coinLookup?.(st.coinSym) : undefined;
+    if (ownHandle && (!p || p.handle !== ownHandle)) { removeById(creators, streamIdFor(ownHandle)); removeById(streams, streamIdFor(ownHandle)); }
+    if (!p) { ownHandle = undefined; set({ profile: undefined, streamId: undefined }); return; }
+    upsert(creators, profileToCreator(p, st.bond, st.exposure, st.exposureCap, coin));
+    upsert(streams, profileToStream(p, coin));
+    ownHandle = p.handle;
+    set({ profile: p, streamId: streamIdFor(p.handle) });
+  }
+  /** Follows the connected wallet: its saved profile (if any) becomes the Studio's creator. */
+  function adoptOwner(owner: string | undefined) {
+    if (owner === profileOwner) return;
+    profileOwner = owner;
+    installProfile(owner ? loadProfile(owner, storage as ProfileStorage | null) : undefined);
+  }
   let workerKeys: string[] | undefined;
   let streamKey: string | undefined;
   /** The worker's payer and per-call fee (GET /studio/config): a creator without a real bond prepays its calls' frame proofs to it. */
@@ -178,6 +215,17 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     try { await post(`${d.agentsUrl.replace(/\/$/, "")}/studio/text`, await signStudio(port, "publish_text", { text }, now(), d.agentsAudience)); }
     catch (e) { throw new Error(`The wording could not be published (${errText(e)}). Nothing was opened.`); }
   }
+  /**
+   * Registers this wallet as a creator on chain with the proof worker's feed key. The key goes on chain as THIS creator's feed signer, so it
+   * must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
+   */
+  async function registerFromWorker() {
+    const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
+    if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+    const pins = d.feedKeyPins?.filter(Boolean) ?? [];
+    if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
+    await port.registerCreator(keys[0]);
+  }
   async function workerConfig() {
     if (!workerKeys) {
       const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config`);
@@ -198,19 +246,20 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
 
   async function refresh() {
+    adoptOwner(port.owner());
     const owner = port.owner(); if (!owner) return;
     const md = mode.get();
     const [c, params, stream] = await Promise.all([port.creator(owner), port.coreParams(), port.stream(owner, md)]);
     if (!workerKeys) await workerConfig().catch(() => undefined);
     const coinSym = (await port.coinOf(owner).catch(() => undefined))?.symbol;
-    if (!c) { set({ coinSym, registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
+    if (!c) { set({ coinSym, registered: false, bond: 0, exposure: 0, exposureCap: 0, slashed: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
     const bond = toSolEq(md, c.bond[md]);
     const exposure = toSolEq(md, c.exposure[md]);
     const capBps = params?.exposureCapBps ?? 8000;
     const cooldownEndsAt = (c.lastExposureAt + (params?.bondCooldown ?? 0)) * 1000;
     const free = c.exposure[md] === 0n && c.disputesOpen === 0 && now() >= cooldownEndsAt;
     set({
-      coinSym, registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
+      coinSym, registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, slashed: toSolEq(md, c.slashed[md]), cooldownEndsAt, disputesOpen: c.disputesOpen,
       withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(c.feedKey),
       ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeys ?? []).includes(c.feedKey) } : st.ingest,
     });
@@ -231,24 +280,48 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   }
   const watch = () => { if (!timer && subs.size) timer = setInterval(() => void tick(), pollMs); };
   mode.subscribe(quietRefresh);
-  port.onOwner(quietRefresh);
+  adoptOwner(port.owner());
+  port.onOwner(() => { adoptOwner(port.owner()); quietRefresh(); });
 
   const studio: StudioService = {
     state: () => st,
+    profile: () => st.profile,
+    async saveProfile(input: ProfileInput): Promise<CreatorProfile> {
+      const owner = await ensureOwner();
+      const v = validateProfile(input);
+      if (!v.ok) throw new Error(`${Object.entries(v.errors).map(([k, e]) => `${k}: ${e}`).join("; ")}`);
+      const handle = input.handle;
+      adoptOwner(owner);
+      if (creators.some((c) => c.handle === handle && c.id !== streamIdFor(handle))) throw new Error(`@${handle} is taken`);
+      const holder = handleHolder(handle, storage as ProfileStorage | null);
+      if (holder && holder !== owner) throw new Error(`@${handle} is taken`);
+      const prev = st.profile;
+      const p: CreatorProfile = {
+        name: input.name.trim(), handle, kind: input.kind, hue: hueFor(handle), ...(input.avatar ? { avatar: input.avatar } : {}),
+        wallet: owner, createdAt: prev?.createdAt ?? now(),
+      };
+      storeProfile(owner, p, storage as ProfileStorage | null);
+      claimHandle(handle, owner, storage as ProfileStorage | null, prev && prev.handle !== handle ? prev.handle : undefined);
+      installProfile(p);
+      return p;
+    },
+    own(): OwnCreator | undefined {
+      if (!st.profile || !ownHandle) return undefined;
+      const creator = creators.find((c) => c.id === streamIdFor(ownHandle!));
+      const stream = streams.find((s) => s.id === streamIdFor(ownHandle!));
+      if (!creator || !stream) return undefined;
+      return { creator, stream, coin: st.coinSym ? d.coinLookup?.(st.coinSym) : undefined };
+    },
     subscribe(cb) { subs.add(cb); quietRefresh(); watch(); return () => { subs.delete(cb); if (!subs.size && timer) { clearInterval(timer); timer = undefined; } }; },
 
     async goLive(opts) {
       const owner = await ensureOwner();
+      adoptOwner(owner);
+      if (d.requireProfile && !st.profile) throw new Error("Create your creator profile first");
       const md = mode.get();
       const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
       const c = await port.creator(owner);
-      if (!c) {
-        if (!keys[0]) throw new Error("The proof worker has no feed key configured");
-        // The key goes on chain as THIS creator's feed signer: it must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
-        const pins = d.feedKeyPins?.filter(Boolean) ?? [];
-        if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
-        await port.registerCreator(keys[0]);
-      }
+      if (!c) await registerFromWorker();
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
       const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
@@ -274,8 +347,11 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       return { key: k };
     },
     async postBond({ amount, mode: md }) {
-      await ensureOwner();
-      if (!st.registered && !(await port.creator(port.owner()!))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      // Refused before any wallet prompt or transaction: the Play minimum is 1,000 pts (10 SOL-equivalent), the Real minimum 0.1 SOL.
+      if (md === "play" && amount < MIN_BOND_PLAY_PTS) throw new Error(`Bond must be at least ${MIN_BOND_PLAY_PTS.toLocaleString("en-US")} pts`);
+      if (md !== "play" && amount < MIN_BOND_REAL_SOL) throw new Error(`Bond must be at least ${MIN_BOND_REAL_SOL} SOL`);
+      const owner = await ensureOwner();
+      if (!st.registered && !(await port.creator(owner))) await registerFromWorker();
       const tx = await port.postBond({ amount: toBase(md, amount), mode: md });
       await refresh();
       return { tx: tx.signature };

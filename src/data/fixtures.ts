@@ -96,7 +96,7 @@ export const perps: Perp[] = [
 ].map((p) => { const last = p.series[p.series.length - 1].value; const first = p.series[p.series.length - 240].value; return { ...p, mark: last, change24h: +(last - first).toFixed(2) }; });
 
 /** Holder ladder. Same five levels for every Show Coin; the Voter rung is written per creator. */
-const tiers = (sym: string, vote: string) => [
+export const tiers = (sym: string, vote: string) => [
   { tier: "Fan", name: "Holder badge + emotes", hold: 1000, desc: `A $${sym} badge next to your name and animated emotes in chat`, icon: "chat" as const },
   { tier: "Voter", name: "Vote on what happens next", hold: 10000, desc: vote, icon: "vote" as const },
   { tier: "Insider", name: "Holder-only calls, +10% payouts", hold: 50000, desc: "Extra calls only holders see, with a 10% boost on winning payouts paid from the creator's coin fees", icon: "spark" as const },

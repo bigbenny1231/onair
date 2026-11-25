@@ -4,13 +4,13 @@
  */
 import { coins, creators, perps, segmentMarkets, streams, vaults } from "../fixtures";
 import type { Dispute, Position, Proof, ProofStep, Resolver, ShowPack, Side, VaultLogEntry } from "../types";
-import type { HostCall, Services, StudioState } from "../services/contracts";
+import type { HostCall, Services } from "../services/contracts";
 import { curvePrice, disputeBond, fromUnit, GRADUATION_M, knockedOut, OPEN_FEE, payoutMultiplier, perpPnl, perpQuote, sha256Hex, toUnit, winPayout } from "../math";
 import { engine, resolveHooks, rides, rideHooks, streamOf } from "./engine";
 import { getBundle, houseFeed, verifyBundle } from "./house";
 import { ledger } from "./ledger";
+import { createMockCreator } from "./creator";
 import { Emitter, latency, sig, sleep, uid } from "./util";
-import { copy } from "../source";
 
 const round = (v: number, mode: "play" | "real") => +v.toFixed(mode === "play" ? 0 : 4);
 
@@ -89,16 +89,18 @@ const resEm = new Emitter<void>();
 let yourStake = 0;
 
 // ---------- studio + shows ----------
-const marrow = creators.find((c) => c.id === "nova")!;
-let studio: StudioState = {
-  live: true, ingestUrl: "rtmps://ingest.onair.local/live", bond: marrow.bond, exposure: marrow.exposure, exposureCap: marrow.exposureCap, fees30d: { calls: 3.1, markets: 1.4, coin: 0.9 },
-  source: "sample", registered: true, ingest: { kind: "sample", proof: "sample" }, bridgeStatus: { state: "no-key", via: "sample" }, withdrawable: 0, disputesOpen: 0,
-};
 const hostCalls: Record<number, HostCall> = {};
-const studioEm = new Emitter<void>();
-const setStudio = (p: Partial<StudioState>) => { studio = { ...studio, ...p }; studioEm.emit(); };
 let pack: ShowPack | undefined;
 const showEm = new Emitter<void>();
+/** The creator side (profile, bond, live, Show Coin, perks, launched markets) lives in ./creator. */
+const creator = createMockCreator({
+  pack: () => pack,
+  curve: { supply, max: MAX },
+  book: {
+    add: (m) => { mkt.set(m.id, { ...m, yesR: 1000 * (100 - m.yes) / 50, noR: 1000 * m.yes / 50 }); },
+    forget: (id) => { mkt.delete(id); },
+  },
+});
 
 export const services: Services = {
   streams: {
@@ -168,6 +170,7 @@ export const services: Services = {
       const position: Position = { id: uid(), kind: "market", label: m.question, side, size: amount, entry: q.avg * 100, shares: q.shares, marketId: id, streamId: m.streamId, status: "pending", mode, at: Date.now() };
       ledger.add(position); await latency();
       if (side === "YES") { m.noR += sol; m.yesR = m.yesR + sol - q.shares; } else { m.yesR += sol; m.noR = m.noR + sol - q.shares; }
+      creator.creditMarketFee(id, sol);
       const tx = sig(); ledger.update(position.id, { status: "open", tx });
       return { ok: true, tx, at: Date.now(), position: { ...position, status: "open", tx } };
     },
@@ -180,6 +183,7 @@ export const services: Services = {
       const sets = (own + other - Math.sqrt((own - other) ** 2 + 4 * (other * own - k) + 4 * 0)) / 2;
       const solOut = Math.max(0, Math.min(sh, sets));
       if (p.side === "YES") { m.yesR = own - solOut; m.noR = other - solOut; } else { m.noR = own - solOut; m.yesR = other - solOut; }
+      creator.creditMarketFee(p.marketId!, solOut);
       await latency(); const proceeds = round(toUnit(solOut, p.mode), p.mode);
       ledger.update(id, { status: "closed", payout: proceeds }); ledger.credit(p.mode, proceeds, proceeds - p.size);
       return { proceeds };
@@ -220,6 +224,7 @@ export const services: Services = {
     },
   },
   coins: {
+    savePerk: creator.perks.savePerk,
     list: async () => { await latency(); return coins.map((c) => ({ ...c, supply: supply.get(c.sym)! })); },
     price: (sym) => curvePrice(supply.get(sym) ?? 1),
     curvePrice,
@@ -241,7 +246,7 @@ export const services: Services = {
       const q = this.quote(sym, sol);
       ledger.debit(mode, toUnit(sol, mode));
       const position: Position = { id: uid(), kind: "coin", label: `$${sym}`, sym, size: Math.round(q.tokens), entry: q.avg, status: "pending", mode, at: Date.now() };
-      ledger.add(position); await latency(); const tx = sig(); supply.set(sym, q.after); ledger.update(position.id, { status: "open", tx });
+      ledger.add(position); await latency(); const tx = sig(); supply.set(sym, q.after); creator.creditCoinFee(sym, sol); ledger.update(position.id, { status: "open", tx });
       return { ok: true, tx, at: Date.now(), position: { ...position, status: "open", tx } };
     },
     async sell({ sym, tokens, mode }) {
@@ -254,7 +259,7 @@ export const services: Services = {
         if (left <= 0) break; const take = Math.min(p.size, left); left -= take; cost += take * p.entry;
         ledger.update(p.id, take >= p.size ? { size: 0, status: "closed" } : { size: p.size - take });
       }
-      supply.set(sym, q.after); const out = round(toUnit(q.sol, mode), mode);
+      supply.set(sym, q.after); creator.creditCoinFee(sym, q.sol); const out = round(toUnit(q.sol, mode), mode);
       ledger.credit(mode, out, out - toUnit(cost, mode));
       return { sol: q.sol, tx: sig() };
     },
@@ -341,20 +346,9 @@ export const services: Services = {
       return { tx: sig() };
     },
   },
-  studio: {
-    state: () => studio,
-    subscribe: (cb) => studioEm.on(cb),
-    async goLive() { await latency(); const streamKey = `live_${sig(24)}`; setStudio({ live: true, streamKey }); return { ingestUrl: studio.ingestUrl, streamKey }; },
-    async endLive() { await latency(); setStudio({ live: false }); },
-    async connectGame({ game, key }) { await latency(); const k = key?.trim() || sig(44); setStudio({ bridge: { game, key: k, at: Date.now() }, feedKey: k, bridgeStatus: { state: "key-on-chain", via: "sample", game } }); return { key: k }; },
-    async postBond({ amount, mode }) { ledger.debit(mode, amount); await latency(); const bond = studio.bond + fromUnit(amount, mode); setStudio({ bond, exposureCap: bond * 0.8 }); return { tx: sig() }; },
-    async withdrawBond() { await latency(); throw new Error("Demo data: markets on your stream still count against this bond"); },
-    async *launchCoin({ sym }) {
-      for (const step of copy.launchSteps) { await sleep(700); yield { step, ok: true }; }
-      setStudio({ coinLaunched: sym, screening: { status: "passed", checks: [{ id: "symbol_format", pass: true, detail: "sample check" }], sample: true } }); return { tx: sig() };
-    },
-  },
+  studio: creator.studio,
   shows: {
+    launch: creator.shows.launch,
     async commitPack({ title, questions }) {
       const qs = await Promise.all(questions.map(async (q) => { const salt = sig(16); return { ...q, salt, hash: await sha256Hex(`${q.q}|${q.answer}|${salt}`) }; }));
       const root = await sha256Hex(qs.map((q) => q.hash).join(""));

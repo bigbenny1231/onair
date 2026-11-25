@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { Icon } from "@/components/icons";
+import { api, useOwn, useStudio } from "@/data";
+import { Chip, Micro, Segmented, Button } from "@/components/ui";
+import { HoldButton } from "@/components/ui/HoldButton";
+import { Lamp } from "@/components/brand/Logo";
+import { useUI } from "@/state/ui";
+import { cn } from "@/lib/cn";
+import { cameraSupported, phoneHold, publishWhip, releasePhone, setPhoneSession, startPhoneCamera, swapPhoneStream, whipConfigured, type Facing } from "@/lib/phoneCamera";
+import { Field, StepRows } from "./shared";
+
+/** Go live: encoder details (OBS or Streamlabs), the game feed, the phone camera, and the on-air switch. */
+export function GoLive() {
+  const st = useStudio();
+  const own = useOwn();
+  const toast = useUI((s) => s.toast);
+  const [busy, setBusy] = useState<"idle" | "pending" | "done">("idle");
+  const [screen, setScreen] = useState(false);
+  const [previewOnly, setPreviewOnly] = useState(false);
+  // Phone camera
+  // The camera and any live publish session live in the phone module, so leaving this tab keeps them.
+  const [phone, setPhone] = useState<MediaStream | null>(() => phoneHold().stream);
+  const [facing, setFacing] = useState<Facing>("environment");
+  const [camOn, setCamOn] = useState(true);
+  const [camError, setCamError] = useState<string | null>(null);
+  const [camBusy, setCamBusy] = useState(false);
+  const [phoneLive, setPhoneLive] = useState(() => !!phoneHold().session);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const sample = st.source !== "chain";
+  const ing = st.ingest;
+  const hashing = sample || ing?.proof === "running";
+  const bondOk = st.bond > 0;
+  // The mock's goLive throws without a bond; on chain the bond can follow the go-live (postBond registers the creator).
+  const needBond = sample && !bondOk;
+  const kind = st.profile?.kind;
+  const gameCreator = kind === "Game stream" || kind === "Game show";
+  const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
+  const poster = own?.stream.poster;
+
+  // Keep the preview in step with the camera stream.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v && phone) { v.srcObject = phone; void v.play?.().catch(() => {}); }
+  }, [phone]);
+  const startCamera = async (f: Facing) => {
+    setCamError(null);
+    setCamBusy(true);
+    try {
+      const s = await startPhoneCamera({}, f);
+      swapPhoneStream(s);
+      setFacing(f);
+      setCamOn(true);
+      setPhone(s);
+    } catch (e) {
+      setCamError((e as Error).message);
+    }
+    setCamBusy(false);
+  };
+  const stopCamera = () => {
+    swapPhoneStream(null);
+    setPhone(null);
+    setCamOn(true);
+  };
+  const toggleCam = () => {
+    const next = !camOn;
+    phoneHold().stream?.getVideoTracks().forEach((t) => { t.enabled = next; });
+    setCamOn(next);
+  };
+
+  const goLive = async () => {
+    setBusy("pending");
+    setCamError(null);
+    const configured = whipConfigured(api.studio.state());
+    try {
+      await api.studio.goLive({ allowScreenShare: screen });
+    } catch (e) {
+      setBusy("idle");
+      toast({ title: (e as Error).message, tone: "no" });
+      return;
+    }
+    if (configured) {
+      const cur = api.studio.state();
+      const url = cur.ingest?.whipUrl;
+      const camera = phoneHold().stream;
+      if (url && camera) {
+        try {
+          setPhoneSession(await publishWhip(url, camera, cur.streamKey));
+          setPhoneLive(true);
+        } catch (e) {
+          setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
+        }
+      }
+      setPreviewOnly(false);
+    } else {
+      setPreviewOnly(true);
+    }
+    setBusy("done");
+    toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" });
+    setTimeout(() => setBusy("idle"), 1200);
+  };
+
+  const endStream = async () => {
+    setBusy("pending");
+    try {
+      await api.studio.endLive();
+      toast({ title: "You're off air", body: "Open calls finish, then markets pause", tone: "neutral" });
+    } catch (e) {
+      toast({ title: (e as Error).message, tone: "no" });
+    }
+    releasePhone();
+    setPhoneLive(false);
+    setPreviewOnly(false);
+    setPhone(null);
+    setCamOn(true);
+    setBusy("idle");
+  };
+
+  return (
+    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+      <div className="min-w-0 space-y-6">
+        <div className="surface rounded-[24px] p-5 md:p-6">
+          <Micro>1 · OBS or Streamlabs</Micro>
+          <div className="mt-3 space-y-4">
+            {st.ingestUrl ? <Field label="Server URL" value={st.ingestUrl} mono /> : null}
+            {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret />}
+            {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
+          </div>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom (RTMP) or WHIP</p>
+          <Micro className="mt-7">2 · Then</Micro>
+          <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
+        </div>
+
+        {gameCreator && (
+          <div className="surface rounded-[24px] p-5 md:p-6">
+            <Micro>Connect your game</Micro>
+            <p className="mt-2 text-[13px] leading-relaxed text-fg-3">Signed game events settle your calls from the feed. Connect the game once, then your calls can use it.</p>
+            <div className="mt-4 space-y-4">
+              {st.feedKey ? <Field label="Feed key on chain" value={st.feedKey} mono /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">No feed key yet.</div>}
+            </div>
+            <Link to="/studio/game" className="mt-4 inline-flex"><Button variant="secondary" size="sm"><Icon name="link" size={15} />Open Connect your game</Button></Link>
+          </div>
+        )}
+
+        <div className="surface rounded-[24px] p-5 md:p-6">
+          <Micro>Go live from this phone</Micro>
+          <p className="mt-2 text-[13px] leading-relaxed text-fg-3">Use your phone's camera as the feed. Start the camera, then go live.</p>
+          {!cameraSupported() ? (
+            <p className="mt-4 text-[13px] text-fg-3">This browser can't open the camera. Use OBS above.</p>
+          ) : (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {!phone
+                ? <Button variant="secondary" onClick={() => startCamera("environment")} disabled={camBusy} className="min-h-10"><Icon name="play" size={15} />{camBusy ? "Starting camera…" : "Start camera"}</Button>
+                : <>
+                    <Button variant="secondary" onClick={toggleCam} className="min-h-10"><Icon name="eye" size={15} />{camOn ? "Camera off" : "Camera on"}</Button>
+                    <Button variant="secondary" onClick={() => startCamera(facing === "environment" ? "user" : "environment")} disabled={camBusy || phoneLive} className="min-h-10"><Icon name="scan" size={15} />{facing === "environment" ? "Use front camera" : "Use back camera"}</Button>
+                    {!phoneLive && <Button variant="ghost" onClick={stopCamera} className="min-h-10"><Icon name="close" size={15} />Stop camera</Button>}
+                  </>}
+            </div>
+          )}
+          {phone && phoneLive && <p className="mt-2 text-[12px] text-fg-3">Flip the camera after you end the stream.</p>}
+          {camError && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">{camError}</p>}
+        </div>
+
+        <div className="surface rounded-[24px] p-5 md:p-6">
+          {st.streamKey || phoneLive || st.live ? (
+            <>
+              <Micro>3 · On air</Micro>
+              {previewOnly && <div className="mt-3"><Chip tone="warn"><Icon name="info" size={12} />Preview only (sample data): no video is sent</Chip></div>}
+              <div className="mt-4">
+                <HoldButton tone="no" state={busy} onConfirm={endStream}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
+              </div>
+            </>
+          ) : (
+            <>
+              <Micro>3 · Go live</Micro>
+              {st.source === "chain" && (
+                <div className="mt-3">
+                  <Segmented size="sm" value={screen ? "both" : "camera"} onChange={(v) => setScreen(v === "both")} options={[{ v: "camera", l: "Camera only" }, { v: "both", l: "Camera and screen" }]} />
+                  <p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">Without screen share only your camera is used. The frames of your calls are public and are deleted about 30 hours after each call ends.</p>
+                </div>
+              )}
+              <div className="mt-4">
+                <HoldButton tone="tally" state={busy} disabled={needBond || busy !== "idle"} onConfirm={goLive}><Icon name="live" size={18} />Hold to go live</HoldButton>
+              </div>
+              {needBond && <p className="mt-3 text-[13px] text-fg-3"><Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Post your bond first</Link> before you go live.</p>}
+              {!sample && !bondOk && <p className="mt-3 text-[13px] text-fg-3"><Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Post your bond</Link> before you open markets.</p>}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="min-w-0">
+        <Micro>Preview</Micro>
+        <div className="surface mt-3 overflow-hidden rounded-[24px]">
+          <div className="vid-shade relative aspect-video bg-ink-0">
+            {phone
+              ? <video ref={videoRef} muted playsInline autoPlay className={cn("h-full w-full object-cover", !camOn && "opacity-0")} />
+              : poster
+                ? <img src={poster} alt="" className={cn("h-full w-full object-cover", !st.live && "grayscale-[.6] brightness-75")} />
+                : null}
+            {phone && !camOn && <div className="absolute inset-0 grid place-items-center text-[13px] font-semibold text-fg-2">Camera off</div>}
+            <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/55 px-2 py-1 backdrop-blur-md"><Lamp size={8} /><span className="text-[10px] font-bold tracking-[.16em]">{st.live ? "ON AIR" : "OFF AIR"}</span></div>
+          </div>
+          <div className="flex flex-wrap gap-2 p-4">
+            {sample || !ing
+              ? <><Chip><Icon name="live" size={12} />LiveKit ingress · RTMPS or WHIP</Chip><Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip><Chip tone="yes"><Icon name="proof" size={12} />{sample ? "Grade M proofs" : "Frame-checked calls"}</Chip></>
+              : <><Chip><Icon name="live" size={12} />{ing.kind === "livekit" ? `LiveKit ingress · RTMP${ing.whipUrl ? " or WHIP" : ""}` : "Onair RTMP ingest"}</Chip>{ing.proof === "running" && <Chip><Icon name="hash" size={12} />Frame hash every 2 s</Chip>}<Chip tone={ing.frameRoots ? "yes" : "neutral"}><Icon name="proof" size={12} />{ing.frameRoots ? "Frame roots posted on chain" : "Frame roots kept by the proof worker"}</Chip></>}
+          </div>
+        </div>
+        <p className="mt-3 flex items-start gap-1.5 text-[12px] text-fg-3"><Icon name="info" size={13} className="mt-px shrink-0" />Playing a supported game? Connect it for signed-feed (Grade F) calls.</p>
+      </div>
+    </div>
+  );
+}

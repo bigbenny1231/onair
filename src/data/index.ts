@@ -5,12 +5,15 @@
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { DATA_SOURCE } from "./source";
-import type { Services } from "./services/contracts";
+import type { Services, StudioState } from "./services/contracts";
 import { chatLines, chatNames } from "./fixtures";
-import type { CoachCard, HouseTick, LiveCall, Mode, Ride, VaultLogEntry } from "./types";
+import type { CoachCard, EarningsBreakdown, HouseTick, LiveCall, Mode, OwnCreator, Ride, VaultLogEntry } from "./types";
+import { earningsBreakdown } from "./math";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
 export { toUnit, fromUnit, maxLeverage, payoutMultiplier, previewPayout, callPayoutPreview, GRADUATION_M, FEE, FEE_SPLIT } from "./math";
+export { CREATOR_CALL_FEE, PM_AMM_CREATOR_FEE, EXPOSURE_CAP, MIN_BOND_PLAY_PTS, GRADUATION_SOL, GRADUATION_PTS, GRADUATION_TOKENS_M, bondCap, earningsBreakdown } from "./math";
+export { validateProfile, hueFor, streamCategory, profileToCreator, profileToStream } from "./creatorProfile";
 export * from "./timing";
 export * from "./fixtures";
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
@@ -79,6 +82,26 @@ function seedChat(): ChatMsg[] {
     const who = chatNames[(i * 7) % chatNames.length];
     return i % 4 === 2 ? { id: `seed${i}`, who, text: "", kind: "call" as const, side: (i % 3 ? "YES" : "NO") as "YES" | "NO", amount: [100, 250, 500][i % 3] } : { id: `seed${i}`, who, text: chatLines[(i * 5) % chatLines.length], kind: "msg" as const };
   });
+}
+
+/** The studio state, re-rendered on every studio change (profile, live, bond, fees). */
+export function useStudio(): StudioState {
+  return useSyncExternalStore(api.studio.subscribe, api.studio.state);
+}
+
+/** The connected creator (profile, stream and Show Coin). Undefined until a profile exists. Re-reads on every studio change. */
+export function useOwn(): OwnCreator | undefined {
+  const [own, set] = useState<OwnCreator | undefined>(() => api.studio.own());
+  useEffect(() => {
+    set(api.studio.own());
+    return api.studio.subscribe(() => set(api.studio.own()));
+  }, []);
+  return own;
+}
+
+/** The creator's last-30-day earnings by source. */
+export function useEarnings(): EarningsBreakdown {
+  return earningsBreakdown(useStudio().fees30d);
 }
 
 export function useWallet() {

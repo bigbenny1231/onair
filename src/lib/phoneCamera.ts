@@ -1,0 +1,159 @@
+/**
+ * Phone camera helpers. Pure where it can be, and every browser API is injectable so the
+ * logic runs in node tests (the vitest environment has no DOM).
+ */
+
+export type Facing = "environment" | "user";
+
+export interface NavLike {
+  mediaDevices?: { getUserMedia?: (c: MediaStreamConstraints) => Promise<MediaStream> };
+}
+
+export interface PhoneCameraDeps {
+  nav?: NavLike;
+  /** Undefined means "unknown": not blocked. False means an insecure context. */
+  secure?: boolean;
+}
+
+interface PeerLike {
+  addTrack(track: MediaStreamTrack, stream: MediaStream): unknown;
+  createOffer(): Promise<{ sdp?: string; type: string }>;
+  setLocalDescription(d: unknown): Promise<void>;
+  setRemoteDescription(d: { type: "answer"; sdp: string }): Promise<void>;
+  iceGatheringState?: string;
+  localDescription?: { sdp?: string } | null;
+  addEventListener?(type: string, fn: () => void): void;
+  removeEventListener?(type: string, fn: () => void): void;
+  close(): void;
+}
+
+export interface WhipDeps {
+  RTCPeerConnection?: new () => PeerLike;
+  fetch?: (url: string, init?: RequestInit) => Promise<{ status: number; headers?: { get(name: string): string | null }; text(): Promise<string> }>;
+  /** Max wait for ICE gathering before the offer is sent. */
+  iceTimeoutMs?: number;
+}
+
+export function cameraSupported(nav: NavLike | undefined = globalThis.navigator): boolean {
+  return typeof nav?.mediaDevices?.getUserMedia === "function";
+}
+
+export async function startPhoneCamera(deps: PhoneCameraDeps = {}, facing: Facing = "environment"): Promise<MediaStream> {
+  const nav = deps.nav ?? (globalThis.navigator as NavLike | undefined);
+  const secure = deps.secure ?? (globalThis as { isSecureContext?: boolean }).isSecureContext;
+  if (secure === false) throw new Error("Camera needs https");
+  const md = nav?.mediaDevices;
+  if (!md || typeof md.getUserMedia !== "function") throw new Error("This browser can't open the camera");
+  try {
+    return await md.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
+  } catch (e) {
+    const name = (e as { name?: string })?.name;
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") throw new Error("Camera permission was denied");
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") throw new Error("No camera found");
+    throw new Error((e as Error)?.message || "Camera couldn't start");
+  }
+}
+
+export function stopStream(s: MediaStream | null | undefined): void {
+  s?.getTracks().forEach((t) => t.stop());
+}
+
+function waitForIce(pc: PeerLike, ms: number): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      pc.removeEventListener?.("icegatheringstatechange", check);
+      resolve();
+    };
+    const check = () => { if (pc.iceGatheringState === "complete") done(); };
+    timer = setTimeout(done, ms);
+    pc.addEventListener?.("icegatheringstatechange", check);
+  });
+}
+
+function resolveLocation(base: string, loc: string): string {
+  try { return new URL(loc, base).href; } catch { return loc; }
+}
+
+/** Publishes a MediaStream to a WHIP endpoint (RFC 9725). `stop()` closes the peer and DELETEs the session resource. */
+export async function publishWhip(url: string, stream: MediaStream, token?: string, deps: WhipDeps = {}): Promise<{ stop(): void; resource?: string }> {
+  const Ctor = deps.RTCPeerConnection ?? (globalThis as { RTCPeerConnection?: new () => PeerLike }).RTCPeerConnection;
+  if (!Ctor) throw new Error("This browser can't stream from the phone");
+  const doFetch = deps.fetch ?? (globalThis.fetch as unknown as NonNullable<WhipDeps["fetch"]>);
+  const auth: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const pc = new Ctor();
+  for (const track of stream.getTracks()) pc.addTrack(track, stream);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await waitForIce(pc, deps.iceTimeoutMs ?? 2000);
+  const sdp = pc.localDescription?.sdp ?? offer.sdp ?? "";
+  let res: Awaited<ReturnType<NonNullable<WhipDeps["fetch"]>>>;
+  try {
+    res = await doFetch(url, { method: "POST", headers: { "Content-Type": "application/sdp", ...auth }, body: sdp });
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
+  if (res.status !== 201) {
+    pc.close();
+    throw new Error(`The stream server answered ${res.status}`);
+  }
+  const answer = await res.text();
+  const loc = res.headers?.get("Location") ?? null;
+  const resource = loc ? resolveLocation(url, loc) : undefined;
+  try {
+    await pc.setRemoteDescription({ type: "answer", sdp: answer });
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
+  let stopped = false;
+  return {
+    resource,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      try { pc.close(); } catch { /* already closed */ }
+      if (resource) void doFetch(resource, { method: "DELETE", headers: auth }).catch(() => {});
+    },
+  };
+}
+
+/** True when the sample or real state has a WHIP endpoint to publish to. */
+export function whipConfigured(state: { ingest?: { whipUrl?: string } }): boolean {
+  return !!state.ingest?.whipUrl;
+}
+
+/**
+ * The phone's camera and its publish session are held here, not in the Go live screen, so leaving
+ * that tab does not cut the video. Only releasePhone() (End, or Stop camera) stops them.
+ */
+export interface PhoneSession { stop(): void }
+export interface PhoneHold { stream: MediaStream | null; session: PhoneSession | null }
+
+const held: PhoneHold = { stream: null, session: null };
+
+/** The live hold: read it to adopt the camera and session on mount. */
+export function phoneHold(): PhoneHold {
+  return held;
+}
+
+/** Replaces the camera stream, stopping the previous one. Pass null to stop the camera. */
+export function swapPhoneStream(next: MediaStream | null): void {
+  if (held.stream && held.stream !== next) stopStream(held.stream);
+  held.stream = next;
+}
+
+export function setPhoneSession(session: PhoneSession | null): void {
+  held.session = session;
+}
+
+/** Ends the publish session and stops the camera. Called only by End (and Stop camera). */
+export function releasePhone(): void {
+  const session = held.session;
+  held.session = null;
+  session?.stop();
+  swapPhoneStream(null);
+}

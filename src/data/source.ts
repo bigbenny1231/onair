@@ -23,7 +23,7 @@ export const copy = onChain
       confirming: "Confirming on Solana…",
       programLine: `onair_calls · ${chainName}`,
       frameTicks: "Green ticks = frame hashes on Solana",
-      launchSteps: ["Creator bond checked", "Name and ticker screened", "Screening attested on chain", "Coin registered with onair_coins", "DBC pool opened"],
+      launchSteps: ["Name and ticker screened", "Fair-play bond checked", "Screening attested on chain", "Show Coin registered on chain", "Meteora curve pool opened"],
     }
   : {
       settledBy: "Demo data · Proof of Moment preview",
@@ -32,5 +32,5 @@ export const copy = onChain
       confirming: "Confirming…",
       programLine: "demo data · sample values, nothing on chain",
       frameTicks: "Green ticks = sample frame hashes",
-      launchSteps: ["Name and ticker screened", "Creator bond checked", "Screening swarm check (sample)", "Coin registered (demo)", "Curve pool opened (demo)"],
+      launchSteps: ["Name and ticker screened", "Fair-play bond checked", "Screening attested", "Show Coin registered", "Meteora curve pool opened"],
     };

@@ -72,7 +72,7 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
         onConfirm={async () => { setSt("pending"); try { await api.coins.buy({ sym, sol, mode }); setSt("done"); toast({ title: newly.length ? `You're a $${sym} ${lvlAfter.cur?.tier}` : `Bought ${compact(Math.round(q.tokens))} $${sym}`, body: newly.length ? `Unlocked: ${newly.map((p) => p.name.toLowerCase()).join(", ")}` : "Perks follow your balance", tone: "yes" }); onBought?.(lvlAfter.idx); setTimeout(() => setSt("idle"), 1600); } catch (e) { setSt("idle"); toast({ title: "Couldn't buy", body: (e as Error).message, tone: "no" }); } }}>
         {short ? `Not enough ${mode === "play" ? "points" : "SOL"}` : `Hold to buy · ${money(roundAmt, mode)}`}
       </HoldButton></div>
-      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : realModeLine} · 1% creator fee · sell anytime</p>
+      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : realModeLine} · creator and holder-fund fees · sell anytime</p>
     </div>
   );
 }

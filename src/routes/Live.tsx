@@ -74,7 +74,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
       {!near && <img src={s.poster} alt="" className="h-full w-full object-cover" />}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/50 via-transparent to-black/90" />
       <div className="absolute left-4 right-4 top-[calc(14px+var(--safe-t))] flex items-center justify-between">
-        <OnAirBug viewers={s.viewers} />
+        <OnAirBug viewers={s.viewers} steady={s.kind === "creator"} />
         <Link to="/" className="rounded-full bg-black/40 px-3 py-1.5 text-[12px] font-semibold text-white/80 backdrop-blur-md">onair</Link>
       </div>
       {/* bottom: title with the action rail beside it, then the call. One column, so they can't overlap. */}

@@ -48,8 +48,10 @@ export interface HolderMoment { id: string; level: number; icon: PerkTier["icon"
 export function momentsFor(c: Coin, streamId?: string): HolderMoment[] {
   const v = c.votes[0];
   const q = (streamId && questions[streamId]?.[2]) || questions[streams.find((s) => s.creatorId === c.creatorId)?.id ?? ""]?.[2] || "Next big moment lands this minute?";
+  // A new Show Coin has no vote yet (votes: []): the vote moment is left out rather than read from nothing.
+  const vote: HolderMoment[] = v ? [{ id: `${c.sym}-vote`, level: 1, icon: "vote", kicker: "Holder vote", title: v.q, options: v.options, split: v.split, period: 180, perk: c.perks[1].tier }] : [];
   return [
-    { id: `${c.sym}-vote`, level: 1, icon: "vote", kicker: "Holder vote", title: v.q, options: v.options, split: v.split, period: 180, perk: c.perks[1].tier },
+    ...vote,
     { id: `${c.sym}-call`, level: 2, icon: "spark", kicker: "Holder-only call · +10% payout", title: q, period: 95, perk: c.perks[2].tier },
   ];
 }

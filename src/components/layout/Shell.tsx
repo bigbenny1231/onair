@@ -19,7 +19,7 @@ export const NAV = [
   { to: "/coins", l: "Coins", icon: "coin" as const, k: "c" },
   { to: "/portfolio", l: "Portfolio", icon: "portfolio" as const, k: "p" },
 ] as const;
-const STUDIO = [{ to: "/studio", l: "Overview" }, { to: "/studio/launch", l: "Launch a market" }, { to: "/studio/coin", l: "Show Coin" }];
+const STUDIO = [{ to: "/studio", l: "Overview" }, { to: "/studio/live", l: "Go live" }, { to: "/studio/launch", l: "Launch a market" }, { to: "/studio/coin", l: "Show Coin" }, { to: "/studio/earnings", l: "Earnings" }];
 
 const isActive = (path: string, to: string) => (to === "/" ? path === "/" : path.startsWith(to));
 
@@ -43,9 +43,9 @@ export function ModeSwitch({ className }: { className?: string }) {
 function Balance() {
   const mode = useUI((s) => s.mode); const w = useWallet();
   return (
-    <Link to="/portfolio" onClick={(e) => { if (onChain && !w.address) { e.preventDefault(); void api.wallet.connect?.(); } }} className="flex h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
-      <Identicon seed="you" kind="you" tone={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} />
-      <Ticker value={w.balance[mode]} format={(n) => money(n, mode)} className="text-[13px] font-semibold" flash />
+    <Link to="/portfolio" onClick={(e) => { if (onChain && !w.address) { e.preventDefault(); void api.wallet.connect?.(); } }} className="flex h-9 min-w-0 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
+      <span className="hidden shrink-0 xl:block"><Identicon seed="you" kind="you" tone={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} /></span>
+      <Ticker value={w.balance[mode]} format={(n) => money(n, mode)} className="min-w-0 overflow-hidden text-[13px] font-semibold" flash />
     </Link>
   );
 }
@@ -58,21 +58,21 @@ export function Header() {
   return (
     <header className="sticky top-0 z-50 pt-[var(--safe-t)]">
       <div className="absolute inset-0 border-b border-line-1 bg-ink-0/90 backdrop-blur-2xl md:bg-ink-0/70 backdrop-saturate-150" />
-      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-6 md:px-8">
+      <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-3 xl:gap-6 md:px-8">
         <Link to="/" aria-label="Onair home" className="shrink-0"><Logo /></Link>
         {studio ? (
           <>
-            <span className="hidden items-center gap-2 rounded-full bg-tally-soft px-3 py-1 text-[12.5px] font-semibold text-tally md:flex"><Icon name="studio" size={14} />Creator Studio</span>
-            <nav className="hidden items-center gap-1 md:flex">{STUDIO.map((s) => <HeaderLink key={s.to} to={s.to} active={s.to === "/studio" ? pathname === "/studio" : pathname.startsWith(s.to)} label={s.l} group="studio" />)}</nav>
+            <span title="Creator Studio" className="hidden h-8 shrink-0 items-center gap-2 rounded-full bg-tally-soft px-2.5 text-[12.5px] font-semibold text-tally xl:flex xl:px-3"><Icon name="studio" size={14} /><span className="hidden whitespace-nowrap xl:inline">Creator Studio</span></span>
+            <nav className="hidden shrink-0 items-center gap-1 md:flex">{STUDIO.map((s) => <HeaderLink key={s.to} to={s.to} active={s.to === "/studio" ? pathname === "/studio" : pathname.startsWith(s.to)} label={s.l} group="studio" />)}</nav>
           </>
         ) : (
-          <nav className="hidden items-center gap-1 md:flex" aria-label="Primary">{NAV.map((n) => <HeaderLink key={n.to} to={n.to} active={isActive(pathname, n.to)} label={n.l} live={n.to === "/live"} group="main" />)}</nav>
+          <nav className="hidden shrink-0 items-center gap-1 md:flex" aria-label="Primary">{NAV.map((n) => <HeaderLink key={n.to} to={n.to} active={isActive(pathname, n.to)} label={n.l} live={n.to === "/live"} group="main" />)}</nav>
         )}
         <div className="ml-auto flex items-center gap-2 md:gap-3">
-          <button onClick={() => setPalette(true)} className="hidden h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-3 pr-2 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex" aria-label="Search (Command K)"><Icon name="command" size={14} />Search streams, markets…<Kbd>⌘K</Kbd></button>
+          <button onClick={() => setPalette(true)} className="hidden h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-full border border-line-1 bg-white/[.03] px-2.5 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex xl:justify-start xl:pl-3 xl:pr-2" aria-label="Search (Command K)"><Icon name="command" size={14} /><span className="hidden items-center gap-2 xl:flex"><span>Search streams, markets…</span><Kbd>⌘K</Kbd></span></button>
           <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Icon name="command" size={17} /></button>
-          {studio ? <button onClick={() => nav("/")} className="hidden h-9 items-center md:flex gap-1.5 rounded-full border border-line-1 px-3 text-[13px] font-semibold text-fg-2 hover:text-fg-1"><Icon name="arrowLeft" size={14} />Viewer</button>
-            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Studio</Link>}
+          {studio ? <button onClick={() => nav("/")} aria-label="Viewer" className="hidden h-9 shrink-0 items-center md:flex gap-1.5 rounded-full border border-line-1 px-2.5 text-[13px] font-semibold text-fg-2 hover:text-fg-1 xl:px-3"><Icon name="arrowLeft" size={14} /><span className="hidden xl:inline">Viewer</span></button>
+            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Create</Link>}
           <ModeSwitch />
           <span className="hidden sm:block"><Balance /></span>
         </div>
@@ -83,7 +83,7 @@ export function Header() {
 
 function HeaderLink({ to, active, label, live, group }: { to: string; active: boolean; label: string; live?: boolean; group: string }) {
   return (
-    <NavLink to={to} className={cn("relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-semibold transition-colors", active ? "text-fg-1" : "text-fg-3 hover:text-fg-1")}>
+    <NavLink to={to} className={cn("relative flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[14px] font-semibold transition-colors xl:px-3.5", active ? "text-fg-1" : "text-fg-3 hover:text-fg-1")}>
       {active && <motion.span layoutId={`nav-${group}`} transition={spring.snappy} className="absolute inset-0 -z-0 rounded-full bg-white/[.08]" />}
       {live && <span className="live-dot relative h-1.5 w-1.5 rounded-full bg-tally" />}
       <span className="relative">{label}</span>
@@ -95,7 +95,7 @@ export function TabBar() {
   const { pathname } = useLocation();
   const studio = pathname.startsWith("/studio");
   const sheet = useUI((s) => s.sheet);
-  const items = studio ? [{ to: "/studio", l: "Overview", icon: "studio" as const }, { to: "/studio/launch", l: "Launch", icon: "live" as const }, { to: "/studio/coin", l: "Coin", icon: "showcoin" as const }, { to: "/", l: "Viewer", icon: "arrowLeft" as const }] : NAV;
+  const items = studio ? [{ to: "/studio", l: "Overview", icon: "studio" as const }, { to: "/studio/live", l: "Live", icon: "live" as const }, { to: "/studio/launch", l: "Launch", icon: "markets" as const }, { to: "/studio/coin", l: "Coin", icon: "showcoin" as const }, { to: "/", l: "Viewer", icon: "arrowLeft" as const }] : NAV;
   const immersive = pathname === "/live" ;
   return (
     <motion.nav aria-label="Tabs" initial={false} animate={{ y: sheet ? 120 : 0 }} transition={spring.smooth}
@@ -107,7 +107,7 @@ export function TabBar() {
             <NavLink key={n.to} to={n.to} onClick={() => haptic(4)} className={cn("relative flex flex-1 flex-col items-center gap-1 rounded-[18px] py-2 text-[10.5px] font-semibold transition-colors", active ? "text-fg-1" : "text-fg-3")}>
               {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-[18px] bg-white/[.09]" />}
               <span className="relative"><Icon name={n.icon} size={22} strokeWidth={active ? 2 : 1.6} />{n.to === "/live" && <span className="live-dot absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-tally" />}</span>
-              <span className="relative">{n.l}</span>
+              <span className="relative whitespace-nowrap">{n.l}</span>
             </NavLink>
           );
         })}

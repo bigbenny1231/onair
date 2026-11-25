@@ -231,9 +231,11 @@ describe("Connect your game", () => {
 describe("Bond", () => {
   it("posts in the mode's unit, shows SOL-equivalent numbers and the 80% cap", async () => {
     const { port, studio } = setup();
-    await expect(studio.postBond({ amount: 1000, mode: "play" })).rejects.toThrow(/registers you as a creator/);
-    await studio.goLive();
+    // a fresh wallet posts its bond before going live: the bond registers the creator first
     await studio.postBond({ amount: 1000, mode: "play" });
+    expect(port.registerCreator).toHaveBeenCalledTimes(1);
+    await studio.goLive();
+    expect(port.registerCreator).toHaveBeenCalledTimes(1);
     expect(port.postBond).toHaveBeenCalledWith({ amount: toBase("play", 1000), mode: "play" });
     expect(studio.state()).toMatchObject({ bond: 10, exposureCap: 8, bondMode: "play" });
   });
@@ -615,8 +617,8 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
     await studio.goLive();
     await expect(shows.launch!(input("call", { question: "x" }))).rejects.toThrow(/Write the question/);
   });
-  it("mock mode has no launch (the tab keeps its sample toast)", () => {
-    expect((mock.shows as { launch?: unknown }).launch).toBeUndefined();
+  it("mock mode has a sample launch (the preview's Launch tab puts calls on air)", () => {
+    expect(typeof (mock.shows as { launch?: unknown }).launch).toBe("function");
   });
 });
 
