@@ -12,6 +12,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY migrations ./migrations
 COPY src ./src
+# The settler's state (its daily budget file) lives on a named volume mounted at /data: the path must exist and belong to node in the
+# image, or Docker creates the volume root-owned and the unprivileged settler cannot write it.
+RUN mkdir -p /data && chown node:node /data
 USER node
 EXPOSE 8080
 # The keeper runs the same image with: node src/keeper/main.ts (no HTTP port; override the healthcheck).
