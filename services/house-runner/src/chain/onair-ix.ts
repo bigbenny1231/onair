@@ -193,7 +193,10 @@ export class OnairIx {
    * IDL) holding REAL_MIN_RESOLVERS staked resolvers, else TooFewResolvers; Play passes nothing.
    */
   async openCall(p: OpenCallParams, seedAccounts: Record<string, string> = {}): Promise<Instruction> {
-    const mode = p.mode ?? (await this.stream(p.stream)).mode;
+    const st = await this.stream(p.stream).catch((e) => { if (p.mode === undefined) throw e; return undefined; });
+    const mode = p.mode ?? st!.mode;
+    // P1-03: a house call has a bond behind it (HouseBondRequired), so open_call reads the stream's Creator account.
+    const creatorAcc: Record<string, string> = st?.is_house && !("creator" in seedAccounts) ? { creator: st.creator } : {};
     const ix = await this.client.ix(
       "onair_calls",
       "open_call",
@@ -206,7 +209,7 @@ export class OnairIx {
           ride_rung: p.rideRung ?? false,
         },
       },
-      { signer: p.signer, stream: p.stream, call: p.call, ...seedAccounts },
+      { signer: p.signer, stream: p.stream, call: p.call, ...creatorAcc, ...seedAccounts },
     );
     return OnairIx.withRemaining(ix, await this.realOpenAccounts(mode));
   }
