@@ -101,6 +101,27 @@ describe("wave 1f: shared instruction builders", () => {
     expect(res.accounts![3]!.address).toBe(pm.address);
   });
 
+  it("P1 round 2: a house call's settle/void accounts carry the core bond vault, dispute pool and vault authority; a creator call's do not", async () => {
+    const { client } = fakeChain({}, { t: 0 });
+    const [stream, call, creator] = (await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()))) as S[] as [S, S, S];
+    for (const isHouse of [true, false]) {
+      client.account = (async (_p: string, a: string, name: string) => {
+        if (name === "Call") return { stream: stream.address, seed_each: 0n, ride: "11111111111111111111111111111111" };
+        if (name === "Stream") return { mode: 1, is_house: isHouse, creator: creator.address };
+        throw new Error(`unexpected ${a}`);
+      }) as never;
+      const acc = await client.callFollowupAccounts(call.address);
+      if (isHouse) {
+        expect(acc.core_vault_auth).toBe(await client.pdas.core.vaultAuth());
+        expect(acc.bond_vault).toBe(await client.pdas.core.bondVault(1));
+        expect(acc.dispute_pool).toBe(await client.pdas.core.disputePool(1));
+        expect(acc.token_program).toBeTruthy();
+      } else {
+        expect([acc.core_vault_auth, acc.bond_vault, acc.dispute_pool, acc.token_program]).toEqual([null, null, null, null]);
+      }
+    }
+  });
+
   it("collect_liquidity: the Oracle vault's accounts, the collateral of the mode, the pm-AMM PDAs", async () => {
     const { client, ixs } = fakeChain({}, { t: 0 });
     const [cranker, link, pm, auth, wallet, treasury] = (await Promise.all([1, 2, 3, 4, 5, 6].map(() => generateKeyPairSigner()))) as S[] as [S, S, S, S, S, S];
