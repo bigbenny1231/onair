@@ -94,6 +94,8 @@ export type ProofConfig = {
   aiFastMaxPot: Array<bigint>;
   /** P1-14: the cluster's genesis hash; closes the settle message. */
   clusterTag: ReadonlyUint8Array;
+  /** Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`). */
+  marketVerdictSecs: bigint;
 };
 
 export type ProofConfigArgs = {
@@ -130,6 +132,8 @@ export type ProofConfigArgs = {
   aiFastMaxPot: Array<number | bigint>;
   /** P1-14: the cluster's genesis hash; closes the settle message. */
   clusterTag: ReadonlyUint8Array;
+  /** Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`). */
+  marketVerdictSecs: number | bigint;
 };
 
 /** Gets the encoder for {@link ProofConfigArgs} account data. */
@@ -157,6 +161,7 @@ export function getProofConfigEncoder(): FixedSizeEncoder<ProofConfigArgs> {
       ["noticeSecs", getI64Encoder()],
       ["aiFastMaxPot", getArrayEncoder(getU64Encoder(), { size: 2 })],
       ["clusterTag", fixEncoderSize(getBytesEncoder(), 32)],
+      ["marketVerdictSecs", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: PROOF_CONFIG_DISCRIMINATOR }),
   );
@@ -186,6 +191,7 @@ export function getProofConfigDecoder(): FixedSizeDecoder<ProofConfig> {
     ["noticeSecs", getI64Decoder()],
     ["aiFastMaxPot", getArrayDecoder(getU64Decoder(), { size: 2 })],
     ["clusterTag", fixDecoderSize(getBytesDecoder(), 32)],
+    ["marketVerdictSecs", getI64Decoder()],
   ]);
 }
 
@@ -267,5 +273,5 @@ export async function fetchAllMaybeProofConfig(
 }
 
 export function getProofConfigSize(): number {
-  return 239;
+  return 247;
 }

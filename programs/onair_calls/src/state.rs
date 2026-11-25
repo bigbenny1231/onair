@@ -78,7 +78,8 @@ pub const SWEEP_WINDOW_SECS: i64 = 100 * 24 * 3600;
 /// stake from the house bond into the dispute pool (atomically, inside the void itself), claimable by that call's players
 /// on top of their refund. 100%: a house stake is bounded by the bond (exposure <= cap x bond), so the slash is collectible
 /// and withholding a reveal after seeing the outcome can never pay (the operator's crony gains at most what the operator's
-/// own bond loses).
+/// own bond loses). R3-3: on a call with a Sentinel seed the seed block (2 x seed_each) is slashed on top and goes to the
+/// Sentinel vault, so a crony group that holds the whole players' pool still loses by withholding (see `slash_house_withhold`).
 pub const HOUSE_VOID_PENALTY_BPS: u64 = 10_000;
 /// P1-04: among a house stream's last HOUSE_VOID_WINDOW resolved calls, this many no-reveal voids close the stream to new
 /// calls (`HouseVoidRate`) until HOUSE_VOID_COOLOFF_SECS pass since the last one.
@@ -89,9 +90,9 @@ pub const HOUSE_VOID_COOLOFF_SECS: i64 = 3_600;
 /// Real resolver registry stakes at least this much wSOL.
 pub const REAL_POT_CAP_DEFAULT: u64 = 5_000_000_000;
 /// N8: how long after the watch window ends a house operator may still reveal before the call voids (and the bond is slashed)
-/// when `CallsConfig.reveal_grace_secs` is 0. Admin can set 30..=REVEAL_GRACE_MAX_SECS (`set_house_params`).
+/// when `CallsConfig.reveal_grace_secs` is 0. Admin can set 120..=REVEAL_GRACE_MAX_SECS (`set_house_params`).
 pub const REVEAL_GRACE_DEFAULT_SECS: i64 = 120;
-pub const REVEAL_GRACE_MIN_SECS: i64 = 30;
+pub const REVEAL_GRACE_MIN_SECS: i64 = 120;
 /// Must stay equal to onair_proof::params::REVEAL_GRACE_MAX_SECS (pinned by a test): the proof program bounds a Call verdict's
 /// latency with it.
 pub const REVEAL_GRACE_MAX_SECS: i64 = 600;
@@ -101,6 +102,13 @@ pub const REVEAL_GRACE_MAX_SECS: i64 = 600;
 pub const HOUSE_CALL_CAP_BPS: u16 = 2_500;
 pub const HOUSE_WALLET_CAP_BPS: u16 = 500;
 pub const HOUSE_RESERVE_BPS: u16 = 1_000;
+/// R3-7 (caps are sybil-fillable): the top `ENTRY_RESERVE_BPS` of a call's player cap (a house call's `house_call_cap`, a Real
+/// call's pot cap) is an entry reserve: a stake that would take the players' total into it is accepted only while the wallet's
+/// whole position on the call stays within `ENTRY_WALLET_BPS` of the cap. A hedged group that filled the open 80% with a few
+/// big wallets can no longer close the call: a fresh wallet can always still take part in the reserve, and the group needs
+/// 10 more wallets, each limited to 2%, to close it as well (each costs an identity pass in Real).
+pub const ENTRY_RESERVE_BPS: u64 = 2_000;
+pub const ENTRY_WALLET_BPS: u64 = 200;
 /// N4: default share (bps) of the Real per-call pot cap one wallet may stake on one call.
 pub const REAL_WALLET_CAP_BPS: u16 = 2_500;
 /// P1-13: how long a Call may stay delegated to the ER before anyone can pull it back (`undelegate_stale_call`).

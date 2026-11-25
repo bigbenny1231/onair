@@ -291,7 +291,7 @@ export async function setExtraConfigIx(i: { admin: TransactionSigner; realPotCap
   return ix.getSetExtraConfigInstruction({ admin: i.admin, config: await pda.calls.config(), realPotCap: i.realPotCap, erValidator: i.erValidator }, { programAddress: pda.programIds().calls });
 }
 
-/** Upgrade authority only: the house stake limits (N3, bps of the house bond's exposure cap), the Real per-wallet share of the pot cap (N4) and the reveal grace seconds (N8, 30..=600); 0 = the default of each. */
+/** Upgrade authority only: the house stake limits (N3, bps of the house bond's exposure cap), the Real per-wallet share of the pot cap (N4) and the reveal grace seconds (N8, 120..=600; R3-10); 0 = the default of each. */
 export async function setHouseParamsIx(i: { admin: TransactionSigner; houseCallCapBps: number; houseWalletCapBps: number; houseReserveBps: number; realWalletCapBps: number; revealGraceSecs: bigint }): Promise<Instruction> {
   return ix.getSetHouseParamsInstruction({
     admin: i.admin, config: await pda.calls.config(), houseCallCapBps: i.houseCallCapBps, houseWalletCapBps: i.houseWalletCapBps, houseReserveBps: i.houseReserveBps,

@@ -163,12 +163,22 @@ fn p1_01_real_open_needs_stake_capacity_and_pools_stay_under_the_cap() {
     ok(env.set_extra_config(4 * SOL, Pubkey::default()));
     let (r, call) = env.open_real(&c, &stream);
     ok(r);
-    // N4: one wallet holds at most 25% of the cap on a call, so four wallets fill the 4 SOL
+    // N4: one wallet holds at most 25% of the cap on a call; R3-7: the top 20% of the cap is an entry reserve that only wallets
+    // within 2% of the cap (0.08 SOL) may enter, so three big wallets fill the open 3.2 SOL and the rest takes small ones
     let ws: Vec<Keypair> = (0..5).map(|_| env.real_user(2 * SOL)).collect();
     for w in &ws[..3] {
         ok(env.place_real(w, &call, YES, SOL));
     }
-    ok(env.place_real(&ws[3], &call, NO, SOL)); // 4 SOL: exactly the cap
+    assert_err(env.place_real(&ws[3], &call, NO, SOL), E::PotCapExceeded); // a big wallet cannot take the reserve
+    let small = 4 * SOL * 2 / 100;
+    let mut total = 3 * SOL;
+    while total + small <= 4 * SOL {
+        let w = env.real_user(SOL);
+        ok(env.place_real(&w, &call, NO, small));
+        total += small;
+    }
+    let w = env.real_user(SOL);
+    ok(env.place_real(&w, &call, NO, 4 * SOL - total)); // exactly the cap
     assert_err(env.place_real(&ws[4], &call, YES, 1), E::PotCapExceeded);
     // raising the cap above the staked capacity closes new opens again
     ok(env.set_extra_config(5 * SOL, Pubkey::default()));
@@ -962,6 +972,8 @@ fn p1_14_settle_message_binds_the_cluster() {
     let mut env = Env::new();
     let (c, _stream, call, _y, _n) = locked_call(&mut env, 10 * UNIT, 10 * UNIT);
     let admin = env.stack.core.admin.insecure_clone();
+    // R3-8: a live tag is never replaced by update_extra_params; this fixture starts from a config without one
+    h::use_zero_cluster_tag(&mut env.svm);
     let tag = [0xAB; 32];
     let i = update_extra_params_ix(&env, env.proof_cfg().real_resolver_stake, env.proof_cfg().notice_secs, env.proof_cfg().ai_fast_max_pot, tag);
     ok(env.send(&[i], &admin, &[]));

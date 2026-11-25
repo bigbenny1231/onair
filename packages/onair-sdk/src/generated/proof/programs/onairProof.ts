@@ -93,6 +93,7 @@ import {
   getRevealInstructionAsync,
   getRevealWindowInstruction,
   getRuleDisputeInstructionAsync,
+  getSetMarketVerdictSecsInstructionAsync,
   getSettleFeedInstructionAsync,
   getSettleSeatInstructionAsync,
   getStakeResolverInstructionAsync,
@@ -126,6 +127,7 @@ import {
   parseRevealInstruction,
   parseRevealWindowInstruction,
   parseRuleDisputeInstruction,
+  parseSetMarketVerdictSecsInstruction,
   parseSettleFeedInstruction,
   parseSettleSeatInstruction,
   parseStakeResolverInstruction,
@@ -174,6 +176,7 @@ import {
   type ParsedRevealInstruction,
   type ParsedRevealWindowInstruction,
   type ParsedRuleDisputeInstruction,
+  type ParsedSetMarketVerdictSecsInstruction,
   type ParsedSettleFeedInstruction,
   type ParsedSettleSeatInstruction,
   type ParsedStakeResolverInstruction,
@@ -192,6 +195,7 @@ import {
   type RevealAsyncInput,
   type RevealWindowInput,
   type RuleDisputeAsyncInput,
+  type SetMarketVerdictSecsAsyncInput,
   type SettleFeedAsyncInput,
   type SettleSeatAsyncInput,
   type StakeResolverAsyncInput,
@@ -378,6 +382,7 @@ export enum OnairProofEvent {
   EscrowCreated,
   ExtraParamsUpdated,
   FramesCommitted,
+  MarketVerdictSecsSet,
   PanelDrawn,
   PanelSlotCommitted,
   PanelTallied,
@@ -491,6 +496,17 @@ export function identifyOnairProofEvent(
     )
   ) {
     return OnairProofEvent.FramesCommitted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([122, 50, 24, 56, 110, 235, 52, 187]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.MarketVerdictSecsSet;
   }
   if (
     containsBytes(
@@ -740,6 +756,7 @@ export enum OnairProofInstruction {
   Reveal,
   RevealWindow,
   RuleDispute,
+  SetMarketVerdictSecs,
   SettleFeed,
   SettleSeat,
   StakeResolver,
@@ -1003,6 +1020,17 @@ export function identifyOnairProofInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([164, 182, 74, 21, 153, 11, 117, 88]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.SetMarketVerdictSecs;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([28, 62, 87, 45, 19, 104, 98, 19]),
       ),
       0,
@@ -1196,6 +1224,9 @@ export type ParsedOnairProofInstruction<
       instructionType: OnairProofInstruction.RuleDispute;
     } & ParsedRuleDisputeInstruction<TProgram>)
   | ({
+      instructionType: OnairProofInstruction.SetMarketVerdictSecs;
+    } & ParsedSetMarketVerdictSecsInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.SettleFeed;
     } & ParsedSettleFeedInstruction<TProgram>)
   | ({
@@ -1386,6 +1417,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.RuleDispute,
         ...parseRuleDisputeInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.SetMarketVerdictSecs: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.SetMarketVerdictSecs,
+        ...parseSetMarketVerdictSecsInstruction(instruction),
       };
     }
     case OnairProofInstruction.SettleFeed: {
@@ -1615,6 +1653,11 @@ export type OnairProofPluginInstructions = {
     input: MakeOptional<RuleDisputeAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRuleDisputeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setMarketVerdictSecs: (
+    input: SetMarketVerdictSecsAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSetMarketVerdictSecsInstructionAsync> &
     SelfPlanAndSendFunctions;
   settleFeed: (
     input: MakeOptional<SettleFeedAsyncInput, "payer">,
@@ -1917,6 +1960,14 @@ export function onairProofProgram(
                     instructionConfig?.programAddress ?? config.programAddress,
                 },
               ),
+            ),
+          setMarketVerdictSecs: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetMarketVerdictSecsInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
             ),
           settleFeed: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(

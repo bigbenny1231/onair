@@ -6480,6 +6480,10 @@
           {
             "name": "players_stake",
             "type": "u64"
+          },
+          {
+            "name": "seed_bonus",
+            "type": "u64"
           }
         ]
       }
@@ -7638,6 +7642,17 @@
           },
           {
             "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
             "type": "i64"
           }
         ]

@@ -70,13 +70,24 @@ export async function initRealPoolIx(admin: TransactionSigner): Promise<Instruct
   }, prog());
 }
 
-/** Admin: the appended proof parameters (Real stake, panel notice window, AI fast-path pot caps per mode, cluster tag). */
+/**
+ * Admin: the appended proof parameters (Real stake, panel notice window, AI fast-path pot caps per mode, cluster tag). R3-8: a live cluster tag is
+ * never replaced; pass 32 zero bytes to keep it (any other value than the live one is refused with ClusterTagLive).
+ */
 export async function updateExtraParamsIx(i: { admin: TransactionSigner; realResolverStake: bigint; noticeSecs: bigint; aiFastMaxPot: [bigint, bigint]; clusterTag: Uint8Array }): Promise<Instruction> {
   if (i.clusterTag.length !== 32) throw new Error("cluster tag must be 32 bytes");
   return ix.getUpdateExtraParamsInstruction({
     admin: i.admin, proofConfig: await pda.proof.config(), coreConfig: await pda.core.config(),
     realResolverStake: i.realResolverStake, noticeSecs: i.noticeSecs, aiFastMaxPot: i.aiFastMaxPot, clusterTag: i.clusterTag,
   }, prog());
+}
+
+/**
+ * Admin (R3-9): how long after a market's end a non-VOID MarketLink verdict may still be written, in seconds (0 = the 3 h default; at least
+ * 1 h, at most EXIT_DELAY - dispute window - 15 min). A resolver outage shorter than this only delays the verdict; a longer one voids the market.
+ */
+export async function setMarketVerdictSecsIx(i: { admin: TransactionSigner; secs: bigint }): Promise<Instruction> {
+  return ix.getSetMarketVerdictSecsInstruction({ admin: i.admin, proofConfig: await pda.proof.config(), coreConfig: await pda.core.config(), secs: i.secs }, prog());
 }
 
 /** P1-07: take back an announced exit (the resolver stays staked and drawable; a new announcement starts a new delay). */

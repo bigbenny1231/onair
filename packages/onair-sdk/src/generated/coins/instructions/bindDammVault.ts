@@ -40,7 +40,6 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findConfigPda } from "../pdas";
 import { ONAIR_COINS_PROGRAM_ADDRESS } from "../programs";
 
 export const BIND_DAMM_VAULT_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array(
@@ -55,8 +54,8 @@ export function getBindDammVaultDiscriminatorBytes(): ReadonlyUint8Array {
 
 export type BindDammVaultInstruction<
   TProgram extends string = typeof ONAIR_COINS_PROGRAM_ADDRESS,
-  TAccountConfig extends string | AccountMeta<string> = string,
   TAccountCoin extends string | AccountMeta<string> = string,
+  TAccountDbcConfig extends string | AccountMeta<string> = string,
   TAccountDammVault extends string | AccountMeta<string> = string,
   TAccountDammPoolAuthority extends string | AccountMeta<string> = string,
   TAccountSigner extends string | AccountMeta<string> = string,
@@ -65,12 +64,12 @@ export type BindDammVaultInstruction<
   InstructionWithData<ReadonlyUint8Array> &
   InstructionWithAccounts<
     [
-      TAccountConfig extends string
-        ? ReadonlyAccount<TAccountConfig>
-        : TAccountConfig,
       TAccountCoin extends string
         ? WritableAccount<TAccountCoin>
         : TAccountCoin,
+      TAccountDbcConfig extends string
+        ? ReadonlyAccount<TAccountDbcConfig>
+        : TAccountDbcConfig,
       TAccountDammVault extends string
         ? ReadonlyAccount<TAccountDammVault>
         : TAccountDammVault,
@@ -115,32 +114,36 @@ export function getBindDammVaultInstructionDataCodec(): FixedSizeCodec<
 }
 
 export type BindDammVaultAsyncInput<
-  TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountCoin extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDbcConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountDammVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountDammPoolAuthority extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSigner extends InstructionSignerInput = InstructionSignerInput,
 > = {
-  config?: TAccountConfig;
   coin: TAccountCoin;
-  /** A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens). */
+  /** The coin's DBC config (`coin.dbc_config`): its migration option and fee option derive the DAMM pool. */
+  dbcConfig: TAccountDbcConfig;
+  /**
+   * A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);
+   * the handler requires it to be the derived pool's vault.
+   */
   dammVault: TAccountDammVault;
   dammPoolAuthority?: TAccountDammPoolAuthority;
   signer: TAccountSigner;
 };
 
 export async function getBindDammVaultInstructionAsync<
-  TAccountConfig extends InstructionAccountInput,
   TAccountCoin extends InstructionAccountInput,
+  TAccountDbcConfig extends InstructionAccountInput,
   TAccountDammVault extends InstructionAccountInput,
   TAccountDammPoolAuthority extends InstructionAccountInput,
   TAccountSigner extends InstructionSignerInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: BindDammVaultAsyncInput<
-    TAccountConfig,
     TAccountCoin,
+    TAccountDbcConfig,
     TAccountDammVault,
     TAccountDammPoolAuthority,
     TAccountSigner
@@ -152,12 +155,12 @@ export async function getBindDammVaultInstructionAsync<
   BindDammVaultInstruction<
     TProgramAddress,
     ResolvedInstructionAccountMeta<
-      TAccountConfig,
-      InstructionAccountInputAddress<TAccountConfig>
-    >,
-    ResolvedInstructionAccountMeta<
       TAccountCoin,
       InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDbcConfig,
+      InstructionAccountInputAddress<TAccountDbcConfig>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDammVault,
@@ -186,8 +189,12 @@ export async function getBindDammVaultInstructionAsync<
 
   // Original accounts.
   const originalAccounts = {
-    config: { value: input.config ?? null, isSigner: false, isWritable: false },
     coin: { value: input.coin ?? null, isSigner: false, isWritable: true },
+    dbcConfig: {
+      value: input.dbcConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     dammVault: {
       value: input.dammVault ?? null,
       isSigner: false,
@@ -206,9 +213,6 @@ export async function getBindDammVaultInstructionAsync<
   >;
 
   // Resolve default values.
-  if (!accounts.config.value) {
-    accounts.config.value = await findConfigPda({ programAddress });
-  }
   if (!accounts.dammPoolAuthority.value) {
     accounts.dammPoolAuthority.value = await getProgramDerivedAddress({
       programAddress:
@@ -225,8 +229,8 @@ export async function getBindDammVaultInstructionAsync<
 
   return Object.freeze({
     accounts: [
-      getAccountMeta("config", accounts.config),
       getAccountMeta("coin", accounts.coin),
+      getAccountMeta("dbcConfig", accounts.dbcConfig),
       getAccountMeta("dammVault", accounts.dammVault),
       getAccountMeta("dammPoolAuthority", accounts.dammPoolAuthority),
       getAccountMeta("signer", accounts.signer),
@@ -236,12 +240,12 @@ export async function getBindDammVaultInstructionAsync<
   } as BindDammVaultInstruction<
     TProgramAddress,
     ResolvedInstructionAccountMeta<
-      TAccountConfig,
-      InstructionAccountInputAddress<TAccountConfig>
-    >,
-    ResolvedInstructionAccountMeta<
       TAccountCoin,
       InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDbcConfig,
+      InstructionAccountInputAddress<TAccountDbcConfig>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDammVault,
@@ -259,32 +263,36 @@ export async function getBindDammVaultInstructionAsync<
 }
 
 export type BindDammVaultInput<
-  TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountCoin extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDbcConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountDammVault extends InstructionAccountInput = InstructionAccountInput,
   TAccountDammPoolAuthority extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountSigner extends InstructionSignerInput = InstructionSignerInput,
 > = {
-  config: TAccountConfig;
   coin: TAccountCoin;
-  /** A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens). */
+  /** The coin's DBC config (`coin.dbc_config`): its migration option and fee option derive the DAMM pool. */
+  dbcConfig: TAccountDbcConfig;
+  /**
+   * A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);
+   * the handler requires it to be the derived pool's vault.
+   */
   dammVault: TAccountDammVault;
   dammPoolAuthority: TAccountDammPoolAuthority;
   signer: TAccountSigner;
 };
 
 export function getBindDammVaultInstruction<
-  TAccountConfig extends InstructionAccountInput,
   TAccountCoin extends InstructionAccountInput,
+  TAccountDbcConfig extends InstructionAccountInput,
   TAccountDammVault extends InstructionAccountInput,
   TAccountDammPoolAuthority extends InstructionAccountInput,
   TAccountSigner extends InstructionSignerInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
   input: BindDammVaultInput<
-    TAccountConfig,
     TAccountCoin,
+    TAccountDbcConfig,
     TAccountDammVault,
     TAccountDammPoolAuthority,
     TAccountSigner
@@ -295,12 +303,12 @@ export function getBindDammVaultInstruction<
 ): BindDammVaultInstruction<
   TProgramAddress,
   ResolvedInstructionAccountMeta<
-    TAccountConfig,
-    InstructionAccountInputAddress<TAccountConfig>
-  >,
-  ResolvedInstructionAccountMeta<
     TAccountCoin,
     InstructionAccountInputAddress<TAccountCoin>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDbcConfig,
+    InstructionAccountInputAddress<TAccountDbcConfig>
   >,
   ResolvedInstructionAccountMeta<
     TAccountDammVault,
@@ -328,8 +336,12 @@ export function getBindDammVaultInstruction<
 
   // Original accounts.
   const originalAccounts = {
-    config: { value: input.config ?? null, isSigner: false, isWritable: false },
     coin: { value: input.coin ?? null, isSigner: false, isWritable: true },
+    dbcConfig: {
+      value: input.dbcConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     dammVault: {
       value: input.dammVault ?? null,
       isSigner: false,
@@ -349,8 +361,8 @@ export function getBindDammVaultInstruction<
 
   return Object.freeze({
     accounts: [
-      getAccountMeta("config", accounts.config),
       getAccountMeta("coin", accounts.coin),
+      getAccountMeta("dbcConfig", accounts.dbcConfig),
       getAccountMeta("dammVault", accounts.dammVault),
       getAccountMeta("dammPoolAuthority", accounts.dammPoolAuthority),
       getAccountMeta("signer", accounts.signer),
@@ -360,12 +372,12 @@ export function getBindDammVaultInstruction<
   } as BindDammVaultInstruction<
     TProgramAddress,
     ResolvedInstructionAccountMeta<
-      TAccountConfig,
-      InstructionAccountInputAddress<TAccountConfig>
-    >,
-    ResolvedInstructionAccountMeta<
       TAccountCoin,
       InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDbcConfig,
+      InstructionAccountInputAddress<TAccountDbcConfig>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDammVault,
@@ -388,9 +400,13 @@ export type ParsedBindDammVaultInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
-    config: TAccountMetas[0];
-    coin: TAccountMetas[1];
-    /** A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens). */
+    coin: TAccountMetas[0];
+    /** The coin's DBC config (`coin.dbc_config`): its migration option and fee option derive the DAMM pool. */
+    dbcConfig: TAccountMetas[1];
+    /**
+     * A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);
+     * the handler requires it to be the derived pool's vault.
+     */
     dammVault: TAccountMetas[2];
     dammPoolAuthority: TAccountMetas[3];
     signer: TAccountMetas[4];
@@ -424,8 +440,8 @@ export function parseBindDammVaultInstruction<
   return {
     programAddress: instruction.programAddress,
     accounts: {
-      config: getNextAccount(),
       coin: getNextAccount(),
+      dbcConfig: getNextAccount(),
       dammVault: getNextAccount(),
       dammPoolAuthority: getNextAccount(),
       signer: getNextAccount(),

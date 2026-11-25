@@ -139,6 +139,8 @@ export const ONAIR_PROOF_ERROR__NOT_CLOSABLE = 0x17ab; // 6059
 export const ONAIR_PROOF_ERROR__SUBJECT_STILL_LIVE = 0x17ac; // 6060
 /** DisputeWindowTooLong: The dispute window is too long for the resolver exit delay */
 export const ONAIR_PROOF_ERROR__DISPUTE_WINDOW_TOO_LONG = 0x17ad; // 6061
+/** ClusterTagLive: A live cluster tag cannot be replaced */
+export const ONAIR_PROOF_ERROR__CLUSTER_TAG_LIVE = 0x17ae; // 6062
 
 export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__ALREADY_REVEALED
@@ -156,6 +158,7 @@ export type OnairProofError =
   | typeof ONAIR_PROOF_ERROR__BAD_SLOT_HASHES
   | typeof ONAIR_PROOF_ERROR__BAD_SNAPSHOT
   | typeof ONAIR_PROOF_ERROR__BAD_STATUS
+  | typeof ONAIR_PROOF_ERROR__CLUSTER_TAG_LIVE
   | typeof ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH
   | typeof ONAIR_PROOF_ERROR__COMMIT_TOO_LATE
   | typeof ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW
@@ -222,6 +225,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_PROOF_ERROR__BAD_SLOT_HASHES]: `Not the SlotHashes sysvar`,
     [ONAIR_PROOF_ERROR__BAD_SNAPSHOT]: `Draw snapshot missing, unexpected or stale`,
     [ONAIR_PROOF_ERROR__BAD_STATUS]: `Verdict status does not allow this`,
+    [ONAIR_PROOF_ERROR__CLUSTER_TAG_LIVE]: `A live cluster tag cannot be replaced`,
     [ONAIR_PROOF_ERROR__COMMITMENT_MISMATCH]: `Reveal does not match the commitment`,
     [ONAIR_PROOF_ERROR__COMMIT_TOO_LATE]: `Grade C answers must be committed before the call locks (or the market ends)`,
     [ONAIR_PROOF_ERROR__COOLDOWN_BELOW_DISPUTE_WINDOW]: `onair_core bond_cooldown must be at least the dispute window`,

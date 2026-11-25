@@ -374,12 +374,26 @@ pub fn record_pot_cpi<'info>(
 
 /// House calls settle only on a Grade R verdict for the call's own drand round, revealed from the
 /// window commitment sealed (hash == call.secret_hash) at or before lock.
-pub fn house_verdict_check(v: &onair_proof::Verdict, call: &Call, window: Option<&onair_proof::Commitment>) -> Result<()> {
+///
+/// `dispute_void`: the verdict's VOID came from the dispute system (`lapse_dispute`, or a panel majority for VOID: FINAL or
+/// OVERTURNED), not from the operator, whose own verdict was YES or NO. That VOID is accepted here (the caller voids the
+/// call without a slash: an honest operator is never punished for what a dispute did to a valid reveal); every other check
+/// still applies, so a verdict that was wrong in its grade, round or window is still treated as a withheld reveal.
+pub fn house_verdict_check(
+    v: &onair_proof::Verdict,
+    call: &Call,
+    window: Option<&onair_proof::Commitment>,
+    dispute_void: bool,
+) -> Result<()> {
     require!(v.grade == onair_proof::grade::REPLAY, CallsError::HouseNeedsReplay);
-    // N2: a drand-derived house outcome is always YES or NO. A VOID "verdict" would refund everyone with no penalty and no
-    // record, a free way to withhold a losing outcome; it settles nothing, so once final the call voids as NO_REVEAL (and the
-    // bond is slashed) like a withheld reveal.
-    require!(v.outcome == onair_proof::outcome::YES || v.outcome == onair_proof::outcome::NO, CallsError::HouseNeedsReplay);
+    // N2: a drand-derived house outcome is always YES or NO. A VOID "verdict" written by the operator would refund everyone
+    // with no penalty and no record, a free way to withhold a losing outcome (onair_proof refuses one); it settles nothing,
+    // so it voids the call as NO_REVEAL (and the bond is slashed) like a withheld reveal. A VOID the dispute system made of a
+    // valid YES / NO verdict is the exception (`dispute_void`, R3-1).
+    require!(
+        v.outcome == onair_proof::outcome::YES || v.outcome == onair_proof::outcome::NO || (dispute_void && v.outcome == onair_proof::outcome::VOID),
+        CallsError::HouseNeedsReplay
+    );
     require!(v.drand_round != 0 && v.drand_round == call.drand_round, CallsError::DrandMismatch);
     let w = window.ok_or_else(|| error!(CallsError::WindowMismatch))?;
     require_keys_eq!(w.creator, v.creator, CallsError::WindowMismatch);
@@ -388,6 +402,16 @@ pub fn house_verdict_check(v: &onair_proof::Verdict, call: &Call, window: Option
     require!(w.committed_at <= call.lock_at, CallsError::WindowMismatch);
     require!(w.drand_round == v.drand_round, CallsError::DrandMismatch);
     Ok(())
+}
+
+/// R3-1: a house verdict whose VOID the dispute system produced from the operator's own YES / NO verdict: it is FINAL
+/// (`lapse_dispute`) or OVERTURNED (a panel majority for VOID) with `outcome` VOID and the original outcome YES or NO.
+/// onair_proof refuses a fresh Grade R VOID verdict, so no other VOID verdict can reach a house call.
+pub fn dispute_made_void(v: &onair_proof::Verdict) -> bool {
+    use onair_proof::{outcome as o, status as st};
+    v.outcome == o::VOID
+        && matches!(v.status, st::FINAL | st::OVERTURNED)
+        && (v.original_outcome == o::YES || v.original_outcome == o::NO)
 }
 
 /// Reads the window Commitment PDA if it exists (owned by onair_proof with data).
@@ -605,8 +629,9 @@ pub fn remainder_pending(verdict: &Option<onair_proof::Verdict>, call: &Call, is
     if now > math(call.settled_at.checked_add(SWEEP_WINDOW_SECS))? {
         return Ok(false);
     }
-    let overturn = matches!(verdict, Some(v) if v.status == onair_proof::status::OVERTURNED
-        && call.outcome == v.original_outcome && v.outcome != v.original_outcome);
+    // R3-2: an overturned verdict's budget is pending whether the call settled on the original outcome (claimable by the
+    // wronged side) or on the corrected one after the ruling (nobody to pay: the whole budget is forfeited).
+    let overturn = matches!(verdict, Some(v) if v.status == onair_proof::status::OVERTURNED && v.outcome != v.original_outcome);
     let penalty = is_house && is_withhold_void(call) && (!call.void_penalty_set || call.void_penalty > call.void_penalty_paid);
     Ok(overturn || penalty)
 }
@@ -628,6 +653,16 @@ pub fn cr_ref<'a, 'info>(creator: &'a Option<Box<Account<'info, onair_core::Crea
 /// House stream: the players of one call hold at most `house_call_cap_bps` of the bond's exposure cap, one wallet at most
 /// `house_wallet_cap_bps`, and the top `house_reserve_bps` of the cap stays free for the next seed (N3), so no bettor can
 /// fill the bond and make the next open_call (whose seed is exposure too) fail.
+/// R3-7: `total_after` players' stake against `cap`: below the open part (cap less the entry reserve) anything goes; inside
+/// the reserve only a wallet whose whole position stays within ENTRY_WALLET_BPS of `cap`. `cap` itself is never exceeded.
+pub fn within_cap_with_reserve(total_after: u64, cap: u64, wallet_total: u64) -> bool {
+    if total_after > cap {
+        return false;
+    }
+    let open = (cap as u128 * (10_000 - ENTRY_RESERVE_BPS) as u128 / 10_000) as u64;
+    total_after <= open || wallet_total <= (cap as u128 * ENTRY_WALLET_BPS as u128 / 10_000) as u64
+}
+
 pub fn check_stake_limits(
     cfg: &CallsConfig,
     stream: &Stream,
@@ -639,6 +674,8 @@ pub fn check_stake_limits(
 ) -> Result<()> {
     if stream.mode == MODE_REAL {
         require!(wallet_total <= cfg.real_wallet_cap(), CallsError::WalletCap);
+        // R3-7: the Real pot cap keeps an entry reserve too (the whole pot counts, seeds and the riders' block included)
+        require!(within_cap_with_reserve(math(call.total())?, cfg.pot_cap(), wallet_total), CallsError::PotCapExceeded);
     }
     if stream.is_house {
         let core = core.ok_or_else(|| error!(CallsError::MissingCoreAccounts))?;
@@ -646,7 +683,10 @@ pub fn check_stake_limits(
         let cap = bond_cap(core, creator, stream.mode) as u128;
         let part = |bps: u64| (cap * bps as u128 / onair_core::constants::BPS_DENOM as u128) as u64;
         require!(wallet_total <= part(cfg.house_wallet_cap_bps()), CallsError::WalletCap);
-        require!(players_total(call)? <= part(cfg.house_call_cap_bps()), CallsError::HouseCallCap);
+        require!(
+            within_cap_with_reserve(players_total(call)?, part(cfg.house_call_cap_bps()), wallet_total),
+            CallsError::HouseCallCap
+        );
         let after = math(creator.exposure[stream.mode as usize].checked_add(added))?;
         require!(after <= (cap as u64).saturating_sub(part(cfg.house_reserve_bps())), CallsError::HouseHeadroom);
     }
@@ -660,6 +700,14 @@ pub fn check_stake_limits(
 /// collectible and nobody has to crank it (and nothing can race it by withdrawing the bond). Players claim it with
 /// `claim_void_penalty` / `claim_void_penalty_ride`. Needs the core accounts (the creator, config, caller_auth, program) and
 /// the pool accounts whenever the players put anything in.
+///
+/// R3-3 (the penalty must not return to the colluders): that pro-rata share goes back to the players, so an operator whose
+/// cronies hold (nearly) the whole players' pool would lose nothing by withholding a losing outcome. A call that carries a
+/// Sentinel seed therefore also slashes `min(2 x seed_each, players' stake)` (taken after the players' share, clamped to the bond)
+/// and pays it to the Sentinel vault at once, in the same transaction: the seed is the only counterparty such a group can
+/// beat, and against it a group staking S wins less than S x seed_each / (S + seed_each) < min(S, seed_each), so withholding costs the
+/// group more than winning could ever pay. Returns the seed bonus slashed and paid into
+/// the mode escrow (the caller adds it to the seed's repayment, which books it as a vault gain).
 #[allow(clippy::too_many_arguments)]
 pub fn slash_house_withhold<'info>(
     call_key: Pubkey,
@@ -673,9 +721,14 @@ pub fn slash_house_withhold<'info>(
     bond_vault: &Option<UncheckedAccount<'info>>,
     dispute_pool: &Option<UncheckedAccount<'info>>,
     token_program: &Option<Interface<'info, TokenInterface>>,
-) -> Result<()> {
+    escrow: &Option<UncheckedAccount<'info>>,
+) -> Result<u64> {
     let players = players_total(call)?;
-    let requested = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
+    let players_part = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
+    // the most a group holding the players' pool can win from the seed is under min(seed_each, its stake) (it takes the loser pool
+    // seed_each, diluted by its own stake): twice the smaller of the seed block and the players' stake is always above it
+    let seed_bonus_wanted = if call.seed_each > 0 { math(call.seed_each.checked_mul(2))?.min(players) } else { 0 };
+    let requested = math(players_part.checked_add(seed_bonus_wanted))?;
     let mut slashed = 0u64;
     if requested > 0 {
         let core = core_accs(stream, config, creator, caller_auth, core_program)?;
@@ -709,10 +762,28 @@ pub fn slash_house_withhold<'info>(
         cr.reload()?;
         slashed = before.saturating_sub(cr.bond[mode as usize]);
     }
-    call.void_penalty = slashed;
+    // the players' share comes first when the bond cannot cover both
+    let players_slashed = slashed.min(players_part);
+    let bonus = slashed - players_slashed;
+    if bonus > 0 {
+        let miss = || error!(CallsError::MissingCoreAccounts);
+        let escrow = escrow.as_ref().ok_or_else(|| error!(CallsError::MissingSentinelAccounts))?;
+        dispute_pool_payout(
+            config.as_ref().ok_or_else(miss)?.to_account_info(),
+            caller_auth.as_ref().ok_or_else(miss)?.to_account_info(),
+            vault_auth.as_ref().ok_or_else(miss)?.to_account_info(),
+            dispute_pool.as_ref().ok_or_else(miss)?.to_account_info(),
+            escrow.to_account_info(),
+            token_program.as_ref().ok_or_else(miss)?.to_account_info(),
+            stream.caller_bump,
+            stream.mode,
+            bonus,
+        )?;
+    }
+    call.void_penalty = players_slashed;
     call.void_penalty_set = true;
-    emit!(HouseVoidPenalized { call: call_key, requested, slashed, players_stake: players });
-    Ok(())
+    emit!(HouseVoidPenalized { call: call_key, requested: players_part, slashed: players_slashed, players_stake: players, seed_bonus: bonus });
+    Ok(bonus)
 }
 
 /// Pays `amount` out of the onair_core dispute pool into the mode escrow (the caller credits the

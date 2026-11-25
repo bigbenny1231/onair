@@ -89,8 +89,10 @@ export type Vote = {
   passedAt: bigint;
   /** How often a flipping last-window vote has already extended this money vote. */
   extensions: number;
-  /** Tokens vetoers have staked against this passed spend vote (NF-2). */
+  /** Tokens vetoers have staked against this spend vote (NF-2): everything, early and late. */
   vetoStaked: bigint;
+  /** Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double. */
+  vetoEarly: bigint;
 };
 
 export type VoteArgs = {
@@ -122,8 +124,10 @@ export type VoteArgs = {
   passedAt: number | bigint;
   /** How often a flipping last-window vote has already extended this money vote. */
   extensions: number;
-  /** Tokens vetoers have staked against this passed spend vote (NF-2). */
+  /** Tokens vetoers have staked against this spend vote (NF-2): everything, early and late. */
   vetoStaked: number | bigint;
+  /** Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double. */
+  vetoEarly: number | bigint;
 };
 
 /** Gets the encoder for {@link VoteArgs} account data. */
@@ -153,6 +157,7 @@ export function getVoteEncoder(): FixedSizeEncoder<VoteArgs> {
       ["passedAt", getI64Encoder()],
       ["extensions", getU8Encoder()],
       ["vetoStaked", getU64Encoder()],
+      ["vetoEarly", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VOTE_DISCRIMINATOR }),
   );
@@ -184,6 +189,7 @@ export function getVoteDecoder(): FixedSizeDecoder<Vote> {
     ["passedAt", getI64Decoder()],
     ["extensions", getU8Decoder()],
     ["vetoStaked", getU64Decoder()],
+    ["vetoEarly", getU64Decoder()],
   ]);
 }
 
@@ -262,5 +268,5 @@ export async function fetchAllMaybeVote(
 }
 
 export function getVoteSize(): number {
-  return 242;
+  return 250;
 }

@@ -74,9 +74,9 @@ async function dammVaultOf(read: Pick<Reader, "coin">, coin: Address): Promise<{
 }
 
 /**
- * NF-2: stakes `amount` (>= 1% of the live circulating supply, not the creator wallet) of the vetoer's base tokens against a passed spend
- * vote inside its timelock. The tokens are locked in the vote's escrow (see releaseVetoIx); the vote is cancelled once the staked weight
- * x 2 exceeds the yes tally.
+ * NF-2 / R3-5: stakes `amount` (>= 1% of the live circulating supply, not the creator wallet) of the vetoer's base tokens against a spend
+ * vote: while it is still open (the stake counts twice and decides at execute_vote) or after it passed, inside its timelock (counts once:
+ * the late veto weight must exceed the whole yes tally). The tokens are locked in the vote's escrow (see releaseVetoIx).
  */
 export async function vetoVoteIx(read: Pick<Reader, "coin">, i: { vetoer: TransactionSigner; coin: Address; vote: Address; amount: bigint }): Promise<Instruction> {
   const { c, dammVault } = await dammVaultOf(read, i.coin);
@@ -96,10 +96,16 @@ export async function releaseVetoIx(read: Pick<Reader, "coin">, i: { vetoer: Tra
   }, prog());
 }
 
-/** Admin or keeper: binds the graduated coin's DAMM pool base-token vault (excluded from circulating supply, NF-7). */
-export async function bindDammVaultIx(i: { signer: TransactionSigner; coin: Address; baseMint: Address; dammVault: Address }): Promise<Instruction> {
+/**
+ * Permissionless (R3-6): binds the graduated coin's DAMM pool base-token vault (excluded from circulating supply, NF-7). `dammVault` must be
+ * the base-token vault of the DAMM v2 pool derived from the coin's DBC config (its `migration_fee_option` picks the DAMM config) and mints:
+ * pool `["pool", config, max(base, quote), min(base, quote)]`, vault `["token_vault", base_mint, pool]` under the DAMM v2 program; the
+ * program refuses any other account. The coin's DBC config account is read from the coin.
+ */
+export async function bindDammVaultIx(read: Pick<Reader, "coin">, i: { signer: TransactionSigner; coin: Address; dammVault: Address }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
   return ix.getBindDammVaultInstruction({
-    config: await pda.coins.config(), coin: i.coin, dammVault: i.dammVault, dammPoolAuthority: await pda.pda(DAMM_V2_PROGRAM as Address, ["pool_authority"]), signer: i.signer,
+    coin: i.coin, dbcConfig: c.dbcConfig, dammVault: i.dammVault, dammPoolAuthority: await pda.pda(DAMM_V2_PROGRAM as Address, ["pool_authority"]), signer: i.signer,
   }, prog());
 }
 
