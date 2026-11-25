@@ -13,7 +13,7 @@ permissions:
   contents: write
   actions: read
 # Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
-# waits for the other two (scripts/ci/wait-devnet-chain.sh).
+# waits for the OLDER (smaller run id) unfinished runs of the other two, failing closed when GitHub cannot be asked (scripts/ci/wait-devnet-chain.sh).
 concurrency:
   group: devnet-deploy
   cancel-in-progress: false
