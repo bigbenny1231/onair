@@ -268,9 +268,9 @@ export class EventFeeder {
             depth: (m.lpDeposited > m.lpReturned ? m.lpDeposited - m.lpReturned : 0n).toString(),
             secondsToEnd: Math.max(0, m.endTs - nowS),
             resolved: m.status !== 0,
-            // The Oracle vault's own share per market is not readable from the market account: 0 means the agent
-            // never proposes a withdrawal from it (it only deposits), which the chain adapter cannot propose anyway.
-            oracleShare: "0",
+            // Every deposit draws on the Oracle vault (an admin's and a creator-alone one alike), so what the market still holds of
+            // lp_deposited - lp_returned is the vault's share. Only a resolved or void market can pay it back (collect_liquidity).
+            oracleShare: (m.status !== 0 && m.lpDeposited > m.lpReturned ? m.lpDeposited - m.lpReturned : 0n).toString(),
             destination: m.stage,
             creator: m.creator,
           }));

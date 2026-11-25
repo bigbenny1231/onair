@@ -601,12 +601,39 @@ export class OnairIx {
     return bondCheck(c, mode, amount, cfg?.exposure_cap_bps ?? DEFAULT_EXPOSURE_CAP_BPS);
   }
 
+  /**
+   * collect_liquidity (permissionless): a resolved market's, or a void one's (once its refund window has run), pm-AMM liquidity
+   * goes back to the Oracle vault and the creator's exposure is released. The Oracle vault funds every deposit (an admin's and a
+   * creator-alone one draw through its allowance), so `lp_deposited - lp_returned` is the vault's share of the market.
+   */
+  async collectLiquidity(o: { cranker: TransactionSigner; link: string; market?: MarketLinkAccount }): Promise<Instruction> {
+    const l = o.market ?? (await this.marketLink(o.link));
+    const c = this.client;
+    const link = pubkeyBytes(o.link);
+    const pm = pubkeyBytes(l.pm_market);
+    const oracleVault = await c.pdas.vaults.vault(ORACLE_VAULT_KIND, l.mode);
+    const v = await c.account<{ treasury: string }>("quorum_vaults", oracleVault, "Vault");
+    if (!v) throw new Error(`the Oracle vault for mode ${l.mode} does not exist`);
+    return c.ix("onair_markets", "collect_liquidity", {}, {
+      cranker: o.cranker, link: o.link, authority: l.authority, pm_market: l.pm_market,
+      collateral_mint: l.mode === 1 ? NATIVE_MINT : await c.pdas.core.ptsMint(),
+      yes_mint: await c.pda(PM_AMM_PROGRAM, ["yes_mint", pm]), no_mint: await c.pda(PM_AMM_PROGRAM, ["no_mint", pm]),
+      pm_vault: await c.pda(PM_AMM_PROGRAM, ["vault", pm]), stage: await c.pda("onair_markets", ["stage", link]),
+      oracle_vault: oracleVault, oracle_treasury: v.treasury,
+      core_creator: await c.pdas.core.creator(l.creator),
+    });
+  }
+
   async marketLink(link: string): Promise<MarketLinkAccount> {
     const l = await this.client.account<MarketLinkAccount>("onair_markets", link, "MarketLink");
     if (!l) throw new Error(`market link ${link} does not exist`);
     return l;
   }
 }
+
+/** quorum_vaults VaultKind.Oracle and the pm-AMM program onair_markets CPIs into (the IDL's pm_amm_program address). */
+export const ORACLE_VAULT_KIND = 1;
+export const PM_AMM_PROGRAM = address("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 
 /** The MarketLink fields the market builders and cranks read (wave 1g adds void_at). */
 export interface MarketLinkAccount {
@@ -620,6 +647,7 @@ export interface MarketLinkAccount {
   end_ts: bigint;
   void_at: bigint;
   lp_deposited: bigint;
+  lp_returned?: bigint;
 }
 
 /** MarketLink.status (onair_markets::status). */

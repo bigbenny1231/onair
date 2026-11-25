@@ -101,6 +101,25 @@ describe("wave 1f: shared instruction builders", () => {
     expect(res.accounts![3]!.address).toBe(pm.address);
   });
 
+  it("collect_liquidity: the Oracle vault's accounts, the collateral of the mode, the pm-AMM PDAs", async () => {
+    const { client, ixs } = fakeChain({}, { t: 0 });
+    const [cranker, link, pm, auth, wallet, treasury] = (await Promise.all([1, 2, 3, 4, 5, 6].map(() => generateKeyPairSigner()))) as S[] as [S, S, S, S, S, S];
+    client.account = (async (_p: string, a: string, name: string) => {
+      if (name === "Vault") return { treasury: treasury.address };
+      throw new Error(`unexpected ${a}`);
+    }) as never;
+    const market = { pm_market: pm.address, authority: auth.address, creator: wallet.address, mode: 1 } as never;
+    const ix = await ixs.collectLiquidity({ cranker, link: link.address, market });
+    const by = Object.fromEntries(ix.accounts!.map((a, i) => [i, a.address]));
+    expect(by[0]).toBe(cranker.address);
+    expect(by[1]).toBe(link.address);
+    expect(by[4]).toBe("So11111111111111111111111111111111111111112");
+    expect(by[9]).toBe(await client.pda("onair_markets", ["lp_yes", pubkeyBytes(link.address)]));
+    expect(by[13]).toBe(await client.pdas.vaults.vault(1, 1));
+    expect(by[15]).toBe(treasury.address);
+    expect(ix.accounts!.length).toBe(25);
+  });
+
   it("wave 1h: latest cut, open interest room, and settle_outcome with no verdict account passes none", async () => {
     expect(latestCut(1_000, 1_600)).toBe(1_300);
     expect(latestCut(0, 4_000)).toBe(3_000);

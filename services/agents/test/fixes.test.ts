@@ -56,6 +56,8 @@ describe("a failed or rejected move does not cost a review every snapshot (OFFAI
   it("the Solana adapter says which moves have no proposal before a review is paid for", () => {
     const a = new SolanaChainAdapter({ rpcUrl: "http://127.0.0.1:1", keys: [] });
     expect(a.unsupportedMove("oracle", { action: "withdraw_liquidity", amount: "1", params: {} })).toMatch(/no quorum_vaults proposal/);
+    expect(a.unsupportedMove("oracle", { action: "withdraw_liquidity", amount: "1", params: { market: "Market11111111111111111111111111111111111" } })).toBeNull();
+    expect(a.unsupportedMove("tempo", { action: "withdraw_liquidity", amount: "1", params: { market: "Market11111111111111111111111111111111111" } })).toMatch(/no quorum_vaults proposal/);
     expect(a.unsupportedMove("oracle", { action: "deposit_liquidity", amount: "1", params: { market: "M" } })).toMatch(/destination/);
     expect(a.unsupportedMove("oracle", { action: "deposit_liquidity", amount: "1", params: { market: "M", destination: "Stage1111111111111111111111111111111111111111" } })).toBeNull();
   });

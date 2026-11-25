@@ -45,6 +45,12 @@ const ACTION = { TRANSFER: 0, UNPAUSE: 1, MARK_NAV: 2, SET_ALLOWANCE: 3 } as con
 const PANEL_REVIEW = 0;
 const GRADE_M = 3;
 
+/** The Oracle vault's withdraw_liquidity move: executed as the permissionless collect_liquidity crank of the named market link. */
+function isCollect(vault: VaultKind, move: VaultMoveWire): boolean {
+  const m = move.params?.market;
+  return vault === "oracle" && move.action === "withdraw_liquidity" && typeof m === "string" && m.length >= 32;
+}
+
 export class UnsupportedMove extends Error {
   constructor(message: string) {
     super(message);
@@ -210,6 +216,7 @@ export class SolanaChainAdapter implements ChainAdapter {
 
   /** Same mapping the proposal uses, without the chain: tells the agent a move can never execute before it is reviewed. */
   unsupportedMove(vault: VaultKind, move: VaultMoveWire): string | null {
+    if (isCollect(vault, move)) return null;
     try {
       moveToProposal(vault, move, this.client.ids, { max_per_draw: 0n, max_outstanding: 0n });
       return null;
@@ -312,6 +319,14 @@ export class SolanaChainAdapter implements ChainAdapter {
 
   async proposeMove(args: ProposeArgs, intent: SignedIntent): Promise<TxResult & { proposalId: string }> {
     const signer = this.signer(intent);
+    if (isCollect(args.vault, args.move)) {
+      // The Oracle's "withdrawal" is the permissionless collect_liquidity crank: the market's liquidity goes back to the Oracle vault in one
+      // transaction, so there is no proposal to approve (approveMove answers the same transaction).
+      const link = String(args.move.params.market);
+      const ix = await this.ixs.collectLiquidity({ cranker: signer, link });
+      const r = await this.client.send([ix], { payer: signer });
+      return { signature: r.signature, slot: Number(r.slot), proposalId: `collect:${r.signature}` };
+    }
     const vault = await this.client.pdas.vaults.vault(VAULT_KIND_CODE[args.vault], MODE_CODE[args.mode]);
     const grantee = args.move.action === "set_seed_size" ? this.client.ids.onair_calls : /reserve_cap$/.test(args.move.action) ? this.client.ids.onair_perps : null;
     const allowance = grantee
@@ -333,6 +348,7 @@ export class SolanaChainAdapter implements ChainAdapter {
   }
 
   async approveMove(args: ApproveArgs, intent: SignedIntent): Promise<TxResult> {
+    if (args.proposalId.startsWith("collect:")) return { signature: args.proposalId.slice("collect:".length), slot: 0 };
     const signer = this.signer(intent);
     const vault = await this.client.pdas.vaults.vault(VAULT_KIND_CODE[args.vault], MODE_CODE[args.mode]);
     const ix = await this.ixs.approve({ signer, vault, id: BigInt(args.proposalId) });

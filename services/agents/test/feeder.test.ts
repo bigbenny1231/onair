@@ -135,6 +135,18 @@ describe("feeder: vault snapshots from chain", () => {
     expect(oracle.context.markets[0]).toMatchObject({ marketId: "MarketA", depth: "60", destination: "StageA", creator: "CreatorA", resolved: false });
     expect(events.find((e) => e.snapshot.kind === "tempo").context.perps).toEqual([{ market: "PerpA", reserved: "1", cap: "10", openInterest: "9" }]);
   });
+  it("an Oracle vault's share of a resolved market is what the market still holds of its liquidity; an open market has none to pull", async () => {
+    const events: any[] = [];
+    const c2: ChainReader = { ...chain, markets: async () => [
+      { link: "Open", mode: 0, status: 0, endTs: 2_000_000_000, lpDeposited: 100n, lpReturned: 0n, stage: "S1", creator: "C" },
+      { link: "Done", mode: 0, status: 1, endTs: 1_000_000_000, lpDeposited: 100n, lpReturned: 40n, stage: "S2", creator: "C" },
+      { link: "Paid", mode: 0, status: 1, endTs: 1_000_000_000, lpDeposited: 100n, lpReturned: 100n, stage: "S3", creator: "C" },
+    ] };
+    const f = new EventFeeder({}, { handle: async (e) => void events.push(e), chain: c2, now: () => 1_900_000_000_000 });
+    await f.tickVaults();
+    const m = events.find((e) => e.snapshot.kind === "oracle").context.markets;
+    expect(m.map((x: any) => [x.marketId, x.oracleShare])).toEqual([["Open", "0"], ["Done", "60"], ["Paid", "0"]]);
+  });
   it("the Runner accepts the feeder's events end to end and an Oracle deposit reaches the chain adapter with its destination", async () => {
     const gw = new FakeGateway({ vault_review: { output: { approve: true, reasons: ["ok"], riskFlags: [] } } });
     const logging = new LoggingChainAdapter();
