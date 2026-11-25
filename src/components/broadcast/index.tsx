@@ -82,7 +82,7 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
   const pool = DATA_SOURCE === "mock" ? `${compact((call.yesPool + call.noPool) * 100)} pts` : money(toUnit(call.yesPool + call.noPool, mode), mode);
   return (
     <AnimatePresence mode="wait">
-      <motion.div key={call.id} className="pointer-events-none flex items-stretch overflow-hidden rounded-[12px] shadow-float"
+      <motion.div key={call.id} className="pointer-events-none flex flex-wrap items-stretch overflow-hidden rounded-[12px] shadow-float sm:flex-nowrap"
         initial={reduce ? { opacity: 0 } : { clipPath: "inset(0 100% 0 0 round 12px)" }} animate={reduce ? { opacity: 1 } : { clipPath: "inset(0 0% 0 0 round 12px)" }}
         exit={reduce ? { opacity: 0 } : { clipPath: "inset(0 0 0 100% round 12px)", transition: { duration: 0.45, ease: ease.broadcast } }} transition={{ duration: 0.7, ease: ease.broadcast, delay: 0.1 }}>
         <div className={cn("flex shrink-0 flex-col justify-center px-3 transition-colors duration-500", call.status === "resolved" ? (call.voided ? "bg-ink-4 text-white" : call.outcome === "YES" ? "bg-yes text-ink-0" : "bg-no text-white") : call.status === "open" ? "bg-tally text-white" : call.status === "watch" ? "bg-fg-1 text-ink-0" : "bg-ink-4 text-white")}>
@@ -91,7 +91,7 @@ export function LiveCallGraphic({ call, compactMode, ride }: { call?: LiveCall; 
         </div>
         <div className="relative min-w-0 flex-1 bg-black/70 px-3.5 py-2.5 backdrop-blur-xl">
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.45, ...spring.smooth }} className={cn("font-semibold leading-snug text-white", compactMode ? "text-[13px]" : "text-[15px]")}>{call.question}</motion.div>
-          {!compactMode && <div className="mt-1.5 flex items-center gap-3 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {pool}</span></div>}
+          {!compactMode && <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]"><span className="num font-semibold text-yes">YES {yes.toFixed(0)}%</span><span className="num font-semibold text-no">NO {(100 - yes).toFixed(0)}%</span><span className="num text-white/55">pool {pool}</span></div>}
           {call.status === "resolving" && <motion.div className="absolute inset-y-0 w-24 bg-gradient-to-r from-transparent via-white/15 to-transparent" animate={{ x: ["-30%", "520%"] }} transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }} />}
           {(call.status === "open" || call.status === "watch") && <TimeRail call={call} />}
         </div>
@@ -117,7 +117,7 @@ function CrashMeter({ ride }: { ride: Ride }) {
   const bust = ride.phase === "bust";
   const steps = Math.min(8, ride.history.filter((h) => h.survived).length);
   return (
-    <div className={cn("flex shrink-0 items-center gap-2 border-l border-white/10 px-3 transition-colors duration-500", bust ? "bg-no text-white" : "bg-black/70 text-white backdrop-blur-xl")}>
+    <div className={cn("flex shrink-0 basis-full items-center gap-2 border-t border-white/10 px-3 py-1.5 transition-colors duration-500 sm:basis-auto sm:border-l sm:border-t-0 sm:py-0", bust ? "bg-no text-white" : "bg-black/70 text-white backdrop-blur-xl")}>
       <div className="flex h-9 items-end gap-[3px]" aria-hidden>
         {Array.from({ length: 8 }, (_, i) => <motion.span key={i} className={cn("w-[4px] rounded-full", i < steps ? "bg-yes" : "bg-white/15")} initial={false} animate={{ height: `${30 + i * 10}%`, opacity: bust ? 0.35 : 1 }} transition={spring.snappy} />)}
       </div>
