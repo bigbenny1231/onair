@@ -476,6 +476,11 @@ pub struct CreatePerpArgs {
 }
 
 #[event]
+pub struct PerpMarketDelisted {
+    pub perp: Pubkey,
+    pub market_link: Pubkey,
+}
+#[event]
 pub struct PerpMarketCreated {
     pub perp: Pubkey,
     pub sym: [u8; 16],
@@ -618,6 +623,8 @@ pub enum PerpsError {
     CreatorPerpTerms,
     #[msg("the market is not open")]
     MarketNotOpen,
+    #[msg("only a perp nobody has traded can be delisted")]
+    PerpInUse,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -787,6 +794,16 @@ pub mod onair_perps {
             require!(link.status == onair_markets::status::OPEN, PerpsError::MarketNotOpen);
             require!(!args.is_house && args.borrow_bps_hour == pm::DEFAULT_BORROW_BPS_PER_HOUR, PerpsError::CreatorPerpTerms);
             args.keeper = link.creator;
+            // R4 (NF-E): a house operator that funded its own market lists a HOUSE perp (keeper = the operator, who signs
+            // freeze_moment under the house guard): it cannot get a creator perp without that guard
+            args.is_house = link.is_house;
+            // R4 (NF-F): the symbol of a creator's perp is the market's own name (first 16 bytes, zero padded), never free text, so
+            // a listing cannot impersonate another market in a UI
+            let mut sym = [0u8; 16];
+            let name = &ctx.accounts.pm_market.name;
+            let n = name.iter().position(|b| *b == 0).unwrap_or(name.len()).min(16);
+            sym[..n].copy_from_slice(&name[..n]);
+            args.sym = sym;
         }
         let mint = ctx.accounts.mint.key();
         let expected = match args.mode {
@@ -862,6 +879,40 @@ pub mod onair_perps {
             cut_ts: args.cut_ts,
             is_house: args.is_house,
         });
+        Ok(())
+    }
+
+    /// R4 (NF-F): the Onair admin delists a perp nobody has traded (so a creator's squatted listing, with its own cut or
+    /// terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, nothing
+    /// in the escrow, not settled. The perp and its escrow close and the rent goes to the market's creator wallet; the
+    /// market can then be listed again.
+    pub fn delist_market(ctx: Context<DelistPerpMarket>) -> Result<()> {
+        {
+            let m = ctx.accounts.perp_market.load()?;
+            require!(
+                m.next_position_id == 0
+                    && m.open_positions == 0
+                    && m.total_collateral == 0
+                    && m.total_reserved == 0
+                    && m.fees_collected == 0
+                    && m.oi_long == 0
+                    && m.oi_short == 0
+                    && m.settle_kind == settle_kind::NONE,
+                PerpsError::PerpInUse
+            );
+        }
+        require!(ctx.accounts.escrow.amount == 0, PerpsError::PerpInUse);
+        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
+        token::close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.key(),
+            token::CloseAccount {
+                account: ctx.accounts.escrow.to_account_info(),
+                destination: ctx.accounts.rent_to.to_account_info(),
+                authority: ctx.accounts.grantee_auth.to_account_info(),
+            },
+            signer,
+        ))?;
+        emit!(PerpMarketDelisted { perp: ctx.accounts.perp_market.key(), market_link: ctx.accounts.market_link.key() });
         Ok(())
     }
 
@@ -1189,6 +1240,26 @@ pub struct CreatePerpMarket<'info> {
     /// the depth only (RT-B-3).
     #[account(seeds = [b"lp", pm_market.key().as_ref(), market_link.authority.as_ref()], bump, seeds::program = onair_markets::pm_amm::ID)]
     pub oracle_lp: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct DelistPerpMarket<'info> {
+    #[account(mut, address = core_config.admin @ PerpsError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(mut, close = rent_to, constraint = perp_market.load()?.market_link == market_link.key() @ PerpsError::WrongLink)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    pub market_link: Box<Account<'info, MarketLink>>,
+    #[account(mut, constraint = escrow.key() == perp_market.load()?.escrow @ PerpsError::WrongLink)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    /// CHECK: this program's grantee PDA; owns every escrow.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    /// CHECK: receives the rent of the perp and its escrow: the market's creator wallet.
+    #[account(mut, address = market_link.creator @ PerpsError::WrongLink)]
+    pub rent_to: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]

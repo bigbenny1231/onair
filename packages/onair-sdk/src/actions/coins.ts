@@ -109,6 +109,18 @@ export async function bindDammVaultIx(read: Pick<Reader, "coin">, i: { signer: T
   }, prog());
 }
 
+/**
+ * Permissionless (R4, NF-C): the fallback for `bindDammVaultIx` when DBC migrated the coin with a DAMM v2 config that is not in the program's table.
+ * The program verifies the migrated pool itself: `dammConfig` must be a DAMM-owned Config whose pool_creator_authority is DBC's pool authority,
+ * `dammPool` the pool derived from it and the coin's mints (owner DAMM, naming the coin's base and quote mint) and `dammVault` that pool's
+ * base-token vault. Never re-points a bound coin.
+ */
+export async function bindDammVaultFromPoolIx(i: { signer: TransactionSigner; coin: Address; dammConfig: Address; dammPool: Address; dammVault: Address }): Promise<Instruction> {
+  return ix.getBindDammVaultFromPoolInstruction({
+    coin: i.coin, dammConfig: i.dammConfig, dammPool: i.dammPool, dammVault: i.dammVault, dammPoolAuthority: await pda.pda(DAMM_V2_PROGRAM as Address, ["pool_authority"]), signer: i.signer,
+  }, prog());
+}
+
 /** Permissionless: books base tokens that reached holder_base outside the claim paths so the 25% spend cap sees them (NF-8). */
 export async function syncHolderBaseIx(i: { coin: Address }): Promise<Instruction> {
   return ix.getSyncHolderBaseInstruction({ coin: i.coin, holderBase: await pda.coins.holderBase(i.coin) }, prog());

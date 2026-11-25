@@ -404,14 +404,23 @@ pub fn house_verdict_check(
     Ok(())
 }
 
-/// R3-1: a house verdict whose VOID the dispute system produced from the operator's own YES / NO verdict: it is FINAL
-/// (`lapse_dispute`) or OVERTURNED (a panel majority for VOID) with `outcome` VOID and the original outcome YES or NO.
-/// onair_proof refuses a fresh Grade R VOID verdict, so no other VOID verdict can reach a house call.
+/// R3-1 / R4 (NF-A): a house verdict whose VOID a PANEL produced from the operator's own YES / NO verdict: it is OVERTURNED
+/// (a panel majority for VOID) with `outcome` VOID and the original outcome YES or NO. Only that VOID voids a house call
+/// without a slash (onair_proof's overturn already slashed the creator for it). onair_proof refuses a fresh Grade R VOID
+/// verdict, so no other VOID verdict can reach a house call.
 pub fn dispute_made_void(v: &onair_proof::Verdict) -> bool {
     use onair_proof::{outcome as o, status as st};
-    v.outcome == o::VOID
-        && matches!(v.status, st::FINAL | st::OVERTURNED)
-        && (v.original_outcome == o::YES || v.original_outcome == o::NO)
+    v.outcome == o::VOID && v.status == st::OVERTURNED && (v.original_outcome == o::YES || v.original_outcome == o::NO)
+}
+
+/// R4 (NF-A): a dispute that LAPSED (`lapse_dispute`: nobody drew a panel in `LAPSE_SECS`) leaves the verdict FINAL with
+/// `outcome` VOID and `original_outcome` YES / NO. A lapse proves nothing about the operator's reveal: a Grade R outcome is
+/// deterministic and already chain-checked (`house_verdict_check`), so a house call settles on that original outcome. Voiding
+/// it would let an operator (or its crony) escape a losing result without a slash by disputing its own reveal and letting
+/// the dispute lapse.
+pub fn dispute_lapsed(v: &onair_proof::Verdict) -> bool {
+    use onair_proof::{outcome as o, status as st};
+    v.outcome == o::VOID && v.status == st::FINAL && (v.original_outcome == o::YES || v.original_outcome == o::NO)
 }
 
 /// Reads the window Commitment PDA if it exists (owned by onair_proof with data).
@@ -727,7 +736,10 @@ pub fn slash_house_withhold<'info>(
     let players_part = math(m::mul_div(players, HOUSE_VOID_PENALTY_BPS, 10_000))?;
     // the most a group holding the players' pool can win from the seed is under min(seed_each, its stake) (it takes the loser pool
     // seed_each, diluted by its own stake): twice the smaller of the seed block and the players' stake is always above it
-    let seed_bonus_wanted = if call.seed_each > 0 { math(call.seed_each.checked_mul(2))?.min(players) } else { 0 };
+    // R4 (NF-D): a call that carries no Sentinel seed has no counterparty to compensate, but the free option is the same, so the
+    // bonus is still taken (a virtual seed of the whole players' stake) and simply stays in the dispute pool: nobody in a crony
+    // group gets it back, so withholding a losing outcome costs the operator an extra stake-sized slash on every house call.
+    let seed_bonus_wanted = if call.seed_each > 0 { math(call.seed_each.checked_mul(2))?.min(players) } else { players };
     let requested = math(players_part.checked_add(seed_bonus_wanted))?;
     let mut slashed = 0u64;
     if requested > 0 {
@@ -765,6 +777,8 @@ pub fn slash_house_withhold<'info>(
     // the players' share comes first when the bond cannot cover both
     let players_slashed = slashed.min(players_part);
     let bonus = slashed - players_slashed;
+    // seeded: the bonus rides the seed repayment into the Sentinel vault; unseeded: it stays in the dispute pool (see above)
+    let (retained, bonus) = if call.seed_each > 0 { (0, bonus) } else { (bonus, 0) };
     if bonus > 0 {
         let miss = || error!(CallsError::MissingCoreAccounts);
         let escrow = escrow.as_ref().ok_or_else(|| error!(CallsError::MissingSentinelAccounts))?;
@@ -782,7 +796,7 @@ pub fn slash_house_withhold<'info>(
     }
     call.void_penalty = players_slashed;
     call.void_penalty_set = true;
-    emit!(HouseVoidPenalized { call: call_key, requested: players_part, slashed: players_slashed, players_stake: players, seed_bonus: bonus });
+    emit!(HouseVoidPenalized { call: call_key, requested: players_part, slashed: players_slashed, players_stake: players, seed_bonus: bonus + retained });
     Ok(bonus)
 }
 

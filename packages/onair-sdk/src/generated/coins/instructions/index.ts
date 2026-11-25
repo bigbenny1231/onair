@@ -9,6 +9,7 @@
 export * from "./assertHolderLevel";
 export * from "./attestScreening";
 export * from "./bindDammVault";
+export * from "./bindDammVaultFromPool";
 export * from "./castVote";
 export * from "./claimMigrationFee";
 export * from "./claimPartnerPoolCreationFee";

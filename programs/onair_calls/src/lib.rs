@@ -521,7 +521,13 @@ pub mod onair_calls {
         };
 
         use onair_proof::{outcome as o, status as st};
-        let usable = verdict.as_ref().filter(|v| {
+        // R4 (NF-A): a house verdict whose dispute lapsed settles on its original (deterministic, chain-checked) outcome.
+        let lapsed_house = verdict.as_ref().filter(|v| is_house && !bad_mode && dispute_lapsed(v)).map(|v| {
+            let mut e = v.clone();
+            e.outcome = e.original_outcome;
+            e
+        });
+        let usable = lapsed_house.as_ref().or(verdict.as_ref()).filter(|v| {
             !bad_mode && matches!(v.status, st::PROVISIONAL | st::FINAL | st::OVERTURNED) && v.outcome != o::NONE
         });
         let in_flight = verdict.as_ref().is_some_and(|v| matches!(v.status, st::PENDING | st::DISPUTED | st::PROVISIONAL));

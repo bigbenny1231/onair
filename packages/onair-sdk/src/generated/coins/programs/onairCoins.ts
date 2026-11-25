@@ -67,6 +67,7 @@ import {
 import {
   getAssertHolderLevelInstruction,
   getAttestScreeningInstructionAsync,
+  getBindDammVaultFromPoolInstructionAsync,
   getBindDammVaultInstructionAsync,
   getCastVoteInstructionAsync,
   getClaimMigrationFeeInstructionAsync,
@@ -93,6 +94,7 @@ import {
   getVoteMilestoneInstructionAsync,
   parseAssertHolderLevelInstruction,
   parseAttestScreeningInstruction,
+  parseBindDammVaultFromPoolInstruction,
   parseBindDammVaultInstruction,
   parseCastVoteInstruction,
   parseClaimMigrationFeeInstruction,
@@ -120,6 +122,7 @@ import {
   type AssertHolderLevelInput,
   type AttestScreeningAsyncInput,
   type BindDammVaultAsyncInput,
+  type BindDammVaultFromPoolAsyncInput,
   type CastVoteAsyncInput,
   type ClaimMigrationFeeAsyncInput,
   type ClaimPartnerPoolCreationFeeAsyncInput,
@@ -136,6 +139,7 @@ import {
   type InitConfigAsyncInput,
   type ParsedAssertHolderLevelInstruction,
   type ParsedAttestScreeningInstruction,
+  type ParsedBindDammVaultFromPoolInstruction,
   type ParsedBindDammVaultInstruction,
   type ParsedCastVoteInstruction,
   type ParsedClaimMigrationFeeInstruction,
@@ -624,6 +628,7 @@ export enum OnairCoinsInstruction {
   AssertHolderLevel,
   AttestScreening,
   BindDammVault,
+  BindDammVaultFromPool,
   CastVote,
   ClaimMigrationFee,
   ClaimPartnerPoolCreationFee,
@@ -685,6 +690,17 @@ export function identifyOnairCoinsInstruction(
     )
   ) {
     return OnairCoinsInstruction.BindDammVault;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([109, 229, 48, 121, 213, 65, 108, 233]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.BindDammVaultFromPool;
   }
   if (
     containsBytes(
@@ -958,6 +974,9 @@ export type ParsedOnairCoinsInstruction<
       instructionType: OnairCoinsInstruction.BindDammVault;
     } & ParsedBindDammVaultInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.BindDammVaultFromPool;
+    } & ParsedBindDammVaultFromPoolInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.CastVote;
     } & ParsedCastVoteInstruction<TProgram>)
   | ({
@@ -1051,6 +1070,13 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
       return {
         instructionType: OnairCoinsInstruction.BindDammVault,
         ...parseBindDammVaultInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.BindDammVaultFromPool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.BindDammVaultFromPool,
+        ...parseBindDammVaultFromPoolInstruction(instruction),
       };
     }
     case OnairCoinsInstruction.CastVote: {
@@ -1269,6 +1295,11 @@ export type OnairCoinsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getBindDammVaultInstructionAsync> &
     SelfPlanAndSendFunctions;
+  bindDammVaultFromPool: (
+    input: BindDammVaultFromPoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getBindDammVaultFromPoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
   castVote: (
     input: CastVoteAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1444,6 +1475,14 @@ export function onairCoinsProgram(
             addSelfPlanAndSendFunctions(
               client,
               getBindDammVaultInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          bindDammVaultFromPool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getBindDammVaultFromPoolInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),

@@ -248,12 +248,24 @@ export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLi
   return { ix, perpMarket };
 }
 
+/**
+ * R4 (NF-F): the Onair admin delists a perp nobody has traded (never opened, no collateral, nothing in the escrow, not settled), so a squatted
+ * creator listing can be replaced. The perp and its escrow close; the rent goes to `marketCreator` (the MarketLink's creator wallet).
+ */
+export async function delistPerpMarketIx(i: { admin: TransactionSigner; marketLink: Address; marketCreator: Address }): Promise<Instruction> {
+  const perpMarket = await pda.perps.market(i.marketLink);
+  return perpsIx.getDelistMarketInstruction({
+    admin: i.admin, coreConfig: await pda.core.config(), perpMarket, marketLink: i.marketLink, escrow: await pda.perps.escrow(perpMarket),
+    granteeAuth: await pda.perps.granteeAuth(), rentTo: i.marketCreator, tokenProgram: TOKEN_PROGRAM,
+  }, { programAddress: ids().perps });
+}
+
 /** onair_math DEFAULT_BORROW_BPS_PER_HOUR: the only borrow fee a creator-listed perp takes (0.01% of notional per hour). */
 export const CREATOR_PERP_BORROW_BPS_HOUR = 1;
 
 /**
- * fin-chain: the market's own creator lists a perp on a market it funded itself, no Onair signature. Standard terms only (not a house
- * channel, the default borrow fee, the creator as keeper): the program refuses anything else (CreatorPerpTerms) and a market the creator did
+ * fin-chain: the market's own creator lists a perp on a market it funded itself, no Onair signature. Standard terms only (the default borrow
+ * fee, the creator as keeper; R4: the symbol is the market's own name whatever `sym` says, and a house operator's market lists as a house perp): the program refuses anything else (CreatorPerpTerms) and a market the creator did
  * not fund (CreatorNotFunded), and keeps every Tempo bound: the per-market 25% reserve cap, the allowance's max_per_draw, the open interest
  * cap sized from the Oracle LP's depth, and the cut gap (`cutTs` at most latestCut). The creator pays the perp and escrow rent.
  */

@@ -2762,6 +2762,13 @@
               "`MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation."
             ],
             "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "docs": [
+              "The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp."
+            ],
+            "type": "bool"
           }
         ]
       }

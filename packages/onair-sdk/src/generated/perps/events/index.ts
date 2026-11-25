@@ -9,6 +9,7 @@
 export * from "./markPoked";
 export * from "./momentFrozen";
 export * from "./perpMarketCreated";
+export * from "./perpMarketDelisted";
 export * from "./perpSettled";
 export * from "./positionClosed";
 export * from "./positionOpened";

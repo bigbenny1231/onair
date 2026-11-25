@@ -638,6 +638,132 @@
       ]
     },
     {
+      "name": "delist_market",
+      "docs": [
+        "R4 (NF-F): the Onair admin delists a perp nobody has traded (so a creator's squatted listing, with its own cut or",
+        "terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, nothing",
+        "in the escrow, not settled. The perp and its escrow close and the rent goes to the market's creator wallet; the",
+        "market can then be listed again."
+      ],
+      "discriminator": [
+        159,
+        116,
+        65,
+        106,
+        234,
+        42,
+        248,
+        251
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                20,
+                230,
+                44,
+                14,
+                245,
+                162,
+                14,
+                63,
+                183,
+                167,
+                137,
+                152,
+                173,
+                88,
+                172,
+                45,
+                228,
+                82,
+                168,
+                3,
+                45,
+                149,
+                175,
+                23,
+                62,
+                163,
+                75,
+                191,
+                157,
+                204,
+                14,
+                188
+              ]
+            }
+          }
+        },
+        {
+          "name": "perp_market",
+          "writable": true
+        },
+        {
+          "name": "market_link"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  103,
+                  114,
+                  97,
+                  110,
+                  116,
+                  101,
+                  101
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "rent_to",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "freeze_moment",
       "docs": [
         "House channels: the keeper makes the perp close-only until `until` (each watch window),",
@@ -1766,6 +1892,19 @@
       ]
     },
     {
+      "name": "PerpMarketDelisted",
+      "discriminator": [
+        241,
+        201,
+        17,
+        6,
+        95,
+        92,
+        94,
+        47
+      ]
+    },
+    {
       "name": "PerpSettled",
       "discriminator": [
         181,
@@ -1990,6 +2129,11 @@
       "code": 6036,
       "name": "MarketNotOpen",
       "msg": "the market is not open"
+    },
+    {
+      "code": 6037,
+      "name": "PerpInUse",
+      "msg": "only a perp nobody has traded can be delisted"
     }
   ],
   "types": [
@@ -2565,6 +2709,13 @@
               "`MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation."
             ],
             "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "docs": [
+              "The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp."
+            ],
+            "type": "bool"
           }
         ]
       }
@@ -2888,6 +3039,22 @@
           {
             "name": "is_house",
             "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PerpMarketDelisted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "perp",
+            "type": "pubkey"
+          },
+          {
+            "name": "market_link",
+            "type": "pubkey"
           }
         ]
       }

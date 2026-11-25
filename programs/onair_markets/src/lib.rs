@@ -151,6 +151,9 @@ pub struct MarketLink {
     /// NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
     /// `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
     pub creator_deposits: u8,
+    // ---- appended (R4, NF-E) ----
+    /// The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp.
+    pub is_house: bool,
 }
 
 impl MarketLink {
@@ -616,6 +619,7 @@ pub mod onair_markets {
         link.auth_bump = auth_bump;
         link.bump = ctx.bumps.link;
         link.seed_price_bps = initial_price_bps;
+        link.is_house = ctx.accounts.core_creator.is_house;
         require_funded_next(&ctx.accounts.instructions, &link.key(), mode)?;
         emit!(MarketCreated {
             link: link.key(),

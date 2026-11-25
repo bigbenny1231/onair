@@ -17,7 +17,7 @@
  */
 import { getAddressDecoder, getAddressEncoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { pda } from "./pda";
-import { DAMM_V2_PROGRAM, bindDammVaultIx } from "./actions/coins";
+import { DAMM_V2_PROGRAM, bindDammVaultIx, bindDammVaultFromPoolIx } from "./actions/coins";
 import type { Reader } from "./accounts";
 
 export { DAMM_V2_PROGRAM };
@@ -116,5 +116,12 @@ export async function bindMigratedDammVaultIx(read: Pick<Reader, "coin" | "virtu
   Promise<{ ix: Instruction; migrated: MigratedDamm } | { ix?: undefined; status: Exclude<MigratedDammResolution["status"], "ok"> }> {
   const r = await resolveMigratedDamm(read, i);
   if (r.status !== "ok") return { status: r.status };
+  // R4 (NF-C): a pool migrated under a config that is not the program's table entry for the coin's fee option binds through the verified
+  // pool path (the program checks the config's creator authority and the pool's own mints and vault) instead of the table
+  const cfg = await read.poolConfig((await read.coin(i.coin))!.dbcConfig);
+  const tabled = cfg ? dammMigrationConfig(cfg.migrationFeeOption) : undefined;
+  if (tabled !== r.migrated.config) {
+    return { ix: await bindDammVaultFromPoolIx({ signer: i.signer, coin: i.coin, dammConfig: r.migrated.config, dammPool: r.migrated.pool, dammVault: r.migrated.baseVault }), migrated: r.migrated };
+  }
   return { ix: await bindDammVaultIx(read, { signer: i.signer, coin: i.coin, dammVault: r.migrated.baseVault }), migrated: r.migrated };
 }

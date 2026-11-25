@@ -299,6 +299,132 @@
       "args": []
     },
     {
+      "name": "bind_damm_vault_from_pool",
+      "docs": [
+        "R4 (NF-C), anyone: the fallback for `bind_damm_vault` when DBC migrated the coin with a DAMM v2 config that is not in",
+        "`DAMM_V2_MIGRATION_CONFIGS` (a DBC build that does not pin the config address, or a table entry that is wrong): the",
+        "vault is verified from the migrated DAMM pool itself instead of the table. The pool must be the DAMM v2 pool",
+        "`[\"pool\", config, max(base, quote), min(base, quote)]` of a config account owned by DAMM v2 whose",
+        "`pool_creator_authority` is DBC's pool authority (so only DBC's own migration could have created it: nobody can",
+        "make a decoy pool for the coin under such a config), the pool account is owned by DAMM v2 and names the coin's",
+        "base mint and quote mint, and the vault is that pool's vault for the base mint. Binding never re-points a bound coin."
+      ],
+      "discriminator": [
+        109,
+        229,
+        48,
+        121,
+        213,
+        65,
+        108,
+        233
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "damm_config"
+        },
+        {
+          "name": "damm_pool"
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA; the handler requires it to be the pool's vault."
+          ]
+        },
+        {
+          "name": "damm_pool_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "cast_vote",
       "docs": [
         "Lock `amount` tokens on `option` until the vote ends. The voter needs the voter level counting",
@@ -3383,7 +3509,7 @@
         "NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)",
         "against a spend vote. The tokens move into the vote's escrow and stay locked until the veto window is over, so a",
         "flash-bought stake cannot veto. R3-5: a stake made while the vote is still open (before its result is known)",
-        "counts twice; one made after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once",
+        "counts twice if it precedes the end by at least ANTI_SNIPE_SECS; one made in the last ANTI_SNIPE_SECS or after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once",
         "`2 * veto_early + veto_late` exceeds the yes tally: at `execute_vote` for early stakes, at once for late ones. A",
         "spend whose yes tally is at least that veto weight goes through anyway (holders override a veto by out-voting it,",
         "no re-vote needed). Stake comes back through `release_veto`."
@@ -4395,6 +4521,16 @@
       "code": 6053,
       "name": "NotDammMigration",
       "msg": "The coin's DBC config does not migrate to a DAMM v2 pool this program knows"
+    },
+    {
+      "code": 6054,
+      "name": "DammPoolNotMigrated",
+      "msg": "The DAMM pool is not a pool DBC's migration created for this coin"
+    },
+    {
+      "code": 6055,
+      "name": "DammVaultBound",
+      "msg": "This coin's DAMM vault is already bound to another vault"
     }
   ],
   "types": [
@@ -5936,6 +6072,13 @@
               "Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double."
             ],
             "type": "u64"
+          },
+          {
+            "name": "last_vetoer",
+            "docs": [
+              "The vetoer whose stake was the latest one counted against this vote (what `VoteVetoed` reports for an early-veto cancel)."
+            ],
+            "type": "pubkey"
           }
         ]
       }
