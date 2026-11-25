@@ -83,6 +83,10 @@ export const ERROR_COPY: Readonly<Record<string, string>> = {
   TooManyCreatorDeposits: "You can add liquidity to your own market at most 3 times. Ask Onair to top it up.",
   TopupWindowClosed: "Top-ups to a market you fund yourself are only open for the first 15 minutes after it opens.",
   MarketDrawCap: "This market already holds its share of the Tempo vault's allowance. Try a smaller position, or wait for positions to close.",
+  // onair_perps (fin-chain): a creator lists a perp on its own market.
+  CreatorNotFunded: "A perp can be listed by its market's creator only on a market the creator funded itself. Onair lists the others.",
+  CreatorPerpTerms: "A creator lists a standard perp (continuous or moment, the standard borrow fee). House channels are listed by Onair.",
+  MarketNotOpen: "This market is no longer open, so a perp cannot be listed on it.",
   Slippage: "The price moved past your limit. Try again.",
 };
 

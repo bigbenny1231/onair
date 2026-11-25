@@ -207,6 +207,10 @@ export type CreateMarketAsyncInput<
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
   TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
 > = {
+  /**
+   * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+   * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+   */
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
   perpMarket?: TAccountPerpMarket;
@@ -517,6 +521,10 @@ export type CreateMarketInput<
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
   TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
 > = {
+  /**
+   * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+   * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+   */
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
   perpMarket: TAccountPerpMarket;
@@ -781,6 +789,10 @@ export type ParsedCreateMarketInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
+    /**
+     * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+     * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+     */
     admin: TAccountMetas[0];
     coreConfig: TAccountMetas[1];
     perpMarket: TAccountMetas[2];

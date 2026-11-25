@@ -248,6 +248,19 @@ export async function createPerpMarketIx(i: { admin: TransactionSigner; marketLi
   return { ix, perpMarket };
 }
 
+/** onair_math DEFAULT_BORROW_BPS_PER_HOUR: the only borrow fee a creator-listed perp takes (0.01% of notional per hour). */
+export const CREATOR_PERP_BORROW_BPS_HOUR = 1;
+
+/**
+ * fin-chain: the market's own creator lists a perp on a market it funded itself, no Onair signature. Standard terms only (not a house
+ * channel, the default borrow fee, the creator as keeper): the program refuses anything else (CreatorPerpTerms) and a market the creator did
+ * not fund (CreatorNotFunded), and keeps every Tempo bound: the per-market 25% reserve cap, the allowance's max_per_draw, the open interest
+ * cap sized from the Oracle LP's depth, and the cut gap (`cutTs` at most latestCut). The creator pays the perp and escrow rent.
+ */
+export async function createCreatorPerpMarketIx(i: { creator: TransactionSigner; marketLink: Address; pmMarket: Address; marketAuthority: Address; mode: ModeCode; sym: string; kind: number; cutTs: bigint }): Promise<{ ix: Instruction; perpMarket: Address }> {
+  return createPerpMarketIx({ admin: i.creator, marketLink: i.marketLink, pmMarket: i.pmMarket, marketAuthority: i.marketAuthority, mode: i.mode, sym: i.sym, kind: i.kind, cutTs: i.cutTs, keeper: i.creator.address, isHouse: false, borrowBpsHour: CREATOR_PERP_BORROW_BPS_HOUR });
+}
+
 // ------------------------------------------------------------------ streams (creator / runner / keeper)
 
 /** `label` is the stream's catalog slug; its sha256 is stored on the Stream (`labelHash`, P1-16) so a catalog entry can be pinned to its stream. */

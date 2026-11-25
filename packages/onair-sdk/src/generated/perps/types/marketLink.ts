@@ -68,6 +68,11 @@ export type MarketLink = {
    */
   voidYes: bigint;
   voidNo: bigint;
+  /**
+   * NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+   * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+   */
+  creatorDeposits: number;
 };
 
 export type MarketLinkArgs = {
@@ -105,6 +110,11 @@ export type MarketLinkArgs = {
    */
   voidYes: number | bigint;
   voidNo: number | bigint;
+  /**
+   * NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+   * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+   */
+  creatorDeposits: number;
 };
 
 export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
@@ -134,6 +144,7 @@ export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
     ["seedPriceBps", getU16Encoder()],
     ["voidYes", getU64Encoder()],
     ["voidNo", getU64Encoder()],
+    ["creatorDeposits", getU8Encoder()],
   ]);
 }
 
@@ -164,6 +175,7 @@ export function getMarketLinkDecoder(): FixedSizeDecoder<MarketLink> {
     ["seedPriceBps", getU16Decoder()],
     ["voidYes", getU64Decoder()],
     ["voidNo", getU64Decoder()],
+    ["creatorDeposits", getU8Decoder()],
   ]);
 }
 

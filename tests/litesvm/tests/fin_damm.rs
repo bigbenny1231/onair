@@ -256,13 +256,13 @@ fn damm_swap(t: &mut T, k: &CoinK, m: &Migrated, trader: &Keypair, from_base: bo
 /// Launches coins until the base mint's bytes sort above (`base_above_quote`) or below the quote mint's, so both seed orders of the
 /// DAMM pool PDA (it sorts the two mints) are exercised deterministically although mint keys are random.
 fn launch_ordered(t: &mut T, base_above_quote: bool, mode: u8) -> CoinK {
-    for i in 0..40 {
+    for i in 0..400 {
         let (k, _) = t.launch(mode, "PixelMarrow", &format!("MARROW{i}"));
         if (k.base > k.quote) == base_above_quote {
             return k;
         }
     }
-    panic!("no mint with the wanted order in 40 tries");
+    panic!("no mint with the wanted order in 400 tries");
 }
 
 #[test]
@@ -307,6 +307,19 @@ fn graduation(base_above_quote: bool, mode: u8) {
     assert_eq!(key_at(&pool_acct.data, 8 + 160 + 32), k.quote, "pool.token_b_mint is the quote mint");
     assert_eq!(key_at(&pool_acct.data, 8 + 160 + 64), m.base_vault, "pool.token_a_vault is the derived base vault");
     assert_eq!(key_at(&pool_acct.data, 8 + 160 + 96), m.quote_vault, "pool.token_b_vault is the derived quote vault");
+    if mode == 0 && std::env::var("UPDATE_DAMM_FIXTURE").is_ok() {
+        // a recorded real migration for the SDK's tests (random mint keys, so recorded rather than compared)
+        use anchor_lang::__private::base64::Engine;
+        let rec = serde_json::json!({
+            "about": "A DBC pool migrated into the real DAMM v2 program in LiteSVM (tests/litesvm/tests/fin_damm.rs). poolData is the first 296 bytes of the DAMM pool account.",
+            "migrationFeeOption": 2,
+            "baseMint": k.base.to_string(), "quoteMint": k.quote.to_string(), "dammConfig": damm_config.to_string(),
+            "pool": m.pool.to_string(), "baseVault": m.base_vault.to_string(), "quoteVault": m.quote_vault.to_string(),
+            "poolData": anchor_lang::__private::base64::engine::general_purpose::STANDARD.encode(&pool_acct.data[..296]),
+        });
+        let path = format!("{}/../../packages/onair-sdk/test/vectors/damm_migrated.json", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(path, serde_json::to_string_pretty(&rec).unwrap() + "\n").unwrap();
+    }
     let bv = t.env.account(&m.base_vault).unwrap();
     assert_eq!(key_at(&bv.data, 0), k.base, "the vault holds the base token");
     assert_eq!(key_at(&bv.data, 32), damm_pool_authority(), "owned by the DAMM pool authority");
@@ -423,3 +436,21 @@ fn onair_litesvm_tests_snap(t: &T, k: &CoinK) -> (u8, u8) {
     let d = t.env.account(&k.pool).unwrap().data;
     (d[305], d[308])
 }
+
+/// The derivation for FIXED inputs, pinned: the SDK's `dammMigrated` test asserts the same constants, so the two implementations
+/// (find_program_address here, getProgramDerivedAddress there) cannot drift apart.
+#[test]
+fn derivation_vector_is_pinned() {
+    let base: Pubkey = "7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1".parse().unwrap();
+    let quote: Pubkey = "So11111111111111111111111111111111111111112".parse().unwrap();
+    let m = derive_migrated(&DAMM_CONFIG_FIXED_BPS_100, &base, &quote);
+    let m2 = derive_migrated(&DAMM_CONFIG_FIXED_BPS_100, &quote, &base); // order of the two mints does not matter for the pool
+    assert_eq!(m.pool, m2.pool);
+    println!("pool {}\nbase_vault {}\nquote_vault {}", m.pool, m.base_vault, m.quote_vault);
+    assert_eq!(m.pool.to_string(), PINNED_POOL);
+    assert_eq!(m.base_vault.to_string(), PINNED_BASE_VAULT);
+    assert_eq!(m.quote_vault.to_string(), PINNED_QUOTE_VAULT);
+}
+const PINNED_POOL: &str = "6gPppEVwg7Uh54wyfRVcPSJYioUpqeqW9vv9957SD9CY";
+const PINNED_BASE_VAULT: &str = "7f3R5nuBgVGJPgF95dkNHhst5jwvs4CnqjuJpw69pFCz";
+const PINNED_QUOTE_VAULT: &str = "DgPSjPZU7aPhaE3fEZyT9aNNAXaMbvCSfs5FwVxi1Epv";
