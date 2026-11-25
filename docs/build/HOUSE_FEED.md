@@ -221,6 +221,30 @@ and `opts.expectedOpenAnchor` (read from the chain commitment) fails a re-signed
 detectable because only the first is the anchor) and the anchor preimage includes the call's address (`openAnchorCommitment(openMsg, bindDigest, call)`, the call's 32 bytes when the chain adapter knows it). The relay's archive
 of signed phase and checkpoint events (P5-08) lets anyone compare the checkpoint with what they recorded live.
 
+**The AI gateway's decision-log head is committed with the anchor (headline windows).** At the bind tick the runner reads the head `{seq, h}` of
+the gateway's hash-chained decision log as its own witness copy has it (`bind.attestHead` in the bundle), and the anchor's preimage ends with
+`"ONAIR/HOUSE/ATTESTHEAD/v1" || u64 seq || [32] h`. The head is therefore on chain before the window's first LLM move is decided: a gateway whose log was
+rewritten or truncated cannot later show the same head, and anyone who audits the gateway's log can compare it. Each attestation in the bundle carries the log line that fixed
+it (`log: {seq, prev, h}`, unsigned metadata); `verify()` requires, with a pinned call, that a bundle with attestations has the head, that the head's recomputed anchor is
+the chain's (`expectedOpenAnchor`), and that every attestation's `log.seq` is greater than the head's and increases in play order. A window with another head, none, or a move decided before the head
+fails. No program change: it is the same single `commit_questions` commitment.
+
+## Verifying a window yourself (`scripts/verify-window.mjs`)
+
+An offline verifier that trusts nothing the operator serves:
+
+```
+node scripts/verify-window.mjs --bundle bundle.json --rpc https://api.devnet.solana.com --call <call address> \
+  [--archive window.json --proof proof.json (--memo "<text>" | --memo-file f | --memo-tx <signature>)] [--expected-attest-key <hex>]
+node scripts/verify-window.mjs --bundle bundle.json --chain chain.json      # after reading the chain's facts yourself
+```
+
+With `--rpc` it reads the Call (lock time, drand round, question hash, window commitment), the stream's creator (the pinned house feed key), the config-root commitment, the
+single open-anchor commitment between `open_call` and `lock_call`, the verdict (evidence root and outcome) and, for Higher or Lower, the pack seed round, then runs the same
+`verify()` as the web app against them (`pinned` or not, and the trust label). With `--archive`, `--proof` and the daily digest memo it also checks the saved relay archive
+of the window against the digest on chain (the window must hash to its leaf, the path must reach the day's root, the root must be the memo's). It prints one line per check
+and exits 0 only when every requested check passed. `--chain` takes the same facts as JSON (see the header of the script) for a verifier that reads them another way.
+
 ## Void rate (P4-05)
 
 `/status` per channel has `voidRate: {locked, postLockVoids, rate, cap, atCap}`: the post-lock void rate over the last `of` locked windows no older than the cooldown.
