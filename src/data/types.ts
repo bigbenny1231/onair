@@ -113,7 +113,7 @@ export interface ChainFundState {
   /** Creator side: the fund is funded and its deadline passed, so the creator may propose the release vote of the next milestone (P3-03). */
   canProposeRelease?: boolean;
   /** A holder vote to release the next milestone: still open (`open`), or ended and ready to settle on the fund (`canRelease`). */
-  release?: { vote: string; open: boolean; canRelease: boolean };
+  release?: { vote: string; open: boolean; canRelease: boolean; /** a passed vote the backers have not approved yet: settling waits (ms) until they do or until this time, with the reason */ releaseWaitsUntil?: number; releaseNote?: string };
   /** A backer (not the creator) may approve or reject the next milestone; `voted` is what this wallet chose (P3-01). */
   canBackerVote?: boolean; backerVoted?: "yes" | "no";
 }

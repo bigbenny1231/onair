@@ -51,7 +51,7 @@ export interface CoinVoteView {
 /** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */
 export interface CoinFundView {
   address: string; id: number; creator: string; titleHash: string; goal: bigint; raised: bigint; released: bigint; deadline: number;
-  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint; /** the one open release vote on this fund (default pubkey when none) and the backers' weights (P3-01) */ pendingVote?: string; backerYes?: bigint; backerNo?: bigint; /** what the wallet voted on the next milestone: 1 + index of the milestone, and the choice */ votedMilestone?: { milestone: number; yes: boolean } }
+  status: number; backers: number; milestoneCount: number; nextMilestone: number; lastReleaseAt: number; failMarkedAt: number; mine?: bigint; /** the one open release vote on this fund (default pubkey when none) and the backers' weights (P3-01) */ pendingVote?: string; backerYes?: bigint; backerNo?: bigint; /** what the coin's creator put in themselves: it does not count in the backers' approval */ creatorRaised?: bigint; /** what the wallet voted on the next milestone: 1 + index of the milestone, and the choice */ votedMilestone?: { milestone: number; yes: boolean } }
 /** The owner's resolver account: what a staked resolver sees of its exit. */
 export interface ResolverSelfView { stake: bigint; exitRequestedAt: number }
 

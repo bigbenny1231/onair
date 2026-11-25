@@ -465,6 +465,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const PAYEE_TIMELOCK_MS = 48 * 3_600_000;
   const FUND_STALL_MS = 30 * 86_400_000;
   const FAIL_GRACE_MS = 10 * 86_400_000;
+  /** release_milestone: a passed holder vote the backers have not approved (2/3 of the outside money) waits this long after it passed, then counts as failed. */
+  const BACKER_WINDOW_MS = 7 * 86_400_000;
+  const BACKER_APPROVAL_BPS = 6_667n;
   const govCache = new Map<string, { at: number; votes: Vote[]; funds: NonNullable<Coin["fund"]>[] }>();
   const GOV_TTL = 15_000;
   async function refreshGov(sym: string, md: Mode, force = false) {
@@ -504,11 +507,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const next = pending ? vs.find((x) => x.address === f.pendingVote) : undefined;
       const mineVote = f.votedMilestone && f.votedMilestone.milestone === f.nextMilestone ? (f.votedMilestone.yes ? "yes" as const : "no" as const) : undefined;
       const sole = (v: bigint) => toSolEq(md, v);
+      // The program refuses a PASSED release vote with BackerApproval until the backers approve (2/3 of the outside money) or BACKER_WINDOW after it passed (then it counts
+      // as failed): the button waits, with its reason, instead of sending a transaction that is refused.
+      const releaseState = (fund: typeof f, vote: (typeof vs)[number]): { canRelease: boolean; releaseWaitsUntil?: number; releaseNote?: string } => {
+        if (vote.status === VOTE_STATUS.OPEN) return { canRelease: false };
+        if (vote.status !== VOTE_STATUS.PASSED) return { canRelease: true };
+        const outside = fund.raised - (fund.creatorRaised ?? 0n);
+        if ((fund.backerYes ?? 0n) * 10_000n >= outside * BACKER_APPROVAL_BPS) return { canRelease: true };
+        const until = (vote.passedAt ?? 0) + BACKER_WINDOW_MS;
+        return t >= until ? { canRelease: true } : { canRelease: false, releaseWaitsUntil: until, releaseNote: "Backers have not approved yet: it can be settled once they do, or after 7 days from the vote" };
+      };
       return {
         title, raised: sole(f.raised), goal: sole(f.goal), backers: f.backers,
         chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime || failedByGrace || stalled),
           ...(isCreator && closed && f.nextMilestone < f.milestoneCount && !pending ? { canProposeRelease: true } : {}),
-          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, canRelease: next.status !== VOTE_STATUS.OPEN } } : {}),
+          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, ...releaseState(f, next) } } : {}),
           ...(!!f.mine && !isCreator && closed ? { canBackerVote: true, ...(mineVote ? { backerVoted: mineVote } : {}) } : {}) },
       };
     }));
