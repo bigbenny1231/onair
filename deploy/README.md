@@ -283,3 +283,18 @@ connects to `ws://relay:8795/settlers` with `RELAY_SETTLE_TOKEN`, sends the tran
   withdrawal queues; see the `KEEPER_*` variables. The settler keeps its per-creator daily counters in `budget.json` on the `settler_data` volume.
 - **Chat sign-in origin (P5-06).** `RELAY_PUBLIC_ORIGIN` must equal `new URL(VITE_RELAY_URL).origin` of the web build (for example
   `wss://onair.example.com`), or no chat sign-in verifies.
+
+## Final rounds: payer coverage, pack key, cache header, program ids
+
+- **Frame-proof payer coverage (off-chain round 2).** The proof worker's payer (`PROOF_PAYER_KEYPAIR`, else the first feed key) pays `commit_frames` only for creators with a REAL on-chain bond of at least
+  `PROOF_PAYER_MIN_BOND_LAMPORTS` (default 100000000 = 0.1 SOL; a Play-points bond never counts; `0` covers everyone, for a localnet). Bonded wallets share the day's `PROOF_PAYER_DAILY_LAMPORTS` (default 0.5 SOL),
+  one wallet at most `PROOF_PAYER_WALLET_SHARE` (default 0.2) of it; `PROOF_PAYER_LAMPORTS_PER_CALL` (default 2500000) is what one covered call is budgeted at. A creator without a bond is not refused: it sends the fee
+  from its own wallet to the payer and posts the signature to `POST /studio/credit`, and each `open_call` spends that credit. The old `PROOF_PAYER_OPEN_SHARE`, `_FIRST_CALLS` and `_GUARANTEE_SHARE` are gone.
+  The bond is read when a Studio session starts (a bond withdrawn mid-session stays covered until the session ends, 12 h at most).
+- **Pack key (web build).** `VITE_PACK_APP_ID` (default `onair`) is part of the message every new pack is sealed with: set it once and NEVER change it after launch. `VITE_PACK_ORIGINS` lists extra origins (comma separated)
+  where packs may have been sealed with the old origin-bound key (preview URLs, www and apex); leave it empty on a fresh deployment. Both are read by `vite build`, set them in the build environment (they are listed at the end of `.env.example`).
+- **Text store cache header.** The agents service sets `Cache-Control: immutable` on the 200 of `/text/<hash>` itself; a 404 or 429 is `no-store`. Caddy no longer adds the header, so an error answer is never cached.
+  CI runs `scripts/ci/caddy-smoke.sh` for the Caddyfile (Caddy cannot be run in the build sandbox).
+- **Program ids.** The seven program ids are the ones in `devnet/pubkeys.json` (`node scripts/chain/rotate-ids.mjs --check` exits 0, `scripts/chain/check-ids.sh devnet/pubkeys.json` passes). The proof worker's
+  `ONAIR_CORE_PROGRAM_ID` default and every compose value follow it; override them only for a localnet.
+- **Admin delist.** A never-traded perp that squats a market slot is removed by the Onair admin with `admin.delistPerpMarketIx` from `@onair/sdk` (the operator tooling); there is no screen for it.
