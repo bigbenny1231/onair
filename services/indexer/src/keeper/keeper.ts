@@ -113,6 +113,10 @@ export const PROOF_CLAIM_GRACE_SECS = 30 * 24 * 3600;
 export const DISPUTE_CLOSE_GRACE_SECS = 120 * 24 * 3600;
 /** A SETTLED / VOIDED call that needed no close this pass is read again after this long (its grace periods are days). */
 export const CLOSE_RECHECK_SECS = 3600;
+/** A claim_seed_dispute that failed for a transient reason is tried again after this many seconds; the sweep waits for it. */
+export const SEED_RETRY_SECS = 30;
+/** Program answers that mean the seed claim is provably not (or no longer) possible: only then may the remainder be swept without it. */
+export const SEED_FINAL_ERRORS: ReadonlySet<string> = new Set(["NothingOwed", "AlreadyClaimed", "NotOverturned", "PoolExceeded", "BadVerdict", "RemainderSwept"]);
 const VOID_NO_REVEAL = 1, VOID_STALE = 5;
 
 /** The verdict overturned a call's own (original) outcome: its dispute budget, seed share and riders' claims exist. */
@@ -617,7 +621,8 @@ export class Keeper {
   }
 
   /** Calls whose Sentinel seed claim was already tried (it can legitimately owe nothing; do not retry every pass). */
-  private readonly seedTried = new Set<string>();
+  private readonly seedDone = new Set<string>();
+  private readonly seedRetryAt = new Map<string, number>();
 
   /**
    * P1-11: onair_proof rent. close_panel (tallied, every seat settled, 30 d after it closed, verdict FINAL / OVERTURNED),
@@ -731,25 +736,33 @@ export class Keeper {
         const isWithhold = c.phase === PHASE.VOIDED && (c.void_reason === VOID_NO_REVEAL || c.void_reason === VOID_STALE);
         const ridesDone = rideClaimsDone(verdict, c, now);
         let swept = !!c.remainder_swept;
+        let seedHold = false;
         if (over && ridesDone && !swept && budget.left > 0) {
           if (s.is_house && isWithhold && !c.void_penalty_set) {
             budget.left--;
             const a = await this.act("penalize_house_void", call, async () => [await this.closeIx.penalizeHouseVoid({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 300_000);
             acts.push(a);
           }
-          if (s.is_house && overturnedAgainst(verdict, c.outcome) && BigInt(c.seed_each ?? 0n) > 0n && !c.seed_dispute_claimed && !this.seedTried.has(call) && budget.left > 0) {
-            this.seedTried.add(call);
+          // The Sentinel's seed share of an overturned house verdict. sweep_dispute_remainder makes the claim impossible for good (the program refuses
+          // claim_seed_dispute once the remainder is swept), so the sweep waits until the claim landed or is PROVABLY not claimable (the program answered
+          // NothingOwed / AlreadyClaimed / NotOverturned ...). A transport error, an expired blockhash or a compute miss is retried (every SEED_RETRY_SECS).
+          const needsSeed = s.is_house && overturnedAgainst(verdict, c.outcome) && BigInt(c.seed_each ?? 0n) > 0n && !c.seed_dispute_claimed && !this.seedDone.has(call);
+          if (needsSeed && budget.left > 0 && now >= (this.seedRetryAt.get(call) ?? 0)) {
             budget.left--;
-            acts.push(await this.act("claim_seed_dispute", call, async () => [await this.closeIx.claimSeedDispute({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 400_000));
+            const a = await this.act("claim_seed_dispute", call, async () => [await this.closeIx.claimSeedDispute({ stream: c.stream, call, creator: s.creator, mode: s.mode })], 400_000);
+            acts.push(a);
+            if (a.ok || (a.error && SEED_FINAL_ERRORS.has(a.error))) this.seedDone.add(call);
+            else this.seedRetryAt.set(call, now + SEED_RETRY_SECS);
           }
-          if (budget.left > 0 && remainderPending(verdict, c, s.is_house, now) && (!s.is_house || !isWithhold || c.void_penalty_set)) {
+          seedHold = needsSeed && !this.seedDone.has(call); // the claim is still owed: no sweep, no close
+          if (!seedHold && budget.left > 0 && remainderPending(verdict, c, s.is_house, now) && (!s.is_house || !isWithhold || c.void_penalty_set)) {
             budget.left--;
             const a = await this.act("sweep_dispute_remainder", call, async () => [await this.closeIx.sweepDisputeRemainder({ stream: c.stream, call, creator: s.creator })], 200_000);
             acts.push(a);
             swept = a.ok;
           } else if (!remainderPending(verdict, c, s.is_house, now)) swept = true;
         }
-        const remainderOk = swept || !remainderPending(verdict, c, s.is_house, now);
+        const remainderOk = !seedHold && (swept || !remainderPending(verdict, c, s.is_house, now));
         // close_call: no position left, no deferred exposure, claims over, riders' claims done, remainder swept (the program re-checks all).
         if (budget.left > 0 && open <= 0 && BigInt(c.exposure ?? 0n) === 0n && over && ridesDone && remainderOk) {
           budget.left--;
