@@ -107,16 +107,17 @@ describe("DAMM v2 seeds and DBC layout", () => {
     const src = readFileSync(new URL("../../../programs/onair_coins/src/lib.rs", import.meta.url), "utf8");
     const block = /DAMM_V2_MIGRATION_CONFIGS: \[Pubkey; 7\] = \[([\s\S]*?)\];/.exec(src)![1]!;
     expect([...block.matchAll(/pubkey!\("([A-Za-z0-9]+)"\)/g)].map((m) => m[1])).toEqual([...DAMM_V2_MIGRATION_CONFIGS]);
-    const sdk = await import("../../../packages/onair-sdk/src/damm.ts");
-    expect([...sdk.DAMM_V2_MIGRATION_FEE_CONFIGS]).toEqual([...DAMM_V2_MIGRATION_CONFIGS]);
+    const sdkSrc = readFileSync(new URL("../../../packages/onair-sdk/src/damm.ts", import.meta.url), "utf8");
+    const sdkBlock = /DAMM_V2_MIGRATION_FEE_CONFIGS: readonly Address\[\] = \[([\s\S]*?)\] as Address\[\]/.exec(sdkSrc)![1]!;
+    expect([...sdkBlock.matchAll(/"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map((m) => m[1])).toEqual([...DAMM_V2_MIGRATION_CONFIGS]);
+    // the vector packages/onair-sdk/test/fin-damm.test.ts pins (and tests/litesvm/tests/fin_damm.rs derives independently): fee option 2
     const c = new Mock();
-    const base = await key(), quote = await key();
-    for (const opt of [0, 2, 6]) {
-      const m = await sdk.dammMigrated({ baseMint: base as never, quoteMint: quote as never, migrationFeeOption: opt });
-      const pool = await dammPoolPda(c, DAMM_V2_MIGRATION_CONFIGS[opt]!, base, quote);
-      expect(pool).toBe(m.pool);
-      expect(await dammTokenVaultPda(c, base, pool)).toBe(m.baseVault);
+    const base = "7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1", quote = "So11111111111111111111111111111111111111112";
+    for (const [a, b] of [[base, quote], [quote, base]] as const) {
+      const pool = await dammPoolPda(c, DAMM_V2_MIGRATION_CONFIGS[2]!, a, b);
+      expect(pool).toBe("6gPppEVwg7Uh54wyfRVcPSJYioUpqeqW9vv9957SD9CY");
     }
+    expect(await dammTokenVaultPda(c, base, "6gPppEVwg7Uh54wyfRVcPSJYioUpqeqW9vv9957SD9CY")).toBe("7f3R5nuBgVGJPgF95dkNHhst5jwvs4CnqjuJpw69pFCz");
   });
 });
 

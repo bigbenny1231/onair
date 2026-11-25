@@ -45,7 +45,7 @@ export interface DisputeView { address: string; verdict: string; subject?: strin
 /** onair_coins Vote (a holder vote on a Show Coin), `lock` is the owner's own tokens locked on it. */
 export interface CoinVoteView {
   address: string; id: number; action: number; questionHash: string; target: string; amount: bigint; param: number;
-  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint; /** the owner's own veto stake on this vote (tokens held in its escrow until unlocksAt) */ vetoStake?: { amount: bigint; unlocksAt: number }; /** circulating-supply-based yes tally the veto has to beat: stake x 2 above it cancels the spend */ vetoNeeded?: bigint;
+  endsAt: number; status: number; tally: [bigint, bigint]; voters: number; consumed: boolean; /** unix ms the vote passed (0 while open or failed) and the holder weight that may veto it */ passedAt?: number; vetoFloor?: bigint; /** the owner's own veto stake on this vote (tokens held in its escrow until unlocksAt) */ vetoStake?: { amount: bigint; unlocksAt: number }; /** tokens still missing, from all vetoers together, for a veto to cancel the spend (R3-5: an early stake counts twice, a late one once) */ vetoNeeded?: bigint;
   lock?: { option: number; amount: bigint; unlocksAt: number };
 }
 /** onair_coins CreatorFund (a viewer challenge is one with a single milestone). `mine` is the owner's contribution. */

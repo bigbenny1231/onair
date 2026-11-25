@@ -45,6 +45,8 @@ const LAMPORTS = 1_000_000_000;
 /** onair_calls set_house_params at the programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%, reveal grace 120 s), explicit so the numbers are on chain. */
 export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
 
+/** onair_proof params::MARKET_VERDICT_LATEST_SECS (3 h), the default bound for a market verdict; set_market_verdict_secs accepts 0 or 1 h up to EXIT_DELAY - dispute window - 15 min. */
+export const MARKET_VERDICT_SECS = 3 * 3600;
 const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -241,6 +243,12 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
 
   await step("proof.init_real_pool", await p.proof.registryReal(), async () =>
     client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin })]));
+  // R3-9: how late after a market's end a non-VOID verdict may still be written. The default (3 h) is written explicitly so the value on chain is
+  // the one the runbook states; a later admin change (a non-zero value) is never overwritten by a re-run.
+  await step("proof.set_market_verdict_secs", async () => {
+    const cfg = await client.account<{ market_verdict_secs: bigint | number | string }>("onair_proof", await p.proof.config(), "ProofConfig");
+    return !!cfg && BigInt(cfg.market_verdict_secs) !== 0n;
+  }, async () => client.send([await client.ix("onair_proof", "set_market_verdict_secs", { secs: MARKET_VERDICT_SECS }, { admin })]));
 
   // ---- calls
   await step("calls.init_config", await p.calls.config(), async () =>

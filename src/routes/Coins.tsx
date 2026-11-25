@@ -191,6 +191,7 @@ function VoteRow({ v, sym }: { v: Coin["votes"][number]; sym: string }) {
         {chain?.spend?.canVeto && api.coins.vetoVote && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.vetoVote!({ sym, voteId: v.id, mode }), "Veto staked")}>{chain.spend.vetoStaked ? "Add to veto" : "Veto"}</Button>}
         {chain?.spend?.vetoStaked && api.coins.releaseVeto && <Button size="sm" variant="secondary" disabled={busy || !chain.spend.canReleaseVeto} onClick={() => void act(() => api.coins.releaseVeto!({ sym, voteId: v.id, mode }), "Veto stake returned")}>{chain.spend.canReleaseVeto ? "Release veto stake" : "Veto stake locked"}</Button>}
         {chain?.spend?.canVeto && chain.spend.timelockEndsAt ? <span className="text-[12px] text-fg-3">veto window ends in {Math.max(1, Math.ceil((chain.spend.timelockEndsAt - Date.now()) / 3_600_000))} h</span> : null}
+        {chain?.spend?.canVeto && chain.spend.vetoWhileOpen ? <span className="text-[12px] text-fg-3">a veto now counts double</span> : null}
         {v.spawnsMarket && <Chip className="h-6"><Icon name="spark" size={11} />Spawns a market</Chip>}
       </div>
     </div>

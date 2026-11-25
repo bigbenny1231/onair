@@ -489,7 +489,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
         chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
           ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
-            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: v.status === VOTE_STATUS.PASSED && !v.consumed && (v.vetoFloor ?? 0n) > 0n && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS, ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
+            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: !v.consumed && (v.vetoFloor ?? 0n) > 0n && ((v.status === VOTE_STATUS.PASSED && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS) || (open && t < v.endsAt)), ...(open ? { vetoWhileOpen: true } : { timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS }), ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
             : {}), tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
       };
     }));
@@ -1091,8 +1091,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (!raw) throw new Error("This vote is not on chain");
         const have = (await port.coinBaseBalance?.({ mint, owner: me })) ?? 0n;
         const floor = raw.vetoFloor ?? 0n;
-        const already = raw.vetoStake?.amount ?? 0n;
-        const needed = (raw.vetoNeeded ?? 0n) > already ? (raw.vetoNeeded ?? 0n) - already : 0n;
+        const needed = raw.vetoNeeded ?? 0n;
         const want = needed > floor ? needed : floor;
         const amount = want > have ? have : want;
         if (amount < floor || amount === 0n) throw new Error("A veto needs at least 1% of the coin's circulating supply in your wallet");

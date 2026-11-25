@@ -403,23 +403,22 @@ fn graduation(base_above_quote: bool, mode: u8) {
     assert_eq!(t.env.balance(&hb), base_got);
     println!("graduated coin: claimed base {base_got}, quote {quote_got}");
 
-    // 6. bind_damm_vault takes the derived base vault (admin or keeper only; not a vault of another token or owner)
+    // 6. bind_damm_vault (R3-6, permissionless) takes only the derived base vault (not a vault of another token or owner)
     let bind = |t: &mut T, who: &Keypair, vault: Pubkey| {
         t.env.send(
             &[ix(
                 COINS,
-                ca::BindDammVault { config: config_pda(), coin: k.coin, damm_vault: vault, damm_pool_authority: damm_pool_authority(), signer: who.pubkey() },
+                ca::BindDammVault { coin: k.coin, dbc_config: k.dbc_cfg, damm_vault: vault, damm_pool_authority: damm_pool_authority(), signer: who.pubkey() },
                 ci::BindDammVault {},
             )],
             &[who],
         )
     };
     let rando = t.env.funded();
-    expect_err(bind(&mut t, &rando, m.base_vault), code(onair_coins::CoinsError::NotAdminOrKeeper), "random signer");
     let keeper = t.keeper.insecure_clone();
     expect_fail(bind(&mut t, &keeper, m.quote_vault), "the quote vault is not the coin's base token");
     expect_fail(bind(&mut t, &keeper, dbc_vault(&k.base, &k.pool)), "DBC's base vault is not owned by the DAMM pool authority");
-    bind(&mut t, &keeper, m.base_vault).map_err(|e| e.meta.logs.join("\n")).unwrap();
+    bind(&mut t, &rando, m.base_vault).map_err(|e| e.meta.logs.join("\n")).unwrap();
     assert_eq!(t.env.fetch::<Coin>(&k.coin).damm_base_vault, m.base_vault);
 }
 

@@ -54,7 +54,7 @@ export interface LiveCall {
   noPool: number;
   status: CallStatus;
   outcome?: Side;
-  /** A house window whose secret was never revealed voids and refunds. */
+  /** A house window whose secret was never revealed voids and refunds; the operator's bond pays the players their share and, on a seeded window, a seed bonus (2x the seed, at most the players' stake) to the Sentinel side (HouseVoidPenalized.seed_bonus). A void made by a dispute ruling costs the operator nothing. */
   voided?: boolean;
   history: Side[];
   /** drand round fixed at lock (house channels). */
@@ -86,7 +86,7 @@ export interface PerkTier { tier: string; name: string; hold: number; desc: stri
 export interface Vote {
   id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean;
   /** Solana mode: the vote on chain (a holder's tokens are locked on a side until it ends). */
-  chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; vetoed?: boolean; /** the wallet staked tokens against it (held in the vote's escrow) and whether the lock ran out so they can be taken back */ vetoStaked?: boolean; canReleaseVeto?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
+  chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; /** the vote is still open: a veto staked now counts twice and decides when the vote is settled */ vetoWhileOpen?: boolean; vetoed?: boolean; /** the wallet staked tokens against it (held in the vote's escrow) and whether the lock ran out so they can be taken back */ vetoStaked?: boolean; canReleaseVeto?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
 }
 export interface Coin {
   sym: string; name: string; creatorId: string; hue: string;
