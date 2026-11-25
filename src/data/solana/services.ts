@@ -611,6 +611,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
     } catch { /* storage blocked or damaged: the session just starts again */ }
   };
   const storeSession = () => { try { if (followSession.token) globalThis.sessionStorage?.setItem(FOLLOW_SESSION_KEY, JSON.stringify(followSession)); else globalThis.sessionStorage?.removeItem(FOLLOW_SESSION_KEY); } catch { /* ignore */ } };
+  /** ZR5 (L6): the bearer for the wallet's follow list is dropped from memory and from this tab's storage when the wallet disconnects or another account takes over. */
+  const clearFollowSession = () => { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); storeSession(); };
+  port.onOwner(() => { const o = port.owner(); loadStoredSession(); if (!o || (followSession.owner && followSession.owner !== o)) clearFollowSession(); });
   const liveFollowToken = (owner: string): string | undefined => { loadStoredSession(); return followSession.owner === owner && followSession.token && (followSession.exp ?? 0) > now() + 30_000 ? followSession.token : undefined; };
   const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
   const nonce = () => hex(crypto.getRandomValues(new Uint8Array(12)));

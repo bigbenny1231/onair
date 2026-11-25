@@ -106,6 +106,19 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   /** The worker's payer and per-call fee (GET /studio/config): a creator without a real bond prepays its calls' frame proofs to it. */
   let feeInfo: { payer: string; callFeeLamports: number; minBondLamports: number } | undefined;
   /** Calls the worker did not register because this creator has no bond and no prepaid credit; they are registered after payFrameFees(). */
+  /** ZR5 (M4): the frame-fee payment that was sent and not yet credited, per wallet (browser storage; blocked storage just means no memory of it). */
+  const pendingFeeKey = (owner: string) => `onair.studio.pending-fee.v1.${owner}`;
+  const readPendingFee = (owner: string): { sig: string; calls: number; at: number } | undefined => {
+    try {
+      const raw = storage?.getItem(pendingFeeKey(owner));
+      if (!raw) return undefined;
+      const v = JSON.parse(raw) as { sig?: unknown; calls?: unknown; at?: unknown };
+      return typeof v.sig === "string" && v.sig && Number.isSafeInteger(v.calls) && (v.calls as number) > 0 ? { sig: v.sig, calls: v.calls as number, at: Number(v.at) || 0 } : undefined;
+    } catch { return undefined; }
+  };
+  const writePendingFee = (owner: string, v: { sig: string; calls: number; at: number } | null) => {
+    try { storage?.setItem(pendingFeeKey(owner), v ? JSON.stringify(v) : ""); } catch { /* storage blocked: the payment is still reported with its signature */ }
+  };
   const unfunded = new Map<string, { openAt: number; lockAt: number; watchEndsAt: number }>();
 
   async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -623,16 +636,35 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (!feeInfo) await workerConfig();
       if (!feeInfo || !feeInfo.callFeeLamports) throw new Error("This worker does not take prepaid frame fees");
       if (!port.sendLamports) throw new Error("This wallet connection cannot send the payment");
-      await ensureOwner();
-      const n = Math.max(unfunded.size, Math.min(200, Math.max(1, Math.floor(calls))));
-      const sig = await port.sendLamports(feeInfo.payer, BigInt(feeInfo.callFeeLamports) * BigInt(n));
+      const owner = await ensureOwner();
+      let n = Math.max(unfunded.size, Math.min(200, Math.max(1, Math.floor(calls))));
+      // ZR5 (M4): a payment that was sent but not yet credited is remembered (per wallet, in this browser's storage) and credited FIRST: a retry never sends
+      // a second transfer, so the first can never be stranded.
+      const pend = readPendingFee(owner);
+      let sig: string;
+      if (pend) { sig = pend.sig; n = pend.calls; }
+      else {
+        sig = await port.sendLamports(feeInfo.payer, BigInt(feeInfo.callFeeLamports) * BigInt(n));
+        writePendingFee(owner, { sig, calls: n, at: now() });
+      }
       // the worker looks the transfer up on chain: it may not see it for a moment
       let credit = 0, last: unknown;
       for (let i = 0; i < 8; i++) {
         try { credit = (await post<{ credit: number }>(`${d.proofUrl}/studio/credit`, await signStudio(port, "add_credit", { feeTx: sig }, now(), d.audience))).credit; last = undefined; break; }
-        catch (e) { last = e; if (!/not found/.test(errText(e))) break; await new Promise((res) => setTimeout(res, 1500)); }
+        catch (e) {
+          last = e;
+          // credited by an earlier attempt whose answer was lost: nothing more to do for this payment
+          if (/already credited/.test(errText(e))) { last = undefined; break; }
+          if (!/not found/.test(errText(e))) break;
+          await new Promise((res) => setTimeout(res, 1500));
+        }
       }
-      if (last) throw new Error(`Your payment went through (${sig}) but the worker has not credited it yet: ${errText(last)}. Try again in a moment; it will not be charged twice.`);
+      if (last) {
+        // too old to credit: this payment cannot be recovered by retrying, so stop keeping it
+        if (/can no longer be credited/.test(errText(last))) writePendingFee(owner, null);
+        throw new Error(`Your payment went through (${sig}) but the worker has not credited it yet: ${errText(last)}. Try again in a moment; this payment is remembered and will not be paid twice.`);
+      }
+      writePendingFee(owner, null);
       for (const [callId, w] of [...unfunded]) await postOpenCall(callId, w);
       showEmit();
       return { credit, paid: Number(feeInfo.callFeeLamports) * n, calls: n, remaining: unfunded.size };

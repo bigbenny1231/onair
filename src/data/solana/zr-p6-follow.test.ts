@@ -33,13 +33,14 @@ function build(o: { silent?: boolean; sessionExpired?: { v: boolean }; store?: M
     if (url.endsWith("/v1/follows")) return { ok: true, status: 200, json: async () => ({ ok: true, session: session() }) };
     return { ok: true, status: 200, json: async () => ({ ok: true }) };
   });
+  const ownerListeners: (() => void)[] = [];
   const port = {
-    owner: () => OWNER, onOwner: () => () => {}, connect: async () => OWNER, nowSecs: () => T0, onAccount: () => () => {}, canSignSilently: () => o.silent ?? true,
+    owner: () => OWNER, onOwner: (cb: () => void) => { ownerListeners.push(cb); return () => {}; }, connect: async () => OWNER, nowSecs: () => T0, onAccount: () => () => {}, canSignSilently: () => o.silent ?? true,
     balances: async () => ({ play: 0n, real: 0n }), appBalances: async () => ({ play: 0n, real: 0n }), eligible: async () => true,
     signMessage: async (m: Uint8Array) => { signs.push(new TextDecoder().decode(m)); return new Uint8Array(64).fill(1); },
   } as unknown as ChainPort;
   const api = createSolanaServices({ port, indexer: ix, catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://w", now: () => (T0 + 2) * 1000, pollMs: 60_000, mode: { get: () => "play" as Mode, subscribe: () => () => {} } });
-  return { api, sent, signs, store, sess, port: port as unknown as { owner: () => string | undefined } };
+  return { api, sent, signs, store, sess, ownerListeners, port: port as unknown as { owner: () => string | undefined } };
 }
 
 describe("fin-off2: follows work for an extension wallet without a prompt on page load", () => {
@@ -63,6 +64,27 @@ describe("fin-off2: follows work for an extension wallet without a prompt on pag
     for (const [k, v] of a.sess) b.sess.set(k, v);
     expect(await b.api.streams.follows!()).toEqual(["botball"]);
     expect(b.signs).toHaveLength(0);
+  });
+  it("ZR5 L6: the follows token is cleared from memory and from the tab's storage when the wallet disconnects (or another account takes over)", async () => {
+    const a = build({ silent: true });
+    expect(await a.api.streams.follows!()).toEqual(["botball"]);
+    expect(a.sess.get("onair.follows.session")).toMatch(/tok1/);
+    // the wallet disconnects: the stored bearer is gone, so it is not readable in the tab any more
+    (a.port as { owner: () => string | undefined }).owner = () => undefined;
+    for (const l of a.ownerListeners) l();
+    expect(a.sess.has("onair.follows.session")).toBe(false);
+    // a different account connects: the old account's token is never reused for it
+    const b = build({ silent: true });
+    await b.api.streams.follows!();
+    expect(b.sess.get("onair.follows.session")).toMatch(/tok1/);
+    (b.port as { owner: () => string | undefined }).owner = () => "Other11111111111111111111111111111111111111";
+    for (const l of b.ownerListeners) l();
+    expect(b.sess.has("onair.follows.session")).toBe(false);
+    // same wallet re-announced (an account refresh): the session is kept
+    const c = build({ silent: true });
+    await c.api.streams.follows!();
+    for (const l of c.ownerListeners) l();
+    expect(c.sess.get("onair.follows.session")).toMatch(/tok1/);
   });
   it("a page load alone (already connected, no click) never asks a wallet that would pop up", async () => {
     const a = build({ silent: false });

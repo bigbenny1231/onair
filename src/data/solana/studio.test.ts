@@ -444,6 +444,64 @@ describe("fin-off2: a creator without a real bond prepays its frame-proof fee fr
     expect(shows.frameFees!()).toBeUndefined();
     expect(http.calls.some((c) => c.url.endsWith("/studio/credit"))).toBe(true);
   });
+  it("ZR5 M4: a payment whose credit failed is remembered per wallet and credited FIRST on the next try (also after a reload): no second transfer, no stranded payment", async () => {
+    const storage = memStorage();
+    let down = true; const posted: string[] = []; const registered: string[] = [];
+    const mk = () => {
+      const x = setup({
+        storage,
+        config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp", payer: PAYER, callFeeLamports: 2_500_000, minBondLamports: 100_000_000 } }),
+        calls: (b) => { const id = JSON.parse(b.message).payload.callId; if (!posted.length) return { status: 400, body: { error: "credit_required: this creator has no bond" } }; registered.push(id); return { body: { callId: id } }; },
+        credit: (b) => { posted.push(JSON.parse(b.message).payload.feeTx); return down ? { status: 503, body: { error: "worker is restarting" } } : { body: { credit: 50_000_000 } }; },
+      });
+      return x;
+    };
+    const a = mk();
+    const sent: bigint[] = [];
+    a.port.sendLamports = async (_to, lamports) => { sent.push(lamports); return `sig-${sent.length}`; };
+    await a.studio.goLive();
+    await a.shows.commitPack({ title: "t", questions: QS });
+    await a.shows.open(0);
+    await new Promise((r) => setTimeout(r, 30));
+    await expect(a.shows.payFrameFees!()).rejects.toThrow(/sig-1.*will not be paid twice/);
+    expect(sent).toHaveLength(1);
+    // a retry in the same page: the SAME signature is posted again, no new transfer
+    await expect(a.shows.payFrameFees!()).rejects.toThrow(/sig-1/);
+    expect(sent).toHaveLength(1);
+    expect(posted).toEqual(["sig-1", "sig-1"]);
+    // after a reload (a new page object over the same storage) with the worker back: credited, the waiting call registered, the memory cleared
+    down = false;
+    const b = mk();
+    b.port.sendLamports = async (_to, lamports) => { sent.push(lamports); return `sig-${sent.length}`; };
+    await b.studio.goLive();
+    await b.shows.commitPack({ title: "t2", questions: QS }).catch(() => undefined);
+    const r = await b.shows.payFrameFees!();
+    expect(sent).toHaveLength(1); // still the one transfer
+    expect(posted.at(-1)).toBe("sig-1");
+    expect(r).toMatchObject({ credit: 50_000_000, calls: 20 });
+    // paid and credited: the next payment is a new transfer
+    await b.shows.payFrameFees!();
+    expect(sent).toHaveLength(2);
+  });
+  it("ZR5 M4: 'already credited' on the retry (the first attempt landed, its answer was lost) finishes that payment without a second transfer", async () => {
+    const storage = memStorage(); let n = 0; const registered: string[] = [];
+    const { port, studio, shows } = setup({
+      storage,
+      config: () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp", payer: PAYER, callFeeLamports: 2_500_000, minBondLamports: 100_000_000 } }),
+      calls: (b) => { const id = JSON.parse(b.message).payload.callId; if (!n) return { status: 400, body: { error: "credit_required: this creator has no bond" } }; registered.push(id); return { body: { callId: id } }; },
+      credit: () => { n += 1; return n === 1 ? { status: 503, body: { error: "worker is restarting" } } : { status: 400, body: { error: "that fee transaction was already credited" } }; },
+    });
+    const sent: bigint[] = [];
+    port.sendLamports = async (_to, l) => { sent.push(l); return "sig-1"; };
+    await studio.goLive();
+    await shows.commitPack({ title: "t", questions: QS });
+    const o = await shows.open(0);
+    await new Promise((r) => setTimeout(r, 30));
+    await expect(shows.payFrameFees!()).rejects.toThrow(/sig-1/);
+    await expect(shows.payFrameFees!()).resolves.toMatchObject({ remaining: 0 });
+    expect(sent).toHaveLength(1);
+    expect(registered).toEqual([o.callId]);
+  });
   it("a wallet that cannot send, or a worker that does not take prepaid fees, says so in plain words", async () => {
     const { studio, shows } = setup();
     await studio.goLive();
