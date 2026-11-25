@@ -87,12 +87,14 @@ function Room({ s }: { s: Stream }) {
               <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
               <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
               <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? (s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream") : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
-              <div data-b="lower" className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
-                <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
+              {/* Tablet and up: lower third and call card sit on the frame. On phones the frame is too short, so the card goes under it (below) and the stream stays clear. */}
+              <div data-b="lower" className="absolute bottom-5 left-5 z-10 hidden w-[min(560px,80%)] space-y-2 md:block">
+                <LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} />
                 <LiveCallGraphic call={call} compactMode={false} ride={ride} />
               </div>
             </motion.div>
           </div>
+          {call && <div data-b="lower" className="-mx-4 bg-black px-3 pb-2.5 pt-2 md:hidden"><LiveCallGraphic call={call} compactMode={false} ride={ride} /></div>}
           <div data-b="ticker" className="-mx-4 md:mx-0 md:mt-3 md:overflow-hidden md:rounded-[12px]"><OddsTicker items={ticker} /></div>
 
           <div data-b="info" className="mt-5 flex flex-wrap items-center gap-3">
