@@ -27,7 +27,14 @@
  *   --program-id <name=addr>   override a program id for --rpc (repeatable; default: the ids in idls/)
  *   --archive <file>           the saved relay archive window (GET <relay>/house/archive/<channel>/<windowId>.json)
  *   --proof <file>             the relay's inclusion proof (GET <relay>/house/archive/proof/<channel>/<windowId>.json)
- *   --memo <text> | --memo-file <file> | --memo-tx <signature, with --rpc>   the on-chain daily digest memo
+ *   --memo-tx <signature>      (with --rpc) the on-chain daily digest memo. It is AUTHENTICATED: the transaction must have succeeded, carry exactly one memo,
+ *                              be signed by the house keeper, and be the only successful digest memo of that day in the keeper's history (whose prevRoot
+ *                              must chain to the previous day's root when that is in the history). Without --memo-tx the script finds it itself from the
+ *                              keeper's history when --rpc is given.
+ *   --keeper <address>         the house keeper (repeatable), pinned from a source the operator does not control. Default with --rpc: the call's stream
+ *                              operator and authority read from the chain. With --chain: the "keeper"/"keepers" field.
+ *   --memo <text> | --memo-file <file> --allow-unauthenticated-memo   the memo text you copied yourself. Anyone can post a memo from any wallet, so this
+ *                              only proves the saved window matches THAT text; the result says so and the run does not count as pinned to the house.
  *   --expected-attest-key <hex>   a gateway attestation key from a source the operator does not control (else a headline window is operator-trusted)
  *   --local-test-chain <seed>  accept a runner started with BEACON_MODE=local (LOCAL TEST BEACON, not drand)
  *
@@ -53,6 +60,9 @@ const proofFile = flag("--proof");
 const memoArg = flag("--memo");
 const memoFile = flag("--memo-file");
 const memoTx = flag("--memo-tx");
+const keeperArgs = flag("--keeper", true);
+const allowUnauthMemo = args.includes("--allow-unauthenticated-memo");
+if (allowUnauthMemo) args.splice(args.indexOf("--allow-unauthenticated-memo"), 1);
 const attestKey = flag("--expected-attest-key");
 const localSeed = flag("--local-test-chain");
 const programIds = Object.fromEntries(flag("--program-id", true).map((s) => s.split("=")));
@@ -112,7 +122,9 @@ if (chainFile) {
     secretHash: hexOf(call.secret_hash), feedKey: base58Encode(Uint8Array.from(creator.feed_key)), configRoot: cfg?.hash, configCommittedAt: cfg?.at,
     ...(between.length === 1 ? { openAnchor: hexOf(between[0].data.hash), openAnchorCommittedAt: Number(between[0].data.committed_at) } : {}),
     anchorCandidates: between.length, ...(packSeedRound !== undefined ? { packSeedRound } : {}),
-    ...(verdict ? { evidenceRoot: hexOf(verdict.evidence_root), outcome: ["", "YES", "NO", "VOID"][Number(verdict.outcome)] ?? "" } : {}),
+    // the house signed (replayed) the ORIGINAL outcome: once a dispute overturned the verdict the chain holds the corrected one and original_outcome the house's
+    ...(verdict ? { evidenceRoot: hexOf(verdict.evidence_root), outcome: ["", "YES", "NO", "VOID"][Number(verdict.outcome)] ?? "", verdictStatus: Number(verdict.status), originalOutcome: ["", "YES", "NO", "VOID"][Number(verdict.original_outcome)] ?? "" } : {}),
+    keepers: [...new Set([stream.operator, stream.authority].map(String))],
   };
 }
 
@@ -150,7 +162,12 @@ if (chain) {
   const failed = r.checks.filter((c) => !c.ok);
   say(r.ok, `replay: ${r.checks.length} checks, outcome ${r.outcome}`, failed.map((f) => f.name + (f.detail ? ` [${f.detail}]` : "")).join("; "));
   if (chain.evidenceRoot) say(lower(chain.evidenceRoot) === lower(r.checkpointRoot ?? ""), "the checkpoint root is the evidence root of the verdict on chain");
-  if (chain.outcome) say(chain.outcome === r.outcome, `the replay ends ${r.outcome} and the verdict on chain is ${chain.outcome}`);
+  if (chain.outcome) {
+    // the house signed (and the replay reproduces) the ORIGINAL outcome: once a dispute overturned the verdict (status 4) the chain holds the corrected one
+    const overturned = Number(chain.verdictStatus) === 4 && !!chain.originalOutcome;
+    const expected = overturned ? chain.originalOutcome : chain.outcome;
+    say(expected === r.outcome, `the replay ends ${r.outcome} and the verdict on chain is ${chain.outcome}${overturned ? ` (overturned by a dispute; the house signed ${chain.originalOutcome}, which is what the replay is compared with)` : ""}`);
+  }
   if (r.openAnchor) {
     if (!chain.openAnchor) say(false, "the window's open anchor is committed on chain", "none found (or several): the anchor cannot be pinned");
     else say(lower(chain.openAnchor) === lower(r.openAnchor), "the window's open anchor is the commitment posted on chain at open");
@@ -165,20 +182,73 @@ if (chain) {
 
 /* ---------------- 2. the archive digest ---------------- */
 if (archiveFile) {
-  const { verifyArchiveWindow } = await import(join(root, "packages/house-sim/src/archive.ts"));
+  const arch = await import(join(root, "packages/house-sim/src/archive.ts"));
+  const rpcCall = async (method, params) => {
+    const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const j = await res.json();
+    if (j.error) throw new Error(`${method}: ${j.error.message ?? JSON.stringify(j.error)}`);
+    return j.result;
+  };
+  const keepers = keeperArgs.length ? keeperArgs : [...(chain?.keepers ?? []), ...(chain?.keeper ? [chain.keeper] : [])];
+  const proof = proofFile ? json(proofFile) : null;
   let memo = memoArg ?? (memoFile ? readFileSync(memoFile, "utf8").trim() : undefined);
-  if (!memo && memoTx && rpc) {
-    const res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [memoTx, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }] }) });
-    const tx = (await res.json()).result;
-    const ix = (tx?.transaction?.message?.instructions ?? []).find((i) => i.program === "spl-memo" || i.programId === "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
-    memo = typeof ix?.parsed === "string" ? ix.parsed : undefined;
+  let authenticated = false;
+  let memoSig = memoTx;
+  if (memo !== undefined && !allowUnauthMemo) {
+    say(false, "the memo text is authenticated", "a memo copied as text proves nothing (any wallet can post one); use --memo-tx with --rpc, or --allow-unauthenticated-memo to accept that");
+    memo = undefined;
   }
-  if (!proofFile || !memo) say(false, "the archive digest check needs --proof and the memo (--memo, --memo-file or --memo-tx with --rpc)");
+  // the keeper's recent history (newest first, back to the start of the proof's day): used to find the memo and to check there is exactly one for the day
+  let history = null;
+  const scanHistory = async () => {
+    if (history || !rpc || !keepers.length || !proof?.day) return history;
+    const dayStart = Date.parse(`${proof.day}T00:00:00Z`) / 1000;
+    const rows = [];
+    let before;
+    for (let page = 0; page < 60; page++) {
+      const part = await rpcCall("getSignaturesForAddress", [keepers[0], { limit: 1000, commitment: "confirmed", ...(before ? { before } : {}) }]);
+      rows.push(...part);
+      if (part.length < 1000 || (part.at(-1)?.blockTime ?? Infinity) < dayStart) break;
+      before = part.at(-1).signature;
+    }
+    history = rows;
+    return rows;
+  };
+  if (!memo && rpc && (memoSig || (keepers.length && proof?.day))) {
+    try {
+      if (!memoSig) {
+        const rows = await scanHistory();
+        const found = rows.filter((r) => (r.err === null || r.err === undefined) && arch.memosOfSignatureRow(r).some((t) => arch.parseArchiveMemo(t)?.day === proof.day));
+        if (found.length !== 1) say(false, "the day's digest memo is found on chain", `${found.length} successful digest memos for ${proof.day} in the keeper's history (exactly one is required)`);
+        else memoSig = found[0].signature;
+      }
+      if (memoSig) {
+        const tx = await rpcCall("getTransaction", [memoSig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+        const auth = arch.authenticateMemoTx(tx, keepers);
+        say(auth.ok, "the digest memo is a successful transaction signed by the house keeper", auth.detail);
+        if (auth.ok) {
+          memo = auth.memo;
+          authenticated = true;
+          if (proof?.day) {
+            const hist = await scanHistory();
+            const u = arch.checkDayMemoChain(hist, proof.day, memoSig, memo);
+            say(u.ok, "exactly one digest memo exists for that day and the days chain", u.detail);
+            if (u.note) note(u.note);
+            if (!u.ok) authenticated = false;
+          }
+        }
+      }
+    } catch (e) {
+      say(false, "the digest memo could be read and authenticated", e.message);
+    }
+  }
+  if (!proofFile || !memo) { if (!lines.some((l) => l.startsWith("FAIL") && /memo/.test(l))) say(false, "the archive digest check needs --proof and an authenticated memo (--memo-tx with --rpc and a pinned keeper; --memo/--memo-file only with --allow-unauthenticated-memo)"); }
   else {
     const w = json(archiveFile);
-    const res = verifyArchiveWindow(w, json(proofFile), memo);
+    const res = arch.verifyArchiveWindow(w, proof, memo);
     say(res.ok, "archive: the saved window is in the daily digest posted on chain", res.detail);
     say(w.channel === bundle.channel && Number(w.windowId) === Number(bundle.windowId), "the archive is the same window as the bundle");
+    if (!authenticated) note("the memo text was NOT authenticated against the chain: this only shows the window matches that text, not that the house keeper posted it");
   }
 }
 

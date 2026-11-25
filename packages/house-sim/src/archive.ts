@@ -62,3 +62,70 @@ export function verifyArchiveWindow(window: ArchivedWindow, proof: ArchiveProof,
   if (memo.root !== root) return { ok: false, step: "memo", detail: "the day's root is not the one posted on chain" };
   return { ok: true, detail: `window ${window.channel}:${window.windowId} is in the ${memo.day} archive digest posted on chain (${memo.count} windows)` };
 }
+
+/* ---------------- authenticating the memo (who posted it, did it land, is it the only one) ---------------- */
+
+export const ARCHIVE_MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+
+/** The slice of a `getTransaction(..., {encoding: "jsonParsed"})` result these checks read. */
+export interface ParsedMemoTx {
+  meta?: { err?: unknown } | null;
+  transaction?: { message?: { accountKeys?: ({ pubkey?: string; signer?: boolean } | string)[]; instructions?: { program?: string; programId?: string; parsed?: unknown }[] } };
+}
+/** A row of `getSignaturesForAddress` (the memo field reads `[<len>] <text>`, several memos joined by `; `). */
+export interface SignatureRow { signature: string; err?: unknown; memo?: string | null }
+
+/** The memo text(s) a getSignaturesForAddress row carries. */
+export function memosOfSignatureRow(row: SignatureRow): string[] {
+  if (!row.memo) return [];
+  return String(row.memo).split("; ").map((m) => m.replace(/^\[\d+\]\s/, ""));
+}
+
+/**
+ * The digest memo of a transaction, accepted only when the transaction SUCCEEDED, carries exactly one SPL Memo instruction, and was signed by one of
+ * `keepers` (the house keeper, pinned from outside the relay: a --keeper flag or the stream's operator/authority read from the chain). Anyone can post a memo
+ * with any text from any wallet, so the text alone proves nothing.
+ */
+export function authenticateMemoTx(tx: ParsedMemoTx | null | undefined, keepers: string[]): { ok: boolean; memo?: string; signer?: string; detail: string } {
+  if (!tx) return { ok: false, detail: "the memo transaction was not found on this cluster" };
+  if (tx.meta?.err !== null && tx.meta?.err !== undefined) return { ok: false, detail: "the memo transaction FAILED on chain, it is not a posted digest" };
+  const memos = (tx.transaction?.message?.instructions ?? []).filter((i) => i.program === "spl-memo" || i.programId === ARCHIVE_MEMO_PROGRAM);
+  if (memos.length !== 1) return { ok: false, detail: `the transaction has ${memos.length} memo instructions (exactly one is required)` };
+  const text = memos[0]!.parsed;
+  if (typeof text !== "string") return { ok: false, detail: "the memo instruction is not text" };
+  if (!keepers.length) return { ok: false, detail: "no house keeper is pinned (--keeper, or the stream's operator from the chain), so the memo's signer cannot be checked" };
+  const signers = (tx.transaction?.message?.accountKeys ?? []).filter((k) => typeof k !== "string" && k.signer).map((k) => (k as { pubkey?: string }).pubkey);
+  const signer = signers.find((s) => s && keepers.includes(s));
+  if (!signer) return { ok: false, detail: `the memo was not signed by the house keeper (signers: ${signers.join(", ") || "none"})` };
+  return { ok: true, memo: text, signer, detail: `memo signed by the house keeper ${signer}` };
+}
+
+/**
+ * Over the keeper's own signature history: exactly one successful digest memo for `day` may exist, and it must be `signature`; and when the previous day's
+ * memo is in the scanned history, the memo's prevRoot must be that day's root (the days form a chain: a re-posted or forked day is visible). `rows` is the
+ * keeper's getSignaturesForAddress history (newest first), as far as it was scanned.
+ */
+export function checkDayMemoChain(rows: SignatureRow[], day: string, signature: string, memoText: string): { ok: boolean; detail: string; note?: string } {
+  const digests: { signature: string; memo: NonNullable<ReturnType<typeof parseArchiveMemo>> }[] = [];
+  for (const r of rows) {
+    if (r.err !== null && r.err !== undefined) continue;
+    for (const t of memosOfSignatureRow(r)) { const m = parseArchiveMemo(t); if (m) digests.push({ signature: r.signature, memo: m }); }
+  }
+  const forDay = digests.filter((d) => d.memo.day === day);
+  if (forDay.length !== 1) return { ok: false, detail: `the house keeper posted ${forDay.length} successful digest memos for ${day} (exactly one is required)` };
+  if (forDay[0]!.signature !== signature) return { ok: false, detail: `the only digest memo of ${day} in the keeper's history is another transaction (${forDay[0]!.signature})` };
+  const mine = parseArchiveMemo(memoText);
+  if (!mine) return { ok: false, detail: "the memo is not an onair-archive-v1 digest" };
+  const before = digests.filter((d) => d.memo.day < day).sort((a, b) => (a.memo.day < b.memo.day ? 1 : -1));
+  if (before.length) {
+    if (mine.prevRoot !== before[0]!.memo.root) return { ok: false, detail: `the memo's prevRoot is not the root of the previous digest (${before[0]!.memo.day}): the day chain is broken` };
+    return { ok: true, detail: `the only digest memo of ${day}; it chains to ${before[0]!.memo.day}` };
+  }
+  return { ok: true, detail: `the only digest memo of ${day} in the scanned history`, note: mine.prevRoot === "0".repeat(64) ? "no earlier digest in the scanned history (prevRoot is the zero root: the first day)" : "no earlier digest in the scanned history to check prevRoot against" };
+}
+
+/** The outcome the house's replay must end in: the verdict's ORIGINAL outcome once a dispute overturned it, else the verdict's outcome. */
+export function houseSignedOutcome(v: { status: number; outcome: number; original_outcome?: number }): "YES" | "NO" | "VOID" | "" {
+  const code = v.status === 4 && Number(v.original_outcome ?? 0) ? Number(v.original_outcome) : Number(v.outcome);
+  return (["", "YES", "NO", "VOID"][code] ?? "") as "YES" | "NO" | "VOID" | "";
+}

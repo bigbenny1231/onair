@@ -57,13 +57,13 @@ describe("scripts/verify-window.mjs", () => {
     // leaf is index 1; its sibling is index 0 (on the left)
     const proof = { leaf, root, day: "2026-11-25", path: [{ hash: bytesToHex(sha256(Uint8Array.of(0), hexToBytes(other))), left: true }] };
     const memo = `onair-archive-v1 2026-11-25 2 ${root} ${"00".repeat(32)}`;
-    const ok = run("--bundle", bundle, "--chain", put("chain2.json", chain), "--archive", put("win.json", win), "--proof", put("proof.json", proof), "--memo", memo);
+    const ok = run("--bundle", bundle, "--chain", put("chain2.json", chain), "--archive", put("win.json", win), "--proof", put("proof.json", proof), "--memo", memo, "--allow-unauthenticated-memo");
     expect(ok.stdout).toMatch(/archive: the saved window is in the daily digest/);
     expect(ok.status).toBe(0);
-    const changed = run("--bundle", bundle, "--chain", put("chain3.json", chain), "--archive", put("win2.json", { ...win, events: [{ type: "phase", phase: "tampered" }] }), "--proof", put("proof2.json", proof), "--memo", memo);
+    const changed = run("--bundle", bundle, "--chain", put("chain3.json", chain), "--archive", put("win2.json", { ...win, events: [{ type: "phase", phase: "tampered" }] }), "--proof", put("proof2.json", proof), "--memo", memo, "--allow-unauthenticated-memo");
     expect(changed.status).toBe(1);
     expect(changed.stdout).toMatch(/changed/);
-    const wrongMemo = run("--bundle", bundle, "--chain", put("chain4.json", chain), "--archive", put("win3.json", win), "--proof", put("proof3.json", proof), "--memo", `onair-archive-v1 2026-11-25 2 ${"22".repeat(32)} ${"00".repeat(32)}`);
+    const wrongMemo = run("--bundle", bundle, "--chain", put("chain4.json", chain), "--archive", put("win3.json", win), "--proof", put("proof3.json", proof), "--memo", `onair-archive-v1 2026-11-25 2 ${"22".repeat(32)} ${"00".repeat(32)}`, "--allow-unauthenticated-memo");
     expect(wrongMemo.status).toBe(1);
     expect(wrongMemo.stdout).toMatch(/not the one posted on chain/);
   }, 600_000);
