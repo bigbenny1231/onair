@@ -142,5 +142,9 @@ describe("Grade F cross-check feed: the relay records the creator's signed score
     expect(list).toHaveLength(8);
     expect(scoreForSettle(list, 15)?.seq).toBe(14);
     expect(scoreForSettle(list, 10)).toBeUndefined();
+    // fin-off2: only an event AFTER the call's own event counts (the previous match's final is below it)
+    expect(scoreForSettle(list, 15, 14)).toBeUndefined();
+    expect(scoreForSettle(list, 15, 13)?.seq).toBe(14);
+    expect(scoreForSettle(list, 25, 20)?.seq).toBe(24);
   });
 });

@@ -43,9 +43,13 @@ export function rememberScore(list: ScoreEvent[], ev: ScoreEvent): void {
   while (list.length > MAX_SCORES) list.shift();
 }
 
-/** The score event the settle at `settleSeq` stands on: the highest seq below it. */
-export function scoreForSettle(list: ScoreEvent[], settleSeq: number): ScoreEvent | undefined {
+/**
+ * The score event the settle at `settleSeq` stands on: the highest seq below it and ABOVE the call's own event (`callSeq`, the settle's first leaf). The lower
+ * bound is the call opening: the previous match's final (an event from before the call was opened) is not this call's scoreboard, so an honest call is never
+ * judged against it.
+ */
+export function scoreForSettle(list: ScoreEvent[], settleSeq: number, callSeq = -1): ScoreEvent | undefined {
   let best: ScoreEvent | undefined;
-  for (const x of list) if (x.seq < settleSeq && (!best || x.seq > best.seq)) best = x;
+  for (const x of list) if (x.seq < settleSeq && x.seq > callSeq && (!best || x.seq > best.seq)) best = x;
   return best;
 }

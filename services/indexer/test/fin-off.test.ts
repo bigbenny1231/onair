@@ -54,13 +54,20 @@ describe("parseFeedEvent / verifyFeedSig", () => {
     expect(verifiedFeed(v, undefined, 0)).toBeNull();
     expect(verifiedFeed(undefined, feedKey, 0)).toBeNull();
   });
+  it("verifiedFeed drops an event from before the call opened (the previous match's final), with 5 s of clock slack (fin-off2)", () => {
+    const v = { message: GOLD.rl, signature: sigOf(GOLD.rl) }; // atMs 1700000000005
+    expect(verifiedFeed(v, feedKey, 1700000100, 1700000000)).toMatchObject({ home: 3 }); // opened just before the event: kept
+    expect(verifiedFeed(v, feedKey, 1700000100, 1700000004)).toMatchObject({ home: 3 }); // inside the slack
+    expect(verifiedFeed(v, feedKey, 1700000100, 1700000030)).toBeNull(); // the call opened 30 s AFTER the event: it is the previous match's
+    expect(verifiedFeed(v, feedKey, 0, 0)).toMatchObject({ home: 3 }); // unknown opening: no lower bound
+  });
 });
 
-function fakeDb(opts: { calls: string[]; settled: { subject: string; grade: number }[] }) {
+function fakeDb(opts: { calls: string[]; openedAt?: number; settled: { subject: string; grade: number }[] }) {
   const meta = new Map<string, Json>();
   const feedSigs = new Map<string, { feed_key: string }>();
   const db = {
-    async account(a: string): Promise<AccountRow | null> { return opts.calls.includes(a) ? { address: a, program: "x", name: "Call", data: {}, lamports: 1, slot: 1 } : null; },
+    async account(a: string): Promise<AccountRow | null> { return opts.calls.includes(a) ? { address: a, program: "x", name: "Call", data: opts.openedAt ? { opened_at: String(opts.openedAt) } : {}, lamports: 1, slot: 1 } : null; },
     async accountsByName() { return []; },
     async events() {
       return opts.settled.map((s, i) => ({ signature: `sig${i}`, seq: 0, ix_index: 0, slot: 10 + i, block_time: 1, program: "onair_proof", name: "VerdictSettled", status: "confirmed", data: { verdict_subject: s.subject, grade: s.grade, outcome: 1, status: 1, mode: 0, evidence_root: "aa", settled_at: "1700000001", dispute_ends_at: "1700000601", creator: "Cr" } }));
@@ -88,6 +95,19 @@ describe("feed_checks carries the creator's verified scoreboard", () => {
     expect(by[b]).toBeNull();
     expect(by[c]).toBeNull();
     expect(by[d]).toBeNull();
+  });
+});
+
+describe("feed_checks and call proof use only an event from after the call opened (fin-off2)", () => {
+  it("a scoreboard recorded before the call's opening is not served for it", async () => {
+    const a = (await generateKeyPairSigner()).address, b = (await generateKeyPairSigner()).address;
+    for (const [openedAt, expected] of [[1700000000, true], [1700000050, false]] as const) {
+      const { db, meta, feedSigs } = fakeDb({ calls: [a, b], openedAt, settled: [a].map((subject) => ({ subject, grade: 0 })) });
+      meta.set(`${FEED_VALUE_KIND}:${a}`, { message: GOLD.rl, signature: sigOf(GOLD.rl) });
+      feedSigs.set(a, { feed_key: feedKey });
+      const rows = await new Views(db).feedChecks(0, 10);
+      expect(!!rows[0]!.feed).toBe(expected);
+    }
   });
 });
 

@@ -528,7 +528,8 @@ export class BridgeHub {
       return;
     }
     const leafMessages = f.leaves.map((q) => Buffer.from(s.checker.messages.get(q) ?? new Uint8Array(0)).toString("hex"));
-    const score = scoreForSettle(s.scores, f.seq);
+    // the call's own event is the first leaf: a score event from before the call was opened is the previous match's, not this call's scoreboard
+    const score = scoreForSettle(s.scores, f.seq, f.leaves[0] ?? -1);
     const d: SettleDelivery = { creator: creatorId, feedKey, sessionId: key.split(":")[1]!, frame: f, at: this.now(), leafMessages, ...(score ? { feed: { message: score.msg, signature: score.sig } } : {}) };
     let added: ReturnType<SettleStore["add"]>;
     try {

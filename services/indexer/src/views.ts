@@ -109,14 +109,17 @@ export const FEED_VALUE_KIND = "feed_value";
 
 /**
  * The scoreboard a stored feed value claims, only when its signature verifies under `feedKey` (the key that signed the call's
- * on-chain settle) and the event it comes from is not later than the settle (`settledAtS`, unix s, with 60 s of clock slack).
+ * on-chain settle) and the event it comes from is not later than the settle (`settledAtS`, unix s, with 60 s of clock slack) and not earlier than the call's
+ * opening (`openedAtS`, 5 s of slack; 0 = unknown, no lower bound).
  */
-export function verifiedFeed(v: Json | undefined, feedKey: string | undefined, settledAtS: number): Json | null {
+export function verifiedFeed(v: Json | undefined, feedKey: string | undefined, settledAtS: number, openedAtS = 0): Json | null {
   if (!v || !feedKey) return null;
   const message = String(v.message ?? "");
   const parsed = parseFeedEvent(message);
   if (!parsed || !verifyFeedSig(feedKey, message, String(v.signature ?? ""))) return null;
   if (settledAtS > 0 && parsed.atMs > (settledAtS + 60) * 1000) return null;
+  // and not from before the call was opened (the previous match's final): 5 s of clock slack between the Bridge's clock and the chain's
+  if (openedAtS > 0 && parsed.atMs < (openedAtS - 5) * 1000) return null;
   return { home: parsed.home, away: parsed.away, label: parsed.label, game: parsed.game, kind: parsed.kind, seq: parsed.seq, atMs: parsed.atMs, abandoned: parsed.abandoned, message, signature: String(v.signature), feedKey };
 }
 
@@ -516,7 +519,7 @@ export class Views {
     const [frames] = await this.db.accountsByName("FrameRoot", "AND data->>'subject' = $2", [callId]);
     const [win] = await this.db.accountsByName("Commitment", "AND data->>'subject' = $2 AND (data->>'kind')::int = 2", [callId]);
     const feed = await this.db.feedSig(callId);
-    const feedValue = feed ? verifiedFeed((await this.db.meta(FEED_VALUE_KIND, [callId])).get(callId), feed.feed_key, 0) : null;
+    const feedValue = feed ? verifiedFeed((await this.db.meta(FEED_VALUE_KIND, [callId])).get(callId), feed.feed_key, 0, n(call?.data.opened_at)) : null;
     const panels = v ? await this.db.accountsByName("Panel", "AND data->>'verdict' = $2", [v.address]) : [];
     const settled = (await this.db.events("name = 'VerdictSettled' AND data->>'verdict_subject' = $1", [callId], 1))[0];
     // lapse_review / lapse_dispute: no panel was drawn LAPSE_SECS after one became necessary.
@@ -836,6 +839,7 @@ export class Views {
     for (const e of rows) {
       const subject = String(e.data.verdict_subject);
       const sig = typeof this.db.feedSig === "function" ? await this.db.feedSig(subject) : null;
+      const openedAt = n((await this.db.account(subject))?.data.opened_at);
       out.push({
         subject,
         outcome: n(e.data.outcome),
@@ -847,7 +851,7 @@ export class Views {
         creator: String(e.data.creator),
         signature: e.signature,
         slot: e.slot,
-        feed: verifiedFeed(recorded.get(subject), sig?.feed_key, n(e.data.settled_at)),
+        feed: verifiedFeed(recorded.get(subject), sig?.feed_key, n(e.data.settled_at), openedAt),
       });
     }
     return out;
