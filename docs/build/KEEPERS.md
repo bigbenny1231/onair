@@ -128,9 +128,13 @@ derives the same vault, requires the pool account to exist and be owned by cp-am
 that it names the same pool and vault (a mismatch binds nothing). The vault is read from chain (token program owned, mint, owner = the cp-amm pool authority) and
 `bind_damm_vault` is sent with `dbc_config` = the coin's config. A coin that has not migrated is looked at again every 10 minutes; DAMM v1 coins are skipped for good.
 If a cluster's DAMM v2 uses other config accounts than the table, the bind is refused on chain: `scripts/chain/devnet-preflight.mjs` (a step of devnet-bootstrap before
-any write) checks that they exist with the content DBC's migration needs.
+any write) checks that they exist with the content DBC's migration needs. It is a hard gate: run it by hand first (`node scripts/chain/devnet-preflight.mjs`) so a cluster
+with other configs is found before a bootstrap run is started.
 
-**Dispute panels (R3-1).** An OPEN dispute's panel is drawn first thing in every pass (phase `disputes`), the moment its committed slot has passed; a slot hash that aged
+**Seed claims.** A `claim_seed_dispute` that fails for a reason other than the program's final answers is retried with backoff (30 s doubling, at most 1 h) and raises one alert after 6 failed
+tries in a row (`keeper ALERT:` in the log, or `KeeperOptions.alert`); the call's sweep and close stay held until the claim lands or is provably not owed.
+
+**Dispute panels (R3-1).** Only OPEN disputes are read (a memcmp on `Dispute.status`; ruled ones are kept 120 days and never walked). An OPEN dispute's panel is drawn first thing in every pass (phase `disputes`), the moment its committed slot has passed; a slot hash that aged
 out is recommitted at once, even when the lapse is due. The keeper lapses a dispute (`lapse_dispute`, VOID with no slash) only when the program itself answered
 `NotEnoughResolvers`, never on a transport error or any other refusal. A lapse that someone else sends after 6 h with no panel drawn is only possible when nobody drew one.
 

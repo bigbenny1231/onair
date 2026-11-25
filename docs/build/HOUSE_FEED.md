@@ -226,8 +226,9 @@ the gateway's hash-chained decision log as its own witness copy has it (`bind.at
 `"ONAIR/HOUSE/ATTESTHEAD/v1" || u64 seq || [32] h`. The head is therefore on chain before the window's first LLM move is decided: a gateway whose log was
 rewritten or truncated cannot later show the same head, and anyone who audits the gateway's log can compare it. Each attestation in the bundle carries the log line that fixed
 it (`log: {seq, prev, h}`, unsigned metadata); `verify()` requires, with a pinned call, that a bundle with attestations has the head, that the head's recomputed anchor is
-the chain's (`expectedOpenAnchor`), and that every attestation's `log.seq` is greater than the head's and increases in play order. A window with another head, none, or a move decided before the head
-fails. No program change: it is the same single `commit_questions` commitment.
+the chain's (`expectedOpenAnchor`), and that every attestation's log record is consistent: the gateway decides each (position, game so far) ONCE and answers a repeated position (every game's first move,
+common openings) with its ORIGINAL record, issued before the window's head, so a record at or below the head is accepted as that earlier decision (it is inside the committed log), while every record ABOVE
+the head must come after it and in play order, and no two plies share a record. A window with another head, none, or a new move decided out of order fails. No program change: it is the same single `commit_questions` commitment.
 
 ## Verifying a window yourself (`scripts/verify-window.mjs`)
 
@@ -235,14 +236,19 @@ An offline verifier that trusts nothing the operator serves:
 
 ```
 node scripts/verify-window.mjs --bundle bundle.json --rpc https://api.devnet.solana.com --call <call address> \
-  [--archive window.json --proof proof.json (--memo "<text>" | --memo-file f | --memo-tx <signature>)] [--expected-attest-key <hex>]
+  [--archive window.json --proof proof.json [--memo-tx <signature>] [--keeper <house keeper address>]] [--expected-attest-key <hex>]
 node scripts/verify-window.mjs --bundle bundle.json --chain chain.json      # after reading the chain's facts yourself
 ```
 
 With `--rpc` it reads the Call (lock time, drand round, question hash, window commitment), the stream's creator (the pinned house feed key), the config-root commitment, the
 single open-anchor commitment between `open_call` and `lock_call`, the verdict (evidence root and outcome) and, for Higher or Lower, the pack seed round, then runs the same
 `verify()` as the web app against them (`pinned` or not, and the trust label). With `--archive`, `--proof` and the daily digest memo it also checks the saved relay archive
-of the window against the digest on chain (the window must hash to its leaf, the path must reach the day's root, the root must be the memo's). It prints one line per check
+of the window against the digest on chain (the window must hash to its leaf, the path must reach the day's root, the root must be the memo's). The memo is AUTHENTICATED: its transaction
+must have succeeded, carry exactly one memo, be signed by the house keeper (`--keeper`, repeatable and pinned by you; with `--rpc` the call's stream operator and authority from the chain),
+and be the only successful digest memo of that day in the keeper's history, whose `prevRoot` must be the previous day's root. Without `--memo-tx` the script finds it in the keeper's history.
+A memo copied as text (`--memo`, `--memo-file`) is refused unless `--allow-unauthenticated-memo` says you accept that it only proves the window matches that text. For a verdict a dispute
+overturned, the replay is compared with the house's ORIGINAL outcome (`original_outcome`), the one the house signed; a Higher or Lower pack's seed is pinned to the call its seed names
+(`seed.call`), and the first pack after a restart (no earlier call) replays fine and is reported as "pack seed not pinned". It prints one line per check
 and exits 0 only when every requested check passed. `--chain` takes the same facts as JSON (see the header of the script) for a verifier that reads them another way.
 
 ## Void rate (P4-05)

@@ -59,6 +59,17 @@ CU in LiteSVM: about 15.2k.
 | `GET /calls/:callId/clip` | 12 s MP4, `x-clip-sha256` header |
 | `POST /streams`, `GET/DELETE /streams/:id`, `POST /calls`, `POST /calls/:id/close` | Bearer `PROOF_WORKER_TOKEN` |
 
+## Who the payer covers (fin-off2)
+
+Every Studio call the worker accepts costs its payer one `commit_frames` transaction. Free coverage needs a REAL on-chain creator bond: the creator's `bond[real]` must be at least
+`PROOF_PAYER_MIN_BOND_LAMPORTS` (default 0.1 SOL; 0 = everyone is covered, for a localnet), so a farm of wallets costs real stake (locked for the bond cooldown, slashable) instead of nothing,
+and a Play-points bond never counts. Bonded creators share `PROOF_PAYER_DAILY_LAMPORTS`, one wallet at most `PROOF_PAYER_WALLET_SHARE` (default 0.2) of it. A creator WITHOUT such a bond is not
+refused: `GET /studio/config` publishes `{payer, callFeeLamports, minBondLamports}`, the creator prepays from its own wallet (one system transfer to the payer, any number of calls) and posts the
+signature (`POST /studio/credit`, signed `add_credit` {feeTx}); the worker checks on chain that it succeeded, came FROM that wallet and went TO the payer, credits it once (a signature counts
+once, credits survive a restart), and each `open_call` spends `callFeeLamports` of it. Prepaid calls cost the payer nothing net, so they never touch the day's budget and unbonded wallets cannot
+lock anyone out. An `open_call` without credit answers `credit_required: ...`; the Studio's host console shows the waiting calls and a "Pay for 20 calls" button. With no separate payer
+keypair the first feed key is the payer.
+
 ## Tests
 - `cd services/proof-worker && npm test`: 43 tests, one skipped until `idls/onair_proof.json` is on the branch (it checks the hand codec against the IDL; it passes against the wave1b IDL) (Merkle and proofs, JPEG splitting, real ffmpeg on a
   synthetic testsrc stream, clips, codec bytes, retry and recovery, LiveKit source against fakes, HTTP API).
