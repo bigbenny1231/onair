@@ -516,13 +516,17 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // P6-05: the pack is sealed and written to this device BEFORE the commit transaction. The wallet's key signature is asked first: if it is refused (or
       // storage is unusable) nothing is sent, so a committed root can never be left without its answers.
       const before = { pack, packOwner, unlocked };
+      // the previous pack's stored copy, put back if this commit does not happen (it may be the only copy of its answers on this device)
+      let previousRaw: string | null = null;
+      try { previousRaw = storage?.getItem(packKey()) ?? null; } catch { /* storage blocked */ }
+      const restoreStored = () => { try { storage?.setItem(packKey(), previousRaw ?? ""); } catch { /* ignore */ } };
       pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: "", calls: {} };
       packOwner = owner; unlocked = { seed, answers: qs.map((q) => q.answer) };
-      try { await persistPack({ strict: true, backup: false }); } catch (e) { ({ pack, packOwner, unlocked } = before); throw e; }
+      try { await persistPack({ strict: true, backup: false }); } catch (e) { restoreStored(); ({ pack, packOwner, unlocked } = before); throw e; }
       let tx;
       try { tx = await port.commitPack({ subject, root }); } catch (e) {
-        // not committed: take the sealed draft back out of storage
-        try { storage?.setItem(packKey(), ""); } catch { /* ignore */ }
+        // not committed: take the sealed draft back out of storage and keep the previous pack
+        restoreStored();
         ({ pack, packOwner, unlocked } = before); throw e;
       }
       pack.tx = tx.signature;
