@@ -128,6 +128,7 @@ fn setup(feed_key: Pubkey) -> (LiteSVM, Keypair) {
         &[],
     ));
     bond(&mut svm, &auth, 0, 1_000 * PTS_UNIT);
+    use_zero_cluster_tag(&mut svm);
     (svm, auth)
 }
 

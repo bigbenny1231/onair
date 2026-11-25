@@ -146,7 +146,10 @@ pub fn init_core_proof(svm: &mut LiteSVM) -> Stack {
     let cfg: onair_core::Config = fetch(svm, &p::config());
     assert_eq!(cfg.calls_caller, p::calls_caller(), "core caches the real onair_calls CALLER_AUTH");
     assert_eq!(cfg.proof_caller, p::proof_caller(), "core caches the real onair_proof CALLER_AUTH");
-    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false, cluster_tag: [0u8; 32], grant_pass: true }
+    // N7: initialize derives a non-zero cluster tag; the settle messages the helpers sign carry the one on chain.
+    let proof_cfg: onair_proof::ProofConfig = fetch(svm, &p::proof_config());
+    assert_ne!(proof_cfg.cluster_tag, [0u8; 32], "onair_proof initialize derives a cluster tag");
+    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false, cluster_tag: proof_cfg.cluster_tag, grant_pass: true }
 }
 
 /// P1-01: creates the Real-mode resolver pool (registry + wSOL stake vault) once; the native mint must exist.

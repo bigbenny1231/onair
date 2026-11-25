@@ -663,9 +663,9 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     env.warp(link.end_ts + onair_markets::MARKET_STALE_SECS - 1 - now);
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "NotStale");
     env.warp(1);
-    // Any verdict, even a provisional one, goes through resolve instead.
+    // Any verdict, even a provisional one, goes through resolve instead. (P1-02: this late only a VOID verdict can still be written.)
     let saved = env.svm.clone();
-    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::PROVISIONAL);
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "VerdictInFlight");
     env.svm = saved;
     // The verdict address is checked.
@@ -678,7 +678,7 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     assert_eq!((link.status, link.outcome, link.void_at), (status::VOID, onair_proof::outcome::VOID, env.now()));
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "NotOpen");
     // A verdict written later can no longer resolve it.
-    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
     env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotOpen");
     // The holder refunds at 0.5; the window runs from the void, not the end.
     let yes = env.balance(&y);
