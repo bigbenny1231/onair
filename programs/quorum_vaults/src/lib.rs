@@ -100,7 +100,13 @@ pub const QUORUM_MAX_STEP_BPS: u16 = 2_500;
 /// P2-02: while withdrawals are queued, a solo mark may raise NAV at most this share of base NAV per drift window.
 pub const SOLO_UP_QUEUED_BPS: u16 = 50;
 /// P2-02: after a mark-down, deposits are priced at the pre-mark NAV for this long (no buying in at a rogue low mark).
+/// The premium over NAV that the anchor charges decays linearly to zero over this long (NF-3), and a further
+/// mark-down re-anchors from the decayed value, so slow drift never keeps deposits priced at a stale high NAV.
 pub const DEPOSIT_ANCHOR_SECS: i64 = 86_400;
+/// NF-4: quorum marks are also bounded cumulatively: within one window nav_adjust stays within QUORUM_WINDOW_BPS of base
+/// NAV of where it was when the window began (per-step cap alone allowed +/-25% every 300 s).
+pub const QUORUM_DRIFT_WINDOW: i64 = 86_400;
+pub const QUORUM_WINDOW_BPS: u16 = 2_500;
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_REAL: u8 = 1;
 /// Native mint (wrapped SOL), the only mint a Real-mode vault takes.
@@ -161,6 +167,10 @@ pub struct Vault {
     /// NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this).
     pub nav_anchor: u64,
     pub nav_anchor_at: i64,
+    // ---- appended (P2/P3 round 2, NF-4) ----
+    /// nav_adjust when the current quorum-mark window started, and when it started.
+    pub quorum_anchor_adjust: i64,
+    pub quorum_anchor_at: i64,
 }
 
 impl Vault {
@@ -172,20 +182,25 @@ impl Vault {
     pub fn exit_nav(&self) -> Result<u64> {
         Ok(self.nav()?.saturating_sub(self.exit_discount))
     }
-    /// NAV that deposits are priced at: not below the pre-mark-down NAV for a day after a mark-down.
+    /// NAV that deposits are priced at: after a mark-down, the pre-mark NAV, with the premium over the current NAV
+    /// decaying linearly to zero over `DEPOSIT_ANCHOR_SECS` (NF-3).
     pub fn deposit_nav(&self, now: i64) -> Result<u64> {
-        let nav = self.nav()?;
-        if self.nav_anchor_at > 0 && now.saturating_sub(self.nav_anchor_at) < DEPOSIT_ANCHOR_SECS {
-            Ok(nav.max(self.nav_anchor))
+        Ok(self.anchored_nav(now, self.nav()?))
+    }
+    fn anchored_nav(&self, now: i64, nav: u64) -> u64 {
+        let el = now.saturating_sub(self.nav_anchor_at);
+        if self.nav_anchor_at > 0 && el < DEPOSIT_ANCHOR_SECS && self.nav_anchor > nav {
+            let premium = (self.nav_anchor - nav) as u128;
+            nav + (premium * (DEPOSIT_ANCHOR_SECS - el.max(0)) as u128 / DEPOSIT_ANCHOR_SECS as u128) as u64
         } else {
-            Ok(nav)
+            nav
         }
     }
-    /// Remember the NAV before a mark that lowered it.
+    /// Remember the NAV before a mark that lowered it. A further mark-down re-anchors from the decayed premium (it
+    /// never extends an older, higher anchor), so only recent, rapid marks accumulate.
     fn note_mark(&mut self, nav_before: u64, nav_after: u64, now: i64) {
         if nav_after < nav_before {
-            let active = self.nav_anchor_at > 0 && now.saturating_sub(self.nav_anchor_at) < DEPOSIT_ANCHOR_SECS;
-            self.nav_anchor = if active { self.nav_anchor.max(nav_before) } else { nav_before };
+            self.nav_anchor = self.anchored_nav(now, nav_before);
             self.nav_anchor_at = now;
         }
     }
@@ -546,16 +561,75 @@ pub mod quorum_vaults {
             // min(worth at request, worth now): a mark that raised NAV after the request cannot be cashed out by it.
             // P2-01: lent-out funds are priced with the exit haircut; the haircut stays in the vault.
             let assets = vm::assets_for_shares(req.shares, supply, v.exit_nav()?).ok_or(VaultError::MathOverflow)?.min(req.assets_cap);
-            if assets > v.free {
-                break;
-            }
-            // P2-01: utilisation gate: an exit that would leave free funds under MIN_FREE_BPS of the remaining NAV waits
-            if req.shares > 0 {
-                let free_after = (v.free - assets) as u128;
-                let nav_after = nav.saturating_sub(assets) as u128;
-                if free_after * (vm::BPS as u128) < nav_after * MIN_FREE_BPS {
+            // P2-01 / NF-5: the most this crank can pay without taking free funds under MIN_FREE_BPS of the remaining NAV:
+            // free - a >= MIN_FREE * (nav - a)  <=>  a <= (free*BPS - nav*MIN_FREE) / (BPS - MIN_FREE).
+            let headroom = {
+                let num = (v.free as u128) * (vm::BPS as u128);
+                let sub_ = (nav as u128) * MIN_FREE_BPS;
+                if num <= sub_ { 0u128 } else { ((num - sub_) / (vm::BPS as u128 - MIN_FREE_BPS)).min(v.free as u128) }
+            };
+            if req.shares > 0 && (assets as u128) > headroom {
+                // Partial fill: pay the share of the head request that fits, leave the rest queued (so an oversized
+                // request cannot freeze the queue: it drains as funds come back, and cancel stays the owner's).
+                let part = ((req.shares as u128) * headroom / (assets as u128)) as u64;
+                let part_assets = if part == 0 { 0 } else { (((assets as u128) * (part as u128)) / (req.shares as u128)) as u64 };
+                if part == 0 || part_assets == 0 {
                     break;
                 }
+                let signer: &[&[&[u8]]] = &[vault_seeds!(v)];
+                token_interface::burn(
+                    CpiContext::new_with_signer(
+                        token_program,
+                        Burn {
+                            mint: ctx.accounts.share_mint.to_account_info(),
+                            from: ctx.accounts.escrow.to_account_info(),
+                            authority: ctx.accounts.vault.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    part,
+                )?;
+                token_interface::transfer_checked(
+                    CpiContext::new_with_signer(
+                        token_program,
+                        TransferChecked {
+                            from: ctx.accounts.treasury.to_account_info(),
+                            mint: ctx.accounts.mint.to_account_info(),
+                            to: dest_ai.clone(),
+                            authority: ctx.accounts.vault.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    part_assets,
+                    ctx.accounts.mint.decimals,
+                )?;
+                ctx.accounts.share_mint.reload()?;
+                // rewrite the request with the remaining shares and a proportionally reduced cap
+                let mut left = req.clone();
+                left.shares = req.shares - part;
+                left.assets_cap = req.assets_cap - ((req.assets_cap as u128) * (part as u128) / (req.shares as u128)) as u64;
+                {
+                    let mut data = req_ai.try_borrow_mut_data()?;
+                    let mut w: &mut [u8] = &mut data[..];
+                    left.try_serialize(&mut w)?;
+                }
+                let v = &mut ctx.accounts.vault;
+                v.free = sub(v.free, part_assets)?;
+                v.queued_shares = sub(v.queued_shares, part)?;
+                emit!(WithdrawPartiallyProcessed {
+                    vault: v.key(),
+                    owner: req.owner,
+                    seq: req.seq,
+                    shares: part,
+                    assets: part_assets,
+                    remaining_shares: left.shares,
+                    nav_after: v.nav()?,
+                });
+                done += 1;
+                break;
+            }
+            if assets > v.free {
+                break;
             }
             let signer: &[&[&[u8]]] = &[vault_seeds!(v)];
             // a cancelled request has shares == 0: nothing to burn or pay, it only frees the queue slot
@@ -752,6 +826,12 @@ pub mod quorum_vaults {
                 require!(now.saturating_sub(v.nav_marked_at) >= MIN_MARK_INTERVAL, VaultError::MarkTooSoon);
                 let base = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, 0).ok_or(VaultError::MathOverflow)?;
                 require!(vm::mark_within(base, v.nav_adjust, p.adjust, QUORUM_MAX_STEP_BPS), VaultError::MarkTooLarge);
+                // NF-4: and within QUORUM_WINDOW_BPS of where the quorum-mark window started
+                if now.saturating_sub(v.quorum_anchor_at) >= QUORUM_DRIFT_WINDOW {
+                    v.quorum_anchor_adjust = v.nav_adjust;
+                    v.quorum_anchor_at = now;
+                }
+                require!(vm::mark_within(base, v.quorum_anchor_adjust, p.adjust, QUORUM_WINDOW_BPS), VaultError::MarkTooLarge);
                 let nav_after = vm::nav(v.free, v.reserved, v.outstanding, v.deployed, p.adjust).ok_or(VaultError::NegativeNav)?;
                 let nav_before = v.nav()?;
                 v.note_mark(nav_before, nav_after, now);

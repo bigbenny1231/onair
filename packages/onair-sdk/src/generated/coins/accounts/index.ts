@@ -12,5 +12,6 @@ export * from "./contribution";
 export * from "./creatorFund";
 export * from "./payeeApproval";
 export * from "./screening";
+export * from "./vetoStake";
 export * from "./vote";
 export * from "./voteLock";

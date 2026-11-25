@@ -66,9 +66,46 @@ export async function registerCoinIx(read: Reader, i: { creator: TransactionSign
 /** Meteora DAMM v2 (cp-amm): where a graduated DBC pool lives. The fee-claimer PDA owns the partner's position NFT there. */
 export const DAMM_V2_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
 
-/** A holder with >= 1% of the circulating supply cancels a passed spend vote inside its 48 h timelock (P3-01). */
-export async function vetoVoteIx(i: { vetoer: TransactionSigner; coin: Address; vote: Address; vetoerToken: Address }): Promise<Instruction> {
-  return ix.getVetoVoteInstruction({ coin: i.coin, vote: i.vote, vetoerToken: i.vetoerToken, vetoer: i.vetoer }, prog());
+/** The coin's bound DAMM base vault, if the admin or keeper bound it (NF-7): then it must be passed wherever circulating supply is counted. */
+async function dammVaultOf(read: Pick<Reader, "coin">, coin: Address): Promise<{ c: NonNullable<Awaited<ReturnType<Reader["coin"]>>>; dammVault: Address | undefined }> {
+  const c = await coinOrThrow(read, coin);
+  const v = (c as unknown as { dammBaseVault?: Address }).dammBaseVault;
+  return { c, dammVault: v && v !== (SYSTEM_PROGRAM_ADDR as Address) ? v : undefined };
+}
+
+/**
+ * NF-2: stakes `amount` (>= 1% of the live circulating supply, not the creator wallet) of the vetoer's base tokens against a passed spend
+ * vote inside its timelock. The tokens are locked in the vote's escrow (see releaseVetoIx); the vote is cancelled once the staked weight
+ * x 2 exceeds the yes tally.
+ */
+export async function vetoVoteIx(read: Pick<Reader, "coin">, i: { vetoer: TransactionSigner; coin: Address; vote: Address; amount: bigint }): Promise<Instruction> {
+  const { c, dammVault } = await dammVaultOf(read, i.coin);
+  return ix.getVetoVoteInstruction({
+    config: await pda.coins.config(), coin: i.coin, vote: i.vote, escrow: await pda.coins.voteEscrow(i.vote), stake: await pda.coins.vetoStake(i.vote, i.vetoer.address),
+    vetoerToken: await pda.ata(i.vetoer.address, c.baseMint, TOKEN_2022_PROGRAM), baseMint: c.baseMint, baseVault: await pda.dbc.baseVault(c.baseMint, c.pool), dammVault,
+    vetoer: i.vetoer, baseTokenProgram: TOKEN_2022_PROGRAM, amount: i.amount,
+  }, prog());
+}
+
+/** Returns a vetoer's staked tokens once the lock ran out (max(48 h, the config's max vote length) after the last stake) and closes the stake. */
+export async function releaseVetoIx(read: Pick<Reader, "coin">, i: { vetoer: TransactionSigner; coin: Address; vote: Address }): Promise<Instruction> {
+  const c = await coinOrThrow(read, i.coin);
+  return ix.getReleaseVetoInstruction({
+    vote: i.vote, escrow: await pda.coins.voteEscrow(i.vote), stake: await pda.coins.vetoStake(i.vote, i.vetoer.address),
+    vetoerToken: await pda.ata(i.vetoer.address, c.baseMint, TOKEN_2022_PROGRAM), baseMint: c.baseMint, vetoer: i.vetoer, baseTokenProgram: TOKEN_2022_PROGRAM,
+  }, prog());
+}
+
+/** Admin or keeper: binds the graduated coin's DAMM pool base-token vault (excluded from circulating supply, NF-7). */
+export async function bindDammVaultIx(i: { signer: TransactionSigner; coin: Address; baseMint: Address; dammVault: Address }): Promise<Instruction> {
+  return ix.getBindDammVaultInstruction({
+    config: await pda.coins.config(), coin: i.coin, dammVault: i.dammVault, dammPoolAuthority: await pda.pda(DAMM_V2_PROGRAM as Address, ["pool_authority"]), signer: i.signer,
+  }, prog());
+}
+
+/** Permissionless: books base tokens that reached holder_base outside the claim paths so the 25% spend cap sees them (NF-8). */
+export async function syncHolderBaseIx(i: { coin: Address }): Promise<Instruction> {
+  return ix.getSyncHolderBaseInstruction({ coin: i.coin, holderBase: await pda.coins.holderBase(i.coin) }, prog());
 }
 
 /** A backer votes on the fund's next milestone, weighted by their contribution (P3-01). The coin creator's wallet cannot. */
@@ -135,7 +172,7 @@ export async function createVoteIx(read: Pick<Reader, "coin">, i: { proposer: Tr
   const instruction = ix.getCreateVoteInstruction({
     config: await pda.coins.config(), coin: i.coin, vote, escrow: await pda.coins.voteEscrow(vote), baseMint: c.baseMint,
     // P3-04: quorum, payee bar and veto floors read the circulating supply: mint supply minus what the DBC pool's base vault still holds
-    baseVault: await pda.dbc.baseVault(c.baseMint, c.pool), fund,
+    baseVault: await pda.dbc.baseVault(c.baseMint, c.pool), dammVault: (c as unknown as { dammBaseVault?: Address }).dammBaseVault !== (SYSTEM_PROGRAM_ADDR as Address) ? (c as unknown as { dammBaseVault?: Address }).dammBaseVault : undefined, fund,
     // the creator needs no holder token account; the keeper is told apart on chain by its address, so a non-creator passes its own
     proposerToken: privileged ? undefined : await pda.ata(i.proposer.address, c.baseMint, TOKEN_2022_PROGRAM),
     proposer: i.proposer, baseTokenProgram: TOKEN_2022_PROGRAM,
@@ -163,8 +200,11 @@ export async function unlockVoteIx(read: Pick<Reader, "coin">, i: { voter: Trans
 }
 
 /** Permissionless: settles an ended vote (passed / failed). */
-export async function executeVoteIx(vote: Address): Promise<Instruction> {
-  return ix.getExecuteVoteInstruction({ config: await pda.coins.config(), vote }, prog());
+export async function executeVoteIx(read: Pick<Reader, "coin">, i: { coin: Address; vote: Address }): Promise<Instruction> {
+  const { c, dammVault } = await dammVaultOf(read, i.coin);
+  return ix.getExecuteVoteInstruction({
+    config: await pda.coins.config(), coin: i.coin, vote: i.vote, baseMint: c.baseMint, baseVault: await pda.dbc.baseVault(c.baseMint, c.pool), dammVault,
+  }, prog());
 }
 
 /** The coin's creator opens a fund: `goal` quote base units by `deadline` (unix s), released in 1 to 4 milestones whose bps sum to 10,000. Gives the fund address. */

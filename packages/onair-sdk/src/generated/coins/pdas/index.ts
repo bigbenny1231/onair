@@ -15,4 +15,5 @@ export * from "./holderBase";
 export * from "./holderFund";
 export * from "./lock";
 export * from "./screening";
+export * from "./stake";
 export * from "./vault";

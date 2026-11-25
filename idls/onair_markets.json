@@ -2133,6 +2133,21 @@
       "code": 6029,
       "name": "NotFunder",
       "msg": "only the market creator or the Onair admin may fund a market"
+    },
+    {
+      "code": 6030,
+      "name": "PoolPriceOutOfBand",
+      "msg": "a creator may top a market up only while the pool price is inside the 45% to 55% band"
+    },
+    {
+      "code": 6031,
+      "name": "TooManyCreatorDeposits",
+      "msg": "a creator makes at most MAX_CREATOR_DEPOSITS deposits into a market"
+    },
+    {
+      "code": 6032,
+      "name": "TopupWindowClosed",
+      "msg": "a creator may top a market up only in the first minutes after it opens"
     }
   ],
   "types": [
@@ -2739,6 +2754,14 @@
           {
             "name": "void_no",
             "type": "u64"
+          },
+          {
+            "name": "creator_deposits",
+            "docs": [
+              "NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most",
+              "`MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation."
+            ],
+            "type": "u8"
           }
         ]
       }
@@ -2958,6 +2981,17 @@
           },
           {
             "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
             "type": "i64"
           }
         ]

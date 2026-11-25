@@ -71,6 +71,13 @@ pub const MAX_CREATOR_SEED_REAL: u64 = 5_000_000_000;
 /// longer a transfer from the Oracle. In 1e-4 units of d^2.
 pub const SKEW_FEE_K_BPS: u128 = 7_000;
 
+/// NF-1 (P2-09 follow-up): a creator-funded market takes at most this many creator deposits (the first one is the seed)
+/// and only within `CREATOR_TOPUP_WINDOW_SECS` of creation, so a creator cannot hold a market open and top it up late.
+/// Every creator deposit also needs the pool price inside the seed band and pays the skew fee at that price. The admin
+/// path is unchanged.
+pub const MAX_CREATOR_DEPOSITS: u8 = 3;
+pub const CREATOR_TOPUP_WINDOW_SECS: i64 = 900;
+
 pub fn min_seed(mode: u8) -> u64 {
     if mode == onair_core::constants::MODE_REAL { MIN_SEED_REAL } else { MIN_SEED }
 }
@@ -140,6 +147,10 @@ pub struct MarketLink {
     /// refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
     pub void_yes: u64,
     pub void_no: u64,
+    // ---- appended (P2/P3 round 2) ----
+    /// NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+    /// `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+    pub creator_deposits: u8,
 }
 
 impl MarketLink {
@@ -261,6 +272,12 @@ pub enum MarketsError {
     SkewFeeMissing,
     #[msg("only the market creator or the Onair admin may fund a market")]
     NotFunder,
+    #[msg("a creator may top a market up only while the pool price is inside the 45% to 55% band")]
+    PoolPriceOutOfBand,
+    #[msg("a creator makes at most MAX_CREATOR_DEPOSITS deposits into a market")]
+    TooManyCreatorDeposits,
+    #[msg("a creator may top a market up only in the first minutes after it opens")]
+    TopupWindowClosed,
 }
 
 /// Audit PMP-1: pm-AMM lets anyone bootstrap and trade a pool the moment it exists, so a market must be funded
@@ -635,8 +652,37 @@ pub mod onair_markets {
                 MarketsError::SeedOverCap
             );
         }
-        if ctx.accounts.link.lp_deposited == 0 && !ctx.accounts.core_creator.is_house {
-            let fee = skew_fee(amount, ctx.accounts.link.seed_price_bps);
+        let is_admin = funder == ctx.accounts.core_config.admin;
+        let is_house = ctx.accounts.core_creator.is_house;
+        // NF-1: a non-admin (creator) funder is held to the seed rules on EVERY deposit, not only the first: a bounded
+        // number of deposits inside a short window, the live pool price inside the seed band, and the skew fee on each
+        // deposit at the live price. pm-AMM scales a top-up to the current price, so without this a creator could push
+        // the pool away from 50% with an accomplice and then add large unpriced liquidity.
+        let mut price_bps = ctx.accounts.link.seed_price_bps;
+        if !is_admin {
+            let now = Clock::get()?.unix_timestamp;
+            let link = &ctx.accounts.link;
+            require!(link.creator_deposits < MAX_CREATOR_DEPOSITS, MarketsError::TooManyCreatorDeposits);
+            if link.lp_deposited > 0 {
+                require!(
+                    now <= link.created_at.checked_add(CREATOR_TOPUP_WINDOW_SECS).ok_or(MarketsError::Overflow)?,
+                    MarketsError::TopupWindowClosed
+                );
+                if !is_house {
+                    let pmk = &ctx.accounts.pm_market;
+                    let secs_left = pmk.end_ts.checked_sub(now).filter(|s| *s > 0).ok_or(MarketsError::PoolPriceOutOfBand)? as u64;
+                    let ppm = onair_math::perps::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, secs_left)
+                        .ok_or(MarketsError::PoolPriceOutOfBand)?;
+                    price_bps = (ppm / 100) as u16;
+                    require!(
+                        (CREATOR_SEED_PRICE_MIN_BPS..=CREATOR_SEED_PRICE_MAX_BPS).contains(&price_bps),
+                        MarketsError::PoolPriceOutOfBand
+                    );
+                }
+            }
+        }
+        if !is_house && (ctx.accounts.link.lp_deposited == 0 || !is_admin) {
+            let fee = skew_fee(amount, price_bps);
             if fee > 0 {
                 let from = ctx.accounts.payer_token.as_ref().ok_or(MarketsError::SkewFeeMissing)?;
                 token::transfer(
@@ -709,6 +755,9 @@ pub mod onair_markets {
         )?;
         let link = &mut ctx.accounts.link;
         link.lp_deposited = link.lp_deposited.checked_add(amount).ok_or(MarketsError::Overflow)?;
+        if !is_admin {
+            link.creator_deposits = link.creator_deposits.saturating_add(1);
+        }
         emit!(LiquidityDeposited { link: link.key(), amount, total: link.lp_deposited });
         Ok(())
     }

@@ -89,6 +89,8 @@ export type Vote = {
   passedAt: bigint;
   /** How often a flipping last-window vote has already extended this money vote. */
   extensions: number;
+  /** Tokens vetoers have staked against this passed spend vote (NF-2). */
+  vetoStaked: bigint;
 };
 
 export type VoteArgs = {
@@ -120,6 +122,8 @@ export type VoteArgs = {
   passedAt: number | bigint;
   /** How often a flipping last-window vote has already extended this money vote. */
   extensions: number;
+  /** Tokens vetoers have staked against this passed spend vote (NF-2). */
+  vetoStaked: number | bigint;
 };
 
 /** Gets the encoder for {@link VoteArgs} account data. */
@@ -148,6 +152,7 @@ export function getVoteEncoder(): FixedSizeEncoder<VoteArgs> {
       ["vetoFloor", getU64Encoder()],
       ["passedAt", getI64Encoder()],
       ["extensions", getU8Encoder()],
+      ["vetoStaked", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VOTE_DISCRIMINATOR }),
   );
@@ -178,6 +183,7 @@ export function getVoteDecoder(): FixedSizeDecoder<Vote> {
     ["vetoFloor", getU64Decoder()],
     ["passedAt", getI64Decoder()],
     ["extensions", getU8Decoder()],
+    ["vetoStaked", getU64Decoder()],
   ]);
 }
 
@@ -256,5 +262,5 @@ export async function fetchAllMaybeVote(
 }
 
 export function getVoteSize(): number {
-  return 234;
+  return 242;
 }

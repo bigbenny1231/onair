@@ -233,16 +233,19 @@ fn p2_08_first_deposit_charges_the_skew_fee_to_the_creator() {
     env.ok(&[create, dep], &c, &[]);
     assert_eq!(env.balance(&t), 100 * UNIT - fee);
     assert_eq!(env.balance(&k.stage), fee);
-    // a second deposit is not charged again
+    // P2-08 / NF-1: a second deposit is charged too (on its own amount, at the live pool price), not just the first
     let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.fails(&[dep], &c, &[], "SkewFeeMissing");
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, Some(t));
     env.ok(&[dep], &c, &[]);
-    assert_eq!(env.balance(&t), 100 * UNIT - fee);
+    let fee2 = 100 * UNIT - fee - env.balance(&t);
+    assert!(fee2 > 0 && fee2 <= onair_markets::skew_fee(UNIT, 5_500), "fee on the 1 PTS top-up: {fee2}");
     // at 50% no account is needed and nothing is charged
     let k2 = MarketKeys::derive(41_041);
     let create = create_as(&env, &k2, 41_041, 1_200, 5000, &c.pubkey());
     let dep = env.deposit_ix_as(&k2, &c.pubkey(), &c.pubkey(), seed, None);
     env.ok(&[create, dep], &c, &[]);
-    assert_eq!(env.balance(&t), 100 * UNIT - fee);
+    assert_eq!(env.balance(&t), 100 * UNIT - fee - fee2);
     // the fee comes home with the liquidity: a market that voids returns the stage to the Oracle vault
     env.warp(1_201);
     let link: MarketLink = env.get_anchor(&k.link);
@@ -263,9 +266,131 @@ fn p2_08_first_deposit_charges_the_skew_fee_to_the_creator() {
     }
     let meta = env.ok(&[cix], &cr, &[]);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert!(ev.returned >= fee, "the skew fee is part of what comes back to the Oracle");
+    assert!(ev.returned >= fee + fee2, "the skew fee is part of what comes back to the Oracle");
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
     env.check_vaults();
+}
+
+// ---------------------------------------------------------------------------------------------------- NF-1
+
+/// Pushes the pool price with an accomplice's swaps (buy YES raises it) until the live spot reaches `target_ppm`.
+fn push_to(env: &mut Env, k: &MarketKeys, att: &Keypair, coll: Pubkey, ay: Pubkey, an: Pubkey, target_ppm: u64, step: u64) {
+    for _ in 0..400 {
+        let spot = onair_perps::live_spot_ppm(&env.pm_market(k), env.now()).unwrap();
+        if spot >= target_ppm {
+            return;
+        }
+        let ix = env.swap_ix(k, &att.pubkey(), coll, ay, an, true, step);
+        env.ok(&[ix], att, &[]);
+    }
+    panic!("could not push the pool to {target_ppm}");
+}
+
+/// NF-1 (P2-09 follow-up): a creator opens a market with a 1 PTS seed at 50%, an accomplice pushes the shallow pool far
+/// from 50%, and the creator then tops it up with the Oracle's money. pm-AMM deposits at the current price, so the
+/// accomplice would take the added liquidity back out by trading the price home. The top-up is now refused outside the
+/// seed band, so the attack cannot start.
+#[test]
+fn nf1_late_top_up_with_the_pool_pushed_away_from_the_band_is_refused() {
+    let mut env = Env::new();
+    let (c, t) = plain_creator(&mut env, 1_000_000 * UNIT, 1_000 * UNIT);
+    let k = MarketKeys::derive(41_060);
+    let create = create_as(&env, &k, 41_060, 1_200, 5000, &c.pubkey());
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.ok(&[create, dep], &c, &[]);
+    let (att, coll) = env.user(5_000 * UNIT);
+    let (ay, an) = env.trader_accounts(&att.pubkey(), &k);
+    push_to(&mut env, &k, &att, coll, ay, an, 900_000, 2 * UNIT);
+    let big = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), 9_999 * UNIT, Some(t));
+    env.fails(&[big], &c, &[], "PoolPriceOutOfBand");
+    // the admin top-up path is unchanged (trusted, not price-gated)
+    let adm = env.admin.insecure_clone();
+    let dep = env.deposit_ix_as(&k, &adm.pubkey(), &c.pubkey(), 100 * UNIT, None);
+    env.ok(&[dep], &adm, &[]);
+}
+
+/// NF-1: even the in-band version of the attack (push the pool to the 55% edge, top up big, trade home) loses money:
+/// the skew fee on the top-up, at the live price, is at least what the accomplice can take.
+#[test]
+fn nf1_in_band_late_top_up_attack_nets_nothing_after_the_skew_fee() {
+    let mut env = Env::new();
+    let (c, t) = plain_creator(&mut env, 1_000_000 * UNIT, 1_000 * UNIT);
+    let k = MarketKeys::derive(41_061);
+    let create = create_as(&env, &k, 41_061, 1_200, 5000, &c.pubkey());
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.ok(&[create, dep], &c, &[]);
+    let (att, coll) = env.user(5_000 * UNIT);
+    let (ay, an) = env.trader_accounts(&att.pubkey(), &k);
+    let c0 = env.balance(&coll);
+    push_to(&mut env, &k, &att, coll, ay, an, 540_000, UNIT / 20);
+    let t0 = env.balance(&t);
+    let top = 5_000 * UNIT;
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), top, Some(t));
+    env.ok(&[dep], &c, &[]);
+    let fee = (t0 - env.balance(&t)) as i128;
+    let expected = onair_markets::skew_fee(top, 5_400) as i128;
+    assert!(fee >= expected * 9 / 10, "the top-up pays the skew fee at the live price: paid {fee}, expected about {expected}");
+    // the accomplice trades the (now deep) pool back to 50%
+    for _ in 0..600 {
+        let spot = onair_perps::live_spot_ppm(&env.pm_market(&k), env.now()).unwrap();
+        if spot <= 500_000 {
+            break;
+        }
+        let ix = env.swap_ix(&k, &att.pubkey(), coll, ay, an, false, 20 * UNIT);
+        env.ok(&[ix], &att, &[]);
+    }
+    let (yb, nb) = (env.balance(&ay), env.balance(&an));
+    let spent = (c0 - env.balance(&coll)) as i128;
+    let ev = (yb as i128 + nb as i128) / 2 - spent;
+    println!("in-band late top-up: accomplice EV {ev}, creator's skew fee {fee}");
+    assert!(ev - fee <= 0, "the attack must lose money after the fee: ev {ev} fee {fee}");
+}
+
+/// NF-1: a creator makes at most MAX_CREATOR_DEPOSITS deposits and only in the first CREATOR_TOPUP_WINDOW_SECS; the
+/// admin is not limited by either.
+#[test]
+fn nf1_creator_top_ups_are_limited_by_count_and_by_time() {
+    let mut env = Env::new();
+    let (c, _t) = plain_creator(&mut env, 1_000_000 * UNIT, 0);
+    let k = MarketKeys::derive(41_062);
+    let create = create_as(&env, &k, 41_062, 3_000, 5000, &c.pubkey());
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.ok(&[create, dep], &c, &[]);
+    for _ in 1..onair_markets::MAX_CREATOR_DEPOSITS {
+        let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+        env.ok(&[dep], &c, &[]);
+    }
+    let dep = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.fails(&[dep], &c, &[], "TooManyCreatorDeposits");
+    assert_eq!(env.get_anchor::<MarketLink>(&k.link).creator_deposits, onair_markets::MAX_CREATOR_DEPOSITS);
+    // a second market: one top-up after the window is refused, the admin's is not
+    let k2 = MarketKeys::derive(41_063);
+    let create = create_as(&env, &k2, 41_063, 3_000, 5000, &c.pubkey());
+    let dep = env.deposit_ix_as(&k2, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.ok(&[create, dep], &c, &[]);
+    env.warp(onair_markets::CREATOR_TOPUP_WINDOW_SECS + 1);
+    let dep = env.deposit_ix_as(&k2, &c.pubkey(), &c.pubkey(), UNIT, None);
+    env.fails(&[dep], &c, &[], "TopupWindowClosed");
+    let adm = env.admin.insecure_clone();
+    let dep = env.deposit_ix_as(&k2, &adm.pubkey(), &c.pubkey(), UNIT, None);
+    env.ok(&[dep], &adm, &[]);
+}
+
+/// P2-08: the fee is charged on every creator deposit, so a 1-unit first deposit followed by a big second one in the same
+/// transaction pays the fee on the big one (it used to pay nothing).
+#[test]
+fn p2_08_a_tiny_first_deposit_does_not_dodge_the_fee_on_a_big_second_one() {
+    let mut env = Env::new();
+    let (c, t) = plain_creator(&mut env, 1_000_000 * UNIT, 500 * UNIT);
+    let k = MarketKeys::derive(41_064);
+    let create = create_as(&env, &k, 41_064, 1_200, 5400, &c.pubkey());
+    let d1 = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), UNIT, Some(t));
+    env.ok(&[create, d1], &c, &[]);
+    let d2 = env.deposit_ix_as(&k, &c.pubkey(), &c.pubkey(), 9_000 * UNIT, Some(t));
+    env.ok(&[d2], &c, &[]);
+    let paid = 500 * UNIT - env.balance(&t);
+    let want = onair_markets::skew_fee(9_000 * UNIT, 5_400);
+    assert!(paid as u128 * 100 >= want as u128 * 95, "paid {paid}, the fee on the big deposit alone is {want}");
 }
 
 // ---------------------------------------------------------------------------------------------------- P2-06

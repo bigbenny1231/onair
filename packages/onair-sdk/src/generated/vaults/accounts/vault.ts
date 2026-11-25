@@ -111,6 +111,9 @@ export type Vault = {
   /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
   navAnchor: bigint;
   navAnchorAt: bigint;
+  /** nav_adjust when the current quorum-mark window started, and when it started. */
+  quorumAnchorAdjust: bigint;
+  quorumAnchorAt: bigint;
 };
 
 export type VaultArgs = {
@@ -162,6 +165,9 @@ export type VaultArgs = {
   /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
   navAnchor: number | bigint;
   navAnchorAt: number | bigint;
+  /** nav_adjust when the current quorum-mark window started, and when it started. */
+  quorumAnchorAdjust: number | bigint;
+  quorumAnchorAt: number | bigint;
 };
 
 /** Gets the encoder for {@link VaultArgs} account data. */
@@ -205,6 +211,8 @@ export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
       ["exitDiscount", getU64Encoder()],
       ["navAnchor", getU64Encoder()],
       ["navAnchorAt", getI64Encoder()],
+      ["quorumAnchorAdjust", getI64Encoder()],
+      ["quorumAnchorAt", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: VAULT_DISCRIMINATOR }),
   );
@@ -250,6 +258,8 @@ export function getVaultDecoder(): FixedSizeDecoder<Vault> {
     ["exitDiscount", getU64Decoder()],
     ["navAnchor", getU64Decoder()],
     ["navAnchorAt", getI64Decoder()],
+    ["quorumAnchorAdjust", getI64Decoder()],
+    ["quorumAnchorAt", getI64Decoder()],
   ]);
 }
 
@@ -328,5 +338,5 @@ export async function fetchAllMaybeVault(
 }
 
 export function getVaultSize(): number {
-  return 535;
+  return 551;
 }

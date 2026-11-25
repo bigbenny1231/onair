@@ -52,7 +52,11 @@ export function getExecuteVoteDiscriminatorBytes(): ReadonlyUint8Array {
 export type ExecuteVoteInstruction<
   TProgram extends string = typeof ONAIR_COINS_PROGRAM_ADDRESS,
   TAccountConfig extends string | AccountMeta<string> = string,
+  TAccountCoin extends string | AccountMeta<string> = string,
   TAccountVote extends string | AccountMeta<string> = string,
+  TAccountBaseMint extends string | AccountMeta<string> = string,
+  TAccountBaseVault extends string | AccountMeta<string> = string,
+  TAccountDammVault extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -61,9 +65,21 @@ export type ExecuteVoteInstruction<
       TAccountConfig extends string
         ? ReadonlyAccount<TAccountConfig>
         : TAccountConfig,
+      TAccountCoin extends string
+        ? ReadonlyAccount<TAccountCoin>
+        : TAccountCoin,
       TAccountVote extends string
         ? WritableAccount<TAccountVote>
         : TAccountVote,
+      TAccountBaseMint extends string
+        ? ReadonlyAccount<TAccountBaseMint>
+        : TAccountBaseMint,
+      TAccountBaseVault extends string
+        ? ReadonlyAccount<TAccountBaseVault>
+        : TAccountBaseVault,
+      TAccountDammVault extends string
+        ? ReadonlyAccount<TAccountDammVault>
+        : TAccountDammVault,
       ...TRemainingAccounts,
     ]
   >;
@@ -97,18 +113,39 @@ export function getExecuteVoteInstructionDataCodec(): FixedSizeCodec<
 
 export type ExecuteVoteAsyncInput<
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoin extends InstructionAccountInput = InstructionAccountInput,
   TAccountVote extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDammVault extends InstructionAccountInput = InstructionAccountInput,
 > = {
   config?: TAccountConfig;
+  coin: TAccountCoin;
   vote: TAccountVote;
+  baseMint: TAccountBaseMint;
+  /** The coin's DBC pool base vault (unsold curve tokens). */
+  baseVault: TAccountBaseVault;
+  /** The coin's bound DAMM base vault: required once bound. */
+  dammVault?: TAccountDammVault;
 };
 
 export async function getExecuteVoteInstructionAsync<
   TAccountConfig extends InstructionAccountInput,
+  TAccountCoin extends InstructionAccountInput,
   TAccountVote extends InstructionAccountInput,
+  TAccountBaseMint extends InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput,
+  TAccountDammVault extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
-  input: ExecuteVoteAsyncInput<TAccountConfig, TAccountVote>,
+  input: ExecuteVoteAsyncInput<
+    TAccountConfig,
+    TAccountCoin,
+    TAccountVote,
+    TAccountBaseMint,
+    TAccountBaseVault,
+    TAccountDammVault
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -120,8 +157,24 @@ export async function getExecuteVoteInstructionAsync<
       InstructionAccountInputAddress<TAccountConfig>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountCoin,
+      InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountVote,
       InstructionAccountInputAddress<TAccountVote>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseMint,
+      InstructionAccountInputAddress<TAccountBaseMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDammVault,
+      InstructionAccountInputAddress<TAccountDammVault>
     >
   >
 > {
@@ -139,7 +192,23 @@ export async function getExecuteVoteInstructionAsync<
   // Original accounts.
   const originalAccounts = {
     config: { value: input.config ?? null, isSigner: false, isWritable: false },
+    coin: { value: input.coin ?? null, isSigner: false, isWritable: false },
     vote: { value: input.vote ?? null, isSigner: false, isWritable: true },
+    baseMint: {
+      value: input.baseMint ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    baseVault: {
+      value: input.baseVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    dammVault: {
+      value: input.dammVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -154,7 +223,11 @@ export async function getExecuteVoteInstructionAsync<
   return Object.freeze({
     accounts: [
       getAccountMeta("config", accounts.config),
+      getAccountMeta("coin", accounts.coin),
       getAccountMeta("vote", accounts.vote),
+      getAccountMeta("baseMint", accounts.baseMint),
+      getAccountMeta("baseVault", accounts.baseVault),
+      getAccountMeta("dammVault", accounts.dammVault),
     ],
     data: getExecuteVoteInstructionDataEncoder().encode({}),
     programAddress,
@@ -165,26 +238,63 @@ export async function getExecuteVoteInstructionAsync<
       InstructionAccountInputAddress<TAccountConfig>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountCoin,
+      InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountVote,
       InstructionAccountInputAddress<TAccountVote>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseMint,
+      InstructionAccountInputAddress<TAccountBaseMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDammVault,
+      InstructionAccountInputAddress<TAccountDammVault>
     >
   >);
 }
 
 export type ExecuteVoteInput<
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoin extends InstructionAccountInput = InstructionAccountInput,
   TAccountVote extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDammVault extends InstructionAccountInput = InstructionAccountInput,
 > = {
   config: TAccountConfig;
+  coin: TAccountCoin;
   vote: TAccountVote;
+  baseMint: TAccountBaseMint;
+  /** The coin's DBC pool base vault (unsold curve tokens). */
+  baseVault: TAccountBaseVault;
+  /** The coin's bound DAMM base vault: required once bound. */
+  dammVault?: TAccountDammVault;
 };
 
 export function getExecuteVoteInstruction<
   TAccountConfig extends InstructionAccountInput,
+  TAccountCoin extends InstructionAccountInput,
   TAccountVote extends InstructionAccountInput,
+  TAccountBaseMint extends InstructionAccountInput,
+  TAccountBaseVault extends InstructionAccountInput,
+  TAccountDammVault extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_COINS_PROGRAM_ADDRESS,
 >(
-  input: ExecuteVoteInput<TAccountConfig, TAccountVote>,
+  input: ExecuteVoteInput<
+    TAccountConfig,
+    TAccountCoin,
+    TAccountVote,
+    TAccountBaseMint,
+    TAccountBaseVault,
+    TAccountDammVault
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -195,8 +305,24 @@ export function getExecuteVoteInstruction<
     InstructionAccountInputAddress<TAccountConfig>
   >,
   ResolvedInstructionAccountMeta<
+    TAccountCoin,
+    InstructionAccountInputAddress<TAccountCoin>
+  >,
+  ResolvedInstructionAccountMeta<
     TAccountVote,
     InstructionAccountInputAddress<TAccountVote>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountBaseMint,
+    InstructionAccountInputAddress<TAccountBaseMint>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountBaseVault,
+    InstructionAccountInputAddress<TAccountBaseVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDammVault,
+    InstructionAccountInputAddress<TAccountDammVault>
   >
 > {
   // Program address.
@@ -213,7 +339,23 @@ export function getExecuteVoteInstruction<
   // Original accounts.
   const originalAccounts = {
     config: { value: input.config ?? null, isSigner: false, isWritable: false },
+    coin: { value: input.coin ?? null, isSigner: false, isWritable: false },
     vote: { value: input.vote ?? null, isSigner: false, isWritable: true },
+    baseMint: {
+      value: input.baseMint ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    baseVault: {
+      value: input.baseVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    dammVault: {
+      value: input.dammVault ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -223,7 +365,11 @@ export function getExecuteVoteInstruction<
   return Object.freeze({
     accounts: [
       getAccountMeta("config", accounts.config),
+      getAccountMeta("coin", accounts.coin),
       getAccountMeta("vote", accounts.vote),
+      getAccountMeta("baseMint", accounts.baseMint),
+      getAccountMeta("baseVault", accounts.baseVault),
+      getAccountMeta("dammVault", accounts.dammVault),
     ],
     data: getExecuteVoteInstructionDataEncoder().encode({}),
     programAddress,
@@ -234,8 +380,24 @@ export function getExecuteVoteInstruction<
       InstructionAccountInputAddress<TAccountConfig>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountCoin,
+      InstructionAccountInputAddress<TAccountCoin>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountVote,
       InstructionAccountInputAddress<TAccountVote>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseMint,
+      InstructionAccountInputAddress<TAccountBaseMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBaseVault,
+      InstructionAccountInputAddress<TAccountBaseVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDammVault,
+      InstructionAccountInputAddress<TAccountDammVault>
     >
   >);
 }
@@ -247,7 +409,13 @@ export type ParsedExecuteVoteInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     config: TAccountMetas[0];
-    vote: TAccountMetas[1];
+    coin: TAccountMetas[1];
+    vote: TAccountMetas[2];
+    baseMint: TAccountMetas[3];
+    /** The coin's DBC pool base vault (unsold curve tokens). */
+    baseVault: TAccountMetas[4];
+    /** The coin's bound DAMM base vault: required once bound. */
+    dammVault?: TAccountMetas[5] | undefined;
   };
   data: ExecuteVoteInstructionData;
 };
@@ -260,12 +428,12 @@ export function parseExecuteVoteInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedExecuteVoteInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 6) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 6,
       },
     );
   }
@@ -275,9 +443,22 @@ export function parseExecuteVoteInstruction<
     accountIndex += 1;
     return accountMeta;
   };
+  const getNextOptionalAccount = () => {
+    const accountMeta = getNextAccount();
+    return accountMeta.address === ONAIR_COINS_PROGRAM_ADDRESS
+      ? undefined
+      : accountMeta;
+  };
   return {
     programAddress: instruction.programAddress,
-    accounts: { config: getNextAccount(), vote: getNextAccount() },
+    accounts: {
+      config: getNextAccount(),
+      coin: getNextAccount(),
+      vote: getNextAccount(),
+      baseMint: getNextAccount(),
+      baseVault: getNextAccount(),
+      dammVault: getNextOptionalAccount(),
+    },
     data: getExecuteVoteInstructionDataDecoder().decode(instruction.data),
   };
 }

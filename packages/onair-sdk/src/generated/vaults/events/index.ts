@@ -26,5 +26,6 @@ export * from "./unpaused";
 export * from "./vaultInitialized";
 export * from "./withdrawalsCranked";
 export * from "./withdrawCancelled";
+export * from "./withdrawPartiallyProcessed";
 export * from "./withdrawProcessed";
 export * from "./withdrawRequested";

@@ -8,6 +8,7 @@
 
 export * from "./assertHolderLevel";
 export * from "./attestScreening";
+export * from "./bindDammVault";
 export * from "./castVote";
 export * from "./claimMigrationFee";
 export * from "./claimPartnerPoolCreationFee";
@@ -25,7 +26,9 @@ export * from "./initConfig";
 export * from "./refund";
 export * from "./registerCoin";
 export * from "./releaseMilestone";
+export * from "./releaseVeto";
 export * from "./setConfig";
+export * from "./syncHolderBase";
 export * from "./unlock";
 export * from "./vetoVote";
 export * from "./voteMilestone";

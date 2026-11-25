@@ -109,6 +109,18 @@ export const ONAIR_COINS_ERROR__RISK_FLAGGED = 0x179c; // 6044
 export const ONAIR_COINS_ERROR__CONTENT_MISMATCH = 0x179d; // 6045
 /** BadDammAccount: The DAMM pool or position is not this coin's */
 export const ONAIR_COINS_ERROR__BAD_DAMM_ACCOUNT = 0x179e; // 6046
+/** CreatorCannotVeto: The coin creator's wallet cannot veto */
+export const ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO = 0x179f; // 6047
+/** DammVaultRequired: This coin's DAMM vault is bound: pass it */
+export const ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED = 0x17a0; // 6048
+/** VetoLocked: The veto stake is still locked */
+export const ONAIR_COINS_ERROR__VETO_LOCKED = 0x17a1; // 6049
+/** CreatorDelegated: A backer's token account may not be delegated to the coin creator */
+export const ONAIR_COINS_ERROR__CREATOR_DELEGATED = 0x17a2; // 6050
+/** NotAdminOrKeeper: Not the config admin or the keeper */
+export const ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER = 0x17a3; // 6051
+/** NothingToSync: Nothing unbooked to sync */
+export const ONAIR_COINS_ERROR__NOTHING_TO_SYNC = 0x17a4; // 6052
 
 export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BACKER_APPROVAL
@@ -129,12 +141,17 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BAD_TOKEN_PROGRAM
   | typeof ONAIR_COINS_ERROR__CONTENT_MISMATCH
   | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE
+  | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO
+  | typeof ONAIR_COINS_ERROR__CREATOR_DELEGATED
+  | typeof ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED
   | typeof ONAIR_COINS_ERROR__FUND_CLOSED
   | typeof ONAIR_COINS_ERROR__FUND_NOT_FUNDED
   | typeof ONAIR_COINS_ERROR__LEVEL_TOO_LOW
   | typeof ONAIR_COINS_ERROR__LOCK_MISMATCH
   | typeof ONAIR_COINS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_COINS_ERROR__MILESTONE_ORDER
+  | typeof ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER
+  | typeof ONAIR_COINS_ERROR__NOTHING_TO_SYNC
   | typeof ONAIR_COINS_ERROR__NOT_REFUNDABLE
   | typeof ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof ONAIR_COINS_ERROR__NOT_VETOABLE
@@ -149,6 +166,7 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__SPEND_CAP
   | typeof ONAIR_COINS_ERROR__STILL_LOCKED
   | typeof ONAIR_COINS_ERROR__UNAUTHORIZED
+  | typeof ONAIR_COINS_ERROR__VETO_LOCKED
   | typeof ONAIR_COINS_ERROR__VETO_TOO_SMALL
   | typeof ONAIR_COINS_ERROR__VOTE_CLOSED
   | typeof ONAIR_COINS_ERROR__VOTE_CONSUMED
@@ -180,12 +198,17 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__BAD_TOKEN_PROGRAM]: `Wrong token program`,
     [ONAIR_COINS_ERROR__CONTENT_MISMATCH]: `Content digest differs from what was screened`,
     [ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE]: `The coin creator's own wallet cannot vote as a backer`,
+    [ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO]: `The coin creator's wallet cannot veto`,
+    [ONAIR_COINS_ERROR__CREATOR_DELEGATED]: `A backer's token account may not be delegated to the coin creator`,
+    [ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED]: `This coin's DAMM vault is bound: pass it`,
     [ONAIR_COINS_ERROR__FUND_CLOSED]: `Fund is not raising`,
     [ONAIR_COINS_ERROR__FUND_NOT_FUNDED]: `Fund has not met its goal by the deadline`,
     [ONAIR_COINS_ERROR__LEVEL_TOO_LOW]: `Holder level too low`,
     [ONAIR_COINS_ERROR__LOCK_MISMATCH]: `Already voted for the other option`,
     [ONAIR_COINS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_COINS_ERROR__MILESTONE_ORDER]: `Milestone out of order`,
+    [ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER]: `Not the config admin or the keeper`,
+    [ONAIR_COINS_ERROR__NOTHING_TO_SYNC]: `Nothing unbooked to sync`,
     [ONAIR_COINS_ERROR__NOT_REFUNDABLE]: `Fund is not refundable`,
     [ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
     [ONAIR_COINS_ERROR__NOT_VETOABLE]: `Only a passed, unspent spend vote inside its timelock can be vetoed`,
@@ -200,6 +223,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__SPEND_CAP]: `The holder fund's spend limit for this period is used up`,
     [ONAIR_COINS_ERROR__STILL_LOCKED]: `Tokens are locked until the vote ends`,
     [ONAIR_COINS_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
+    [ONAIR_COINS_ERROR__VETO_LOCKED]: `The veto stake is still locked`,
     [ONAIR_COINS_ERROR__VETO_TOO_SMALL]: `The veto needs a holder of at least 1% of the circulating supply`,
     [ONAIR_COINS_ERROR__VOTE_CLOSED]: `Vote is closed`,
     [ONAIR_COINS_ERROR__VOTE_CONSUMED]: `Vote already used`,

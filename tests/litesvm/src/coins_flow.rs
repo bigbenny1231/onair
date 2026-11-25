@@ -566,6 +566,7 @@ impl T {
                         escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
                         base_mint: k.base,
                         base_vault: dbc_vault(&k.base, &k.pool),
+                        damm_vault: self.damm_vault_of(k),
                         fund,
                         proposer_token,
                         proposer: proposer.pubkey(),
@@ -628,7 +629,30 @@ impl T {
     }
 
     pub fn execute(&mut self, vote: &Pubkey) -> TxResult {
-        self.env.send(&[ix(COINS, ca::ExecuteVote { config: config_pda(), vote: *vote }, ci::ExecuteVote {})], &[])
+        let coin_key = self.env.fetch::<Vote>(vote).coin;
+        let coin: Coin = self.env.fetch(&coin_key);
+        let damm = if coin.damm_base_vault == Pubkey::default() { None } else { Some(coin.damm_base_vault) };
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::ExecuteVote {
+                    config: config_pda(),
+                    coin: coin_key,
+                    vote: *vote,
+                    base_mint: coin.base_mint,
+                    base_vault: dbc_vault(&coin.base_mint, &coin.pool),
+                    damm_vault: damm,
+                },
+                ci::ExecuteVote {},
+            )],
+            &[],
+        )
+    }
+
+    /// The coin's bound DAMM base vault, if any (passed to every instruction that counts circulating supply).
+    pub fn damm_vault_of(&self, k: &CoinK) -> Option<Pubkey> {
+        let c: Coin = self.env.fetch(&k.coin);
+        if c.damm_base_vault == Pubkey::default() { None } else { Some(c.damm_base_vault) }
     }
 
     pub fn fund_pda(&self, k: &CoinK, id: u64) -> Pubkey {
@@ -833,17 +857,51 @@ impl T {
         )
     }
 
-    pub fn veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+    /// Stakes `amount` of the vetoer's base tokens against a passed spend vote.
+    pub fn veto_amount(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair, amount: u64) -> TxResult {
         self.env.send(
             &[ix(
                 COINS,
                 ca::VetoVote {
+                    config: config_pda(),
                     coin: k.coin,
                     vote: *vote,
+                    escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
+                    stake: veto_pda(vote, &vetoer.pubkey()),
                     vetoer_token: ata(&vetoer.pubkey(), &k.base, &TOKEN_2022),
+                    base_mint: k.base,
+                    base_vault: dbc_vault(&k.base, &k.pool),
+                    damm_vault: self.damm_vault_of(k),
                     vetoer: vetoer.pubkey(),
+                    base_token_program: TOKEN_2022,
+                    system_program: SYS,
                 },
-                ci::VetoVote {},
+                ci::VetoVote { amount },
+            )],
+            &[vetoer],
+        )
+    }
+
+    /// Stakes the vetoer's whole base balance.
+    pub fn veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+        let amount = self.env.balance(&ata(&vetoer.pubkey(), &k.base, &TOKEN_2022));
+        self.veto_amount(k, vote, vetoer, amount)
+    }
+
+    pub fn release_veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::ReleaseVeto {
+                    vote: *vote,
+                    escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
+                    stake: veto_pda(vote, &vetoer.pubkey()),
+                    vetoer_token: ata(&vetoer.pubkey(), &k.base, &TOKEN_2022),
+                    base_mint: k.base,
+                    vetoer: vetoer.pubkey(),
+                    base_token_program: TOKEN_2022,
+                },
+                ci::ReleaseVeto {},
             )],
             &[vetoer],
         )
@@ -861,6 +919,9 @@ impl T {
     }
 }
 
+pub fn veto_pda(vote: &Pubkey, vetoer: &Pubkey) -> Pubkey {
+    pda(&[seeds::VETO, vote.as_ref(), vetoer.as_ref()], &COINS)
+}
 pub fn lock_pda(vote: &Pubkey, voter: &Pubkey) -> Pubkey {
     pda(&[seeds::LOCK, vote.as_ref(), voter.as_ref()], &COINS)
 }
