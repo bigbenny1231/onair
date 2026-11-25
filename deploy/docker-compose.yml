@@ -472,6 +472,11 @@ services:
       PROOF_COMMITMENT: ${PROOF_COMMITMENT:-confirmed}
       PROOF_FEED_KEYPAIRS: ${PROOF_FEED_KEYPAIRS:-}
       PROOF_PAYER_KEYPAIR: ${PROOF_PAYER_KEYPAIR:-}
+      # daily payer budget shares (see services/proof-worker/src/budget.ts): Play creators together / one Play creator / first calls guaranteed per wallet
+      PROOF_PAYER_OPEN_SHARE: ${PROOF_PAYER_OPEN_SHARE:-0.5}
+      PROOF_PAYER_WALLET_SHARE: ${PROOF_PAYER_WALLET_SHARE:-0.1}
+      PROOF_PAYER_FIRST_CALLS: ${PROOF_PAYER_FIRST_CALLS:-5}
+      PROOF_PAYER_GUARANTEE_SHARE: ${PROOF_PAYER_GUARANTEE_SHARE:-0.2}
       PROOF_DEFAULT_CREATOR: ${PROOF_DEFAULT_CREATOR:-}
       PROOF_CLIP_MODE: ${PROOF_CLIP_MODE:-copy}
       PROOF_JPEG_QUALITY: ${PROOF_JPEG_QUALITY:-4}
