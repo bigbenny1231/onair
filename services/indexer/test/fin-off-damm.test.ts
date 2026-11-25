@@ -5,7 +5,7 @@ import { generateKeyPairSigner, getProgramDerivedAddress, type Instruction } fro
 import { base58Decode, base58Encode, OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "../src/chain/onair-client.ts";
 import {
   DAMM_V2_PROGRAM, DBC_CONFIG_MIGRATION_FEE_OPTION_OFFSET, DBC_CONFIG_MIGRATION_OPTION_OFFSET, DBC_MIGRATION_DAMM_V2_DISCRIMINATOR, DBC_POOL_BASE_MINT_OFFSET, DBC_POOL_CONFIG_OFFSET,
-  DBC_POOL_IS_MIGRATED_OFFSET, dammPoolPda, dammTokenVaultPda, MIGRATION_ACCOUNT_INDEX, parseDammConfigs, resolveDammVault,
+  DBC_POOL_IS_MIGRATED_OFFSET, DAMM_V2_MIGRATION_CONFIGS, dammPoolPda, dammTokenVaultPda, MIGRATION_ACCOUNT_INDEX, resolveDammVault,
 } from "../src/keeper/damm.ts";
 import { Keeper } from "../src/keeper/keeper.ts";
 import { DBC_PROGRAM } from "../src/pool-fees.ts";
@@ -70,9 +70,12 @@ async function world(o: { option?: number; feeOption?: number; migrated?: boolea
     c.txs.set("swap1", { transaction: { message: { accountKeys: [keys[0]!, keys[1]!], instructions: [{ programIdIndex: 1, accounts: [], data: base58Encode(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])) }] } }, meta: { err: null } });
     c.txs.set("migrate", { transaction: { message: { accountKeys: keys.slice(0, split), instructions: [{ programIdIndex: 1, accounts: ixAccounts, data }] } }, meta: { err: null, loadedAddresses: { writable: keys.slice(split), readonly: [] } } });
   }
-  const keeper = new Keeper({ client: c, signer, now: async () => NOW, closeEveryPasses: 1, dammHistory: c.hist, dammConfigs: o.withConfig === false ? [] : [{ option: o.feeOption ?? 2, config: dammConfig }] });
-  return { c, keeper, signer, coin, baseMint, quoteMint, dbcCfg, dbcPoolAddr, dammConfig, pool, baseVault, authority };
+  const table = o.withConfig === false ? tableAt(-1, ZERO) : tableAt(o.feeOption ?? 2, dammConfig);
+  const keeper = new Keeper({ client: c, signer, now: async () => NOW, closeEveryPasses: 1, dammHistory: c.hist, dammConfigTable: table });
+  return { c, keeper, table, signer, coin, baseMint, quoteMint, dbcCfg, dbcPoolAddr, dammConfig, pool, baseVault, authority };
 }
+const tableAt = (i: number, cfg: string) => Array.from({ length: 7 }, (_, n) => (n === i ? cfg : ZERO));
+const NO_TABLE = tableAt(-1, ZERO);
 const bindActs = (acts: { action: string }[]) => acts.filter((a) => a.action === "bind_damm_vault");
 
 describe("DAMM v2 seeds and DBC layout", () => {
@@ -100,30 +103,39 @@ describe("DAMM v2 seeds and DBC layout", () => {
     expect(pc.migration_option).toBe(DBC_CONFIG_MIGRATION_OPTION_OFFSET);
     expect(pc.migration_fee_option).toBe(DBC_CONFIG_MIGRATION_FEE_OPTION_OFFSET);
   });
-  it("DAMM_V2_CONFIGS: option:config entries or bare addresses; anything else is refused at start", () => {
-    const a = "7F6dnUcRuyM2TwR8myT1dYypFXpPSxqwKNSFNkxyNESd";
-    expect(parseDammConfigs(`${a}, 2:${a}`)).toEqual([{ option: null, config: a }, { option: 2, config: a }]);
-    expect(parseDammConfigs(undefined)).toEqual([]);
-    expect(() => parseDammConfigs("x:y")).toThrow(/DAMM_V2_CONFIGS/);
+  it("the config table is the program's DAMM_V2_MIGRATION_CONFIGS and the SDK's, and the keeper derives what the SDK derives (R3-6)", async () => {
+    const src = readFileSync(new URL("../../../programs/onair_coins/src/lib.rs", import.meta.url), "utf8");
+    const block = /DAMM_V2_MIGRATION_CONFIGS: \[Pubkey; 7\] = \[([\s\S]*?)\];/.exec(src)![1]!;
+    expect([...block.matchAll(/pubkey!\("([A-Za-z0-9]+)"\)/g)].map((m) => m[1])).toEqual([...DAMM_V2_MIGRATION_CONFIGS]);
+    const sdk = await import("../../../packages/onair-sdk/src/damm.ts");
+    expect([...sdk.DAMM_V2_MIGRATION_FEE_CONFIGS]).toEqual([...DAMM_V2_MIGRATION_CONFIGS]);
+    const c = new Mock();
+    const base = await key(), quote = await key();
+    for (const opt of [0, 2, 6]) {
+      const m = await sdk.dammMigrated({ baseMint: base as never, quoteMint: quote as never, migrationFeeOption: opt });
+      const pool = await dammPoolPda(c, DAMM_V2_MIGRATION_CONFIGS[opt]!, base, quote);
+      expect(pool).toBe(m.pool);
+      expect(await dammTokenVaultPda(c, base, pool)).toBe(m.baseVault);
+    }
   });
 });
 
 describe("resolveDammVault", () => {
   it("the derivation and the migration transaction agree: the vault is the pool's base vault", async () => {
     const w = await world();
-    const r = await resolveDammVault(w.c, w.c.coins.get(w.coin), [{ option: 2, config: w.dammConfig }], { history: w.c.hist });
+    const r = await resolveDammVault(w.c, w.c.coins.get(w.coin), { history: w.c.hist, configTable: w.table });
     expect(r).toEqual({ ok: true, vault: w.baseVault, pool: w.pool, via: ["derivation", "migration_tx"] });
   });
   it("works from the derivation alone and from the migration transaction alone (also with a v0 transaction's loaded addresses)", async () => {
     const a = await world({ withTx: false });
-    expect(await resolveDammVault(a.c, a.c.coins.get(a.coin), [{ option: null, config: a.dammConfig }], { history: a.c.hist })).toMatchObject({ ok: true, vault: a.baseVault, via: ["derivation"] });
+    expect(await resolveDammVault(a.c, a.c.coins.get(a.coin), { history: a.c.hist, configTable: a.table })).toMatchObject({ ok: true, vault: a.baseVault, via: ["derivation"] });
     const b = await world({ v0: true });
-    expect(await resolveDammVault(b.c, b.c.coins.get(b.coin), [], { history: b.c.hist })).toMatchObject({ ok: true, vault: b.baseVault, via: ["migration_tx"] });
+    expect(await resolveDammVault(b.c, b.c.coins.get(b.coin), { history: b.c.hist, configTable: NO_TABLE })).toMatchObject({ ok: true, vault: b.baseVault, via: ["migration_tx"] });
   });
   it("a config for another fee option is not used; a wrong config finds no pool", async () => {
     const w = await world({ withTx: false });
-    expect(await resolveDammVault(w.c, w.c.coins.get(w.coin), [{ option: 3, config: w.dammConfig }], { history: w.c.hist })).toMatchObject({ ok: false });
-    expect(await resolveDammVault(w.c, w.c.coins.get(w.coin), [{ option: null, config: await key() }], { history: w.c.hist })).toMatchObject({ ok: false });
+    expect(await resolveDammVault(w.c, w.c.coins.get(w.coin), { history: w.c.hist, configTable: tableAt(3, w.dammConfig) })).toMatchObject({ ok: false });
+    expect(await resolveDammVault(w.c, w.c.coins.get(w.coin), { history: w.c.hist, configTable: tableAt(2, await key()) })).toMatchObject({ ok: false });
   });
   it("a derivation and a migration transaction that name different pools bind nothing", async () => {
     const w = await world();
@@ -131,27 +143,27 @@ describe("resolveDammVault", () => {
     const [hi, lo] = Buffer.compare(Buffer.from(base58Decode(w.baseMint)), Buffer.from(base58Decode(w.quoteMint))) > 0 ? [w.baseMint, w.quoteMint] : [w.quoteMint, w.baseMint];
     const otherPool = await pdaOf(DAMM_V2_PROGRAM, [enc("pool"), base58Decode(otherConfig), base58Decode(hi), base58Decode(lo)]);
     w.c.raws.set(otherPool, raw(DAMM_V2_PROGRAM, new Uint8Array(1112)));
-    const r = await resolveDammVault(w.c, w.c.coins.get(w.coin), [{ option: null, config: otherConfig }], { history: w.c.hist });
+    const r = await resolveDammVault(w.c, w.c.coins.get(w.coin), { history: w.c.hist, configTable: tableAt(2, otherConfig) });
     expect(r.ok).toBe(false);
     expect((r as any).reason).toMatch(/different pools/);
   });
   it("refuses a vault with the wrong owner or mint, a pool not owned by cp-amm, and an unmigrated or DAMM v1 pool", async () => {
     const wrongOwner = await world();
     wrongOwner.c.raws.set(wrongOwner.baseVault, token(wrongOwner.baseMint, await key()));
-    expect((await resolveDammVault(wrongOwner.c, wrongOwner.c.coins.get(wrongOwner.coin), [], { history: wrongOwner.c.hist })).ok).toBe(false);
+    expect((await resolveDammVault(wrongOwner.c, wrongOwner.c.coins.get(wrongOwner.coin), { history: wrongOwner.c.hist, configTable: NO_TABLE })).ok).toBe(false);
     const wrongMint = await world();
     wrongMint.c.raws.set(wrongMint.baseVault, token(await key(), wrongMint.authority));
-    expect((await resolveDammVault(wrongMint.c, wrongMint.c.coins.get(wrongMint.coin), [], { history: wrongMint.c.hist })).ok).toBe(false);
+    expect((await resolveDammVault(wrongMint.c, wrongMint.c.coins.get(wrongMint.coin), { history: wrongMint.c.hist, configTable: NO_TABLE })).ok).toBe(false);
     const fakePool = await world();
     fakePool.c.raws.set(fakePool.pool, raw(ZERO, new Uint8Array(1112)));
-    expect((await resolveDammVault(fakePool.c, fakePool.c.coins.get(fakePool.coin), [{ option: null, config: fakePool.dammConfig }], { history: fakePool.c.hist })).ok).toBe(false);
+    expect((await resolveDammVault(fakePool.c, fakePool.c.coins.get(fakePool.coin), { history: fakePool.c.hist, configTable: fakePool.table })).ok).toBe(false);
     const early = await world({ migrated: false });
-    expect(await resolveDammVault(early.c, early.c.coins.get(early.coin), [], { history: early.c.hist })).toMatchObject({ ok: false, reason: "not migrated yet" });
+    expect(await resolveDammVault(early.c, early.c.coins.get(early.coin), { history: early.c.hist, configTable: NO_TABLE })).toMatchObject({ ok: false, reason: "not migrated yet" });
     const v1 = await world({ option: 0 });
-    expect(await resolveDammVault(v1.c, v1.c.coins.get(v1.coin), [], { history: v1.c.hist })).toMatchObject({ ok: false, final: true });
+    expect(await resolveDammVault(v1.c, v1.c.coins.get(v1.coin), { history: v1.c.hist, configTable: NO_TABLE })).toMatchObject({ ok: false, final: true });
     const t22 = await world();
     t22.c.raws.set(t22.baseVault, token(t22.baseMint, t22.authority, TOKEN_2022_PROGRAM));
-    expect((await resolveDammVault(t22.c, t22.c.coins.get(t22.coin), [], { history: t22.c.hist })).ok).toBe(true);
+    expect((await resolveDammVault(t22.c, t22.c.coins.get(t22.coin), { history: t22.c.hist, configTable: NO_TABLE })).ok).toBe(true);
   });
 });
 
@@ -163,7 +175,7 @@ describe("keeper: bind_damm_vault", () => {
     expect(bindActs(acts)[0]).toMatchObject({ ok: true, target: w.coin });
     expect(w.c.sent).toHaveLength(1);
     expect(w.c.sent[0]!.names).toEqual(["bind_damm_vault"]);
-    expect(w.c.sent[0]!.accounts).toEqual({ coin: w.coin, damm_vault: w.baseVault, signer: w.signer.address });
+    expect(w.c.sent[0]!.accounts).toEqual({ coin: w.coin, dbc_config: w.dbcCfg, damm_vault: w.baseVault, signer: w.signer.address });
     expect(bindActs(await w.keeper.closeouts(NOW + 10))).toHaveLength(0); // done: never again in this process
   });
   it("waits for graduation: nothing is sent while the DBC pool has not migrated, and the pool is not re-read for 10 minutes", async () => {

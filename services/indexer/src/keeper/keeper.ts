@@ -44,7 +44,7 @@
  *             window settle_cut needs (wave 1h: the 120 s before the cut) stays covered with no trades. A perp poked by a trade in the
  *             last 5 s is skipped; pokes stop at cut_ts (the program refuses them after: PastCut).
  */
-import { resolveDammVault, type DammConfigEntry, type DammHistory } from "./damm.ts";
+import { resolveDammVault, type DammHistory } from "./damm.ts";
 import type { TransactionSigner } from "@solana/kit";
 import { base58Encode, ChainError, DEFAULT_PUBKEY, DISPUTE_STATUS, LAPSE_SECS, OnairClient, VERDICT_STATUS, type CallAccount, type DisputeAccount, type StreamAccount, type VerdictAccount } from "../chain/onair-client.ts";
 import { MARKET_STALE_SECS, MARKET_STATUS, OnairIx, POKE_EVERY_SECS, type MarketLinkAccount } from "../chain/onair-ix.ts";
@@ -93,8 +93,8 @@ export interface KeeperOptions {
   closeScan?: number;
   /** Withdrawal requests per process_withdrawals transaction. Default 5. */
   withdrawBatch?: number;
-  /** DAMM v2 configs DBC migrates to (DAMM_V2_CONFIGS), for deriving a graduated coin's pool (keeper/damm.ts). Unset: found from the migration transaction. */
-  dammConfigs?: DammConfigEntry[];
+  /** Tests only: the migration-fee-option -> DAMM v2 config table (default: the program's DAMM_V2_MIGRATION_CONFIGS, keeper/damm.ts). */
+  dammConfigTable?: readonly string[];
   /** History reads for finding the migration transaction (tests; default: the client's RPC). */
   dammHistory?: DammHistory;
 }
@@ -183,7 +183,7 @@ export class Keeper {
   private readonly clock: () => Promise<number>;
   private readonly closeIx: CloseIx;
   private readonly opt: Required<Pick<KeeperOptions, "priorityMicroLamports" | "rebroadcastMs" | "concurrency" | "closeBudget" | "closeEveryPasses" | "closeScan" | "withdrawBatch">>;
-  private readonly dammConfigs: DammConfigEntry[];
+  private readonly dammConfigTable?: readonly string[];
   private readonly dammHistory?: DammHistory;
   private closePasses = 0;
   private passes = 0;
@@ -198,7 +198,7 @@ export class Keeper {
     this.log = o.log ?? (() => undefined);
     this.clock = o.now ?? (() => o.client.now());
     this.closeIx = new CloseIx(o.client);
-    this.dammConfigs = o.dammConfigs ?? [];
+    this.dammConfigTable = o.dammConfigTable;
     this.dammHistory = o.dammHistory;
     this.opt = {
       priorityMicroLamports: o.priorityMicroLamports ?? 0,
@@ -599,7 +599,7 @@ export class Keeper {
         const c = await this.client.account<{ base_mint: string; quote_mint: string; dbc_config: string; pool: string; damm_base_vault: string }>("onair_coins", coin, "Coin");
         if (!c) { this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS); continue; }
         if (c.damm_base_vault && c.damm_base_vault !== DEFAULT_PUBKEY) { this.dammDone.add(coin); continue; }
-        const r = await resolveDammVault(this.client, c, this.dammConfigs, { history: this.dammHistory });
+        const r = await resolveDammVault(this.client, c, { history: this.dammHistory, configTable: this.dammConfigTable });
         if (!r.ok) {
           if (r.final) this.dammDone.add(coin);
           else this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);
@@ -607,7 +607,7 @@ export class Keeper {
           continue;
         }
         budget.left--;
-        const a = await this.act("bind_damm_vault", coin, async () => [await this.client.ix("onair_coins", "bind_damm_vault", {}, { coin, damm_vault: r.vault, signer: this.signer })], 100_000);
+        const a = await this.act("bind_damm_vault", coin, async () => [await this.client.ix("onair_coins", "bind_damm_vault", {}, { coin, dbc_config: c.dbc_config, damm_vault: r.vault, signer: this.signer })], 100_000);
         this.log("keeper: DAMM vault found", { coin, vault: r.vault, pool: r.pool, via: r.via, bound: a.ok });
         if (a.ok) this.dammDone.add(coin);
         else this.closeDue.set(`damm:${coin}`, now + Keeper.DAMM_RECHECK_SECS);

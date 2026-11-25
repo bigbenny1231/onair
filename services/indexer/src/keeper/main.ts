@@ -3,7 +3,6 @@
  * (default 5000, 0 turns them off). The key is never logged.
  */
 import { loadKeypairFile, OnairClient, type ProgramIds } from "../chain/onair-client.ts";
-import { parseDammConfigs } from "./damm.ts";
 import { Keeper, runKeeper, runPokes } from "./keeper.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
@@ -24,7 +23,6 @@ const keeper = new Keeper({
   closeBudget: num(env.KEEPER_CLOSE_BUDGET, 25),
   closeEveryPasses: num(env.KEEPER_CLOSE_EVERY_PASSES, 15),
   withdrawBatch: num(env.KEEPER_WITHDRAW_BATCH, 5),
-  dammConfigs: parseDammConfigs(env.DAMM_V2_CONFIGS),
 });
 const ac = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => ac.abort());

@@ -5,9 +5,10 @@
  * The program only checks that the vault is a token account of the coin's base mint owned by the DAMM v2 pool authority, which ANY DAMM
  * pool for that mint satisfies (anyone can create one). So the keeper binds only the vault of THE migrated pool, found two ways that must agree:
  *
- *  1. Derivation (when the deployment names the DAMM v2 config DBC migrates to, DAMM_V2_CONFIGS): the pool is the cp-amm PDA
- *     ["pool", config, max(mintA, mintB), min(mintA, mintB)] and its base vault the PDA ["token_vault", baseMint, pool]. Both can only be
- *     created by cp-amm; the pool account must exist and be owned by cp-amm.
+ *  1. Derivation, the SAME one onair_coins enforces (R3-6) and packages/onair-sdk/src/damm.ts resolveMigratedDamm uses: the DAMM v2 config is
+ *     DAMM_V2_MIGRATION_CONFIGS[DBC config's migration_fee_option], the pool is the cp-amm PDA ["pool", config, max(mintA, mintB), min(mintA, mintB)]
+ *     and its base vault the PDA ["token_vault", baseMint, pool]. Both can only be created by cp-amm; the pool account must exist and be owned
+ *     by cp-amm. The program refuses any other vault, so no deployment setting can change this table.
  *  2. The migration itself: the successful DBC `migration_damm_v2` transaction for the coin's virtual pool names the created `pool` and its
  *     token vaults in its accounts. The DBC program only runs that instruction for the virtual pool in account 0, so it cannot be spoofed.
  *
@@ -20,6 +21,19 @@ import { base58Decode, base58Encode, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, type Ona
 import { DBC_PROGRAM } from "../pool-fees.ts";
 
 export const DAMM_V2_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+/**
+ * programs/onair_coins DAMM_V2_MIGRATION_CONFIGS = the DBC SDK's DAMM_V2_MIGRATION_FEE_ADDRESS, indexed by the DBC config's migration_fee_option.
+ * A test pins this table to the program source and to the SDK's copy. scripts/chain/devnet-preflight.mjs checks these accounts exist on a cluster.
+ */
+export const DAMM_V2_MIGRATION_CONFIGS: readonly string[] = [
+  "7F6dnUcRuyM2TwR8myT1dYypFXpPSxqwKNSFNkxyNESd",
+  "2nHK1kju6XjphBLbNxpM5XRGFj7p9U8vvNzyZiha1z6k",
+  "Hv8Lmzmnju6m7kcokVKvwqz7QPmdX9XfKjJsXz8RXcjp",
+  "2c4cYd4reUYVRAB9kUUkrq55VPyy2FNQ3FDL4o12JXmq",
+  "AkmQWebAwFvWk55wBoCr5D62C6VVDTzi84NJuD9H7cFD",
+  "DbCRBj8McvPYHJG1ukj8RE15h2dCNUdTAESG49XpQ44u",
+  "A8gMrEPJkacWkcb3DGwtJwTe16HktSEfvwtuDh2MCtck",
+];
 /** idls/dbc.json: migration_damm_v2 discriminator and the positions of its accounts. */
 export const DBC_MIGRATION_DAMM_V2_DISCRIMINATOR = Uint8Array.from([156, 169, 230, 103, 53, 228, 80, 64]);
 export const MIGRATION_ACCOUNT_INDEX = { virtual_pool: 0, pool: 4, base_mint: 13, quote_mint: 14, token_a_vault: 15, token_b_vault: 16 } as const;
@@ -52,19 +66,6 @@ export const rpcHistory = (client: OnairClient): DammHistory => ({
   },
 });
 const cmp = (a: Uint8Array, b: Uint8Array) => Buffer.compare(Buffer.from(a), Buffer.from(b));
-
-export interface DammConfigEntry { option: number | null; config: string }
-
-/** DAMM_V2_CONFIGS: "0:<config>,1:<config>" (DBC migration_fee_option : DAMM v2 config) or bare config addresses that apply to any option. */
-export function parseDammConfigs(v: string | undefined): DammConfigEntry[] {
-  const out: DammConfigEntry[] = [];
-  for (const part of (v ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
-    const m = /^(?:(\d{1,3}):)?([1-9A-HJ-NP-Za-km-z]{32,44})$/.exec(part);
-    if (!m) throw new Error(`DAMM_V2_CONFIGS: "${part}" is not "<option>:<config>" or a config address`);
-    out.push({ option: m[1] === undefined ? null : Number(m[1]), config: m[2]! });
-  }
-  return out;
-}
 
 /** The cp-amm pool PDA of (config, mintA, mintB): seeds ["pool", config, max(mintA, mintB), min(mintA, mintB)]. */
 export async function dammPoolPda(client: OnairClient, config: string, mintA: string, mintB: string): Promise<string> {
@@ -140,7 +141,7 @@ export async function migrationFromHistory(history: DammHistory, virtualPool: st
  * The migrated DAMM v2 pool's base-token vault for a graduated coin, verified on chain; see the file header. Never throws for a coin that
  * is simply not ready; RPC errors propagate (the keeper retries later).
  */
-export async function resolveDammVault(client: OnairClient, coin: BindCoin, configs: DammConfigEntry[], opt: { historyPages?: number; history?: DammHistory } = {}): Promise<DammResolution> {
+export async function resolveDammVault(client: OnairClient, coin: BindCoin, opt: { historyPages?: number; history?: DammHistory; configTable?: readonly string[] } = {}): Promise<DammResolution> {
   const st = await dbcMigrationState(client, coin);
   if (!("migrated" in st)) return { ok: false, ...st };
   if (st.option !== MIGRATION_OPTION_DAMM_V2) return { ok: false, reason: `DBC migration option ${st.option} is not DAMM v2`, final: true };
@@ -148,13 +149,16 @@ export async function resolveDammVault(client: OnairClient, coin: BindCoin, conf
   const via: ("derivation" | "migration_tx")[] = [];
   const found = new Map<string, string>(); // vault -> pool
 
-  // 1. derivation from the configured DAMM v2 config(s) for this fee option
-  for (const c of configs.filter((x) => x.option === null || x.option === st.feeOption)) {
-    const pool = await dammPoolPda(client, c.config, coin.base_mint, coin.quote_mint);
+  // 1. derivation: the DAMM v2 config of this fee option (the program's table), then pool and vault from it
+  const config = (opt.configTable ?? DAMM_V2_MIGRATION_CONFIGS)[st.feeOption];
+  if (!config) return { ok: false, reason: `DBC migration fee option ${st.feeOption} has no DAMM v2 config in the table`, final: true };
+  {
+    const pool = await dammPoolPda(client, config, coin.base_mint, coin.quote_mint);
     const acc = await client.fetchRaw(pool);
-    if (!acc || acc.owner !== DAMM_V2_PROGRAM) continue;
-    found.set(await dammTokenVaultPda(client, coin.base_mint, pool), pool);
-    if (!via.includes("derivation")) via.push("derivation");
+    if (acc && acc.owner === DAMM_V2_PROGRAM) {
+      found.set(await dammTokenVaultPda(client, coin.base_mint, pool), pool);
+      via.push("derivation");
+    }
   }
 
   // 2. the migration transaction
@@ -169,7 +173,7 @@ export async function resolveDammVault(client: OnairClient, coin: BindCoin, conf
       }
     }
   }
-  if (found.size === 0) return { ok: false, reason: "migrated DAMM v2 pool not found (no configured config matches and no migration transaction in the pool's history)" };
+  if (found.size === 0) return { ok: false, reason: "migrated DAMM v2 pool not found (the table config's pool does not exist yet)" };
   if (found.size > 1) return { ok: false, reason: `the derivation and the migration transaction name different pools (${[...found.values()].join(", ")}); nothing bound` };
   const [vault, pool] = [...found.entries()][0]!;
   if (!(await vaultOk(client, vault, coin.base_mint, authority))) return { ok: false, reason: "derived vault is not a base-mint token account owned by the DAMM v2 pool authority (yet)" };

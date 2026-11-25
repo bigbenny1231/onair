@@ -111,11 +111,10 @@ export async function resolveMigratedDamm(read: Pick<Reader, "coin" | "virtualPo
   return { status: "not-found", tried: candidates };
 }
 
-/** Keeper step: the bind_damm_vault instruction for a graduated coin, or why there is none yet. The signer must be the coins config's admin or keeper. */
+/** Keeper step: the bind_damm_vault instruction for a graduated coin, or why there is none yet. Permissionless: any signer (R3-6). */
 export async function bindMigratedDammVaultIx(read: Pick<Reader, "coin" | "virtualPool" | "poolConfig" | "raw">, i: { signer: TransactionSigner; coin: Address; extraConfigs?: Address[] }):
   Promise<{ ix: Instruction; migrated: MigratedDamm } | { ix?: undefined; status: Exclude<MigratedDammResolution["status"], "ok"> }> {
   const r = await resolveMigratedDamm(read, i);
   if (r.status !== "ok") return { status: r.status };
-  const coin = (await read.coin(i.coin))!;
-  return { ix: await bindDammVaultIx({ signer: i.signer, coin: i.coin, baseMint: coin.baseMint, dammVault: r.migrated.baseVault }), migrated: r.migrated };
+  return { ix: await bindDammVaultIx(read, { signer: i.signer, coin: i.coin, dammVault: r.migrated.baseVault }), migrated: r.migrated };
 }
