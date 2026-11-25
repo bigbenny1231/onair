@@ -125,7 +125,7 @@ function CoinView({ c }: { c: Coin }) {
           <div><Micro>Curve progress</Micro><div className="num mt-1.5 text-[22px] font-semibold">{Math.round((supplyNow / c.maxSupply) * 100)}%</div><Bar value={(supplyNow / c.maxSupply) * 100} color={c.hue} className="mt-2" /></div>
         </div>
         <div className="surface mt-4 rounded-[24px] p-5 md:p-6">
-          <h3 className="text-h3">Bonding curve</h3><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought and falls as it's sold. At 100% (47M sold) the coin graduates to an open pool with its liquidity locked for good.</p>
+          <h3 className="text-h3">Bonding curve</h3><p className="mt-1 text-[13px] text-fg-3">Price rises as supply is bought and falls as it's sold. At 47M tokens sold (85 SOL, 8,500 points in Play) the coin graduates to an open pool and its liquidity is locked forever.</p>
           <div className="mt-4"><CurveChart supply={supplyNow} max={c.maxSupply} hue={c.hue} fmtPrice={(p) => pxPer1K(p, mode)} /></div>
         </div>
       </section>

@@ -1,0 +1,104 @@
+import { describe, expect, it, vi } from "vitest";
+import { cameraSupported, publishWhip, startPhoneCamera, stopStream, whipConfigured } from "./phoneCamera";
+
+const fakeStream = (tracks: { stop: () => void; kind: string }[] = []) => ({ getTracks: () => tracks }) as unknown as MediaStream;
+
+describe("cameraSupported", () => {
+  it("is true only when getUserMedia exists", () => {
+    expect(cameraSupported({ mediaDevices: { getUserMedia: async () => fakeStream() } })).toBe(true);
+    expect(cameraSupported({})).toBe(false);
+    expect(cameraSupported(undefined)).toBe(false);
+  });
+});
+
+describe("startPhoneCamera", () => {
+  it("asks for the rear camera with audio and returns the stream", async () => {
+    const s = fakeStream();
+    const gum = vi.fn(async () => s);
+    const out = await startPhoneCamera({ nav: { mediaDevices: { getUserMedia: gum } }, secure: true });
+    expect(out).toBe(s);
+    expect(gum).toHaveBeenCalledWith({ video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } }, audio: true });
+  });
+  it("uses the requested facing for the flip control", async () => {
+    const gum = vi.fn(async () => fakeStream());
+    await startPhoneCamera({ nav: { mediaDevices: { getUserMedia: gum } }, secure: true }, "user");
+    expect((gum.mock.calls[0] as unknown as [MediaStreamConstraints])[0].video).toMatchObject({ facingMode: "user" });
+  });
+  it("maps NotAllowedError to a permission message", async () => {
+    const err = Object.assign(new Error("nope"), { name: "NotAllowedError" });
+    await expect(startPhoneCamera({ nav: { mediaDevices: { getUserMedia: async () => { throw err; } } }, secure: true })).rejects.toThrow("Camera permission was denied");
+  });
+  it("maps NotFoundError to a no-camera message", async () => {
+    const err = Object.assign(new Error("none"), { name: "NotFoundError" });
+    await expect(startPhoneCamera({ nav: { mediaDevices: { getUserMedia: async () => { throw err; } } }, secure: true })).rejects.toThrow("No camera found");
+  });
+  it("refuses an insecure context and an unsupported browser", async () => {
+    await expect(startPhoneCamera({ nav: { mediaDevices: { getUserMedia: async () => fakeStream() } }, secure: false })).rejects.toThrow("Camera needs https");
+    await expect(startPhoneCamera({ nav: {}, secure: true })).rejects.toThrow("This browser can't open the camera");
+  });
+});
+
+describe("stopStream", () => {
+  it("stops every track and tolerates no stream", () => {
+    const a = vi.fn(); const b = vi.fn();
+    stopStream(fakeStream([{ stop: a, kind: "video" }, { stop: b, kind: "audio" }]));
+    expect(a).toHaveBeenCalled(); expect(b).toHaveBeenCalled();
+    expect(() => stopStream(null)).not.toThrow();
+  });
+});
+
+class FakePC {
+  static last: FakePC;
+  tracks: unknown[] = [];
+  closed = false;
+  localDescription = { sdp: "v=0 local" };
+  iceGatheringState = "complete";
+  remote: unknown;
+  constructor() { FakePC.last = this; }
+  addTrack(t: unknown) { this.tracks.push(t); }
+  async createOffer() { return { type: "offer", sdp: "v=0 offer" }; }
+  async setLocalDescription() {}
+  async setRemoteDescription(d: unknown) { this.remote = d; }
+  close() { this.closed = true; }
+}
+
+describe("publishWhip", () => {
+  it("posts the SDP offer with the bearer token and stop() DELETEs the Location", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (init?.method === "DELETE") return { status: 200, text: async (): Promise<string> => "" };
+      return { status: 201, headers: { get: (n: string) => (n === "Location" ? "/whip/resource/42" : null) }, text: async (): Promise<string> => "v=0 answer" };
+    });
+    const track = { kind: "video" };
+    const stream = fakeStream([{ stop() {}, kind: "video" }]);
+    (stream as unknown as { getTracks: () => unknown[] }).getTracks = () => [track];
+    const session = await publishWhip("https://ingest.example/whip", stream, "k3y", { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10 });
+    expect(FakePC.last.tracks).toEqual([track]);
+    expect(calls[0]!.url).toBe("https://ingest.example/whip");
+    expect(calls[0]!.init?.method).toBe("POST");
+    expect(calls[0]!.init?.body).toBe("v=0 local");
+    expect(calls[0]!.init?.headers).toMatchObject({ "Content-Type": "application/sdp", Authorization: "Bearer k3y" });
+    expect(FakePC.last.remote).toEqual({ type: "answer", sdp: "v=0 answer" });
+    expect(session.resource).toBe("https://ingest.example/whip/resource/42");
+    session.stop();
+    expect(FakePC.last.closed).toBe(true);
+    expect(calls[1]!.url).toBe("https://ingest.example/whip/resource/42");
+    expect(calls[1]!.init?.method).toBe("DELETE");
+    session.stop();
+    expect(calls.length).toBe(2);
+  });
+  it("closes the peer and throws when the server refuses the offer", async () => {
+    const fetch = async () => ({ status: 401, text: async (): Promise<string> => "" });
+    await expect(publishWhip("https://ingest.example/whip", fakeStream(), undefined, { RTCPeerConnection: FakePC as never, fetch: fetch as never, iceTimeoutMs: 10 })).rejects.toThrow("401");
+    expect(FakePC.last.closed).toBe(true);
+  });
+});
+
+describe("whipConfigured", () => {
+  it("is true only with a WHIP url", () => {
+    expect(whipConfigured({ ingest: { whipUrl: "https://x/whip" } })).toBe(true);
+    expect(whipConfigured({ ingest: {} })).toBe(false);
+    expect(whipConfigured({})).toBe(false);
+  });
+});

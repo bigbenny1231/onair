@@ -2,7 +2,7 @@
  * Pure money math shared by every data layer (mock today, src/data/solana later). Mirrors onair_math on chain.
  * Decisions 2, 4, 5 and 13 of the plan.
  */
-import type { Mode, PerpQuote, Side } from "./types";
+import type { EarningsBreakdown, Mode, PerpQuote, Side } from "./types";
 
 /** Points are the Play-mode unit: 1 SOL-equivalent = 100 pts. */
 export const toUnit = (sol: number, mode: Mode) => (mode === "play" ? sol * 100 : sol);
@@ -99,6 +99,31 @@ export const knockedOut = (side: "LONG" | "SHORT", markYes: number, knockOutYes:
 /** SOL per token, s in millions sold. p = 1e-8 x s^1.6; graduation near 47M sold (85 SOL raised). */
 export const curvePrice = (s: number) => 1e-8 * Math.pow(Math.max(1, s), 1.6);
 export const GRADUATION_M = 47;
+
+/* ---------------- creator earnings and bonds (creator flow) ---------------- */
+/** A creator's share of each 30-second call's losing pool (0.8%). */
+export const CREATOR_CALL_FEE = FEE_SPLIT.creator;
+/** A creator's share of pm-AMM trading volume (0.5%, half of the 1% swap fee). */
+export const PM_AMM_CREATOR_FEE = 0.005;
+/** Exposure cap as a fraction of the fair-play bond. */
+export const EXPOSURE_CAP = 0.8;
+/** Smallest bond a creator can post in Play, in points. */
+export const MIN_BOND_PLAY_PTS = 1000;
+/** Graduation point of a Show Coin: 85 SOL, which is 8,500 points in Play. */
+export const GRADUATION_SOL = 85;
+export const GRADUATION_PTS = 8500;
+export const GRADUATION_TOKENS_M = GRADUATION_M;
+/** Most a creator can expose against a bond. */
+export const bondCap = (bond: number) => bond * EXPOSURE_CAP;
+/** A creator's last-30-day earnings by source, SOL-equivalent. */
+export function earningsBreakdown(f: { calls: number; markets: number; coin: number }): EarningsBreakdown {
+  const rows: EarningsBreakdown["rows"] = [
+    { id: "calls", label: "30-second calls", rate: "0.8% of each call's losing pool", amount: f.calls },
+    { id: "markets", label: "pm-AMM markets", rate: "0.5% of trading volume", amount: f.markets },
+    { id: "coin", label: "Show Coin", rate: "coin trading fees and perks", amount: f.coin },
+  ];
+  return { rows, total: rows.reduce((a, r) => a + r.amount, 0) };
+}
 
 /* ---------------- disputes (decision 11) ---------------- */
 /**

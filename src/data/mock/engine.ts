@@ -18,6 +18,8 @@ const callEm = new Map<string, Emitter<LiveCall>>();
 const chatEm = new Map<string, Emitter<ChatMsg>>();
 const calls = new Map<string, LiveCall>();
 const qIdx = new Map<string, number>();
+/** A question the creator typed for a stream's next call (Launch: "call"), used once by the next call that opens. */
+const pendingQ = new Map<string, string>();
 const byId = new Map<string, LiveCall>();
 /** Per call: the window result (house) or the moment (creator), fixed when the window starts. */
 const windows = new Map<string, { w?: WindowResult; cards?: CoachCard[]; moment?: number; seed?: number; from?: unknown }>();
@@ -31,6 +33,8 @@ function newCall(s: Stream, offset = 0): LiveCall {
   const qs = questions[s.id] ?? ["What happens next?"];
   const i = (qIdx.get(s.id) ?? Math.floor(Math.random() * qs.length)) % qs.length;
   qIdx.set(s.id, i + 1);
+  const question = pendingQ.get(s.id) ?? qs[i];
+  pendingQ.delete(s.id);
   const now = Date.now() - offset;
   const lock = now + OPEN_MS, watchAt = lock + (s.kind === "house" ? BEACON_MS : LOCK_MS);
   // Sentinel seeds both sides equally; viewers add the rest.
@@ -38,7 +42,7 @@ function newCall(s: Stream, offset = 0): LiveCall {
   const yes = seed + Math.random() * 25, no = seed + Math.random() * 25;
   const prev = calls.get(s.id);
   const history: Side[] = prev ? [...prev.history.slice(-9), ...(prev.outcome ? [prev.outcome] : [])].slice(-10) : Array.from({ length: 10 }, (_, k) => (fnv(`${s.id}:${k}`) % 2 ? "YES" : "NO"));
-  const c: LiveCall = { id: `#${seq++}`, streamId: s.id, question: qs[i], opensAt: now, closesAt: lock, lockAt: lock, watchAt, watchEndsAt: watchAt + WATCH_MS, yesPool: yes, noPool: no, status: "open", history };
+  const c: LiveCall = { id: `#${seq++}`, streamId: s.id, question, opensAt: now, closesAt: lock, lockAt: lock, watchAt, watchEndsAt: watchAt + WATCH_MS, yesPool: yes, noPool: no, status: "open", history };
   if (s.kind === "house") houseOpen(s.id, c.id, c.question);
   return c;
 }
@@ -181,5 +185,26 @@ export const engine = {
     return chatEm.get(sid)!.on(cb);
   },
   pushChat(sid: string, m: ChatMsg) { chatEm.get(sid)?.emit(m); },
+  /** Creator streams only: registers a stream (once) and opens its first call. No house channel is simulated. */
+  addStream(s: Stream): LiveCall {
+    if (!streams.includes(s)) streams.push(s);
+    const c = newCall(s);
+    calls.set(s.id, c); byId.set(c.id, c);
+    return c;
+  },
+  /** Drops a stream added by addStream and everything the engine holds for it. */
+  removeStream(sid: string) {
+    const c = calls.get(sid);
+    if (c) { byId.delete(c.id); windows.delete(c.id); }
+    calls.delete(sid); qIdx.delete(sid); pendingQ.delete(sid);
+    const i = streams.findIndex((s) => s.id === sid);
+    if (i >= 0) streams.splice(i, 1);
+  },
+  /** The question for the stream's next call. An open call takes it at once; otherwise the call after the current one does. */
+  setNextQuestion(sid: string, text: string) {
+    const c = calls.get(sid);
+    if (c && c.status === "open") emit({ ...c, question: text });
+    else pendingQ.set(sid, text);
+  },
   addFlow(sid: string, side: Side, amt: number) { const c = calls.get(sid); if (c && c.status === "open") emit(side === "YES" ? { ...c, yesPool: c.yesPool + amt } : { ...c, noPool: c.noPool + amt }); },
 };

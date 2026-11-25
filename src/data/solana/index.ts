@@ -14,7 +14,8 @@ import { createSolanaServices } from "./services";
 import { createSolanaStudio } from "./studio";
 import { sdkStudioPort } from "./studioPort";
 import { WalletManager } from "./wallet";
-import { streams } from "../fixtures";
+import { coins, streams } from "../fixtures";
+import { browserStorage, withSavedPerks } from "./profileStore";
 
 const isLoopback = (url: string) => { try { return ["127.0.0.1", "localhost", "[::1]", "::1"].includes(new URL(url).hostname); } catch { return false; } };
 
@@ -27,9 +28,12 @@ export function createSolanaApi(base: BaseServices = staticBase): Services {
   const chat = cfg.relayUrl ? new ChatClient(cfg.relayUrl, { wallet: () => port.owner(), connect: () => port.connect(), signMessage: port.signMessage }) : undefined;
   watchViewers(cfg.relayUrl);
   const mode = { get: () => useUI.getState().mode, subscribe: (cb: () => void) => useUI.subscribe((s, p) => { if (s.mode !== p.mode) cb(); }) };
-  const studio = createSolanaStudio({ port: sdkStudioPort(cfg, wallet, port), mode, proofUrl: cfg.proofUrl, feedKeyPins: cfg.proofFeedKeys, audience: cfg.studioAudience, agentsAudience: cfg.agentsAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase, packAppId: cfg.packAppId, packOrigins: cfg.packOrigins });
+  const studioPort = sdkStudioPort(cfg, wallet, port);
+  const studio = createSolanaStudio({ port: studioPort, mode, proofUrl: cfg.proofUrl, feedKeyPins: cfg.proofFeedKeys, audience: cfg.studioAudience, agentsAudience: cfg.agentsAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase, packAppId: cfg.packAppId, packOrigins: cfg.packOrigins,
+    requireProfile: true, coinLookup: (sym) => { const c = coins.find((x) => x.sym === sym); return c && withSavedPerks(c, browserStorage()); } });
   return createSolanaServices({
     studio,
+    coinSymbolOf: async (owner) => (await studioPort.coinOf(owner))?.symbol,
     port, indexer, base, proofUrl: cfg.proofUrl, textUrl: cfg.agentsUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
     catalog: loadCatalog(indexer, cfg.catalogUrl),
     mode,

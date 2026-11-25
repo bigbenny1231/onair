@@ -106,7 +106,7 @@ export function CoinMark({ sym, hue, size = 40, tier = "silver", ring = false, c
 }
 
 /* ---------- CreatorMark ---------- */
-export function CreatorMark({ name, hue, size = 40, live, verified, className, ring = "auto" }: { name: string; hue: string; size?: number; live?: boolean; verified?: boolean; className?: string; ring?: "auto" | "none" }) {
+export function CreatorMark({ name, hue, size = 40, live, verified, className, ring = "auto", avatar }: { name: string; hue: string; size?: number; live?: boolean; verified?: boolean; className?: string; ring?: "auto" | "none"; /** data: URL photo; replaces the generated portrait when set */ avatar?: string }) {
   const id = useSvgId();
   const r = rng(seedOf(name));
   const blobs = [0, 1, 2].map((i) => ({ x: 8 + r() * 48, y: 8 + r() * 48, rad: 14 + r() * 16, c: i === 0 ? shade(hue, -2, 1.15, 0) : i === 1 ? shade(hue, -14, 1.25, 30 + r() * 40) : shade(hue, 4, 1, -28 - r() * 30) }));
@@ -117,7 +117,9 @@ export function CreatorMark({ name, hue, size = 40, live, verified, className, r
   return (
     <span className={cn("relative inline-grid shrink-0 place-items-center rounded-full", className)} style={{ width: size, height: size }} role="img" aria-label={`${name}${live ? ", live" : ""}${verified ? ", verified" : ""}`}>
       {live && ring !== "none" && <span aria-hidden className="live-ring absolute inset-0 rounded-full" />}
-      <svg viewBox="0 0 64 64" width={inner} height={inner} className="relative block rounded-full" style={live && ring !== "none" ? { boxShadow: `0 0 0 ${Math.max(1.5, pad * 0.55)}px #060608` } : undefined}>
+      {avatar
+        ? <img src={avatar} alt="" width={inner} height={inner} className="relative block rounded-full object-cover" style={live && ring !== "none" ? { boxShadow: `0 0 0 ${Math.max(1.5, pad * 0.55)}px #060608` } : undefined} />
+        : <svg viewBox="0 0 64 64" width={inner} height={inner} className="relative block rounded-full" style={live && ring !== "none" ? { boxShadow: `0 0 0 ${Math.max(1.5, pad * 0.55)}px #060608` } : undefined}>
         <defs>
           {blobs.map((b, i) => <radialGradient key={i} id={`${id}g${i}`}><stop offset="0" stopColor={b.c} /><stop offset=".45" stopColor={b.c} stopOpacity=".85" /><stop offset="1" stopColor={b.c} stopOpacity="0" /></radialGradient>)}
           <clipPath id={`${id}c`}><circle cx="32" cy="32" r="32" /></clipPath>
@@ -131,7 +133,7 @@ export function CreatorMark({ name, hue, size = 40, live, verified, className, r
           <text x="32" y="33" textAnchor="middle" dominantBaseline="central" fill="#fff" style={{ font: "650 23px 'Inter Tight Variable', sans-serif", letterSpacing: "-0.04em" }} opacity=".96">{initials}</text>
         </g>
         <circle cx="32" cy="32" r="31.4" fill="none" stroke="#fff" strokeOpacity=".16" strokeWidth="1.2" />
-      </svg>
+      </svg>}
       {verified && <VerifiedBadge size={Math.max(12, Math.round(size * 0.36))} className="absolute -bottom-[1px] -right-[1px]" />}
     </span>
   );

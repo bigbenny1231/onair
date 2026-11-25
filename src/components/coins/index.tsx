@@ -278,7 +278,7 @@ export function CoinPanel({ sym, streamId }: { sym: string; streamId?: string })
 /* ================= explainer (home, coin page, onboarding) ================= */
 
 export const STEPS = [
-  { icon: "showcoin" as const, t: "Back a creator", b: "Each creator can launch a Show Coin. Buying it backs them directly." },
+  { icon: "showcoin" as const, t: "Back a creator", b: "Any creator can launch a Show Coin from Studio. Holding it unlocks perks in their streams." },
   { icon: "gift" as const, t: "Unlock perks", b: "Hold more, level up: badges, votes on what happens next, holder-only calls." },
   { icon: "call" as const, t: "Buy in one tap", b: "Pick a level, hold to confirm. Sell back anytime; the price moves." },
 ];
@@ -302,7 +302,7 @@ export function RisksDisclosure({ sym, className, defaultOpen }: { sym: string; 
     ["Price follows a curve", `Every buy nudges the $${sym} price up and every sell nudges it down. Early backers pay less.`],
     ["Perks follow what you hold", "Your level updates the moment your balance changes. Sell below a level and its perks lock again."],
     ["Sell anytime", "Sell back to the curve whenever you want. You may get back less than you paid."],
-    ["Graduation", "At 47M sold the coin moves to an open pool and its liquidity is locked for good."],
+    ["Graduation", "At 47M tokens sold (85 SOL, 8,500 points in Play) the coin graduates to an open pool and its liquidity is locked forever."],
     ["For perks, not a payout", "Show Coins are for perks and backing creators. Nothing here promises you'll get back more than you paid."],
   ];
   return (

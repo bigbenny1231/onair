@@ -4,7 +4,7 @@ export type Side = "YES" | "NO";
 export type Category = "IRL" | "Gaming" | "Game Shows" | "Live TV" | "Sports" | "Music";
 
 /** Bond, exposure and cap are in SOL-equivalent units (Play shows them as points, 1 SOL = 100 pts). */
-export interface Creator { id: string; name: string; handle: string; hue: string; verified: boolean; coin?: string; bond: number; exposure: number; exposureCap: number; house?: boolean }
+export interface Creator { id: string; name: string; handle: string; hue: string; verified: boolean; coin?: string; bond: number; exposure: number; exposureCap: number; house?: boolean; demo?: boolean }
 
 /** "creator" streams come in over LiveKit; "house" streams are Onair's own channels drawn in the browser from the house tick feed. */
 export type StreamKind = "creator" | "house";
@@ -187,3 +187,11 @@ export interface ShowTick { kind: "show"; t: number; prompt: string; value: stri
 export type HouseTick = BotballTick | ChessTick | ShowTick;
 export interface CoachCard { team: "red" | "blue"; coach: string; card: string; reason: string }
 export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[]; /** Solana mode: who this window's play depends on ("operator-trusted" for an LLM headline game, "gateway-attested"); absent for a fully replayable window. */ trust?: string }
+
+/* ---------------- creator profile (Become a creator) ---------------- */
+export type CreatorKind = "IRL" | "Game show" | "Game stream";
+export interface CreatorProfile { name: string; handle: string; kind: CreatorKind; hue: string; avatar?: string /* data: URL, <= 24 KB, 128px */; demo?: boolean; wallet?: string; createdAt: number }
+export interface ProfileInput { name: string; handle: string; kind: CreatorKind; avatar?: string }
+export interface EarningRow { id: "calls" | "markets" | "coin"; label: string; rate: string; amount: number /* SOL-equivalent, 30d */ }
+export interface EarningsBreakdown { rows: EarningRow[]; total: number }
+export interface OwnCreator { creator: Creator; stream: Stream; coin?: Coin }

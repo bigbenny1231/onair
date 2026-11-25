@@ -19,7 +19,7 @@ export const NAV = [
   { to: "/coins", l: "Coins", icon: "coin" as const, k: "c" },
   { to: "/portfolio", l: "Portfolio", icon: "portfolio" as const, k: "p" },
 ] as const;
-const STUDIO = [{ to: "/studio", l: "Overview" }, { to: "/studio/launch", l: "Launch a market" }, { to: "/studio/coin", l: "Show Coin" }];
+const STUDIO = [{ to: "/studio", l: "Overview" }, { to: "/studio/live", l: "Go live" }, { to: "/studio/launch", l: "Launch a market" }, { to: "/studio/coin", l: "Show Coin" }, { to: "/studio/earnings", l: "Earnings" }];
 
 const isActive = (path: string, to: string) => (to === "/" ? path === "/" : path.startsWith(to));
 
@@ -72,7 +72,7 @@ export function Header() {
           <button onClick={() => setPalette(true)} className="hidden h-9 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-3 pr-2 text-[13px] text-fg-3 transition hover:text-fg-1 lg:flex" aria-label="Search (Command K)"><Icon name="command" size={14} />Search streams, markets…<Kbd>⌘K</Kbd></button>
           <button onClick={() => setPalette(true)} className="grid h-9 w-9 place-items-center rounded-full text-fg-2 hover:bg-white/[.06] lg:hidden" aria-label="Search"><Icon name="command" size={17} /></button>
           {studio ? <button onClick={() => nav("/")} className="hidden h-9 items-center md:flex gap-1.5 rounded-full border border-line-1 px-3 text-[13px] font-semibold text-fg-2 hover:text-fg-1"><Icon name="arrowLeft" size={14} />Viewer</button>
-            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Studio</Link>}
+            : <Link to="/studio" className="hidden h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-fg-2 transition hover:bg-white/[.06] hover:text-fg-1 md:flex"><Icon name="studio" size={15} />Create</Link>}
           <ModeSwitch />
           <span className="hidden sm:block"><Balance /></span>
         </div>
@@ -95,7 +95,7 @@ export function TabBar() {
   const { pathname } = useLocation();
   const studio = pathname.startsWith("/studio");
   const sheet = useUI((s) => s.sheet);
-  const items = studio ? [{ to: "/studio", l: "Overview", icon: "studio" as const }, { to: "/studio/launch", l: "Launch", icon: "live" as const }, { to: "/studio/coin", l: "Coin", icon: "showcoin" as const }, { to: "/", l: "Viewer", icon: "arrowLeft" as const }] : NAV;
+  const items = studio ? [{ to: "/studio", l: "Overview", icon: "studio" as const }, { to: "/studio/live", l: "Live", icon: "live" as const }, { to: "/studio/launch", l: "Launch", icon: "markets" as const }, { to: "/studio/coin", l: "Coin", icon: "showcoin" as const }, { to: "/", l: "Viewer", icon: "arrowLeft" as const }] : NAV;
   const immersive = pathname === "/live" ;
   return (
     <motion.nav aria-label="Tabs" initial={false} animate={{ y: sheet ? 120 : 0 }} transition={spring.smooth}
@@ -107,7 +107,7 @@ export function TabBar() {
             <NavLink key={n.to} to={n.to} onClick={() => haptic(4)} className={cn("relative flex flex-1 flex-col items-center gap-1 rounded-[18px] py-2 text-[10.5px] font-semibold transition-colors", active ? "text-fg-1" : "text-fg-3")}>
               {active && <motion.span layoutId="tab-pill" transition={spring.snappy} className="absolute inset-0 rounded-[18px] bg-white/[.09]" />}
               <span className="relative"><Icon name={n.icon} size={22} strokeWidth={active ? 2 : 1.6} />{n.to === "/live" && <span className="live-dot absolute -right-1 -top-0.5 h-1.5 w-1.5 rounded-full bg-tally" />}</span>
-              <span className="relative">{n.l}</span>
+              <span className="relative whitespace-nowrap">{n.l}</span>
             </NavLink>
           );
         })}

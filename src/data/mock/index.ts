@@ -4,13 +4,13 @@
  */
 import { coins, creators, perps, segmentMarkets, streams, vaults } from "../fixtures";
 import type { Dispute, Position, Proof, ProofStep, Resolver, ShowPack, Side, VaultLogEntry } from "../types";
-import type { HostCall, Services, StudioState } from "../services/contracts";
+import type { HostCall, Services } from "../services/contracts";
 import { curvePrice, disputeBond, fromUnit, GRADUATION_M, knockedOut, OPEN_FEE, payoutMultiplier, perpPnl, perpQuote, sha256Hex, toUnit, winPayout } from "../math";
 import { engine, resolveHooks, rides, rideHooks, streamOf } from "./engine";
 import { getBundle, houseFeed, verifyBundle } from "./house";
 import { ledger } from "./ledger";
+import { createMockCreator } from "./creator";
 import { Emitter, latency, sig, sleep, uid } from "./util";
-import { copy } from "../source";
 
 const round = (v: number, mode: "play" | "real") => +v.toFixed(mode === "play" ? 0 : 4);
 
@@ -89,16 +89,18 @@ const resEm = new Emitter<void>();
 let yourStake = 0;
 
 // ---------- studio + shows ----------
-const marrow = creators.find((c) => c.id === "nova")!;
-let studio: StudioState = {
-  live: true, ingestUrl: "rtmps://ingest.onair.local/live", bond: marrow.bond, exposure: marrow.exposure, exposureCap: marrow.exposureCap, fees30d: { calls: 3.1, markets: 1.4, coin: 0.9 },
-  source: "sample", registered: true, ingest: { kind: "sample", proof: "sample" }, bridgeStatus: { state: "no-key", via: "sample" }, withdrawable: 0, disputesOpen: 0,
-};
 const hostCalls: Record<number, HostCall> = {};
-const studioEm = new Emitter<void>();
-const setStudio = (p: Partial<StudioState>) => { studio = { ...studio, ...p }; studioEm.emit(); };
 let pack: ShowPack | undefined;
 const showEm = new Emitter<void>();
+/** The creator side (profile, bond, live, Show Coin, perks, launched markets) lives in ./creator. */
+const creator = createMockCreator({
+  pack: () => pack,
+  curve: { supply, max: MAX },
+  book: {
+    add: (m) => { mkt.set(m.id, { ...m, yesR: 1000 * (100 - m.yes) / 50, noR: 1000 * m.yes / 50 }); },
+    forget: (id) => { mkt.delete(id); },
+  },
+});
 
 export const services: Services = {
   streams: {
@@ -220,6 +222,7 @@ export const services: Services = {
     },
   },
   coins: {
+    savePerk: creator.perks.savePerk,
     list: async () => { await latency(); return coins.map((c) => ({ ...c, supply: supply.get(c.sym)! })); },
     price: (sym) => curvePrice(supply.get(sym) ?? 1),
     curvePrice,
@@ -341,20 +344,9 @@ export const services: Services = {
       return { tx: sig() };
     },
   },
-  studio: {
-    state: () => studio,
-    subscribe: (cb) => studioEm.on(cb),
-    async goLive() { await latency(); const streamKey = `live_${sig(24)}`; setStudio({ live: true, streamKey }); return { ingestUrl: studio.ingestUrl, streamKey }; },
-    async endLive() { await latency(); setStudio({ live: false }); },
-    async connectGame({ game, key }) { await latency(); const k = key?.trim() || sig(44); setStudio({ bridge: { game, key: k, at: Date.now() }, feedKey: k, bridgeStatus: { state: "key-on-chain", via: "sample", game } }); return { key: k }; },
-    async postBond({ amount, mode }) { ledger.debit(mode, amount); await latency(); const bond = studio.bond + fromUnit(amount, mode); setStudio({ bond, exposureCap: bond * 0.8 }); return { tx: sig() }; },
-    async withdrawBond() { await latency(); throw new Error("Demo data: markets on your stream still count against this bond"); },
-    async *launchCoin({ sym }) {
-      for (const step of copy.launchSteps) { await sleep(700); yield { step, ok: true }; }
-      setStudio({ coinLaunched: sym, screening: { status: "passed", checks: [{ id: "symbol_format", pass: true, detail: "sample check" }], sample: true } }); return { tx: sig() };
-    },
-  },
+  studio: creator.studio,
   shows: {
+    launch: creator.shows.launch,
     async commitPack({ title, questions }) {
       const qs = await Promise.all(questions.map(async (q) => { const salt = sig(16); return { ...q, salt, hash: await sha256Hex(`${q.q}|${q.answer}|${salt}`) }; }));
       const root = await sha256Hex(qs.map((q) => q.hash).join(""));

@@ -15,6 +15,7 @@ export const staticBase: BaseServices = {
   studio: {
     state: () => ({ live: false, ingestUrl: "", bond: 0, exposure: 0, exposureCap: 0, fees30d: { calls: 0, markets: 0, coin: 0 }, source: "chain" }),
     subscribe: () => () => undefined,
+    profile: () => undefined, saveProfile: nope("Saving a creator profile"), own: () => undefined,
     goLive: nope("Going live"), endLive: nope("Ending the stream"), connectGame: nope("Connecting a game"), postBond: nope("Posting a bond"),
     async *launchCoin() { throw new Error("Coin launch needs the chain services"); },
   },

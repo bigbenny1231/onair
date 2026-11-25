@@ -15,7 +15,7 @@
  *  - HouseService    → house runner WebSocket (tick feed), coach cards, replay bundles for Verify replay
  *  - WalletService   → wallet adapter (Phantom/Backpack/Solflare) + eligibility pass
  */
-import type { ClipCheck, CoachCard, Coin, Creator, Dispute, HouseTick, LiveCall, Mode, Perp, PerpQuote, Position, Proof, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry } from "../types";
+import type { ClipCheck, CoachCard, Coin, Creator, CreatorProfile, Dispute, HouseTick, LiveCall, Mode, OwnCreator, PerkTier, Perp, PerpQuote, Position, Proof, ProfileInput, Receipt, ReplayBundle, Resolver, Ride, SegmentMarket, ShowPack, ShowQuestion, Side, Stream, Vault, VaultLogEntry } from "../types";
 
 export type Unsub = () => void;
 
@@ -92,6 +92,8 @@ export interface CoinService {
   /** `exact`: Solana mode computed it from the DBC pool's own curve, fee and price; absent = an estimate (the pool could not be read, or its fee is not the flat base fee). */
   quote(sym: string, sol: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean };
   sellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean };
+  /** Save a perk level of the creator's own coin (index undefined = add; max 6 perks; `hold` ascending required). */
+  savePerk?(i: { sym: string; index?: number; perk: PerkTier; mode: Mode }): Promise<{ tx?: string }>;
   held(sym: string, mode: Mode): number;
   /**
    * Solana mode: has the coin's metadata (and image) changed since the screener judged it? The agents refetch the screened URI and compare digests
@@ -178,6 +180,12 @@ export interface StudioState {
   bond: number; exposure: number; exposureCap: number;
   fees30d: { calls: number; markets: number; coin: number };
   coinLaunched?: string;
+  /** Stream id of the connected creator (appended, creator flow). */
+  streamId?: string;
+  /** SOL-equivalent the creator has lost to slashing (appended, creator flow). */
+  slashed?: number;
+  /** The creator's profile, mirrored here so useStudio() re-renders when it changes (appended, creator flow). */
+  profile?: CreatorProfile;
   /** Solana mode: ticker of the connected creator's registered Show Coin (read from the chain), so the Show Coin tab shows the real coin. */
   coinSym?: string;
   // ---- appended (wave 3: Studio on chain). Optional so older consumers keep working.
@@ -206,6 +214,16 @@ export interface StudioState {
 export interface StudioService {
   state(): StudioState;
   subscribe(cb: () => void): Unsub;
+  /** The creator's profile, undefined until one exists. */
+  profile(): CreatorProfile | undefined;
+  /** Solana: needs a connected wallet; throws if the handle is invalid or taken. */
+  saveProfile(input: ProfileInput): Promise<CreatorProfile>;
+  /** The creator's stream and Show Coin, undefined until a profile exists. */
+  own(): OwnCreator | undefined;
+  /** Mock only: create a demo creator profile. */
+  startDemo?(): Promise<CreatorProfile>;
+  /** Mock only: back to "new creator". */
+  resetDemo?(): void;
   /** Solana mode: `allowScreenShare` lets the worker use a screen share when there is no camera (off by default; frames are public). */
   goLive(opts?: { allowScreenShare?: boolean }): Promise<{ ingestUrl: string; streamKey: string }>;
   endLive(): Promise<void>;

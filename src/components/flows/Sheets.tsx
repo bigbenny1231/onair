@@ -201,7 +201,7 @@ const SLIDES: Slide[] = [
   { icon: "live", k: "Watch", t: "Every live stream is a market", b: "Streams, game shows, IRL runs and house channels. Something's always about to happen.", v: "festival-dj" },
   { icon: "call", k: "Call it", t: "Call the next 30 seconds", b: "Yes or no on what happens next. Hold to confirm. Your payout is set by the pool.", v: "kitchen-grill" },
   { icon: "trophy", k: "Get paid", t: "Paid the second it's proven", b: "Every call carries a proof on Solana: frames or game state hashed, then checked before winners are paid.", v: "ranked-hands" },
-  { icon: "showcoin", k: "Show Coins", t: "Back creators. Unlock perks.", b: "Each creator can have a Show Coin. Hold it to unlock perks in their streams, like voting on what happens next. Buy in one tap, sell anytime.", v: "night-market", visual: "coin" },
+  { icon: "showcoin", k: "Show Coins", t: "Back creators. Unlock perks.", b: "Any creator can launch a Show Coin from Studio. Holding it unlocks perks in their streams, like voting on what happens next. Buy in one tap, sell anytime.", v: "night-market", visual: "coin" },
   { icon: "wallet", k: "Play or Real", t: "Start free. Go Real when ready.", b: `Play uses free points with no cash value. Real uses ${realFunds}, only in eligible regions, after a quick check. Switch anytime up top.`, v: "ranked-hands", visual: "mode" },
 ];
 export function OnboardingSheet() {

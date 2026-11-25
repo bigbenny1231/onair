@@ -615,8 +615,8 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
     await studio.goLive();
     await expect(shows.launch!(input("call", { question: "x" }))).rejects.toThrow(/Write the question/);
   });
-  it("mock mode has no launch (the tab keeps its sample toast)", () => {
-    expect((mock.shows as { launch?: unknown }).launch).toBeUndefined();
+  it("mock mode has a sample launch (the preview's Launch tab puts calls on air)", () => {
+    expect(typeof (mock.shows as { launch?: unknown }).launch).toBe("function");
   });
 });
 

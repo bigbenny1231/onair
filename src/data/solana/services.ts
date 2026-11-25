@@ -12,6 +12,7 @@
 import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
+import { browserStorage, savePerkEdit, withSavedPerks } from "./profileStore";
 import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
@@ -42,6 +43,8 @@ export interface SolanaDeps {
   textUrl?: string;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
   studio?: { studio: Services["studio"]; shows: Services["shows"] };
+  /** The Show Coin ticker a wallet created (its StudioPort coinOf); used to refuse perk edits by anyone else. */
+  coinSymbolOf?: (owner: string) => Promise<string | undefined>;
 }
 
 /** DBC Show Coin base mints use 6 decimals. */
@@ -997,8 +1000,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
           const gov = govOf(c.sym, md);
           const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
           const { fund: _fund, ...rest } = c;
-          return { ...rest, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}), supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
+          // Perk levels the creator saved in this browser replace the sample ones (metadata only: nothing on chain).
+          return withSavedPerks({ ...rest, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}), supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] }, browserStorage());
         });
+      },
+      /** Edits one perk level (index undefined = add) of the connected creator's own Show Coin. Metadata only: no transaction. */
+      async savePerk(i) {
+        const owner = await ensureOwner();
+        if (!coinMint(i.sym, i.mode)) throw new Error(`$${i.sym} is not on chain in this mode`);
+        const mine = d.coinSymbolOf ? await d.coinSymbolOf(owner).catch(() => undefined) : undefined;
+        if (mine !== i.sym) throw new Error("Only the creator of this Show Coin can edit its perks");
+        const base = fxCoins.find((c) => c.sym === i.sym)?.perks ?? [];
+        const saved = withSavedPerks({ sym: i.sym, perks: base }, browserStorage()).perks;
+        savePerkEdit(i.sym, saved, { index: i.index, perk: i.perk }, browserStorage());
+        return {};
       },
       price: (sym) => curvePrice(supply.get(sym) ?? 1),
       curvePrice: (s) => curvePrice(s),
@@ -1347,6 +1362,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
     // Studio and Show run on chain through src/data/solana/studio.ts when the entry wires a StudioPort.
     studio: d.studio?.studio ?? {
       state: () => ({ ...base.studio.state(), ...studioChain }),
+      profile: () => base.studio.profile(),
+      saveProfile: (i) => base.studio.saveProfile(i),
+      own: () => base.studio.own(),
       subscribe: (cb) => { const a = base.studio.subscribe(cb); const b = studioHub.on(cb); void quiet(refreshStudio()); return () => { a(); b(); }; },
       goLive: () => base.studio.goLive(),
       endLive: () => base.studio.endLive(),
