@@ -100,7 +100,7 @@ export function TabBar() {
   return (
     <motion.nav aria-label="Tabs" initial={false} animate={{ y: sheet ? 120 : 0 }} transition={spring.smooth}
       className={cn("fixed inset-x-0 bottom-0 z-[60] px-3 pb-[calc(8px+var(--safe-b))] md:hidden")}>
-      <div className={cn("mx-auto flex max-w-[480px] rounded-[24px] p-1.5 shadow-float", immersive ? "bg-black/40 backdrop-blur-xl ring-1 ring-white/10" : "glass-strong !bg-[rgba(12,12,16,.97)]")}>
+      <div className={cn("mx-auto flex max-w-[480px] rounded-[24px] p-1.5 shadow-float", immersive ? "bg-black/40 backdrop-blur-xl ring-1 ring-white/10" : "glass-strong !bg-[rgb(12,12,16)]")}>
         {items.map((n) => {
           const active = n.to === "/studio" ? pathname === "/studio" : isActive(pathname, n.to) && !(studio && n.to === "/");
           return (
