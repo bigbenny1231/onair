@@ -462,7 +462,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
         const liquidity = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
         const r = await port.launchMarket({
           stream, mode: md, name: text.slice(0, 32), endTs: Math.floor(now() / 1000) + dur, kind: marketKindOf(input.template, input.dur), segment: s?.nextCall ?? 0, initialPriceBps: 5000, liquidity,
-          ...(input.template === "perp" ? { perp: { sym: text.replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toUpperCase() || "SEASON", borrowBpsHour: 2 } } : {}),
+          ...(input.template === "perp" ? { perp: { sym: text.replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toUpperCase() || "SEASON" } } : {}),
         });
         quietRefresh();
         return input.template === "perp" && r.perp

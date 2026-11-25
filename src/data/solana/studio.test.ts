@@ -459,7 +459,7 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
     port.launchMarket = vi.fn(async () => ({ ...tx(), market: "ML", marketId: "9", perp: "PerpMkt1", perpTx: "perpsig" }));
     const r = await shows.launch!(input("perp", { question: "Nova season wins" }));
     expect(r).toMatchObject({ kind: "perp", id: "PerpMkt1", tx: "perpsig" });
-    expect((port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ kind: 2, perp: { sym: "NOVASEASON", borrowBpsHour: 2 } });
+    expect((port.launchMarket as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ kind: 2, perp: { sym: "NOVASEASON" } });
   });
   it("a refused market (bond short, no co-signer) is an error, never a success", async () => {
     const { port, studio, shows } = setup();

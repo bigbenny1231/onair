@@ -11,12 +11,29 @@
  *   Host console       open_call (Real: + resolver registry), lock_call, reveal (Grade C, only once the call
  *                      has locked), settle_call, finalize, disputes
  */
-import { actions, admin, bondShortMessage, CALL_PHASE, COMMIT_KIND, creatorBondCheck, ensureAtaIx, ERROR_COPY, latestCut, MAX_CREATOR_SEED, MIN_SEED, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
+import { actions, admin, bondShortMessage, CALL_PHASE, COMMIT_KIND, creatorBondCheck, creatorPerpListable, ensureAtaIx, ERROR_COPY, latestCut, MAX_CREATOR_SEED, MIN_SEED, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
 import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { TxResult, Unsub } from "./port";
 import type { WalletManager } from "./wallet";
+
+/** Plain copy for creatorPerpListable's reasons. */
+const perpWhy = (why: "not-creator" | "not-creator-funded" | "not-open"): string => ({ "not-creator": "only the market's creator lists its perp", "not-creator-funded": "the creator has to fund the market itself", "not-open": "the market is not open" })[why];
+
+/**
+ * fin-chain / final integration: everything the program checks before a creator may list a season perp on a market it funds itself, decided
+ * before the first transaction of the launch (a refusal here leaves nothing on chain). The market is funded by this wallet in the same launch,
+ * so the funding and the open status are given; the stream and the terms are not.
+ */
+export function checkPerpListing(stream: { creator: string; isHouse: boolean } | null | undefined, i: { wallet: string; creatorAccount: string; sym: string; liquidity: bigint }): void {
+  if (!stream) throw new Error("Go live first: your stream is not on chain yet");
+  if (stream.isHouse) throw new Error("A house channel's perp is listed by Onair, not from the Studio. Nothing was opened.");
+  if (stream.creator !== i.creatorAccount) throw new Error("Only the stream's own creator can list its season perp. Nothing was opened.");
+  if (!/^[A-Za-z0-9]{1,10}$/.test(i.sym)) throw new Error("A perp symbol is 1 to 10 letters or digits. Nothing was opened.");
+  const why = creatorPerpListable({ creator: i.wallet, creatorDeposits: 1, lpDeposited: i.liquidity, status: 0 }, i.wallet);
+  if (why) throw new Error(`This market could not list a perp (${perpWhy(why)}). Nothing was opened.`);
+}
 
 export interface CreatorAccount {
   authority: string; feedKey: string; bond: Record<Mode, bigint>; exposure: Record<Mode, bigint>; slashed: Record<Mode, bigint>;
@@ -87,9 +104,9 @@ export interface StudioPort {
   /**
    * A creator's funded market (create_market + the Oracle's deposit_liquidity, one transaction through an address lookup table the creator
    * pays) and, with `perp`, the season perp on it. Checks the creator's bond, the resolver registry and the creator seed bounds first. The creator
-   * signs alone (P2-09); only the perp listing needs the Onair admin, and without it the result says so (`perpBlocked`).
+   * signs alone (P2-09), also for the perp: it lists it itself (createCreatorPerpMarketIx, standard terms) and everything the program checks is checked before the first transaction.
    */
-  launchMarket(i: { stream: string; mode: Mode; name: string; endTs: number; kind: number; segment: number; initialPriceBps: number; liquidity: bigint; perp?: { sym: string; borrowBpsHour: number } }): Promise<TxResult & { market: string; marketId: string; perp?: string; perpTx?: string; perpBlocked?: string; seededNote?: string }>;
+  launchMarket(i: { stream: string; mode: Mode; name: string; endTs: number; kind: number; segment: number; initialPriceBps: number; liquidity: bigint; perp?: { sym: string } }): Promise<TxResult & { market: string; marketId: string; perp?: string; perpTx?: string; perpBlocked?: string; seededNote?: string }>;
   /** A viewer challenge: a creator fund on the creator's coin with one milestone. */
   createFund(i: { mint: string; goal: bigint; deadline: number; titleHash: Uint8Array }): Promise<TxResult & { fund: string }>;
   /** A holder vote on the creator's coin (the coin's creator may open any action). */
@@ -285,6 +302,9 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       const max = MAX_CREATOR_SEED[m as 0 | 1]; const min = MIN_SEED[m as 0 | 1];
       const liquidity = i.liquidity > max ? max : i.liquidity; // clamped, and said so in the result
       if (liquidity < min) throw new Error(`A market needs at least ${fmtSeed(m, min)} of Oracle liquidity to open. Nothing was opened.`);
+      // A season perp is listed by the market's own creator on a market it funded (fin-chain): everything the program checks about the stream and the
+      // terms is checked here, before the first transaction, so a perp that cannot be listed never leaves a half-launched market behind.
+      if (i.perp) checkPerpListing(await read.stream(A(i.stream)), { wallet: s.address, creatorAccount: await creatorPda(s.address), sym: i.perp.sym, liquidity });
       // The skew fee of a seed away from 50% is paid from the creator's own collateral token account (the opening here is at 50%, which is free).
       const collateral = await pda.ata(s.address, await modeMint(m));
       const payerToken = (await read.ownerOf(collateral)) ? collateral : undefined;
@@ -295,17 +315,17 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       }, { lookupAuthority: s });
       const out = { signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })), market: keys.link, marketId: marketId.toString(), ...(liquidity < i.liquidity ? { seededNote: `A market you open yourself takes at most ${fmtSeed(m, max)} of Oracle liquidity, so it opened with that.` } : {}) };
       if (!i.perp) return out;
-      // The season perp is listed by the Onair admin (onair_perps create_market is admin-only): a creator's own wallet cannot sign it. The
-      // market is open either way; say what is missing instead of failing the whole launch after the money moved.
-      const cfgAdmin = (await read.coreConfig(await pda.core.config()))?.admin;
-      if (cfgAdmin !== s.address) return { ...out, perpBlocked: "The market is open. Listing its season perp needs the Onair admin (onair_perps lists perps admin-only), so no perp was opened." };
-      const keeper = (await read.callsConfig(await pda.calls.config()))?.keeper;
-      if (!keeper) throw new Error("onair_calls is not configured on this cluster");
-      const perp = await admin.createPerpMarketIx({
-        admin: s, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode: m, sym: i.perp.sym, kind: 0,
-        cutTs: latestCut(await onair.now(), BigInt(i.endTs)), keeper, isHouse: false, borrowBpsHour: i.perp.borrowBpsHour,
+      // fin-chain: the creator lists the season perp on the market it just funded, no Onair signature (createCreatorPerpMarketIx: standard terms only).
+      // creatorPerpListable was checked before anything was sent; read the link again now, so a market that somehow is not listable is said, not failed.
+      const link = await read.marketLink(A(keys.link));
+      const why = link ? creatorPerpListable(link, s.address) : "not-open";
+      if (why) return { ...out, perpBlocked: `The market is open, but its season perp could not be listed (${perpWhy(why)}).` };
+      const perp = await admin.createCreatorPerpMarketIx({
+        creator: s, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode: m, sym: i.perp.sym, kind: 0,
+        cutTs: latestCut(await onair.now(), BigInt(i.endTs)),
       });
-      const pr = await send([perp.ix]);
+      const pr = await send([perp.ix]).catch((e: Error) => e);
+      if (pr instanceof Error) return { ...out, perpBlocked: `The market is open, but its season perp was not listed: ${pr.message}` };
       return { ...out, perp: perp.perpMarket, perpTx: pr.signature };
     },
     async createFund({ mint, goal, deadline, titleHash }) {
