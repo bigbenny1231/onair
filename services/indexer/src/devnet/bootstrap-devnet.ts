@@ -42,8 +42,13 @@ import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, VAULTS } fro
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const LAMPORTS = 1_000_000_000;
-/** onair_calls set_house_params defaults (HOUSE_CALL_CAP_BPS 25%, HOUSE_WALLET_CAP_BPS 5%, HOUSE_RESERVE_BPS 10%, REAL_WALLET_CAP_BPS 25%, REVEAL_GRACE_DEFAULT_SECS 120). */
-export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+/**
+ * onair_calls set_house_params for a fresh cluster. The programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%,
+ * reveal grace 120 s) assume a house bond far bigger than the first daily claim (1,000 PTS, cap 800): at 5% a wallet could put 40 PTS on a house call.
+ * Until the house bond grows (more daily claims posted), the Play caps are widened to wallet 25% (200 PTS) and call 50% (400 PTS), and the
+ * reserve kept at 10%; tighten to 2500 / 500 / 1000 with set_house_params once the bond is larger. Real-mode caps stay at the defaults.
+ */
+export const HOUSE_PARAMS = { house_call_cap_bps: 5000, house_wallet_cap_bps: 2500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
 
 const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");

@@ -63,8 +63,9 @@ export async function bootstrapLocalChain(client: OnairClient, opts: { admin?: K
   await client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin: admin })]);
 
   await client.send([await client.ix("onair_calls", "init_config", { keeper: keeper!.address, fee_recipients: [r1!.address, r2!.address, r3!.address] }, { admin: admin })]);
-  // P1 round 2: the house exposure caps and the reveal grace, at the programs' defaults (0 would mean the same; explicit so the numbers are visible).
-  await client.send([await client.ix("onair_calls", "set_house_params", { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n }, { admin: admin })]);
+  // P1 round 2: the house exposure caps and the reveal grace. The house bond here is one daily claim (1,000 PTS, exposure cap 800), so the Play caps are widened
+  // (wallet 25% = 200 PTS, call 50%) from the defaults (5% / 25%), which would let a wallet put only 40 PTS on a house call.
+  await client.send([await client.ix("onair_calls", "set_house_params", { house_call_cap_bps: 5000, house_wallet_cap_bps: 2500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n }, { admin: admin })]);
   for (const mode of [0, 1]) {
     await client.send([
       await client.ix("onair_calls", "init_treasury", { mode }, { admin: admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM }),
