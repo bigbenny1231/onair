@@ -23,8 +23,14 @@ import {
   getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
+  getI64Decoder,
+  getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -64,6 +70,20 @@ export type CallsConfig = {
   feeRecipients: Array<Address>;
   paused: boolean;
   bump: number;
+  /** P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT). */
+  realPotCap: bigint;
+  /** P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused). */
+  erValidator: Address;
+  /** N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS). */
+  houseCallCapBps: number;
+  /** N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS). */
+  houseWalletCapBps: number;
+  /** N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS). */
+  houseReserveBps: number;
+  /** N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS). */
+  realWalletCapBps: number;
+  /** N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS). */
+  revealGraceSecs: bigint;
 };
 
 export type CallsConfigArgs = {
@@ -74,6 +94,20 @@ export type CallsConfigArgs = {
   feeRecipients: Array<Address | HasAddress>;
   paused: boolean;
   bump: number;
+  /** P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT). */
+  realPotCap: number | bigint;
+  /** P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused). */
+  erValidator: Address | HasAddress;
+  /** N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS). */
+  houseCallCapBps: number;
+  /** N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS). */
+  houseWalletCapBps: number;
+  /** N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS). */
+  houseReserveBps: number;
+  /** N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS). */
+  realWalletCapBps: number;
+  /** N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS). */
+  revealGraceSecs: number | bigint;
 };
 
 /** Gets the encoder for {@link CallsConfigArgs} account data. */
@@ -86,6 +120,13 @@ export function getCallsConfigEncoder(): FixedSizeEncoder<CallsConfigArgs> {
       ["feeRecipients", getArrayEncoder(getAddressEncoder(), { size: 3 })],
       ["paused", getBooleanEncoder()],
       ["bump", getU8Encoder()],
+      ["realPotCap", getU64Encoder()],
+      ["erValidator", getAddressEncoder()],
+      ["houseCallCapBps", getU16Encoder()],
+      ["houseWalletCapBps", getU16Encoder()],
+      ["houseReserveBps", getU16Encoder()],
+      ["realWalletCapBps", getU16Encoder()],
+      ["revealGraceSecs", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CALLS_CONFIG_DISCRIMINATOR }),
   );
@@ -100,6 +141,13 @@ export function getCallsConfigDecoder(): FixedSizeDecoder<CallsConfig> {
     ["feeRecipients", getArrayDecoder(getAddressDecoder(), { size: 3 })],
     ["paused", getBooleanDecoder()],
     ["bump", getU8Decoder()],
+    ["realPotCap", getU64Decoder()],
+    ["erValidator", getAddressDecoder()],
+    ["houseCallCapBps", getU16Decoder()],
+    ["houseWalletCapBps", getU16Decoder()],
+    ["houseReserveBps", getU16Decoder()],
+    ["realWalletCapBps", getU16Decoder()],
+    ["revealGraceSecs", getI64Decoder()],
   ]);
 }
 
@@ -181,5 +229,5 @@ export async function fetchAllMaybeCallsConfig(
 }
 
 export function getCallsConfigSize(): number {
-  return 170;
+  return 226;
 }

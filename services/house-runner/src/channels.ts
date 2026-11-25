@@ -4,23 +4,36 @@ import {
   BotballSim,
   BotballWindow,
   botballLine,
-  buildPack,
+  ATTEST_DECLINE,
+  bytesToHex,
   ChessSim,
   chessLine,
   ENGINE_QUESTIONS,
   ENGINE_VERSION,
+  datasetRootHex,
+  derivePack,
+  hiloPackId,
+  engineFallbackMove,
   EngineWindow,
+  headlineOverlaps,
   HiloWindow,
   hiloStateHash,
   HOUSE_ENGINES,
+  LLM_FALLBACK_NODES,
+  makePairing,
+  OPEN_MS,
   packProof,
   PHYSICS_VERSION,
   pickQuestionIndex,
+  positionHashOf,
   randomBytes,
+  roundAt,
   SAMPLE_FACT_SETS,
-  sha256,
   SIM_VERSION,
-  utf8ToBytes,
+  verifyAttestationSig,
+  WATCH_MS,
+  type HeadlineSchedule,
+  type PackSeed,
   type BotballFrame,
   type BotballSnapshot,
   type BundleInitial,
@@ -39,7 +52,7 @@ import {
   type WindowRun,
 } from "@onair/house-sim";
 import { llmMove, type AiGateway } from "./ai.ts";
-import { HouseChannel, type ChannelDeps, type CurrentWindow } from "./channel.ts";
+import { HouseChannel, type ChannelDeps, type CurrentWindow, type Trust } from "./channel.ts";
 
 /* ================= Botball ================= */
 
@@ -77,6 +90,20 @@ export class BotballChannel extends HouseChannel<BotballSave> {
 
   protected liveStateHash(): Uint8Array {
     return this.sim.stateHash();
+  }
+
+  protected bindState(): BundleInitial {
+    return { channel: "botball", snapshot: this.sim.snapshot() };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "botball") throw new Error("bind channel");
+    const sim = BotballSim.restore(state.snapshot);
+    try {
+      return sim.stateHash();
+    } finally {
+      sim.free();
+    }
   }
 
   private afterTick(cur: CurrentWindow | null): void {
@@ -186,36 +213,156 @@ export class EngineChannel extends HouseChannel<EngineSave> {
   headlineModels: [string, string];
   headlineUtc: string;
   headlineDay = "";
-  private pendingPlayers: [PlayerCfg, PlayerCfg] | null = null;
+  /** Allow calls on LLM headline games. */
+  headlineWindows: boolean;
+  /** P4-11: the committed headline schedule (null = no headline game). Applied inside the sim at game boundaries. */
+  readonly schedule: HeadlineSchedule | null;
+  /**
+   * P4-01: the gateway attestation key pinned in the config root (null = the gateway signs nothing: LLM moves are operator-trusted and
+   * calls on a headline game are honoured on Play-mode streams only).
+   */
+  readonly attestKey: string | null;
+  /** An LLM move since the bind has no gateway attestation (the gateway could not be reached): Real-mode windows then void. */
+  private attestGap = false;
+  /** When the gateway last failed to attest a move (ms), 0 = it is answering. A Real-mode stream opens no headline call while it is down. */
+  private attestFailedAt = 0;
+  readonly attestRetryMs = 20_000;
 
-  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string }) {
+  /**
+   * P4-01: how Real-mode streams may take calls on LLM headline games (see RunnerConfig.headlineRealStreams). "off": never. "rederivable": the
+   * pinned local model plays and the verifier re-derives every move. "independent-key": cloud models, key held by an independent signer.
+   */
+  private readonly realStreams: "off" | "rederivable" | "independent-key";
+  /** The re-derivable local model the gateway reported (null = none). */
+  private readonly local: { model: string; manifest: string; modelId: string } | null;
+  /** The model ids a cloud attestation may name (committed in the config root). */
+  private readonly cloudIds: string[];
+
+  constructor(deps: ChannelDeps, opts: { engine: UciClient; gateway: AiGateway | null; headlineModels: [string, string]; headlineUtc: string; headlineWindows?: boolean; schedule?: HeadlineSchedule | null; attestKey?: string | null; realStreams?: "off" | "rederivable" | "independent-key"; local?: { model: string; manifest: string; modelId: string } | null; cloudIds?: string[] }) {
     super("engine-room", deps);
+    this.headlineWindows = opts.headlineWindows ?? true;
     this.engine = opts.engine;
     this.gateway = opts.gateway;
     this.headlineModels = opts.headlineModels;
     this.headlineUtc = opts.headlineUtc;
+    this.schedule = opts.schedule !== undefined ? opts.schedule : opts.gateway && opts.headlineUtc ? { utc: opts.headlineUtc, durationMs: 3_600_000, models: opts.headlineModels } : null;
+    this.attestKey = opts.attestKey ?? null;
+    this.realStreams = opts.realStreams ?? "off";
+    this.local = opts.local ?? null;
+    this.cloudIds = opts.cloudIds ?? [];
   }
 
   async init(seed?: Uint8Array, players: [PlayerCfg, PlayerCfg] = HOUSE_ENGINES): Promise<void> {
     this.sim = await ChessSim.create(this.engine, { players, seed: seed ?? randomBytes(32) });
+    this.sim.setPairing(this.pairingFn());
+  }
+
+  /** The headline schedule on the channel's committed house clock (read lazily: the clock is fixed after resume, when start() runs). */
+  private pairingFn() {
+    // Rounded the way the committed clock part is (clockPartValue), so the runner and verify() decide a boundary identically.
+    return (p: Parameters<ReturnType<typeof makePairing>>[0]) => {
+      const c = this.clock();
+      return makePairing(this.schedule, { epochMs: Math.round(c.epochMs), baseTick: Math.round(c.baseTick) })(p);
+    };
   }
 
   simTick(): number {
     return this.sim.state.tick;
   }
 
-  /** Moves for input players (the headline game): the LLM through the gateway, engine fallback. */
+  private attestOn(): boolean {
+    return this.headlineWindows && !!this.gateway && !!this.attestKey;
+  }
+
+  /** Real-mode (and unknown-mode) streams need an attestation for every LLM move; Play-mode streams fall back to operator-trusted. */
+  private attestRequired(): boolean {
+    return this.deps.chain.modeFor?.(this.name) !== "play";
+  }
+
+  /**
+   * P4-01: an independent check of the attested moves exists (the verifier can re-derive them, or an independent signer holds the key).
+   * Without it a gateway signature only proves "signed by the key the operator named", so Real-mode streams take no headline calls.
+   */
+  private realIndependent(): boolean {
+    if (this.realStreams === "rederivable") return !!this.local;
+    return this.realStreams === "independent-key";
+  }
+
+  private askMode(): "cloud" | "local" {
+    return this.realStreams === "rederivable" && this.local ? "local" : "cloud";
+  }
+
+  /** Attestations may be relied on for this stream: Play streams always (operator-trusted label), Real streams only with an independent check. */
+  private attestUsable(): boolean {
+    return this.attestOn() && (!this.attestRequired() || this.realIndependent());
+  }
+
+  private attestHealthy(): boolean {
+    return this.attestFailedAt === 0 || this.deps.clock.now() - this.attestFailedAt >= this.attestRetryMs;
+  }
+
+  protected attestHeadNow(): { seq: number; h: string } | undefined {
+    return this.attestKey && this.gateway?.witness ? this.gateway.witness.head() : undefined;
+  }
+
+  protected onBind(): void {
+    this.attestGap = false;
+  }
+
+  /**
+   * The model's move for an input player, attested by the gateway (single-shot: asking again gives the same answer). Null when the gateway
+   * could not give a checkable attestation; the caller then plays the engine fallback and the window is not attested.
+   */
+  private async attestedMove(sim: ChessSim): Promise<{ uci: string; illegal: number } | null> {
+    const gw = this.gateway!;
+    const ply = sim.state.tick;
+    const fen = sim.fen();
+    const legal = sim.legalMoves();
+    const wid = this.attestWindowId();
+    const configRoot = bytesToHex(this.deps.configRoot);
+    try {
+      const got = await gw.attestMove({ configRoot, windowId: wid ?? this.nextWindowId, ply, fen, history: sim.state.moves, mode: this.askMode() });
+      const a = got.attestation;
+      if (got.key !== this.attestKey) throw new Error("the gateway signs with another key than the one committed in the config root");
+      if (this.askMode() === "local" ? a.modelId !== this.local!.modelId : !this.cloudIds.includes(a.modelId) && a.move !== ATTEST_DECLINE) throw new Error(`the attestation names model ${a.modelId}, which the config root does not commit`);
+      if (a.ply !== ply || a.windowId !== (wid ?? this.nextWindowId) || a.positionHash.toLowerCase() !== bytesToHex(positionHashOf(fen))) throw new Error("the attestation is for another ply, window or position");
+      if (!verifyAttestationSig(this.attestKey!, this.deps.configRoot, a)) throw new Error("the attestation signature does not verify");
+      if (a.move !== ATTEST_DECLINE && !legal.includes(a.move)) throw new Error("the attested move is not legal");
+      this.attestFailedAt = 0;
+      if (wid !== null) this.noteAttestation(a);
+      const uci = a.move === ATTEST_DECLINE ? await engineFallbackMove(this.engine, sim.state.moves, legal, LLM_FALLBACK_NODES) : a.move;
+      return { uci, illegal: a.illegal };
+    } catch (e) {
+      this.attestFailedAt = this.deps.clock.now() || 1;
+      this.deps.log(`[engine-room] move attestation failed at tick ${ply}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
+  /** Moves for input players (the headline game): the attested model move, else the LLM through the gateway, engine fallback. */
   private provider(record: ((color: "w" | "b", uci: string, illegal: number) => void) | null): MoveProvider {
     return async (color, sim) => {
+      if (this.attestUsable()) {
+        const got = await this.attestedMove(sim);
+        if (got) {
+          record?.(color, got.uci, got.illegal);
+          return got;
+        }
+        // No attestation (the gateway is down or refused): the ply is the engine fallback and the window cannot be gateway-attested.
+        this.attestGap = true;
+        const uci = await engineFallbackMove(this.engine, sim.state.moves, sim.legalMoves(), LLM_FALLBACK_NODES);
+        record?.(color, uci, 0);
+        return { uci, illegal: 0 };
+      }
       const player = sim.state.players[color === "w" ? 0 : 1];
-      const got = await llmMove({ gateway: this.gateway, model: player.name, fen: sim.fen(), moves: sim.state.moves, legal: sim.legalMoves(), engine: this.engine, fallbackNodes: 2000 });
+      const got = await llmMove({ gateway: this.gateway, model: player.name, fen: sim.fen(), moves: sim.state.moves, legal: sim.legalMoves(), engine: this.engine, fallbackNodes: LLM_FALLBACK_NODES });
       record?.(color, got.uci, got.illegal);
       return { uci: got.uci, illegal: got.illegal };
     };
   }
 
   protected async stepLive(): Promise<void> {
-    this.applyPendingPlayers();
+    this.announceHeadline();
     await this.sim.step(this.engine, this.provider(null));
     this.afterTick(null);
   }
@@ -224,11 +371,19 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return this.sim.stateHash();
   }
 
+  protected bindState(): BundleInitial {
+    return { channel: "engine-room", state: this.sim.snapshot() };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "engine-room") throw new Error("bind channel");
+    return ChessSim.restore(state.state).stateHash();
+  }
+
   private afterTick(cur: CurrentWindow | null): void {
     for (const e of this.sim.drainEvents()) {
       if (e.kind === "ply") this.deps.emit({ type: "ply", channel: "engine-room", ply: e.ply, fen: this.sim.fen() });
       else this.deps.emit({ type: "game", channel: "engine-room", ...e });
-      if (e.kind === "game_end" && this.sim.state.players.some((p) => p.kind === "input")) this.pendingPlayers = HOUSE_ENGINES;
       const line = chessLine(e);
       if (line) {
         this.deps.emit({ type: "pbp", channel: "engine-room", tick: this.sim.state.tick, kind: e.kind, line });
@@ -237,25 +392,17 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     }
   }
 
-  /** Pairing changes touch sim state, so they only happen between windows. */
-  private applyPendingPlayers(): void {
+  /** Announces the day's headline game once, when its hour starts. Pure announcement: who plays is decided inside the sim at the game boundary. */
+  private announceHeadline(): void {
+    if (!this.schedule) return;
     const now = new Date(this.deps.clock.now());
     const day = now.toISOString().slice(0, 10);
-    if (this.gateway && this.headlineUtc && this.headlineDay !== day) {
-      const [h, m] = this.headlineUtc.split(":").map(Number);
-      const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), h ?? 0, m ?? 0);
-      if (now.getTime() >= start && now.getTime() < start + 3_600_000) {
-        this.headlineDay = day;
-        this.pendingPlayers = [
-          { kind: "input", name: this.headlineModels[0] },
-          { kind: "input", name: this.headlineModels[1] },
-        ];
-        this.deps.emit({ type: "pbp", channel: "engine-room", tick: this.sim.state.tick, kind: "headline", line: `Headline game next: ${this.headlineModels[0]} against ${this.headlineModels[1]}.` });
-      }
-    }
-    if (this.pendingPlayers) {
-      this.sim.setNextPlayers(this.pendingPlayers);
-      this.pendingPlayers = null;
+    if (this.headlineDay === day) return;
+    const [h, m] = this.schedule.utc.split(":").map(Number);
+    const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), h ?? 0, m ?? 0);
+    if (now.getTime() >= start && now.getTime() < start + this.schedule.durationMs) {
+      this.headlineDay = day;
+      this.deps.emit({ type: "pbp", channel: "engine-room", tick: this.sim.state.tick, kind: "headline", line: `Headline game next: ${this.schedule.models[0]} against ${this.schedule.models[1]}.` });
     }
   }
 
@@ -264,8 +411,50 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     return { channel: "engine-room", id: q.id, text: q.text, pred: q.pred };
   }
 
-  protected canStartAt(tick: number): boolean {
-    return tick % 2 === 0;
+  /** Headline-game calls on a Play-mode stream (no real value at stake), when not switched off. */
+  private headlineCallsAllowed(): boolean {
+    return this.headlineWindows && this.deps.chain.modeFor?.(this.name) === "play";
+  }
+
+  /** An LLM game is on, or the headline hour starts close enough that a window could contain its first move. */
+  private headlineInvolved(): boolean {
+    const inputs = (ps: PlayerCfg[] | null | undefined) => !!ps && ps.some((p) => p.kind === "input");
+    if (inputs(this.sim.state.players) || inputs(this.sim.state.next)) return true;
+    if (!this.schedule) return false;
+    const now = this.deps.clock.now();
+    return headlineOverlaps(this.schedule, now, now + (this.deps.openTimeoutMs ?? 22_000) + 8_000 + WATCH_MS + OPEN_MS);
+  }
+
+  /**
+   * An LLM headline game's moves are picked by the operator's gateway after the window has started. With the gateway's signed single-shot
+   * attestations (P4-01) a window on it is verifiable and may take calls in any mode; without them (no key pinned, or the gateway is down on a
+   * Real-mode stream) it may not: Play mode only, labelled operator-trusted. The game itself always airs live.
+   */
+  private headlineAllowed(): boolean {
+    return this.attestUsable() || this.headlineCallsAllowed();
+  }
+
+  protected canOpen(): boolean {
+    if (!this.headlineInvolved()) return true;
+    if (this.attestUsable()) return !this.attestRequired() || this.attestHealthy();
+    return this.headlineCallsAllowed();
+  }
+
+  /** "gateway-attested" now means independently checkable (re-derivable or independent key); a Play stream's signed moves are still operator-trusted. */
+  protected trustLabel(): Trust {
+    if (!this.headlineInvolved()) return "deterministic";
+    return this.attestOn() && !this.attestGap && this.realIndependent() ? "gateway-attested" : "operator-trusted";
+  }
+
+  /** RT-C-5: never play a window on a headline game that cannot be verified (any mode), however it got queued. */
+  protected windowForbidden(): string | null {
+    if (this.headlineInvolved() && !this.headlineAllowed()) return "an LLM headline game is on or queued on a Real-mode stream without gateway attestation";
+    if (this.attestUsable() && this.attestRequired() && this.attestGap) return "an LLM headline move was not attested by the gateway on a Real-mode stream";
+    return null;
+  }
+
+  protected statusExtra(): Record<string, unknown> {
+    return { headline: { schedule: this.schedule, attested: this.attestOn(), realStreams: this.realStreams, independent: this.realIndependent(), attestKey: this.attestKey, gatewayHealthy: this.attestHealthy(), llmGameOn: this.sim.state.players.some((p) => p.kind === "input") } };
   }
 
   protected makeRun(cur: CurrentWindow, entropy: Uint8Array, inputs: WindowInput[]): { run: WindowRun; initial: BundleInitial } {
@@ -278,7 +467,7 @@ export class EngineChannel extends HouseChannel<EngineSave> {
       const s = cur.recorder.addInput({ offset, actor: color === "w" ? 0 : 1, payload: `move:${uci}${illegal > 0 ? ` ill:${illegal}` : ""}` });
       this.deps.emit({ type: "input", channel: "engine-room", windowId: cur.windowId, ...s });
     };
-    run = new EngineWindow(state, this.engine, entropy, inputs, q.pred, this.provider(record));
+    run = new EngineWindow(state, this.engine, entropy, inputs, q.pred, this.provider(record), this.pairingFn());
     this.sim = run.sim;
     return { run, initial: { channel: "engine-room", state } };
   }
@@ -297,6 +486,7 @@ export class EngineChannel extends HouseChannel<EngineSave> {
 
   loadSim(s: EngineSave): void {
     this.sim = ChessSim.restore(s.state);
+    this.sim.setPairing(this.pairingFn());
     this.headlineDay = s.headlineDay;
   }
 
@@ -311,16 +501,21 @@ export interface HiloSave {
   state: HiloState;
   packId: string;
   packNo: number;
+  packSeed?: PackSeed | null;
 }
 
 /**
- * Packs are built from the public fact sets, committed (Merkle root) before their first question,
- * and their answers and salts stay in the private store until each question's verdict.
+ * P4-03: packs are no longer authored by the operator. A pack is derived from the committed public dataset (its Merkle root is the config
+ * part `hilo.dataset`) and a drand beacon: the lock round of this channel's latest window, which is fixed on chain and cannot be ground (the
+ * first pack after a fresh start uses an already published round). Pairings, order and salts all derive from that signature, so neither the
+ * operator nor anyone close to it knows or picks the questions before that round exists. The pack root is still committed on chain, and
+ * verify() re-derives the pack from the dataset and the beacon in the bundle.
  */
 export class HiloChannel extends HouseChannel<HiloSave> {
   state: HiloState = { v: 1, tick: 0, packRoot: "00".repeat(32), cursor: 0 };
   pack: Pack | null = null;
   secrets: PackSecrets | null = null;
+  packSeed: PackSeed | null = null;
   packNo = 0;
   packSize: number;
 
@@ -329,26 +524,38 @@ export class HiloChannel extends HouseChannel<HiloSave> {
     this.packSize = opts.packSize ?? 60;
   }
 
-  /** Build, store privately and commit a fresh pack. */
+  /** Derive from the dataset and a beacon, store and commit a fresh pack. */
   async newPack(): Promise<void> {
     this.packNo += 1;
-    const packId = `hilo-${new Date(this.deps.clock.now()).toISOString().slice(0, 10)}-${this.packNo}-${Math.floor(this.deps.clock.now() / 1000)}`;
-    const salts = Array.from({ length: this.packSize }, () => randomBytes(32));
-    const { pack, secrets } = buildPack({ packId, title: `Higher or Lower Live #${this.packNo}`, sets: SAMPLE_FACT_SETS, count: this.packSize, seed: sha256(utf8ToBytes(packId), randomBytes(32)), salt: (i) => salts[i]! });
-    this.deps.store.writeJson(`private/packs/${packId}.json`, { pack, secrets });
-    this.deps.store.writeJson(`packs/${packId}.json`, pack);
+    let beacon = this.lastBeacon;
+    if (!beacon) {
+      // Nothing locked yet on this channel: an already published round, a few seconds old, fetched and BLS-verified.
+      const chain = this.deps.beacon.chain;
+      const round = Math.max(1, roundAt(chain, this.deps.clock.now() - 6_000));
+      beacon = { round, sig: await this.deps.beacon.get(round) };
+    }
+    // The pack id is derived from the seed round, never free text (P4-03): the round is the only free variable and it is a chain-fixed lock round.
+    const packId = hiloPackId(beacon.round);
+    // `call`: the on-chain call whose lock round this is (absent for the fresh-start round above), so a verifier pins the seed to it however many calls came between
+    const seedCall = (beacon as { call?: string }).call;
+    const seed: PackSeed = { round: beacon.round, signature: beacon.sig, packId, count: this.packSize, ...(seedCall ? { call: seedCall } : {}) };
+    const { pack, secrets } = derivePack(SAMPLE_FACT_SETS, seed, `Higher or Lower Live #${this.packNo}`);
+    this.deps.store.writeJson(`private/packs/${packId}.json`, { pack, secrets, seed });
+    this.deps.store.writeJson(`packs/${packId}.json`, { ...pack, seed, datasetRoot: datasetRootHex(SAMPLE_FACT_SETS) });
     this.pack = pack;
     this.secrets = secrets;
+    this.packSeed = seed;
     this.state = { ...this.state, packRoot: pack.root, cursor: 0 };
-    this.deps.emit({ type: "pack", channel: "hilo", packId, root: pack.root, count: pack.entries.length, title: pack.title });
+    this.deps.emit({ type: "pack", channel: "hilo", packId, root: pack.root, count: pack.entries.length, title: pack.title, seed: { round: seed.round }, datasetRoot: datasetRootHex(SAMPLE_FACT_SETS) });
     await this.deps.chain.commitPack({ packId, root: pack.root, count: pack.entries.length });
   }
 
   private loadPack(packId: string): void {
-    const p = this.deps.store.readJson<{ pack: Pack; secrets: PackSecrets }>(`private/packs/${packId}.json`);
+    const p = this.deps.store.readJson<{ pack: Pack; secrets: PackSecrets; seed?: PackSeed }>(`private/packs/${packId}.json`);
     if (!p) throw new Error(`pack ${packId} missing from the private store`);
     this.pack = p.pack;
     this.secrets = p.secrets;
+    this.packSeed = p.seed ?? null;
   }
 
   simTick(): number {
@@ -363,11 +570,20 @@ export class HiloChannel extends HouseChannel<HiloSave> {
     return hiloStateHash(this.state);
   }
 
+  protected bindState(): BundleInitial {
+    return { channel: "hilo", state: structuredClone(this.state) };
+  }
+
+  protected bindHashOf(state: BundleInitial): Uint8Array {
+    if (state.channel !== "hilo") throw new Error("bind channel");
+    return hiloStateHash(state.state);
+  }
+
   protected drawQuestion(): BundleQuestion {
     if (!this.pack || this.state.cursor >= this.pack.entries.length) throw new Error("pack exhausted (call ensurePack between windows)");
     const i = this.state.cursor;
     const entry = this.pack.entries[i]!;
-    return { channel: "hilo", id: i, text: entry.question.text, entry, proof: packProof(this.pack, i), packRoot: this.pack.root };
+    return { channel: "hilo", id: i, text: entry.question.text, entry, proof: packProof(this.pack, i), packRoot: this.pack.root, ...(this.packSeed ? { seed: this.packSeed } : {}) };
   }
 
   protected onOpen(cur: CurrentWindow): void {
@@ -409,7 +625,7 @@ export class HiloChannel extends HouseChannel<HiloSave> {
   }
 
   saveSim(): HiloSave {
-    return { state: structuredClone(this.state), packId: this.pack?.packId ?? "", packNo: this.packNo };
+    return { state: structuredClone(this.state), packId: this.pack?.packId ?? "", packNo: this.packNo, packSeed: this.packSeed };
   }
 
   loadSim(s: HiloSave): void {

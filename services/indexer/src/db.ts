@@ -20,7 +20,8 @@ pg.types.setTypeParser(20, (v) => Number(v));
 export class Db {
   readonly pool: pg.Pool;
   constructor(url: string, max = 8) {
-    this.pool = new pg.Pool({ connectionString: url, max });
+    // statement_timeout: no query may hold one of the few pool connections for long (RT-D-7).
+    this.pool = new pg.Pool({ connectionString: url, max, statement_timeout: 20_000 });
   }
 
   async close(): Promise<void> {
@@ -51,6 +52,7 @@ export class Db {
     const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
     const applied: string[] = [];
     await this.tx(async (c) => {
+      await c.query("SET LOCAL statement_timeout = 0"); // an index build on a big table may take minutes
       await c.query("SELECT pg_advisory_xact_lock(7316001)");
       await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())");
       const done = new Set((await c.query<{ name: string }>("SELECT name FROM schema_migrations")).rows.map((r) => r.name));
@@ -131,6 +133,18 @@ export class Db {
     await this.q("DELETE FROM accounts WHERE address = $1", [address]);
   }
 
+  /**
+   * Removes a program's rows that a full getProgramAccounts snapshot (taken at `slot`) did not return: accounts closed
+   * while the indexer was down or its subscription was dropped. Rows written after the snapshot slot are kept.
+   */
+  async deleteMissingAccounts(program: string, keep: string[], slot: number): Promise<number> {
+    const rows = await this.q<{ address: string }>(
+      "DELETE FROM accounts WHERE program = $1 AND slot <= $2 AND NOT (address = ANY($3)) RETURNING address",
+      [program, slot, keep],
+    );
+    return rows.length;
+  }
+
   async cursor(program: string): Promise<{ signature: string; slot: number } | null> {
     return (await this.q<{ signature: string; slot: number }>("SELECT signature, slot FROM cursors WHERE program = $1", [program]))[0] ?? null;
   }
@@ -170,6 +184,55 @@ export class Db {
 
   async feedSig(subject: string): Promise<FeedSigRow | null> {
     return (await this.q<FeedSigRow>("SELECT subject, signature, feed_key, feed_sig, message FROM feed_sigs WHERE subject = $1", [subject]))[0] ?? null;
+  }
+
+  /** Replaces the whole document (putMeta merges, so it can never remove a field). */
+  async replaceMeta(kind: string, id: string, data: Json): Promise<void> {
+    await this.q(
+      `INSERT INTO offchain_meta (kind, id, data) VALUES ($1,$2,$3)
+       ON CONFLICT (kind, id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+      [kind, id, data],
+    );
+  }
+
+  /* ---------------- replay guard for signed requests ---------------- */
+
+  /** Signatures seen in the last `windowS` seconds (the replay window plus slack). */
+  async recentSignedSeen(windowS = 400): Promise<string[]> {
+    return (await this.q<{ sig: string }>("SELECT sig FROM signed_seen WHERE seen_at > now() - ($1 || ' seconds')::interval", [String(windowS)])).map((r) => r.sig);
+  }
+
+  /** Remembers a signature; rows past the window are dropped. */
+  async recordSignedSeen(sig: string): Promise<void> {
+    await this.pool.query("INSERT INTO signed_seen (sig) VALUES ($1) ON CONFLICT DO NOTHING", [sig]);
+    await this.pool.query("DELETE FROM signed_seen WHERE seen_at < now() - interval '1 hour'");
+  }
+
+  /* ---------------- follows (P5-15) ---------------- */
+
+  /** Adds a follow unless the wallet already follows `max` streams; true when it follows afterwards (a repeat is fine). */
+  async addFollow(wallet: string, stream: string, max: number): Promise<boolean> {
+    return this.tx(async (c) => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [wallet]);
+      const have = await c.query("SELECT 1 FROM follows WHERE wallet = $1 AND stream = $2", [wallet, stream]);
+      if (have.rowCount) return true;
+      const n = (await c.query<{ n: number }>("SELECT count(*)::int AS n FROM follows WHERE wallet = $1", [wallet])).rows[0]!.n;
+      if (n >= max) return false;
+      await c.query("INSERT INTO follows (wallet, stream) VALUES ($1, $2)", [wallet, stream]);
+      return true;
+    });
+  }
+
+  async removeFollow(wallet: string, stream: string): Promise<boolean> {
+    return (await this.pool.query("DELETE FROM follows WHERE wallet = $1 AND stream = $2", [wallet, stream])).rowCount! > 0;
+  }
+
+  async followsOf(wallet: string): Promise<{ stream: string; since: number }[]> {
+    return this.q<{ stream: string; since: number }>("SELECT stream, extract(epoch FROM created_at)::bigint AS since FROM follows WHERE wallet = $1 ORDER BY created_at, stream", [wallet]);
+  }
+
+  async followersOf(stream: string, limit = 5000): Promise<string[]> {
+    return (await this.q<{ wallet: string }>("SELECT wallet FROM follows WHERE stream = $1 LIMIT $2", [stream, limit])).map((r) => r.wallet);
   }
 
   async meta(kind: string, ids?: string[]): Promise<Map<string, Json>> {

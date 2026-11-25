@@ -19,6 +19,8 @@ import {
   getHiddenPrefixEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
   getU64Decoder,
   getU64Encoder,
   type Address,
@@ -46,6 +48,7 @@ export type AllowanceSetEvent = {
   maxOutstanding: bigint;
   outstanding: bigint;
   proposal: bigint;
+  exitHaircutBps: number;
 };
 
 export type AllowanceSetEventArgs = {
@@ -56,6 +59,7 @@ export type AllowanceSetEventArgs = {
   maxOutstanding: number | bigint;
   outstanding: number | bigint;
   proposal: number | bigint;
+  exitHaircutBps: number;
 };
 
 /** Gets the encoder for {@link AllowanceSetEventArgs} event data. */
@@ -69,6 +73,7 @@ export function getAllowanceSetEventEncoder(): FixedSizeEncoder<AllowanceSetEven
       ["maxOutstanding", getU64Encoder()],
       ["outstanding", getU64Encoder()],
       ["proposal", getU64Encoder()],
+      ["exitHaircutBps", getU16Encoder()],
     ]),
     [getConstantEncoder(ALLOWANCE_SET_EVENT_DISCRIMINATOR)],
   );
@@ -85,6 +90,7 @@ export function getAllowanceSetEventDecoder(): FixedSizeDecoder<AllowanceSetEven
       ["maxOutstanding", getU64Decoder()],
       ["outstanding", getU64Decoder()],
       ["proposal", getU64Decoder()],
+      ["exitHaircutBps", getU16Decoder()],
     ]),
     [getConstantDecoder(ALLOWANCE_SET_EVENT_DISCRIMINATOR)],
   );

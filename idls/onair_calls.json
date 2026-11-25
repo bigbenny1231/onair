@@ -1,5 +1,5 @@
 {
-  "address": "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo",
+  "address": "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk",
   "metadata": {
     "name": "onair_calls",
     "version": "0.1.0",
@@ -215,38 +215,38 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
@@ -275,38 +275,38 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
@@ -330,38 +330,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -409,7 +409,1135 @@
         },
         {
           "name": "core_program",
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_ride_dispute_payout",
+      "docs": [
+        "After a dispute overturned the verdict a call settled on and that verdict had busted the call's",
+        "ride, a rider whose block was lost takes their part of it (shares x the rung's index) as it would",
+        "have paid under the corrected outcome (the block's stake plus its share when the survive side",
+        "was right, a refund on a void) from the same dispute budget the positions share. Permissionless",
+        "crank; the tokens land in the mode escrow and credit the rider's wallet. The ride itself keeps",
+        "stepping and busting on the provisional verdict; this is how a wrong one is made right."
+      ],
+      "discriminator": [
+        67,
+        237,
+        82,
+        30,
+        6,
+        22,
+        83,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call",
+            "ride"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "ride",
+          "relations": [
+            "rider"
+          ]
+        },
+        {
+          "name": "rider",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_seed_dispute",
+      "docs": [
+        "After a dispute overturned the verdict a house call settled on, the Sentinel's seed takes what it would have received",
+        "under the corrected outcome minus what it got back (P1-03), from the same dispute budget the positions and riders share",
+        "(the house bond's slash). The tokens land in the mode escrow and are booked to the Sentinel vault as a gain, so its NAV",
+        "is made whole. Permissionless crank."
+      ],
+      "discriminator": [
+        148,
+        184,
+        39,
+        253,
+        158,
+        14,
+        193,
+        30
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "sentinel_vault",
+          "writable": true
+        },
+        {
+          "name": "sentinel_allowance",
+          "writable": true
+        },
+        {
+          "name": "sentinel_treasury",
+          "writable": true
+        },
+        {
+          "name": "grantee_auth"
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "vaults_program",
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_void_penalty",
+      "docs": [
+        "Permissionless crank. A position's share of the house void penalty (pro rata to its stake over everything the players",
+        "put in), from the onair_core dispute pool into the owner's wallet. On top of the refund `claim` pays."
+      ],
+      "discriminator": [
+        49,
+        216,
+        56,
+        99,
+        201,
+        38,
+        219,
+        119
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "wallet",
+          "writable": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_void_penalty_ride",
+      "docs": [
+        "Permissionless crank. The riders' block's share of the house void penalty goes to the ride (it lifts the index, so every",
+        "rider gets their part), between rungs of a ride that has not busted."
+      ],
+      "discriminator": [
+        59,
+        212,
+        75,
+        94,
+        164,
+        225,
+        20,
+        60
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call",
+            "ride"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "ride",
+          "writable": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "treasury"
+        },
+        {
+          "name": "escrow",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_call",
+      "docs": [
+        "Permissionless. Closes a SETTLED or VOIDED Call once every position on it is closed and no",
+        "dispute payout can still be claimed (see close_position), refunds its rent to the runner that",
+        "opened it and sweeps the rounding dust (pool minus fees minus everything paid out) to the",
+        "stream's protocol fees."
+      ],
+      "discriminator": [
+        117,
+        97,
+        120,
+        252,
+        217,
+        142,
+        7,
+        207
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_position",
+      "docs": [
+        "Permissionless. Closes a claimed Position and returns its rent to the account that paid it. Allowed",
+        "once nothing more can be claimed on it: the verdict is FINAL, or the position already took (or is",
+        "owed nothing from) the dispute payout, or the long grace after settling has passed."
+      ],
+      "discriminator": [
+        123,
+        134,
+        81,
+        0,
+        49,
+        68,
+        98,
+        98
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true,
+          "relations": [
+            "position"
+          ]
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_ride",
+      "docs": [
+        "Permissionless. Closes an ENDED or BUSTED RideRound with no riders left, sweeps its rounding dust",
+        "to the stream's protocol fees and returns the rent to the runner that started it."
+      ],
+      "discriminator": [
+        200,
+        238,
+        85,
+        191,
+        109,
+        87,
+        100,
+        89
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_ride_position",
+      "docs": [
+        "Permissionless. Closes a RidePosition and returns its rent to the account that paid it: after",
+        "cash_out, or (busted ride) once the busting verdict can no longer pay the block back. A busted",
+        "ride's rider need not cash out first: their shares are worth nothing and are dropped here."
+      ],
+      "discriminator": [
+        246,
+        59,
+        193,
+        132,
+        179,
+        2,
+        124,
+        87
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "ride"
+          ]
+        },
+        {
+          "name": "ride",
+          "writable": true,
+          "relations": [
+            "rider"
+          ]
+        },
+        {
+          "name": "rider",
+          "writable": true
+        },
+        {
+          "name": "rent_receiver",
+          "writable": true
+        },
+        {
+          "name": "bust_call",
+          "docs": [
+            "rider still has bust shares unclaimed. Unchecked so a rider can still close after the call itself",
+            "was closed (close_call only runs once claims are over, so a closed call means nothing is claimable).",
+            "Writable: the rider's close counts down the call's open ride claims (P1-05)."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "verdict",
+          "optional": true
         }
       ],
       "args": []
@@ -546,6 +1674,10 @@
     },
     {
       "name": "create_stream",
+      "docs": [
+        "`label` is the stream's slug; its sha256 is stored on chain (`Stream.label_hash`, P1-16) so a catalog entry can be",
+        "pinned to this stream by hash (an empty label stores no hash)."
+      ],
       "discriminator": [
         71,
         188,
@@ -610,38 +1742,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -695,6 +1827,10 @@
           "type": {
             "option": "pubkey"
           }
+        },
+        {
+          "name": "label",
+          "type": "string"
         }
       ]
     },
@@ -830,6 +1966,13 @@
           "signer": true
         },
         {
+          "name": "program",
+          "address": "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk"
+        },
+        {
+          "name": "program_data"
+        },
+        {
           "name": "config",
           "writable": true,
           "pda": {
@@ -942,38 +2085,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1132,38 +2275,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1192,7 +2335,7 @@
         {
           "name": "core_program",
           "optional": true,
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "system_program",
@@ -1335,7 +2478,7 @@
         {
           "name": "core_program",
           "optional": true,
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "treasury",
@@ -1372,7 +2515,7 @@
         {
           "name": "vaults_program",
           "optional": true,
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "system_program",
@@ -1389,6 +2532,141 @@
           }
         }
       ]
+    },
+    {
+      "name": "penalize_house_void",
+      "docs": [
+        "Permissionless. N2: `settle_call` / `void_forward` now slash the bond inside the void itself (no crank to dodge), so this",
+        "fallback only finds work for a no-reveal void that predates that (it fails `NoPenalty` once the penalty is set). A house",
+        "call that voided because its operator never revealed (P1-04) slashes",
+        "HOUSE_VOID_PENALTY_BPS of what its players put in off the house bond into the dispute pool, where `claim_void_penalty`",
+        "(positions) and `claim_void_penalty_ride` (the riders' block) pay it out pro rata, on top of the refund. Withholding a",
+        "reveal after seeing the outcome is no longer free. Runs once per call."
+      ],
+      "discriminator": [
+        149,
+        70,
+        32,
+        19,
+        215,
+        133,
+        195,
+        56
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "core_config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_vault_auth"
+        },
+        {
+          "name": "bond_vault",
+          "writable": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
     },
     {
       "name": "place_call",
@@ -1500,38 +2778,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1559,7 +2837,7 @@
         {
           "name": "core_program",
           "optional": true,
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "system_program",
@@ -1633,38 +2911,38 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
@@ -1688,38 +2966,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1750,7 +3028,118 @@
         },
         {
           "name": "proof_program",
-          "address": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+          "address": "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "release_call_exposure",
+      "docs": [
+        "Permissionless. Releases the creator exposure that `settle_call` kept on a settled call while its verdict",
+        "was disputable (RT-A-2), once that verdict can no longer be overturned: FINAL, OVERTURNED, or PROVISIONAL",
+        "with its dispute window over (open_dispute refuses it then). A DISPUTED verdict keeps its exposure."
+      ],
+      "discriminator": [
+        69,
+        133,
+        132,
+        244,
+        46,
+        227,
+        254,
+        181
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "writable": true,
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config"
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "caller_auth"
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         }
       ],
       "args": []
@@ -1846,6 +3235,143 @@
         {
           "name": "paused",
           "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "set_extra_config",
+      "docs": [
+        "Admin: the per-call pot cap of Real mode (0 = the 5 SOL default; P1-01) and the ER validator delegations are pinned",
+        "to (P1-13). `set_config`'s signature stays as it was."
+      ],
+      "discriminator": [
+        196,
+        206,
+        243,
+        102,
+        1,
+        143,
+        32,
+        62
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "real_pot_cap",
+          "type": "u64"
+        },
+        {
+          "name": "er_validator",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_house_params",
+      "docs": [
+        "Admin (round 2): the stake limits and the reveal grace. Every value 0 = its default (`HOUSE_CALL_CAP_BPS`,",
+        "`HOUSE_WALLET_CAP_BPS`, `HOUSE_RESERVE_BPS`, `REAL_WALLET_CAP_BPS`, `REVEAL_GRACE_DEFAULT_SECS`). House limits are bps of",
+        "the house bond's exposure cap (N3), `real_wallet_cap_bps` is a share of the Real pot cap (N4), `reveal_grace_secs` is how long a",
+        "house operator may still reveal after the watch window (N8; 30..=600). Applies to calls opened afterwards (a call keeps the",
+        "deadline it was opened with)."
+      ],
+      "discriminator": [
+        68,
+        39,
+        173,
+        74,
+        95,
+        242,
+        248,
+        38
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  108,
+                  108,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "house_call_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "house_wallet_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "house_reserve_bps",
+          "type": "u16"
+        },
+        {
+          "name": "real_wallet_cap_bps",
+          "type": "u16"
+        },
+        {
+          "name": "reveal_grace_secs",
+          "type": "i64"
         }
       ]
     },
@@ -1951,38 +3477,38 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
@@ -2001,7 +3527,7 @@
             "Needed when the verdict has no pot recorded yet (with core_config and caller_auth)."
           ],
           "optional": true,
-          "address": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"
+          "address": "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"
         },
         {
           "name": "ride",
@@ -2024,7 +3550,7 @@
         {
           "name": "core_program",
           "optional": true,
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "treasury",
@@ -2061,7 +3587,21 @@
         {
           "name": "vaults_program",
           "optional": true,
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
+        },
+        {
+          "name": "core_vault_auth",
+          "optional": true
+        },
+        {
+          "name": "bond_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": []
@@ -2158,6 +3698,250 @@
           "type": "u8"
         }
       ]
+    },
+    {
+      "name": "sweep_dispute_remainder",
+      "docs": [
+        "Permissionless, once claims are over (and any riders' escape passed). What no claimant took of an overturned verdict's",
+        "dispute budget, or of a house void penalty, goes to the onair_core forfeit counter (P1-11), where the admin may sweep",
+        "it, so the pool carries no dust nobody can ever claim. Runs once per call; `close_call` waits for it."
+      ],
+      "discriminator": [
+        239,
+        69,
+        161,
+        58,
+        157,
+        189,
+        143,
+        154
+      ],
+      "accounts": [
+        {
+          "name": "stream",
+          "relations": [
+            "call"
+          ]
+        },
+        {
+          "name": "call",
+          "writable": true
+        },
+        {
+          "name": "verdict",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  100,
+                  105,
+                  99,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "stream.creator",
+                "account": "Stream"
+              },
+              {
+                "kind": "account",
+                "path": "call"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "dispute",
+          "docs": [
+            "The call's Dispute, when it had one."
+          ],
+          "optional": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "verdict"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                6,
+                184,
+                98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
+                137,
+                40,
+                63,
+                20,
+                133,
+                201
+              ]
+            }
+          }
+        },
+        {
+          "name": "core_config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                97,
+                237,
+                169,
+                75,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
+                157,
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
+              ]
+            }
+          }
+        },
+        {
+          "name": "caller_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  110,
+                  97,
+                  105,
+                  114,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "core_program",
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        }
+      ],
+      "args": []
     },
     {
       "name": "sweep_fees",
@@ -2336,7 +4120,7 @@
         {
           "name": "core_program",
           "optional": true,
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         },
         {
           "name": "treasury",
@@ -2373,7 +4157,7 @@
         {
           "name": "vaults_program",
           "optional": true,
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "verdict",
@@ -2407,41 +4191,55 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
+        },
+        {
+          "name": "core_vault_auth",
+          "optional": true
+        },
+        {
+          "name": "bond_vault",
+          "writable": true,
+          "optional": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true,
+          "optional": true
         }
       ],
       "args": []
@@ -2646,6 +4444,19 @@
   ],
   "events": [
     {
+      "name": "AccountClosed",
+      "discriminator": [
+        19,
+        250,
+        79,
+        236,
+        91,
+        80,
+        148,
+        48
+      ]
+    },
+    {
       "name": "BatchCommitted",
       "discriminator": [
         25,
@@ -2802,6 +4613,19 @@
       ]
     },
     {
+      "name": "ExtraConfigSet",
+      "discriminator": [
+        18,
+        38,
+        169,
+        155,
+        199,
+        122,
+        99,
+        102
+      ]
+    },
+    {
       "name": "FeesSwept",
       "discriminator": [
         96,
@@ -2812,6 +4636,58 @@
         170,
         202,
         172
+      ]
+    },
+    {
+      "name": "HouseParamsSet",
+      "discriminator": [
+        92,
+        67,
+        105,
+        118,
+        123,
+        229,
+        116,
+        75
+      ]
+    },
+    {
+      "name": "HouseVoidPenalized",
+      "discriminator": [
+        148,
+        230,
+        211,
+        70,
+        40,
+        49,
+        252,
+        227
+      ]
+    },
+    {
+      "name": "HouseVoidRecorded",
+      "discriminator": [
+        201,
+        182,
+        196,
+        237,
+        129,
+        187,
+        125,
+        53
+      ]
+    },
+    {
+      "name": "RemainderSwept",
+      "discriminator": [
+        175,
+        178,
+        141,
+        216,
+        10,
+        40,
+        242,
+        83
       ]
     },
     {
@@ -2838,6 +4714,19 @@
         69,
         153,
         53
+      ]
+    },
+    {
+      "name": "RideDisputePaid",
+      "discriminator": [
+        173,
+        148,
+        94,
+        98,
+        96,
+        40,
+        0,
+        126
       ]
     },
     {
@@ -2919,6 +4808,19 @@
       ]
     },
     {
+      "name": "SeedDisputePaid",
+      "discriminator": [
+        14,
+        201,
+        223,
+        169,
+        180,
+        91,
+        13,
+        82
+      ]
+    },
+    {
       "name": "SeedDrawn",
       "discriminator": [
         48,
@@ -2971,6 +4873,19 @@
       ]
     },
     {
+      "name": "StaleCallUndelegated",
+      "discriminator": [
+        101,
+        193,
+        205,
+        99,
+        174,
+        25,
+        36,
+        233
+      ]
+    },
+    {
       "name": "StreamCreated",
       "discriminator": [
         93,
@@ -3007,6 +4922,19 @@
         234,
         21,
         199
+      ]
+    },
+    {
+      "name": "VoidPenaltyClaimed",
+      "discriminator": [
+        113,
+        53,
+        122,
+        78,
+        38,
+        72,
+        197,
+        52
       ]
     },
     {
@@ -3261,9 +5189,138 @@
       "code": 6044,
       "name": "TooFewResolvers",
       "msg": "Real-mode calls need the onair_proof resolver registry with enough staked resolvers"
+    },
+    {
+      "code": 6045,
+      "name": "RideStakeTooSmall",
+      "msg": "Ride stake is below the minimum"
+    },
+    {
+      "code": 6046,
+      "name": "CloseNotReady",
+      "msg": "Account cannot be closed yet: value or a dispute claim is still pending"
+    },
+    {
+      "code": 6047,
+      "name": "BadRentReceiver",
+      "msg": "Rent receiver does not match the account that paid the rent"
+    },
+    {
+      "code": 6048,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
+    },
+    {
+      "code": 6049,
+      "name": "HouseBondRequired",
+      "msg": "The house creator needs a posted bond to back its calls"
+    },
+    {
+      "code": 6050,
+      "name": "HouseVoidRate",
+      "msg": "This house stream voided too many calls without revealing; it reopens after the cooloff"
+    },
+    {
+      "code": 6051,
+      "name": "RealStakeTooLow",
+      "msg": "The Real resolver pool stakes less than the per-call pot cap"
+    },
+    {
+      "code": 6052,
+      "name": "PotCapExceeded",
+      "msg": "The call's pool would exceed the Real per-call pot cap"
+    },
+    {
+      "code": 6053,
+      "name": "RideClaimsOpen",
+      "msg": "The riders of the busting call have not all claimed or closed yet"
+    },
+    {
+      "code": 6054,
+      "name": "RemainderPending",
+      "msg": "A dispute payout or penalty has not been swept to the pool remainder yet"
+    },
+    {
+      "code": 6055,
+      "name": "NoPenalty",
+      "msg": "Not a house no-reveal void, or the penalty already ran"
+    },
+    {
+      "code": 6056,
+      "name": "BadValidator",
+      "msg": "Not the pinned ER validator"
+    },
+    {
+      "code": 6057,
+      "name": "NotStale",
+      "msg": "The call is not stale on the ER yet"
+    },
+    {
+      "code": 6058,
+      "name": "LabelTooLong",
+      "msg": "Stream label is too long"
+    },
+    {
+      "code": 6059,
+      "name": "RemainderSwept",
+      "msg": "The dispute remainder of this call was already swept; late claims are closed"
+    },
+    {
+      "code": 6060,
+      "name": "DisputeRequired",
+      "msg": "An overturned verdict's Dispute account is required to sweep the remainder"
+    },
+    {
+      "code": 6061,
+      "name": "HouseCallCap",
+      "msg": "The players of this house call reached its stake limit"
+    },
+    {
+      "code": 6062,
+      "name": "WalletCap",
+      "msg": "This wallet reached its stake limit on this call"
+    },
+    {
+      "code": 6063,
+      "name": "HouseHeadroom",
+      "msg": "The rest of the house bond's headroom is kept for the next seed"
+    },
+    {
+      "code": 6064,
+      "name": "FeedKeyBarred",
+      "msg": "The stream's feed key cannot bet on its own stream"
+    },
+    {
+      "code": 6065,
+      "name": "BadParams",
+      "msg": "Parameter out of range"
     }
   ],
   "types": [
+    {
+      "name": "AccountClosed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "account",
+            "type": "pubkey"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "rent_to",
+            "type": "pubkey"
+          },
+          {
+            "name": "dust",
+            "type": "u64"
+          }
+        ]
+      }
+    },
     {
       "name": "Allowance",
       "docs": [
@@ -3323,6 +5380,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -3519,6 +5583,98 @@
             "name": "dispute_paid",
             "docs": [
               "Paid to wronged positions from the onair_core dispute pool after an overturn."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "open_positions",
+            "docs": [
+              "Positions created on this call and not closed yet (close_call needs 0)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the runner that opened it); close_call refunds them."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "rider_index",
+            "docs": [
+              "The ride index the riders' block was valued at when the rung opened (it does not move during",
+              "the rung). A rider's share of a busted block is shares x rider_index / 1e9."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "ride_claims_open",
+            "docs": [
+              "P1-05: riders that held shares when this call busted its ride and have neither claimed their overturn",
+              "compensation nor closed their position yet. close_call waits for 0 (or RIDE_CLAIM_ESCAPE_SECS)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "void_reason",
+            "docs": [
+              "Why the call voided (void_reason::*), set by every void."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "void_penalty",
+            "docs": [
+              "P1-04: house no-reveal void: bond slashed into the dispute pool for this call's players (0 until",
+              "`penalize_house_void` ran), and how much of it was claimed so far."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "void_penalty_paid",
+            "type": "u64"
+          },
+          {
+            "name": "void_penalty_set",
+            "docs": [
+              "`penalize_house_void` ran (the penalty is final, even when it slashed 0)."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "void_penalty_ride_paid",
+            "docs": [
+              "The riders' block's share of the penalty was credited to the ride."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "seed_dispute_claimed",
+            "docs": [
+              "P1-03: the Sentinel took its seed compensation after an overturn."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "remainder_swept",
+            "docs": [
+              "P1-11: the unclaimed dispute remainder was recorded as forfeited in onair_core."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "delegated_at",
+            "docs": [
+              "P1-13: when the call was delegated to the ER (0 = not delegated)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "retained_forfeit",
+            "docs": [
+              "ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is",
+              "owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded."
             ],
             "type": "u64"
           }
@@ -3869,6 +6025,55 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "real_pot_cap",
+            "docs": [
+              "P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "er_validator",
+            "docs": [
+              "P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "house_call_cap_bps",
+            "docs": [
+              "N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "house_wallet_cap_bps",
+            "docs": [
+              "N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "house_reserve_bps",
+            "docs": [
+              "N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "real_wallet_cap_bps",
+            "docs": [
+              "N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "reveal_grace_secs",
+            "docs": [
+              "N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS)."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -4007,6 +6212,20 @@
           {
             "name": "vault_auth_bump",
             "type": "u8"
+          },
+          {
+            "name": "dispute_forfeited",
+            "docs": [
+              "Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with",
+              "`record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may",
+              "take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
           }
         ]
       }
@@ -4161,6 +6380,38 @@
               "(holders are paid by the overturned resolution itself), so an overturn pays the whole slash to the disputer."
             ],
             "type": "bool"
+          },
+          {
+            "name": "refund_owed",
+            "docs": [
+              "Bond (and overturn reward) parked in the escrow because the disputer's associated token account could not",
+              "take a transfer (re-owned, frozen, ...): the disputer pulls it with `claim_dispute_refund`. A ruling never",
+              "depends on an account the disputer controls."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "ruled_at",
+            "docs": [
+              "When the dispute was ruled or lapsed (0 while open); close_dispute waits CLAIM_GRACE_SECS after it."
+            ],
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ExtraConfigSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "real_pot_cap",
+            "type": "u64"
+          },
+          {
+            "name": "er_validator",
+            "type": "pubkey"
           }
         ]
       }
@@ -4185,6 +6436,82 @@
           {
             "name": "resolver",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HouseParamsSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "house_call_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "house_wallet_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "house_reserve_bps",
+            "type": "u16"
+          },
+          {
+            "name": "real_wallet_cap_bps",
+            "type": "u16"
+          },
+          {
+            "name": "reveal_grace_secs",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HouseVoidPenalized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "requested",
+            "type": "u64"
+          },
+          {
+            "name": "slashed",
+            "type": "u64"
+          },
+          {
+            "name": "players_stake",
+            "type": "u64"
+          },
+          {
+            "name": "seed_bonus",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HouseVoidRecorded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "stream",
+            "type": "pubkey"
+          },
+          {
+            "name": "voided",
+            "type": "bool"
+          },
+          {
+            "name": "void_bits",
+            "type": "u32"
           }
         ]
       }
@@ -4285,6 +6612,40 @@
           {
             "name": "dispute_payout",
             "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the owner; a session key's rent is the owner's money); close_position refunds them."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "void_penalty_claimed",
+            "docs": [
+              "P1-04: the position took its share of a house no-reveal void penalty."
+            ],
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RemainderSwept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "kind",
+            "type": "u8"
           }
         ]
       }
@@ -4336,6 +6697,34 @@
           },
           {
             "name": "payout",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RideDisputePaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "ride",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "entitled",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
             "type": "u64"
           }
         ]
@@ -4435,6 +6824,25 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "bust_shares",
+            "docs": [
+              "Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "dispute_claimed",
+            "type": "bool"
+          },
+          {
+            "name": "dispute_payout",
+            "type": "u64"
           }
         ]
       }
@@ -4513,6 +6921,24 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "rent_payer",
+            "type": "pubkey"
+          },
+          {
+            "name": "bust_call",
+            "docs": [
+              "The rung call that busted the ride (default = not busted). Riders' dispute claims point here."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "holders",
+            "docs": [
+              "P1-05: riders whose position holds shares right now (the busting call counts them as open claims)."
+            ],
+            "type": "u32"
           }
         ]
       }
@@ -4622,6 +7048,34 @@
           {
             "name": "rungs",
             "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SeedDisputePaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "entitled",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "outcome",
+            "type": "u8"
+          },
+          {
+            "name": "original_outcome",
+            "type": "u8"
           }
         ]
       }
@@ -4754,6 +7208,26 @@
       }
     },
     {
+      "name": "StaleCallUndelegated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "delegated_at",
+            "type": "i64"
+          },
+          {
+            "name": "at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
       "name": "Stream",
       "docs": [
         "PDA [STREAM, authority, id_le]."
@@ -4844,6 +7318,32 @@
           {
             "name": "grantee_bump",
             "type": "u8"
+          },
+          {
+            "name": "label_hash",
+            "docs": [
+              "P1-16: sha256 of the stream's slug, set at create_stream (the web pins a catalog entry to its stream by it)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "void_bits",
+            "docs": [
+              "P1-04: house streams: bit i = 1 when the i-th most recent resolved call voided for no reveal (low 20 bits)."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "last_void_at",
+            "docs": [
+              "P1-04: when the last no-reveal void happened."
+            ],
+            "type": "i64"
           }
         ]
       }
@@ -5122,6 +7622,46 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
+            "type": "i64"
           }
         ]
       }
@@ -5238,6 +7778,37 @@
               "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
             ],
             "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the settler); `close_verdict` returns it there."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VoidPenaltyClaimed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "call",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "ride",
+            "type": "bool"
           }
         ]
       }

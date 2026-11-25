@@ -9,4 +9,5 @@
 export * from "./config";
 export * from "./creator";
 export * from "./excluded";
+export * from "./feedKeyClaim";
 export * from "./profile";

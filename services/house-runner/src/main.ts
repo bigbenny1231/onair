@@ -1,9 +1,12 @@
 /** House runner entry: `node src/main.ts` (Node 22.18+ runs the TypeScript directly). */
 import { loadConfig } from "./config.ts";
+import { installProcessGuards } from "./feed-server.ts";
 import { ChainClock } from "./infra.ts";
 import { HouseRunner } from "./runner.ts";
 
 const cfg = loadConfig();
+// RT-D-1: one bad request must not kill the process (every crash voids the open window and loses its in-memory secret).
+installProcessGuards((m) => console.error(`${new Date().toISOString()} ${m}`));
 let clock: ChainClock | undefined;
 if (cfg.clock === "chain") {
   // Clock sysvar: slot u64, epoch_start_timestamp i64, epoch u64, leader_schedule_epoch u64, unix_timestamp i64

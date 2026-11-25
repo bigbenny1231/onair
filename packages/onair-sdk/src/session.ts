@@ -7,8 +7,9 @@
  *
  * Scope and limits (what the program enforces): only those three instructions; total stake <= spend_cap;
  * expires_at <= now + 7 days. Everything else (deposits, withdrawals, perps, markets, coins, bonds,
- * disputes) still needs the owner's signature. The key lives in memory or sessionStorage of this tab;
- * revoke_session closes the token and returns its rent.
+ * disputes) still needs the owner's signature. The key is held in memory; an app that wants it to survive a reload
+ * derives it from a wallet signature (see src/data/solana/sessionStore.ts) so nothing secret is stored.
+ * revoke_session closes the token and returns its rent; endSessionIxs also empties the key.
  */
 import { createKeyPairSignerFromPrivateKeyBytes, generateKeyPairSigner, type Address, type Instruction, type KeyPairSigner, type TransactionSigner } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
@@ -27,10 +28,15 @@ export async function planSession(i: { owner: TransactionSigner; nowSecs: number
   return { plan: { signer, expiresAt, spendCap: i.spendCap, lamports }, ixs: [ix] };
 }
 
-/** Revoke the token and sweep what is left on the session key back to the owner. */
-export async function endSessionIxs(i: { owner: TransactionSigner; session: KeyPairSigner; leftoverLamports?: bigint }): Promise<Instruction[]> {
-  const out: Instruction[] = [await revokeSessionIx({ owner: i.owner, sessionSigner: i.session.address })];
-  if (i.leftoverLamports && i.leftoverLamports > 5000n) out.push(getTransferSolInstruction({ source: i.session, destination: i.owner.address, amount: i.leftoverLamports - 5000n }));
+/**
+ * Revoke the token and sweep what is left on the session key back to the owner. The whole balance moves: the owner is the fee
+ * payer, and a system account that keeps 1..890,879 lamports fails the runtime's rent-state check (InsufficientFundsForRent),
+ * which would fail the entire transaction (a Withdraw included). Emptying it to 0 closes the account, which is always allowed.
+ * `revoke: false` sweeps only (the token is already gone, or was never created).
+ */
+export async function endSessionIxs(i: { owner: TransactionSigner; session: KeyPairSigner; leftoverLamports?: bigint; revoke?: boolean }): Promise<Instruction[]> {
+  const out: Instruction[] = i.revoke === false ? [] : [await revokeSessionIx({ owner: i.owner, sessionSigner: i.session.address })];
+  if (i.leftoverLamports && i.leftoverLamports > 0n) out.push(getTransferSolInstruction({ source: i.session, destination: i.owner.address, amount: i.leftoverLamports }));
   return out;
 }
 

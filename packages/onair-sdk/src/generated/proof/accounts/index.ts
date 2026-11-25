@@ -8,6 +8,8 @@
 
 export * from "./commitment";
 export * from "./dispute";
+export * from "./disputeFloorShard";
+export * from "./disputerLock";
 export * from "./drawSnapshot";
 export * from "./frameRoot";
 export * from "./panel";

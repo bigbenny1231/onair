@@ -4,7 +4,7 @@
  * All functions resolve to the address only (bumps are read back from the accounts when needed).
  */
 import { getAddressEncoder, getProgramDerivedAddress, getU64Encoder, type Address } from "@solana/kit";
-import { ASSOCIATED_TOKEN_PROGRAM, PROGRAM_IDS, TOKEN_PROGRAM, type ModeCode, type ProgramIds } from "./constants";
+import { ASSOCIATED_TOKEN_PROGRAM, BPF_LOADER_UPGRADEABLE, PROGRAM_IDS, TOKEN_PROGRAM, type ModeCode, type ProgramIds } from "./constants";
 
 const ae = getAddressEncoder();
 const u64 = getU64Encoder();
@@ -30,13 +30,26 @@ let ids: ProgramIds = { ...PROGRAM_IDS };
 export function setProgramIds(over: Partial<ProgramIds>) { ids = { ...ids, ...over }; }
 export function programIds(): ProgramIds { return ids; }
 
+/** ProgramData account of an upgradeable program: the init gates read the upgrade authority from it. */
+export const programData = async (program: Address): Promise<Address> => {
+  const [a] = await getProgramDerivedAddress({ programAddress: BPF_LOADER_UPGRADEABLE, seeds: [new Uint8Array(ae.encode(program))] });
+  return a;
+};
+
 const m = (mode: ModeCode) => ({ u8: mode });
+
+/** onair_proof params::FLOOR_SHARDS. */
+export const FLOOR_SHARDS = 16;
+/** Which dispute-floor shard a subject writes (onair_proof floor_shard_index: first byte of the subject key mod 16). */
+export const floorIndex = (subject: Address): number => ae.encode(subject)[0] % FLOOR_SHARDS;
 
 // ------------------------------------------------------------------ onair_core
 export const core = {
   config: () => pda(ids.core, ["config"]),
   creator: (authority: Address) => pda(ids.core, ["creator", authority]),
   excluded: (wallet: Address) => pda(ids.core, ["excluded", wallet]),
+  /** One creator per feed key (RT-C-8): created by register_creator / set_feed_key, closed when the key is rotated away. */
+  feedKeyClaim: (feedKey: Address) => pda(ids.core, ["feed_key", feedKey]),
   profile: (wallet: Address) => pda(ids.core, ["profile", wallet]),
   mintAuth: () => pda(ids.core, ["mint_auth"]),
   vaultAuth: () => pda(ids.core, ["vault_auth"]),
@@ -73,6 +86,19 @@ export const proof = {
   auth: () => pda(ids.proof, ["proof_auth"]),
   registry: () => pda(ids.proof, ["resolvers"]),
   stakeVault: () => pda(ids.proof, ["stake_vault"]),
+  /** P1-01: the Real-mode resolver pool (wSOL stake) is a second registry / stake vault; resolvers have a PDA in each. */
+  registryReal: () => pda(ids.proof, ["resolvers_real"]),
+  stakeVaultReal: () => pda(ids.proof, ["stake_vault_real"]),
+  resolverReal: (wallet: Address) => pda(ids.proof, ["resolver_real", wallet]),
+  /** Registry / resolver / stake vault of `mode`'s pool (0 Play PTS, 1 Real wSOL). */
+  registryOf: (mode: number) => (mode === 1 ? pda(ids.proof, ["resolvers_real"]) : pda(ids.proof, ["resolvers"])),
+  resolverOf: (mode: number, wallet: Address) => (mode === 1 ? pda(ids.proof, ["resolver_real", wallet]) : pda(ids.proof, ["resolver", wallet])),
+  stakeVaultOf: (mode: number) => (mode === 1 ? pda(ids.proof, ["stake_vault_real"]) : pda(ids.proof, ["stake_vault"])),
+  /** P1-09: the dispute floor lives in FLOOR_SHARDS shards; a subject writes shard `subject[0] % 16`. */
+  floor: (index: number) => pda(ids.proof, ["floor", { u8: index }]),
+  floorFor: (subject: Address) => pda(ids.proof, ["floor", { u8: floorIndex(subject) }]),
+  /** All 16 shards in index order (the trailing accounts of unstake_resolver). */
+  floors: () => Promise.all(Array.from({ length: FLOOR_SHARDS }, (_, i) => pda(ids.proof, ["floor", { u8: i }]))),
   escrow: (mode: ModeCode) => pda(ids.proof, ["escrow", m(mode)]),
   /** `creator` is the subject owner's Creator PDA: stream.creator for a call, core.creator(link.creator) for a market or perp. */
   verdict: (creator: Address, subject: Address) => pda(ids.proof, ["verdict", creator, subject]),
@@ -81,6 +107,8 @@ export const proof = {
   resolver: (wallet: Address) => pda(ids.proof, ["resolver", wallet]),
   panel: (verdict: Address, kind: number) => pda(ids.proof, ["panel", verdict, { u8: kind }]),
   dispute: (verdict: Address) => pda(ids.proof, ["dispute", verdict]),
+  /** One open dispute per wallet at a time (DisputerBusy): created by open_dispute, released by rule/lapse. */
+  disputerLock: (disputer: Address) => pda(ids.proof, ["disputer", disputer]),
   /** DrawSnapshot: registry weights frozen when a panel slot is committed (closed by draw_panel or a lapse). */
   snapshot: (verdict: Address) => pda(ids.proof, ["snapshot", verdict]),
   callerAuth: () => callerAuth(ids.proof),
@@ -124,6 +152,8 @@ export const tokenMetadata = (mint: Address) => pda(ids.tokenMetadata, ["metadat
 export const perps = {
   market: (marketLink: Address) => pda(ids.perps, ["perp", marketLink]),
   escrow: (perpMarket: Address) => pda(ids.perps, ["escrow", perpMarket]),
+  /** ZR5 (L1): the relist-lock marker `delist_market` leaves for a market (empty = a creator may list it). */
+  delistMarker: (marketLink: Address) => pda(ids.perps, ["delisted", marketLink]),
   position: (perpMarket: Address, owner: Address, id: bigint | number) => pda(ids.perps, ["position", perpMarket, owner, { u64: id }]),
   granteeAuth: () => granteeAuth(ids.perps),
 };
@@ -139,9 +169,13 @@ export const coins = {
   vote: (coin: Address, n: bigint | number) => pda(ids.coins, ["vote", coin, { u64: n }]),
   voteEscrow: (vote: Address) => pda(ids.coins, ["vote_escrow", vote]),
   lock: (vote: Address, voter: Address) => pda(ids.coins, ["lock", vote, voter]),
+  /** A vetoer's staked tokens on one spend vote (NF-2). */
+  vetoStake: (vote: Address, vetoer: Address) => pda(ids.coins, ["veto", vote, vetoer]),
   fund: (coin: Address, n: bigint | number) => pda(ids.coins, ["fund", coin, { u64: n }]),
   fundVault: (fund: Address) => pda(ids.coins, ["fund_vault", fund]),
   contribution: (fund: Address, backer: Address) => pda(ids.coins, ["contrib", fund, backer]),
+  /** A wallet a passed spend vote has paid before (skips the payee bar and timelock next time). */
+  payeeApproval: (coin: Address, owner: Address) => pda(ids.coins, ["payee", coin, owner]),
 };
 export const dbc = {
   eventAuthority: () => pda(ids.dbc, ["__event_authority"]),

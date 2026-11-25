@@ -13,14 +13,20 @@ import { FakeGateway } from "./helpers.js";
 
 const listen = (s: Server) => new Promise<string>((r) => s.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(s.address() as AddressInfo).port}`)));
 
+const KEYS = new Map<string, KeyObject>();
 function wallet() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const raw = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
-  return { address: bs58.encode(raw), privateKey };
+  const address = bs58.encode(raw);
+  KEYS.set(address, privateKey);
+  return { address, privateKey };
 }
+/** A screen_coin request carries the mint key's own signature over the same message (RT-C-4 mintSignature) when the payload's mint is a wallet made here. */
 function signed(w: { address: string; privateKey: KeyObject }, action: string, payload: unknown, ts = Math.floor(Date.now() / 1000)) {
   const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, authority: w.address, ts, payload });
-  return { message, signature: sign(null, Buffer.from(message), w.privateKey).toString("hex") };
+  const mint = (payload as { mint?: string } | undefined)?.mint;
+  const mk = typeof mint === "string" ? KEYS.get(mint) : undefined;
+  return { message, signature: sign(null, Buffer.from(message), w.privateKey).toString("hex"), ...(mk ? { mintSignature: sign(null, Buffer.from(message), mk).toString("hex") } : {}) };
 }
 
 describe("verifyStudioRequest", () => {

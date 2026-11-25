@@ -19,7 +19,7 @@ export async function findStakeVaultPda(
 ): Promise<ProgramDerivedAddress> {
   const {
     programAddress:
-      programAddressInput = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">,
+      programAddressInput = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">,
   } = config;
   const programAddress =
     typeof programAddressInput === "string"
@@ -29,7 +29,10 @@ export async function findStakeVaultPda(
     programAddress,
     seeds: [
       getBytesEncoder().encode(
-        new Uint8Array([115, 116, 97, 107, 101, 95, 118, 97, 117, 108, 116]),
+        new Uint8Array([
+          115, 116, 97, 107, 101, 95, 118, 97, 117, 108, 116, 95, 114, 101, 97,
+          108,
+        ]),
       ),
     ],
   });

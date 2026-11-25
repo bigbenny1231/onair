@@ -38,6 +38,8 @@ import {
 import {
   getCommitmentCodec,
   getDisputeCodec,
+  getDisputeFloorShardCodec,
+  getDisputerLockCodec,
   getDrawSnapshotCodec,
   getFrameRootCodec,
   getPanelCodec,
@@ -49,6 +51,10 @@ import {
   type CommitmentArgs,
   type Dispute,
   type DisputeArgs,
+  type DisputeFloorShard,
+  type DisputeFloorShardArgs,
+  type DisputerLock,
+  type DisputerLockArgs,
   type DrawSnapshot,
   type DrawSnapshotArgs,
   type FrameRoot,
@@ -65,114 +71,168 @@ import {
   type VerdictArgs,
 } from "../accounts";
 import {
+  getCancelUnstakeResolverInstruction,
+  getClaimDisputeRefundInstructionAsync,
+  getCloseDisputeInstruction,
+  getClosePanelInstruction,
+  getCloseVerdictInstructionAsync,
   getCommitFramesInstructionAsync,
   getCommitQuestionsInstruction,
   getDrawPanelInstructionAsync,
   getFinalizeInstruction,
   getInitEscrowInstructionAsync,
   getInitializeInstructionAsync,
+  getInitRealPoolInstructionAsync,
   getLapseDisputeInstructionAsync,
   getLapseReviewInstructionAsync,
   getOpenDisputeInstructionAsync,
   getPostAiVerdictInstructionAsync,
   getRecommitPanelSlotInstructionAsync,
   getRecordPotInstructionAsync,
+  getRequestUnstakeResolverInstruction,
   getRevealInstructionAsync,
   getRevealWindowInstruction,
   getRuleDisputeInstructionAsync,
+  getSetMarketVerdictSecsInstructionAsync,
   getSettleFeedInstructionAsync,
   getSettleSeatInstructionAsync,
   getStakeResolverInstructionAsync,
+  getStakeResolverRealInstructionAsync,
+  getSweepPenaltyPoolInstructionAsync,
+  getSweepPenaltyPoolRealInstructionAsync,
   getTallyPanelInstructionAsync,
   getUnstakeResolverInstructionAsync,
+  getUpdateExtraParamsInstructionAsync,
   getUpdateParamsInstructionAsync,
   getVoteInstruction,
+  parseCancelUnstakeResolverInstruction,
+  parseClaimDisputeRefundInstruction,
+  parseCloseDisputeInstruction,
+  parseClosePanelInstruction,
+  parseCloseVerdictInstruction,
   parseCommitFramesInstruction,
   parseCommitQuestionsInstruction,
   parseDrawPanelInstruction,
   parseFinalizeInstruction,
   parseInitEscrowInstruction,
   parseInitializeInstruction,
+  parseInitRealPoolInstruction,
   parseLapseDisputeInstruction,
   parseLapseReviewInstruction,
   parseOpenDisputeInstruction,
   parsePostAiVerdictInstruction,
   parseRecommitPanelSlotInstruction,
   parseRecordPotInstruction,
+  parseRequestUnstakeResolverInstruction,
   parseRevealInstruction,
   parseRevealWindowInstruction,
   parseRuleDisputeInstruction,
+  parseSetMarketVerdictSecsInstruction,
   parseSettleFeedInstruction,
   parseSettleSeatInstruction,
   parseStakeResolverInstruction,
+  parseStakeResolverRealInstruction,
+  parseSweepPenaltyPoolInstruction,
+  parseSweepPenaltyPoolRealInstruction,
   parseTallyPanelInstruction,
   parseUnstakeResolverInstruction,
+  parseUpdateExtraParamsInstruction,
   parseUpdateParamsInstruction,
   parseVoteInstruction,
+  type CancelUnstakeResolverInput,
+  type ClaimDisputeRefundAsyncInput,
+  type CloseDisputeInput,
+  type ClosePanelInput,
+  type CloseVerdictAsyncInput,
   type CommitFramesAsyncInput,
   type CommitQuestionsInput,
   type DrawPanelAsyncInput,
   type FinalizeInput,
   type InitEscrowAsyncInput,
   type InitializeAsyncInput,
+  type InitRealPoolAsyncInput,
   type LapseDisputeAsyncInput,
   type LapseReviewAsyncInput,
   type OpenDisputeAsyncInput,
+  type ParsedCancelUnstakeResolverInstruction,
+  type ParsedClaimDisputeRefundInstruction,
+  type ParsedCloseDisputeInstruction,
+  type ParsedClosePanelInstruction,
+  type ParsedCloseVerdictInstruction,
   type ParsedCommitFramesInstruction,
   type ParsedCommitQuestionsInstruction,
   type ParsedDrawPanelInstruction,
   type ParsedFinalizeInstruction,
   type ParsedInitEscrowInstruction,
   type ParsedInitializeInstruction,
+  type ParsedInitRealPoolInstruction,
   type ParsedLapseDisputeInstruction,
   type ParsedLapseReviewInstruction,
   type ParsedOpenDisputeInstruction,
   type ParsedPostAiVerdictInstruction,
   type ParsedRecommitPanelSlotInstruction,
   type ParsedRecordPotInstruction,
+  type ParsedRequestUnstakeResolverInstruction,
   type ParsedRevealInstruction,
   type ParsedRevealWindowInstruction,
   type ParsedRuleDisputeInstruction,
+  type ParsedSetMarketVerdictSecsInstruction,
   type ParsedSettleFeedInstruction,
   type ParsedSettleSeatInstruction,
   type ParsedStakeResolverInstruction,
+  type ParsedStakeResolverRealInstruction,
+  type ParsedSweepPenaltyPoolInstruction,
+  type ParsedSweepPenaltyPoolRealInstruction,
   type ParsedTallyPanelInstruction,
   type ParsedUnstakeResolverInstruction,
+  type ParsedUpdateExtraParamsInstruction,
   type ParsedUpdateParamsInstruction,
   type ParsedVoteInstruction,
   type PostAiVerdictAsyncInput,
   type RecommitPanelSlotAsyncInput,
   type RecordPotAsyncInput,
+  type RequestUnstakeResolverInput,
   type RevealAsyncInput,
   type RevealWindowInput,
   type RuleDisputeAsyncInput,
+  type SetMarketVerdictSecsAsyncInput,
   type SettleFeedAsyncInput,
   type SettleSeatAsyncInput,
   type StakeResolverAsyncInput,
+  type StakeResolverRealAsyncInput,
+  type SweepPenaltyPoolAsyncInput,
+  type SweepPenaltyPoolRealAsyncInput,
   type TallyPanelAsyncInput,
   type UnstakeResolverAsyncInput,
+  type UpdateExtraParamsAsyncInput,
   type UpdateParamsAsyncInput,
   type VoteInput,
 } from "../instructions";
 import {
   findDisputePda,
+  findDisputerLockPda,
   findFramesPda,
+  findInitializeRegistryPda,
+  findInitializeStakeVaultPda,
   findProofAuthPda,
   findProofCallerPda,
   findProofConfigPda,
   findRegistryPda,
   findResolverPda,
   findSnapshotPda,
+  findStakeResolverRealResolverPda,
   findStakeVaultPda,
   findVerdictPda,
 } from "../pdas";
 
 export const ONAIR_PROOF_PROGRAM_ADDRESS =
-  "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">;
+  "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">;
 
 export enum OnairProofAccount {
   Commitment,
   Dispute,
+  DisputeFloorShard,
+  DisputerLock,
   DrawSnapshot,
   FrameRoot,
   Panel,
@@ -207,6 +267,28 @@ export function identifyOnairProofAccount(
     )
   ) {
     return OnairProofAccount.Dispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([217, 102, 81, 203, 23, 89, 208, 68]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofAccount.DisputeFloorShard;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([76, 127, 145, 254, 146, 124, 3, 157]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofAccount.DisputerLock;
   }
   if (
     containsBytes(
@@ -295,15 +377,23 @@ export enum OnairProofEvent {
   AiVerdictPosted,
   CommitmentPosted,
   DisputeOpened,
+  DisputeRefundClaimed,
   DisputeRuled,
   EscrowCreated,
+  ExtraParamsUpdated,
   FramesCommitted,
+  MarketVerdictSecsSet,
   PanelDrawn,
   PanelSlotCommitted,
   PanelTallied,
   ParamsUpdated,
+  PenaltyPoolSwept,
   PotRecorded,
+  ProofAccountClosed,
   ProofInitialized,
+  RealPoolCreated,
+  ResolverExitCancelled,
+  ResolverExitRequested,
   ResolverStaked,
   ResolverUnstaked,
   Revealed,
@@ -356,6 +446,17 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([201, 208, 7, 47, 220, 24, 217, 112]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.DisputeRefundClaimed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([20, 51, 107, 231, 74, 70, 199, 228]),
       ),
       0,
@@ -378,12 +479,34 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([68, 11, 213, 179, 223, 129, 185, 111]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.ExtraParamsUpdated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([190, 83, 170, 147, 179, 88, 229, 137]),
       ),
       0,
     )
   ) {
     return OnairProofEvent.FramesCommitted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([122, 50, 24, 56, 110, 235, 52, 187]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.MarketVerdictSecsSet;
   }
   if (
     containsBytes(
@@ -433,6 +556,17 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 138, 139, 195, 17, 254, 118, 119]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.PenaltyPoolSwept;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([190, 223, 64, 96, 165, 56, 39, 97]),
       ),
       0,
@@ -444,12 +578,56 @@ export function identifyOnairProofEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([213, 187, 162, 241, 247, 124, 59, 112]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.ProofAccountClosed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([93, 55, 219, 38, 41, 198, 112, 250]),
       ),
       0,
     )
   ) {
     return OnairProofEvent.ProofInitialized;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([17, 91, 247, 154, 228, 18, 129, 112]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.RealPoolCreated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([215, 51, 98, 4, 10, 57, 179, 60]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.ResolverExitCancelled;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([188, 18, 173, 200, 149, 254, 109, 158]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofEvent.ResolverExitRequested;
   }
   if (
     containsBytes(
@@ -556,11 +734,17 @@ export function identifyOnairProofEvent(
 }
 
 export enum OnairProofInstruction {
+  CancelUnstakeResolver,
+  ClaimDisputeRefund,
+  CloseDispute,
+  ClosePanel,
+  CloseVerdict,
   CommitFrames,
   CommitQuestions,
   DrawPanel,
   Finalize,
   InitEscrow,
+  InitRealPool,
   Initialize,
   LapseDispute,
   LapseReview,
@@ -568,14 +752,20 @@ export enum OnairProofInstruction {
   PostAiVerdict,
   RecommitPanelSlot,
   RecordPot,
+  RequestUnstakeResolver,
   Reveal,
   RevealWindow,
   RuleDispute,
+  SetMarketVerdictSecs,
   SettleFeed,
   SettleSeat,
   StakeResolver,
+  StakeResolverReal,
+  SweepPenaltyPool,
+  SweepPenaltyPoolReal,
   TallyPanel,
   UnstakeResolver,
+  UpdateExtraParams,
   UpdateParams,
   Vote,
 }
@@ -584,6 +774,61 @@ export function identifyOnairProofInstruction(
   instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
 ): OnairProofInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([91, 125, 210, 222, 25, 17, 229, 82]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.CancelUnstakeResolver;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([22, 202, 39, 12, 42, 145, 135, 68]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.ClaimDisputeRefund;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([60, 18, 92, 170, 100, 195, 146, 196]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.CloseDispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([190, 56, 162, 180, 74, 67, 155, 170]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.ClosePanel;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([105, 250, 152, 110, 199, 98, 195, 40]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.CloseVerdict;
+  }
   if (
     containsBytes(
       data,
@@ -638,6 +883,17 @@ export function identifyOnairProofInstruction(
     )
   ) {
     return OnairProofInstruction.InitEscrow;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([121, 7, 203, 15, 148, 88, 216, 215]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.InitRealPool;
   }
   if (
     containsBytes(
@@ -720,6 +976,17 @@ export function identifyOnairProofInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 243, 64, 101, 197, 138, 149, 140]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.RequestUnstakeResolver;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([9, 35, 59, 190, 167, 249, 76, 115]),
       ),
       0,
@@ -748,6 +1015,17 @@ export function identifyOnairProofInstruction(
     )
   ) {
     return OnairProofInstruction.RuleDispute;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([164, 182, 74, 21, 153, 11, 117, 88]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.SetMarketVerdictSecs;
   }
   if (
     containsBytes(
@@ -786,6 +1064,39 @@ export function identifyOnairProofInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([204, 15, 28, 80, 9, 7, 0, 85]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.StakeResolverReal;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([132, 159, 181, 81, 232, 137, 127, 128]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.SweepPenaltyPool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([163, 144, 76, 250, 1, 134, 101, 148]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.SweepPenaltyPoolReal;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([37, 0, 235, 210, 182, 178, 214, 142]),
       ),
       0,
@@ -803,6 +1114,17 @@ export function identifyOnairProofInstruction(
     )
   ) {
     return OnairProofInstruction.UnstakeResolver;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([0, 244, 165, 193, 110, 138, 153, 94]),
+      ),
+      0,
+    )
+  ) {
+    return OnairProofInstruction.UpdateExtraParams;
   }
   if (
     containsBytes(
@@ -833,8 +1155,23 @@ export function identifyOnairProofInstruction(
 }
 
 export type ParsedOnairProofInstruction<
-  TProgram extends string = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+  TProgram extends string = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
 > =
+  | ({
+      instructionType: OnairProofInstruction.CancelUnstakeResolver;
+    } & ParsedCancelUnstakeResolverInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.ClaimDisputeRefund;
+    } & ParsedClaimDisputeRefundInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.CloseDispute;
+    } & ParsedCloseDisputeInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.ClosePanel;
+    } & ParsedClosePanelInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.CloseVerdict;
+    } & ParsedCloseVerdictInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.CommitFrames;
     } & ParsedCommitFramesInstruction<TProgram>)
@@ -850,6 +1187,9 @@ export type ParsedOnairProofInstruction<
   | ({
       instructionType: OnairProofInstruction.InitEscrow;
     } & ParsedInitEscrowInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.InitRealPool;
+    } & ParsedInitRealPoolInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.Initialize;
     } & ParsedInitializeInstruction<TProgram>)
@@ -872,6 +1212,9 @@ export type ParsedOnairProofInstruction<
       instructionType: OnairProofInstruction.RecordPot;
     } & ParsedRecordPotInstruction<TProgram>)
   | ({
+      instructionType: OnairProofInstruction.RequestUnstakeResolver;
+    } & ParsedRequestUnstakeResolverInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.Reveal;
     } & ParsedRevealInstruction<TProgram>)
   | ({
@@ -880,6 +1223,9 @@ export type ParsedOnairProofInstruction<
   | ({
       instructionType: OnairProofInstruction.RuleDispute;
     } & ParsedRuleDisputeInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.SetMarketVerdictSecs;
+    } & ParsedSetMarketVerdictSecsInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.SettleFeed;
     } & ParsedSettleFeedInstruction<TProgram>)
@@ -890,11 +1236,23 @@ export type ParsedOnairProofInstruction<
       instructionType: OnairProofInstruction.StakeResolver;
     } & ParsedStakeResolverInstruction<TProgram>)
   | ({
+      instructionType: OnairProofInstruction.StakeResolverReal;
+    } & ParsedStakeResolverRealInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.SweepPenaltyPool;
+    } & ParsedSweepPenaltyPoolInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.SweepPenaltyPoolReal;
+    } & ParsedSweepPenaltyPoolRealInstruction<TProgram>)
+  | ({
       instructionType: OnairProofInstruction.TallyPanel;
     } & ParsedTallyPanelInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.UnstakeResolver;
     } & ParsedUnstakeResolverInstruction<TProgram>)
+  | ({
+      instructionType: OnairProofInstruction.UpdateExtraParams;
+    } & ParsedUpdateExtraParamsInstruction<TProgram>)
   | ({
       instructionType: OnairProofInstruction.UpdateParams;
     } & ParsedUpdateParamsInstruction<TProgram>)
@@ -907,6 +1265,41 @@ export function parseOnairProofInstruction<TProgram extends string>(
 ): ParsedOnairProofInstruction<TProgram> {
   const instructionType = identifyOnairProofInstruction(instruction);
   switch (instructionType) {
+    case OnairProofInstruction.CancelUnstakeResolver: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.CancelUnstakeResolver,
+        ...parseCancelUnstakeResolverInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.ClaimDisputeRefund: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.ClaimDisputeRefund,
+        ...parseClaimDisputeRefundInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.CloseDispute: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.CloseDispute,
+        ...parseCloseDisputeInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.ClosePanel: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.ClosePanel,
+        ...parseClosePanelInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.CloseVerdict: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.CloseVerdict,
+        ...parseCloseVerdictInstruction(instruction),
+      };
+    }
     case OnairProofInstruction.CommitFrames: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -940,6 +1333,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.InitEscrow,
         ...parseInitEscrowInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.InitRealPool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.InitRealPool,
+        ...parseInitRealPoolInstruction(instruction),
       };
     }
     case OnairProofInstruction.Initialize: {
@@ -991,6 +1391,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
         ...parseRecordPotInstruction(instruction),
       };
     }
+    case OnairProofInstruction.RequestUnstakeResolver: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.RequestUnstakeResolver,
+        ...parseRequestUnstakeResolverInstruction(instruction),
+      };
+    }
     case OnairProofInstruction.Reveal: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1010,6 +1417,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.RuleDispute,
         ...parseRuleDisputeInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.SetMarketVerdictSecs: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.SetMarketVerdictSecs,
+        ...parseSetMarketVerdictSecsInstruction(instruction),
       };
     }
     case OnairProofInstruction.SettleFeed: {
@@ -1033,6 +1447,27 @@ export function parseOnairProofInstruction<TProgram extends string>(
         ...parseStakeResolverInstruction(instruction),
       };
     }
+    case OnairProofInstruction.StakeResolverReal: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.StakeResolverReal,
+        ...parseStakeResolverRealInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.SweepPenaltyPool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.SweepPenaltyPool,
+        ...parseSweepPenaltyPoolInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.SweepPenaltyPoolReal: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.SweepPenaltyPoolReal,
+        ...parseSweepPenaltyPoolRealInstruction(instruction),
+      };
+    }
     case OnairProofInstruction.TallyPanel: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1045,6 +1480,13 @@ export function parseOnairProofInstruction<TProgram extends string>(
       return {
         instructionType: OnairProofInstruction.UnstakeResolver,
         ...parseUnstakeResolverInstruction(instruction),
+      };
+    }
+    case OnairProofInstruction.UpdateExtraParams: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairProofInstruction.UpdateExtraParams,
+        ...parseUpdateExtraParamsInstruction(instruction),
       };
     }
     case OnairProofInstruction.UpdateParams: {
@@ -1086,6 +1528,10 @@ export type OnairProofPluginAccounts = {
     SelfFetchFunctions<CommitmentArgs, Commitment>;
   dispute: ReturnType<typeof getDisputeCodec> &
     SelfFetchFunctions<DisputeArgs, Dispute>;
+  disputeFloorShard: ReturnType<typeof getDisputeFloorShardCodec> &
+    SelfFetchFunctions<DisputeFloorShardArgs, DisputeFloorShard>;
+  disputerLock: ReturnType<typeof getDisputerLockCodec> &
+    SelfFetchFunctions<DisputerLockArgs, DisputerLock>;
   drawSnapshot: ReturnType<typeof getDrawSnapshotCodec> &
     SelfFetchFunctions<DrawSnapshotArgs, DrawSnapshot>;
   frameRoot: ReturnType<typeof getFrameRootCodec> &
@@ -1103,6 +1549,29 @@ export type OnairProofPluginAccounts = {
 };
 
 export type OnairProofPluginInstructions = {
+  cancelUnstakeResolver: (
+    input: CancelUnstakeResolverInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCancelUnstakeResolverInstruction> &
+    SelfPlanAndSendFunctions;
+  claimDisputeRefund: (
+    input: ClaimDisputeRefundAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimDisputeRefundInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  closeDispute: (
+    input: CloseDisputeInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseDisputeInstruction> & SelfPlanAndSendFunctions;
+  closePanel: (
+    input: ClosePanelInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClosePanelInstruction> & SelfPlanAndSendFunctions;
+  closeVerdict: (
+    input: CloseVerdictAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseVerdictInstructionAsync> &
+    SelfPlanAndSendFunctions;
   commitFrames: (
     input: MakeOptional<CommitFramesAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
@@ -1127,13 +1596,18 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getInitEscrowInstructionAsync> &
     SelfPlanAndSendFunctions;
+  initRealPool: (
+    input: InitRealPoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getInitRealPoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
   initialize: (
     input: InitializeAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getInitializeInstructionAsync> &
     SelfPlanAndSendFunctions;
   lapseDispute: (
-    input: LapseDisputeAsyncInput,
+    input: MakeOptional<LapseDisputeAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getLapseDisputeInstructionAsync> &
     SelfPlanAndSendFunctions;
@@ -1162,6 +1636,11 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRecordPotInstructionAsync> &
     SelfPlanAndSendFunctions;
+  requestUnstakeResolver: (
+    input: RequestUnstakeResolverInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRequestUnstakeResolverInstruction> &
+    SelfPlanAndSendFunctions;
   reveal: (
     input: MakeOptional<RevealAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
@@ -1171,9 +1650,14 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRevealWindowInstruction> & SelfPlanAndSendFunctions;
   ruleDispute: (
-    input: RuleDisputeAsyncInput,
+    input: MakeOptional<RuleDisputeAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getRuleDisputeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setMarketVerdictSecs: (
+    input: SetMarketVerdictSecsAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSetMarketVerdictSecsInstructionAsync> &
     SelfPlanAndSendFunctions;
   settleFeed: (
     input: MakeOptional<SettleFeedAsyncInput, "payer">,
@@ -1190,6 +1674,21 @@ export type OnairProofPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getStakeResolverInstructionAsync> &
     SelfPlanAndSendFunctions;
+  stakeResolverReal: (
+    input: StakeResolverRealAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getStakeResolverRealInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepPenaltyPool: (
+    input: SweepPenaltyPoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepPenaltyPoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepPenaltyPoolReal: (
+    input: SweepPenaltyPoolRealAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepPenaltyPoolRealInstructionAsync> &
+    SelfPlanAndSendFunctions;
   tallyPanel: (
     input: TallyPanelAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1199,6 +1698,11 @@ export type OnairProofPluginInstructions = {
     input: UnstakeResolverAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getUnstakeResolverInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  updateExtraParams: (
+    input: UpdateExtraParamsAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getUpdateExtraParamsInstructionAsync> &
     SelfPlanAndSendFunctions;
   updateParams: (
     input: UpdateParamsAsyncInput,
@@ -1212,16 +1716,20 @@ export type OnairProofPluginInstructions = {
 };
 
 export type OnairProofPluginPdas = {
-  frames: typeof findFramesPda;
   proofConfig: typeof findProofConfigPda;
-  registry: typeof findRegistryPda;
-  dispute: typeof findDisputePda;
-  snapshot: typeof findSnapshotPda;
   proofAuth: typeof findProofAuthPda;
-  stakeVault: typeof findStakeVaultPda;
-  proofCaller: typeof findProofCallerPda;
+  dispute: typeof findDisputePda;
+  frames: typeof findFramesPda;
   verdict: typeof findVerdictPda;
+  snapshot: typeof findSnapshotPda;
+  registry: typeof findRegistryPda;
+  stakeVault: typeof findStakeVaultPda;
+  initializeRegistry: typeof findInitializeRegistryPda;
+  initializeStakeVault: typeof findInitializeStakeVaultPda;
+  proofCaller: typeof findProofCallerPda;
+  disputerLock: typeof findDisputerLockPda;
   resolver: typeof findResolverPda;
+  stakeResolverRealResolver: typeof findStakeResolverRealResolverPda;
 };
 
 export type OnairProofPluginRequirements = ClientWithRpc<
@@ -1242,6 +1750,11 @@ export function onairProofProgram(
         accounts: {
           commitment: addSelfFetchFunctions(client, getCommitmentCodec()),
           dispute: addSelfFetchFunctions(client, getDisputeCodec()),
+          disputeFloorShard: addSelfFetchFunctions(
+            client,
+            getDisputeFloorShardCodec(),
+          ),
+          disputerLock: addSelfFetchFunctions(client, getDisputerLockCodec()),
           drawSnapshot: addSelfFetchFunctions(client, getDrawSnapshotCodec()),
           frameRoot: addSelfFetchFunctions(client, getFrameRootCodec()),
           panel: addSelfFetchFunctions(client, getPanelCodec()),
@@ -1254,6 +1767,46 @@ export function onairProofProgram(
           verdict: addSelfFetchFunctions(client, getVerdictCodec()),
         },
         instructions: {
+          cancelUnstakeResolver: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCancelUnstakeResolverInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimDisputeRefund: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimDisputeRefundInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeDispute: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseDisputeInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closePanel: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClosePanelInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          closeVerdict: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseVerdictInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           commitFrames: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1303,6 +1856,14 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          initRealPool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getInitRealPoolInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           initialize: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1314,10 +1875,13 @@ export function onairProofProgram(
           lapseDispute: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getLapseDisputeInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
+              getLapseDisputeInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
             ),
           lapseReview: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1359,6 +1923,14 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          requestUnstakeResolver: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRequestUnstakeResolverInstruction(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           reveal: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1381,7 +1953,18 @@ export function onairProofProgram(
           ruleDispute: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getRuleDisputeInstructionAsync(input, {
+              getRuleDisputeInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
+            ),
+          setMarketVerdictSecs: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetMarketVerdictSecsInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1413,6 +1996,30 @@ export function onairProofProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          stakeResolverReal: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getStakeResolverRealInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepPenaltyPool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepPenaltyPoolInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepPenaltyPoolReal: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepPenaltyPoolRealInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           tallyPanel: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1425,6 +2032,14 @@ export function onairProofProgram(
             addSelfPlanAndSendFunctions(
               client,
               getUnstakeResolverInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          updateExtraParams: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getUpdateExtraParamsInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1447,28 +2062,8 @@ export function onairProofProgram(
             ),
         },
         pdas: {
-          frames: (seeds, pdaConfig) =>
-            findFramesPda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
           proofConfig: (pdaConfig) =>
             findProofConfigPda({
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          registry: (pdaConfig) =>
-            findRegistryPda({
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          dispute: (seeds, pdaConfig) =>
-            findDisputePda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          snapshot: (seeds, pdaConfig) =>
-            findSnapshotPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
@@ -1477,13 +2072,13 @@ export function onairProofProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          stakeVault: (pdaConfig) =>
-            findStakeVaultPda({
+          dispute: (seeds, pdaConfig) =>
+            findDisputePda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          proofCaller: (pdaConfig) =>
-            findProofCallerPda({
+          frames: (seeds, pdaConfig) =>
+            findFramesPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
@@ -1492,8 +2087,48 @@ export function onairProofProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
+          snapshot: (seeds, pdaConfig) =>
+            findSnapshotPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          registry: (pdaConfig) =>
+            findRegistryPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          stakeVault: (pdaConfig) =>
+            findStakeVaultPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          initializeRegistry: (pdaConfig) =>
+            findInitializeRegistryPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          initializeStakeVault: (pdaConfig) =>
+            findInitializeStakeVaultPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          proofCaller: (pdaConfig) =>
+            findProofCallerPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          disputerLock: (seeds, pdaConfig) =>
+            findDisputerLockPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
           resolver: (seeds, pdaConfig) =>
             findResolverPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          stakeResolverRealResolver: (seeds, pdaConfig) =>
+            findStakeResolverRealResolverPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

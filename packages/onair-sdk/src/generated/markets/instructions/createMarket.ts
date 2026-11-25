@@ -102,6 +102,8 @@ export type CreateMarketInstruction<
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountRent extends string | AccountMeta<string> =
     "SysvarRent111111111111111111111111111111111",
+  TAccountInstructions extends string | AccountMeta<string> =
+    "Sysvar1nstructions1111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -165,6 +167,9 @@ export type CreateMarketInstruction<
       TAccountRent extends string
         ? ReadonlyAccount<TAccountRent>
         : TAccountRent,
+      TAccountInstructions extends string
+        ? ReadonlyAccount<TAccountInstructions>
+        : TAccountInstructions,
       ...TRemainingAccounts,
     ]
   >;
@@ -258,6 +263,8 @@ export type CreateMarketAsyncInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountRent extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   creator: TAccountCreator;
   coreCreator?: TAccountCoreCreator;
@@ -278,6 +285,7 @@ export type CreateMarketAsyncInput<
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
   rent?: TAccountRent;
+  instructions?: TAccountInstructions;
   marketId: CreateMarketInstructionDataArgs["marketId"];
   endTs: CreateMarketInstructionDataArgs["endTs"];
   name: CreateMarketInstructionDataArgs["name"];
@@ -308,6 +316,7 @@ export async function getCreateMarketInstructionAsync<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountRent extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketAsyncInput<
@@ -329,7 +338,8 @@ export async function getCreateMarketInstructionAsync<
     TAccountPmAmmProgram,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountRent
+    TAccountRent,
+    TAccountInstructions
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -412,6 +422,10 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountRent,
       InstructionAccountInputAddress<TAccountRent>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >
 > {
@@ -503,6 +517,11 @@ export async function getCreateMarketInstructionAsync<
       isWritable: false,
     },
     rent: { value: input.rent ?? null, isSigner: false, isWritable: false },
+    instructions: {
+      value: input.instructions ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -516,7 +535,7 @@ export async function getCreateMarketInstructionAsync<
   if (!accounts.coreCreator.value) {
     accounts.coreCreator.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([99, 114, 101, 97, 116, 111, 114]),
@@ -533,7 +552,7 @@ export async function getCreateMarketInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -603,6 +622,10 @@ export async function getCreateMarketInstructionAsync<
     accounts.rent.value =
       "SysvarRent111111111111111111111111111111111" as Address<"SysvarRent111111111111111111111111111111111">;
   }
+  if (!accounts.instructions.value) {
+    accounts.instructions.value =
+      "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -625,6 +648,7 @@ export async function getCreateMarketInstructionAsync<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("rent", accounts.rent),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -707,6 +731,10 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountRent,
       InstructionAccountInputAddress<TAccountRent>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >);
 }
@@ -736,6 +764,8 @@ export type CreateMarketInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountRent extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   creator: TAccountCreator;
   coreCreator: TAccountCoreCreator;
@@ -756,6 +786,7 @@ export type CreateMarketInput<
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
   rent?: TAccountRent;
+  instructions?: TAccountInstructions;
   marketId: CreateMarketInstructionDataArgs["marketId"];
   endTs: CreateMarketInstructionDataArgs["endTs"];
   name: CreateMarketInstructionDataArgs["name"];
@@ -786,6 +817,7 @@ export function getCreateMarketInstruction<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountRent extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_MARKETS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketInput<
@@ -807,7 +839,8 @@ export function getCreateMarketInstruction<
     TAccountPmAmmProgram,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountRent
+    TAccountRent,
+    TAccountInstructions
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -889,6 +922,10 @@ export function getCreateMarketInstruction<
   ResolvedInstructionAccountMeta<
     TAccountRent,
     InstructionAccountInputAddress<TAccountRent>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountInstructions,
+    InstructionAccountInputAddress<TAccountInstructions>
   >
 > {
   // Program address.
@@ -979,6 +1016,11 @@ export function getCreateMarketInstruction<
       isWritable: false,
     },
     rent: { value: input.rent ?? null, isSigner: false, isWritable: false },
+    instructions: {
+      value: input.instructions ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -1009,6 +1051,10 @@ export function getCreateMarketInstruction<
     accounts.rent.value =
       "SysvarRent111111111111111111111111111111111" as Address<"SysvarRent111111111111111111111111111111111">;
   }
+  if (!accounts.instructions.value) {
+    accounts.instructions.value =
+      "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -1031,6 +1077,7 @@ export function getCreateMarketInstruction<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("rent", accounts.rent),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -1113,6 +1160,10 @@ export function getCreateMarketInstruction<
     ResolvedInstructionAccountMeta<
       TAccountRent,
       InstructionAccountInputAddress<TAccountRent>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
     >
   >);
 }
@@ -1142,6 +1193,7 @@ export type ParsedCreateMarketInstruction<
     systemProgram: TAccountMetas[16];
     tokenProgram: TAccountMetas[17];
     rent: TAccountMetas[18];
+    instructions: TAccountMetas[19];
   };
   data: CreateMarketInstructionData;
 };
@@ -1154,12 +1206,12 @@ export function parseCreateMarketInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCreateMarketInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 19) {
+  if (instruction.accounts.length < 20) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 19,
+        expectedAccountMetas: 20,
       },
     );
   }
@@ -1191,6 +1243,7 @@ export function parseCreateMarketInstruction<
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       rent: getNextAccount(),
+      instructions: getNextAccount(),
     },
     data: getCreateMarketInstructionDataDecoder().decode(instruction.data),
   };

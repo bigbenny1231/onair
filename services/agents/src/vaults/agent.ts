@@ -1,6 +1,6 @@
 import { canonicalJson, rationaleHash, sha256Hex } from "../canonical.js";
 import { signIntent, type ChainAdapter, type Mode, type VaultKind, type VaultMoveWire } from "../chain/adapter.js";
-import type { AiGateway } from "../gateway-client.js";
+import { dryRunForRealChain, type AiGateway } from "../gateway-client.js";
 import type { AgentKey } from "../keys.js";
 import { silentLogger, type Logger } from "../log.js";
 import { checkPolicy } from "./policy.js";
@@ -13,7 +13,7 @@ export interface VaultReview {
   riskFlags: string[];
 }
 
-export type Decision = "executed" | "rejected_by_policy" | "rejected_by_review" | "held_no_review" | "skipped_duplicate" | "chain_error";
+export type Decision = "unsupported_move" | "executed" | "rejected_by_policy" | "rejected_by_review" | "held_no_review" | "skipped_duplicate" | "chain_error";
 
 export interface DecisionRecord {
   agent: VaultKind;
@@ -32,8 +32,8 @@ export interface DecisionRecord {
   at?: string;
 }
 
-/** Review flags that block a move even if the model says approve (it cannot, by schema, but defence in depth). */
-const BLOCKING_FLAGS = new Set(["exceeds_policy", "dispute_open", "stale_data"]);
+/** An approval is acted on only when the reviewer raised no concern at all (the gateway enforces the same rule). */
+const MAX_BACKOFF_S = 3600;
 
 export function moveToWire(m: VaultMove): VaultMoveWire {
   return { action: m.action, amount: m.amount.toString(), params: m.params };
@@ -68,7 +68,9 @@ export function policyWire(p: VaultPolicy): unknown {
  * that hash. No review means no move: a capped, slow or failed reviewer holds the move.
  */
 export class VaultAgent {
+  /** When a move was last put to the (paid) reviewer, and how often in a row its chain write failed. */
   private lastProposed = new Map<string, number>();
+  private failures = new Map<string, number>();
   private inFlight = new Set<string>();
   readonly log: DecisionRecord[] = [];
 
@@ -120,9 +122,20 @@ export class VaultAgent {
     const recordMove = { ...wire, effect: move.effect, reasonCodes: move.reasonCodes };
 
     const last = this.lastProposed.get(key);
-    if (this.inFlight.has(key) || (last !== undefined && now.getTime() - last < this.policy.cooldownS * 1000)) {
+    // Every move that reached the reviewer starts a cooldown (a failed chain write backs off exponentially),
+    // so a move that cannot execute never costs a paid review on every snapshot.
+    const cool = Math.min(MAX_BACKOFF_S, this.policy.cooldownS * 2 ** Math.min(10, this.failures.get(key) ?? 0));
+    if (this.inFlight.has(key) || (last !== undefined && now.getTime() - last < cool * 1000)) {
       const rationale = { ...base, guard: { ok: true, violations: [] }, decision: "skipped_duplicate" };
       return this.push({ agent: this.kind, signer: this.key.address, mode: s.mode, slot: s.slot, move: recordMove, decision: "skipped_duplicate", rationaleHash: rationaleHash(rationale).hex, rationale, review: null });
+    }
+
+    const unsupported = this.chain.unsupportedMove?.(this.kind, wire) ?? null;
+    if (unsupported) {
+      // Cheap and certain: the chain has no proposal for this move. Do not pay for a review of it.
+      const rationale = { ...base, guard: { ok: true, violations: [] }, unsupported, decision: "unsupported_move" };
+      this.lastProposed.set(key, now.getTime());
+      return this.push({ agent: this.kind, signer: this.key.address, mode: s.mode, slot: s.slot, move: recordMove, decision: "unsupported_move", rationaleHash: rationaleHash(rationale).hex, rationale, review: null, error: unsupported });
     }
 
     const guard = checkPolicy(move, s, this.policy, now);
@@ -142,7 +155,10 @@ export class VaultAgent {
         reasonCodes: move.reasonCodes,
         metrics: { ...move.metrics, snapshotAgeS: ageS, disputeOpen: s.disputesOpen > 0 },
       });
-      const out = res.status === "ok" ? res.output : null;
+      // Canned dry-run answers must never move real vault funds.
+      const out = res.status === "ok" && !dryRunForRealChain(this.chain, res) ? res.output : null;
+      // No usable review (gateway down, capped, dry run): ask again soon and for free rather than wait a full cooldown.
+      if (out) this.lastProposed.set(key, now.getTime());
       const review = {
         status: res.status,
         model: res.model,
@@ -150,7 +166,7 @@ export class VaultAgent {
         reasons: out?.reasons ?? [],
         riskFlags: out?.riskFlags ?? [],
       };
-      const approved = Boolean(out?.approve) && !review.riskFlags.some((f) => BLOCKING_FLAGS.has(f));
+      const approved = Boolean(out?.approve) && review.riskFlags.length === 0;
       const decision: Decision = !out ? "held_no_review" : approved ? "executed" : "rejected_by_review";
       const rationale = { ...base, guard, review, decision };
       const hash = rationaleHash(rationale);
@@ -172,9 +188,10 @@ export class VaultAgent {
         const proposed = await this.chain.proposeMove(proposeArgs, signIntent(this.key, "proposeMove", proposeArgs));
         const approveArgs = { vault: this.kind, mode: s.mode, proposalId: proposed.proposalId, rationaleHash: hash.hex };
         const approved = await this.chain.approveMove(approveArgs, signIntent(this.key, "approveMove", approveArgs));
-        this.lastProposed.set(key, now.getTime());
+        this.failures.delete(key);
         return this.push({ ...rec, proposalId: proposed.proposalId, txs: [proposed.signature, approved.signature] });
       } catch (err) {
+        this.failures.set(key, (this.failures.get(key) ?? 0) + 1);
         return this.push({ ...rec, decision: "chain_error", error: err instanceof Error ? err.message : String(err) });
       }
     } finally {

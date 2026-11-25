@@ -52,6 +52,7 @@ export type ScreeningAttestedEvent = {
   metaHash: ReadonlyUint8Array;
   rationaleHash: ReadonlyUint8Array;
   expiresAt: bigint;
+  contentHash: ReadonlyUint8Array;
 };
 
 export type ScreeningAttestedEventArgs = {
@@ -62,6 +63,7 @@ export type ScreeningAttestedEventArgs = {
   metaHash: ReadonlyUint8Array;
   rationaleHash: ReadonlyUint8Array;
   expiresAt: number | bigint;
+  contentHash: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link ScreeningAttestedEventArgs} event data. */
@@ -75,6 +77,7 @@ export function getScreeningAttestedEventEncoder(): FixedSizeEncoder<ScreeningAt
       ["metaHash", fixEncoderSize(getBytesEncoder(), 32)],
       ["rationaleHash", fixEncoderSize(getBytesEncoder(), 32)],
       ["expiresAt", getI64Encoder()],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     [getConstantEncoder(SCREENING_ATTESTED_EVENT_DISCRIMINATOR)],
   );
@@ -91,6 +94,7 @@ export function getScreeningAttestedEventDecoder(): FixedSizeDecoder<ScreeningAt
       ["metaHash", fixDecoderSize(getBytesDecoder(), 32)],
       ["rationaleHash", fixDecoderSize(getBytesDecoder(), 32)],
       ["expiresAt", getI64Decoder()],
+      ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
     ]),
     [getConstantDecoder(SCREENING_ATTESTED_EVENT_DISCRIMINATOR)],
   );

@@ -56,6 +56,24 @@ pub fn create_ata_ix(payer: &Pubkey, owner: &Pubkey, mint: &Pubkey, prog: &Pubke
         data: vec![1],
     }
 }
+/// onair_coins init_config with the upgrade-authority gate accounts and the two DBC configs as remaining accounts.
+pub fn init_config_ix(admin: &Pubkey, p: ConfigParams, dbc_cfg: [Pubkey; 2]) -> Instruction {
+    ix_with(
+        COINS,
+        ca::InitConfig { config: config_pda(), admin: *admin, system_program: SYS, program: COINS, program_data: program_data_pda(&COINS) },
+        ci::InitConfig { params: p },
+        dbc_cfg.iter().map(|k| AccountMeta::new_readonly(*k, false)).collect(),
+    )
+}
+/// onair_coins set_config with the two DBC configs from the params as remaining accounts.
+pub fn set_config_ix(admin: &Pubkey, p: ConfigParams, new_admin: Option<Pubkey>) -> Instruction {
+    ix_with(
+        COINS,
+        ca::SetConfig { config: config_pda(), admin: *admin },
+        ci::SetConfig { params: p, new_admin },
+        p.dbc_config.iter().map(|k| AccountMeta::new_readonly(*k, false)).collect(),
+    )
+}
 pub fn config_pda() -> Pubkey {
     pda(&[seeds::CONFIG], &COINS)
 }
@@ -183,6 +201,10 @@ pub fn create_dbc_config(env: &mut Env, params: dt::ConfigParameters, quote_mint
     r
 }
 thread_local! { static LAST_CFG: std::cell::RefCell<Pubkey> = std::cell::RefCell::new(Pubkey::default()); }
+/// The config account the last `create_dbc_config` created.
+pub fn last_cfg() -> Pubkey {
+    LAST_CFG.with(|c| *c.borrow())
+}
 
 // ------------------------------------------------------------------------------------------ fixture
 
@@ -219,6 +241,7 @@ pub fn params(t_screener: Pubkey, keeper: Pubkey, dbc_cfg: [Pubkey; 2], pts: Pub
         min_vote_secs: 60,
         max_vote_secs: 7 * DAY,
         max_screening_ttl: DAY,
+        blocking_risk_mask: u32::MAX,
     }
 }
 
@@ -228,6 +251,13 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
     let core = ONAIR_CORE_ID;
     let config = pda(&[b"config"], &core);
     let pts = pda(&[b"pts_mint"], &core);
+    // initialize is gated on the program's upgrade authority: make `admin` it (the ProgramData litesvm wrote).
+    let loader = solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+    let pd = pda(&[core.as_ref()], &loader);
+    let mut pda_acc = env.svm.get_account(&pd).expect("core programdata");
+    pda_acc.data[12] = 1;
+    pda_acc.data[13..45].copy_from_slice(admin.pubkey().as_ref());
+    env.svm.set_account(pd, pda_acc).unwrap();
     env.ok(
         &[ix(
             core,
@@ -238,11 +268,14 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
                 pts_mint: pts,
                 token_program: TOKEN,
                 system_program: SYS,
+                program: core,
+                program_data: pda(&[core.as_ref()], &solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111")),
             },
             oi::Initialize { calls_program: onair_calls::ID, proof_program: onair_proof::ID, exposure_cap_bps: 8000 },
         )],
         &[admin],
     );
+    let feed = Keypair::new().pubkey();
     env.ok(
         &[ix(
             core,
@@ -250,9 +283,10 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
                 authority: creator.pubkey(),
                 config,
                 creator: pda(&[b"creator", creator.pubkey().as_ref()], &core),
+                feed_key_claim: pda(&[b"feed_key", feed.as_ref()], &core),
                 system_program: SYS,
             },
-            oi::RegisterCreator { feed_key: Keypair::new().pubkey() },
+            oi::RegisterCreator { feed_key: feed },
         )],
         &[creator],
     );
@@ -260,7 +294,14 @@ pub fn core_init_and_register(env: &mut Env, admin: &Keypair, creator: &Keypair)
 }
 
 pub fn setup() -> T {
-    let mut env = Env::new(&[("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)]);
+    setup_with(&[])
+}
+
+/// setup() with extra programs from target/deploy loaded as well.
+pub fn setup_with(extra: &[(&str, Pubkey)]) -> T {
+    let mut programs = vec![("onair_coins", COINS), ("dynamic_bonding_curve", DBC_ID), ("onair_core", ONAIR_CORE_ID)];
+    programs.extend_from_slice(extra);
+    let mut env = Env::new(&programs);
     let admin = env.funded();
     let creator = env.funded();
     // onair_core for real: its points mint is the Play quote, and the creator registers through it.
@@ -270,29 +311,42 @@ pub fn setup() -> T {
 
 /// DBC configs from the script (Play quote = `pts`, Real quote = wrapped SOL) and onair_coins
 /// init_config on an env whose onair_core is initialized and where `creator` is registered.
-pub fn setup_coins(mut env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T {
-    let screener = env.funded();
-    let keeper = env.funded();
-    let j = load_script_config();
-    let r = create_dbc_config(&mut env, dbc_params(&j, "play"), pts);
-    let play = LAST_CFG.with(|c| *c.borrow());
-    r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Play config from the script");
-    let r = create_dbc_config(&mut env, dbc_params(&j, "real"), NATIVE_MINT);
-    let real = LAST_CFG.with(|c| *c.borrow());
-    r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Real config from the script");
-    let dbc_cfg = [play, real];
-    let m = env.ok(
-        &[ix(
-            COINS,
-            ca::InitConfig { config: config_pda(), admin: admin.pubkey(), system_program: SYS },
-            ci::InitConfig { params: params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts) },
-        )],
-        &[&admin],
-    );
+pub fn setup_coins(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey) -> T {
+    setup_coins_fee(env, admin, creator, pts, 0)
+}
+
+/// Like setup_coins, with `creation_fee` lamports of DBC pool-creation fee on both configs.
+pub fn setup_coins_fee(env: Env, admin: Keypair, creator: Keypair, pts: Pubkey, creation_fee: u64) -> T {
+    let (mut env, screener, keeper, dbc_cfg) = prepare_coins_fee(env, pts, creation_fee);
+    set_program_upgrade_authority(&mut env.svm, &COINS, &admin.pubkey());
+    let m = env.ok(&[init_config_ix(&admin.pubkey(), params(screener.pubkey(), keeper.pubkey(), dbc_cfg, pts), dbc_cfg)], &[&admin]);
     assert_eq!(events::<onair_coins::CoinsConfigSet>(&m.logs).len(), 1);
     let prof: onair_core::Creator = env.fetch(&pda(&[b"creator", creator.pubkey().as_ref()], &ONAIR_CORE_ID));
     assert_eq!(prof.authority, creator.pubkey());
     T { env, admin, screener, keeper, creator, pts, dbc_cfg }
+}
+
+/// Everything before onair_coins init_config: screener and keeper keys and the two DBC configs.
+pub fn prepare_coins(env: Env, pts: Pubkey) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
+    prepare_coins_fee(env, pts, 0)
+}
+
+pub fn prepare_coins_fee(mut env: Env, pts: Pubkey, creation_fee: u64) -> (Env, Keypair, Keypair, [Pubkey; 2]) {
+    let screener = env.funded();
+    let keeper = env.funded();
+    let j = load_script_config();
+    let mut pp = dbc_params(&j, "play");
+    pp.pool_creation_fee = creation_fee;
+    let r = create_dbc_config(&mut env, pp, pts);
+    let play = LAST_CFG.with(|c| *c.borrow());
+    r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Play config from the script");
+    let mut rp = dbc_params(&j, "real");
+    rp.pool_creation_fee = creation_fee;
+    let r = create_dbc_config(&mut env, rp, NATIVE_MINT);
+    let real = LAST_CFG.with(|c| *c.borrow());
+    r.map_err(|e| e.meta.logs.join("\n")).expect("DBC accepts the Real config from the script");
+    let dbc_cfg = [play, real];
+    (env, screener, keeper, dbc_cfg)
 }
 
 impl T {
@@ -318,6 +372,7 @@ impl T {
                     meta_hash: mh,
                     rationale_hash: h("screening rationale"),
                     ttl_secs: ttl,
+                    content_hash: h("screened content"),
                 },
             )],
             &[who],
@@ -340,6 +395,11 @@ impl T {
 
     #[allow(clippy::too_many_arguments)]
     pub fn register_ix(&self, creator: &Pubkey, k: &CoinK, mode: u8, name: &str, sym: &str, uri: &str) -> Instruction {
+        self.register_ix_with(creator, k, mode, name, sym, uri, h("screened content"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_ix_with(&self, creator: &Pubkey, k: &CoinK, mode: u8, name: &str, sym: &str, uri: &str, content_hash: [u8; 32]) -> Instruction {
         ix(
             COINS,
             ca::RegisterCoin {
@@ -362,7 +422,7 @@ impl T {
                 dbc_event_authority: dbc_event_authority(),
                 dbc_program: DBC_ID,
             },
-            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into() },
+            ci::RegisterCoin { mode, name: name.into(), symbol: sym.into(), uri: uri.into(), content_hash },
         )
     }
 
@@ -480,6 +540,23 @@ impl T {
         secs: i64,
         proposer_token: Option<Pubkey>,
     ) -> Result<Pubkey, litesvm::types::FailedTransactionMetadata> {
+        let fund = if act == action::RELEASE_MILESTONE { Some(target) } else { None };
+        self.create_vote_with(k, proposer, act, target, amount, param, secs, proposer_token, fund)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_vote_with(
+        &mut self,
+        k: &CoinK,
+        proposer: &Keypair,
+        act: u8,
+        target: Pubkey,
+        amount: u64,
+        param: u64,
+        secs: i64,
+        proposer_token: Option<Pubkey>,
+        fund: Option<Pubkey>,
+    ) -> Result<Pubkey, litesvm::types::FailedTransactionMetadata> {
         let id = self.env.fetch::<Coin>(&k.coin).next_vote;
         let vote = self.vote_pda(k, id);
         self.env
@@ -492,6 +569,9 @@ impl T {
                         vote,
                         escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
                         base_mint: k.base,
+                        base_vault: dbc_vault(&k.base, &k.pool),
+                        damm_vault: self.damm_vault_of(k),
+                        fund,
                         proposer_token,
                         proposer: proposer.pubkey(),
                         base_token_program: TOKEN_2022,
@@ -553,7 +633,30 @@ impl T {
     }
 
     pub fn execute(&mut self, vote: &Pubkey) -> TxResult {
-        self.env.send(&[ix(COINS, ca::ExecuteVote { config: config_pda(), vote: *vote }, ci::ExecuteVote {})], &[])
+        let coin_key = self.env.fetch::<Vote>(vote).coin;
+        let coin: Coin = self.env.fetch(&coin_key);
+        let damm = if coin.damm_base_vault == Pubkey::default() { None } else { Some(coin.damm_base_vault) };
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::ExecuteVote {
+                    config: config_pda(),
+                    coin: coin_key,
+                    vote: *vote,
+                    base_mint: coin.base_mint,
+                    base_vault: dbc_vault(&coin.base_mint, &coin.pool),
+                    damm_vault: damm,
+                },
+                ci::ExecuteVote {},
+            )],
+            &[],
+        )
+    }
+
+    /// The coin's bound DAMM base vault, if any (passed to every instruction that counts circulating supply).
+    pub fn damm_vault_of(&self, k: &CoinK) -> Option<Pubkey> {
+        let c: Coin = self.env.fetch(&k.coin);
+        if c.damm_base_vault == Pubkey::default() { None } else { Some(c.damm_base_vault) }
     }
 
     pub fn fund_pda(&self, k: &CoinK, id: u64) -> Pubkey {
@@ -692,7 +795,29 @@ impl T {
         )
     }
 
+    /// Rewrites the Coin account (tests only: sets counters the program only moves through real DBC flows).
+    pub fn set_coin(&mut self, k: &CoinK, f: impl FnOnce(&mut Coin)) {
+        let mut c: Coin = self.env.fetch(&k.coin);
+        f(&mut c);
+        let space = self.env.account(&k.coin).unwrap().data.len();
+        self.env.put_anchor(k.coin, COINS, &c, space);
+    }
+
+    /// Makes `circ` base units of the mint "circulating" for vote floors: the DBC pool vault holds the rest.
+    pub fn set_circulating(&mut self, k: &CoinK, circ: u64) {
+        let supply = self.env.supply(&k.base);
+        let vault = dbc_vault(&k.base, &k.pool);
+        self.set_base_balance(&vault, supply - circ);
+    }
+
+    pub fn payee_pda(&self, k: &CoinK, destination: &Pubkey) -> Pubkey {
+        let owner = Pubkey::new_from_array(self.env.account(destination).unwrap().data[32..64].try_into().unwrap());
+        pda(&[seeds::PAYEE, k.coin.as_ref(), owner.as_ref()], &COINS)
+    }
+
     pub fn spend(&mut self, k: &CoinK, vote: &Pubkey, destination: Pubkey) -> TxResult {
+        let payee_approval = self.payee_pda(k, &destination);
+        let payer = self.env.payer.pubkey();
         self.env.send(
             &[ix(
                 COINS,
@@ -703,14 +828,104 @@ impl T {
                     destination,
                     quote_mint: k.quote,
                     quote_token_program: TOKEN,
+                    payee_approval,
+                    payer,
+                    system_program: SYS,
                 },
                 ci::FundSpend {},
             )],
             &[],
         )
     }
+
+    pub fn base_spend(&mut self, k: &CoinK, vote: &Pubkey, destination: Pubkey) -> TxResult {
+        let payee_approval = self.payee_pda(k, &destination);
+        let payer = self.env.payer.pubkey();
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::HolderBaseSpend {
+                    coin: k.coin,
+                    vote: *vote,
+                    holder_base: pda(&[seeds::HOLDER_BASE, k.coin.as_ref()], &COINS),
+                    destination,
+                    base_mint: k.base,
+                    base_token_program: TOKEN_2022,
+                    payee_approval,
+                    payer,
+                    system_program: SYS,
+                },
+                ci::HolderBaseSpend {},
+            )],
+            &[],
+        )
+    }
+
+    /// Stakes `amount` of the vetoer's base tokens against a passed spend vote.
+    pub fn veto_amount(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair, amount: u64) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::VetoVote {
+                    config: config_pda(),
+                    coin: k.coin,
+                    vote: *vote,
+                    escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
+                    stake: veto_pda(vote, &vetoer.pubkey()),
+                    vetoer_token: ata(&vetoer.pubkey(), &k.base, &TOKEN_2022),
+                    base_mint: k.base,
+                    base_vault: dbc_vault(&k.base, &k.pool),
+                    damm_vault: self.damm_vault_of(k),
+                    vetoer: vetoer.pubkey(),
+                    base_token_program: TOKEN_2022,
+                    system_program: SYS,
+                },
+                ci::VetoVote { amount },
+            )],
+            &[vetoer],
+        )
+    }
+
+    /// Stakes the vetoer's whole base balance.
+    pub fn veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+        let amount = self.env.balance(&ata(&vetoer.pubkey(), &k.base, &TOKEN_2022));
+        self.veto_amount(k, vote, vetoer, amount)
+    }
+
+    pub fn release_veto(&mut self, k: &CoinK, vote: &Pubkey, vetoer: &Keypair) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::ReleaseVeto {
+                    vote: *vote,
+                    escrow: pda(&[seeds::VOTE_ESCROW, vote.as_ref()], &COINS),
+                    stake: veto_pda(vote, &vetoer.pubkey()),
+                    vetoer_token: ata(&vetoer.pubkey(), &k.base, &TOKEN_2022),
+                    base_mint: k.base,
+                    vetoer: vetoer.pubkey(),
+                    base_token_program: TOKEN_2022,
+                },
+                ci::ReleaseVeto {},
+            )],
+            &[vetoer],
+        )
+    }
+
+    pub fn vote_milestone(&mut self, fund: &Pubkey, backer: &Keypair, approve: bool) -> TxResult {
+        self.env.send(
+            &[ix(
+                COINS,
+                ca::VoteMilestone { fund: *fund, contribution: contrib_pda(fund, &backer.pubkey()), backer: backer.pubkey() },
+                ci::VoteMilestone { approve },
+            )],
+            &[backer],
+        )
+    }
 }
 
+pub fn veto_pda(vote: &Pubkey, vetoer: &Pubkey) -> Pubkey {
+    pda(&[seeds::VETO, vote.as_ref(), vetoer.as_ref()], &COINS)
+}
 pub fn lock_pda(vote: &Pubkey, voter: &Pubkey) -> Pubkey {
     pda(&[seeds::LOCK, vote.as_ref(), voter.as_ref()], &COINS)
 }

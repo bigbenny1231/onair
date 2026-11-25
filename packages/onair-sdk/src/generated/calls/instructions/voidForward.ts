@@ -63,7 +63,7 @@ export type VoidForwardInstruction<
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TAccountTreasury extends string | AccountMeta<string> = string,
   TAccountSentinelVault extends string | AccountMeta<string> = string,
   TAccountSentinelAllowance extends string | AccountMeta<string> = string,
@@ -72,8 +72,11 @@ export type VoidForwardInstruction<
   TAccountGranteeAuth extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountVaultsProgram extends string | AccountMeta<string> =
-    "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+    "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   TAccountVerdict extends string | AccountMeta<string> = string,
+  TAccountCoreVaultAuth extends string | AccountMeta<string> = string,
+  TAccountBondVault extends string | AccountMeta<string> = string,
+  TAccountDisputePool extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -134,6 +137,15 @@ export type VoidForwardInstruction<
       TAccountVerdict extends string
         ? ReadonlyAccount<TAccountVerdict>
         : TAccountVerdict,
+      TAccountCoreVaultAuth extends string
+        ? ReadonlyAccount<TAccountCoreVaultAuth>
+        : TAccountCoreVaultAuth,
+      TAccountBondVault extends string
+        ? WritableAccount<TAccountBondVault>
+        : TAccountBondVault,
+      TAccountDisputePool extends string
+        ? WritableAccount<TAccountDisputePool>
+        : TAccountDisputePool,
       ...TRemainingAccounts,
     ]
   >;
@@ -189,6 +201,10 @@ export type VoidForwardAsyncInput<
   TAccountVaultsProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput = InstructionAccountInput,
 > = {
   signer: TAccountSigner;
   config?: TAccountConfig;
@@ -209,6 +225,9 @@ export type VoidForwardAsyncInput<
   vaultsProgram?: TAccountVaultsProgram;
   /** only while no verdict exists. */
   verdict: TAccountVerdict;
+  coreVaultAuth?: TAccountCoreVaultAuth;
+  bondVault?: TAccountBondVault;
+  disputePool?: TAccountDisputePool;
 };
 
 export async function getVoidForwardInstructionAsync<
@@ -230,6 +249,9 @@ export async function getVoidForwardInstructionAsync<
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountVaultsProgram extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CALLS_PROGRAM_ADDRESS,
 >(
   input: VoidForwardAsyncInput<
@@ -250,7 +272,10 @@ export async function getVoidForwardInstructionAsync<
     TAccountGranteeAuth,
     TAccountTokenProgram,
     TAccountVaultsProgram,
-    TAccountVerdict
+    TAccountVerdict,
+    TAccountCoreVaultAuth,
+    TAccountBondVault,
+    TAccountDisputePool
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -329,6 +354,18 @@ export async function getVoidForwardInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreVaultAuth,
+      InstructionAccountInputAddress<TAccountCoreVaultAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBondVault,
+      InstructionAccountInputAddress<TAccountBondVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputePool,
+      InstructionAccountInputAddress<TAccountDisputePool>
     >
   >
 > {
@@ -411,6 +448,21 @@ export async function getVoidForwardInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    coreVaultAuth: {
+      value: input.coreVaultAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    bondVault: {
+      value: input.bondVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    disputePool: {
+      value: input.disputePool ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -423,11 +475,11 @@ export async function getVoidForwardInstructionAsync<
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.vaultsProgram.value) {
     accounts.vaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
 
   return Object.freeze({
@@ -450,6 +502,9 @@ export async function getVoidForwardInstructionAsync<
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("vaultsProgram", accounts.vaultsProgram),
       getAccountMeta("verdict", accounts.verdict),
+      getAccountMeta("coreVaultAuth", accounts.coreVaultAuth),
+      getAccountMeta("bondVault", accounts.bondVault),
+      getAccountMeta("disputePool", accounts.disputePool),
     ],
     data: getVoidForwardInstructionDataEncoder().encode({}),
     programAddress,
@@ -526,6 +581,18 @@ export async function getVoidForwardInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreVaultAuth,
+      InstructionAccountInputAddress<TAccountCoreVaultAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBondVault,
+      InstructionAccountInputAddress<TAccountBondVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputePool,
+      InstructionAccountInputAddress<TAccountDisputePool>
     >
   >);
 }
@@ -554,6 +621,10 @@ export type VoidForwardInput<
   TAccountVaultsProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput = InstructionAccountInput,
 > = {
   signer: TAccountSigner;
   config: TAccountConfig;
@@ -574,6 +645,9 @@ export type VoidForwardInput<
   vaultsProgram?: TAccountVaultsProgram;
   /** only while no verdict exists. */
   verdict: TAccountVerdict;
+  coreVaultAuth?: TAccountCoreVaultAuth;
+  bondVault?: TAccountBondVault;
+  disputePool?: TAccountDisputePool;
 };
 
 export function getVoidForwardInstruction<
@@ -595,6 +669,9 @@ export function getVoidForwardInstruction<
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountVaultsProgram extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CALLS_PROGRAM_ADDRESS,
 >(
   input: VoidForwardInput<
@@ -615,7 +692,10 @@ export function getVoidForwardInstruction<
     TAccountGranteeAuth,
     TAccountTokenProgram,
     TAccountVaultsProgram,
-    TAccountVerdict
+    TAccountVerdict,
+    TAccountCoreVaultAuth,
+    TAccountBondVault,
+    TAccountDisputePool
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -693,6 +773,18 @@ export function getVoidForwardInstruction<
   ResolvedInstructionAccountMeta<
     TAccountVerdict,
     InstructionAccountInputAddress<TAccountVerdict>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreVaultAuth,
+    InstructionAccountInputAddress<TAccountCoreVaultAuth>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountBondVault,
+    InstructionAccountInputAddress<TAccountBondVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputePool,
+    InstructionAccountInputAddress<TAccountDisputePool>
   >
 > {
   // Program address.
@@ -774,6 +866,21 @@ export function getVoidForwardInstruction<
       isSigner: false,
       isWritable: false,
     },
+    coreVaultAuth: {
+      value: input.coreVaultAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    bondVault: {
+      value: input.bondVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    disputePool: {
+      value: input.disputePool ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -783,11 +890,11 @@ export function getVoidForwardInstruction<
   // Resolve default values.
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.vaultsProgram.value) {
     accounts.vaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
 
   return Object.freeze({
@@ -810,6 +917,9 @@ export function getVoidForwardInstruction<
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("vaultsProgram", accounts.vaultsProgram),
       getAccountMeta("verdict", accounts.verdict),
+      getAccountMeta("coreVaultAuth", accounts.coreVaultAuth),
+      getAccountMeta("bondVault", accounts.bondVault),
+      getAccountMeta("disputePool", accounts.disputePool),
     ],
     data: getVoidForwardInstructionDataEncoder().encode({}),
     programAddress,
@@ -886,6 +996,18 @@ export function getVoidForwardInstruction<
     ResolvedInstructionAccountMeta<
       TAccountVerdict,
       InstructionAccountInputAddress<TAccountVerdict>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreVaultAuth,
+      InstructionAccountInputAddress<TAccountCoreVaultAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBondVault,
+      InstructionAccountInputAddress<TAccountBondVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputePool,
+      InstructionAccountInputAddress<TAccountDisputePool>
     >
   >);
 }
@@ -915,6 +1037,9 @@ export type ParsedVoidForwardInstruction<
     vaultsProgram?: TAccountMetas[16] | undefined;
     /** only while no verdict exists. */
     verdict: TAccountMetas[17];
+    coreVaultAuth?: TAccountMetas[18] | undefined;
+    bondVault?: TAccountMetas[19] | undefined;
+    disputePool?: TAccountMetas[20] | undefined;
   };
   data: VoidForwardInstructionData;
 };
@@ -927,12 +1052,12 @@ export function parseVoidForwardInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedVoidForwardInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 18) {
+  if (instruction.accounts.length < 21) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 18,
+        expectedAccountMetas: 21,
       },
     );
   }
@@ -969,6 +1094,9 @@ export function parseVoidForwardInstruction<
       tokenProgram: getNextOptionalAccount(),
       vaultsProgram: getNextOptionalAccount(),
       verdict: getNextAccount(),
+      coreVaultAuth: getNextOptionalAccount(),
+      bondVault: getNextOptionalAccount(),
+      disputePool: getNextOptionalAccount(),
     },
     data: getVoidForwardInstructionDataDecoder().decode(instruction.data),
   };

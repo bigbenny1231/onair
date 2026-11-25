@@ -3,9 +3,9 @@ import { Link, useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import gsap from "gsap";
 import { Icon } from "@/components/icons";
-import { api, compact, DATA_SOURCE, fmt, money, perps, segmentMarkets, streams, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
+import { api, compact, DATA_SOURCE, fmt, money, onChain, perps, segmentMarkets, streams, toUnit, useApiList, useChat, useLiveCall, useRide, useWallet } from "@/data";
 import { RefundButton, refundNote } from "@/components/markets/RefundButton";
-import type { SegmentMarket, Stream } from "@/data/types";
+import type { Dispute, SegmentMarket, Stream } from "@/data/types";
 import { RidePanel } from "@/components/flows/RidePanel";
 import { CoachStrip, HouseBadge } from "@/components/house";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -14,6 +14,7 @@ import { CallPanel } from "@/components/flows/CallPanel";
 import { Bar, Button, Chip, Segmented, Tabs } from "@/components/ui";
 import { Ticker } from "@/components/ui/Ticker";
 import { Page } from "@/components/layout/Shell";
+import { NotFound } from "@/components/layout/NotFound";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -56,14 +57,20 @@ const Corner = ({ pos }: { pos: string }) => (
 
 export default function StreamRoom() {
   const { id = "botball" } = useParams();
-  const s = streams.find((x) => x.id === id) ?? streams[0];
+  const s = streams.find((x) => x.id === id);
+  return s ? <Room s={s} /> : <NotFound what="stream" back="/live" label="Live" />;
+}
+
+function Room({ s }: { s: Stream }) {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id);
   const ride = useRide(s.bust ? s.id : undefined);
-  const { open, toast } = useUI();
+  const { open, toast, mode } = useUI();
+  const perpL = useApiList(`perps:${mode}`, () => api.perps.list(), perps).items;
   const [following, setFollowing] = useState(false);
+  useEffect(() => { let live = true; void api.streams.follows?.().then((f) => live && setFollowing(f.includes(s.id)), () => undefined); return () => { live = false; }; }, [s.id]);
   const [tab, setTab] = useState<"call" | "markets" | "chat" | "coin">("call");
-  const ticker = perps.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
+  const ticker = perpL.map((p) => ({ label: p.sym, v: p.mark, d: p.change24h }));
   const root = useRef<HTMLDivElement>(null);
   useBroadcastBuild(root, s.id);
   return (
@@ -79,7 +86,7 @@ export default function StreamRoom() {
               <Corner pos="left-4 top-4 border-l-2 border-t-2 rounded-tl-[6px] md:left-6 md:top-6" /><Corner pos="right-4 top-4 border-r-2 border-t-2 rounded-tr-[6px] md:right-6 md:top-6" />
               <Corner pos="left-4 bottom-4 border-l-2 border-b-2 rounded-bl-[6px] md:left-6 md:bottom-6" /><Corner pos="right-4 bottom-4 border-r-2 border-b-2 rounded-br-[6px] md:right-6 md:bottom-6" />
               <div data-b="bug" className="absolute left-3 top-3 z-10 md:left-5 md:top-5"><OnAirBug viewers={s.viewers} segment={s.segment} /></div>
-              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream"}</button>
+              <button data-b="verified" onClick={() => call && open({ k: "proof", callId: call.id, streamId: s.id })} className="press absolute right-3 top-3 z-10 hidden items-center gap-1.5 rounded-[8px] bg-black/45 px-2.5 py-1.5 text-[12px] font-semibold text-white/85 ring-1 ring-white/10 backdrop-blur-md hover:bg-black/60 hover:text-white sm:flex md:right-5 md:top-5"><Icon name="proof" size={14} className="text-yes" />{!onChain ? (s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Verified stream") : s.kind === "house" ? "Replayable stream" : s.grade === "F" ? "Signed game feed" : "Proof of Moment"}</button>
               <div data-b="lower" className="absolute bottom-3 left-3 right-3 z-10 space-y-2 md:bottom-5 md:left-5 md:right-auto md:w-[min(560px,80%)]">
                 <div className="hidden md:block"><LowerThird name={c.name} title={s.title} verified={c.verified} coin={s.coin} avatar={<CreatorMark name={c.name} hue={c.hue} size={34} />} /></div>
                 <LiveCallGraphic call={call} compactMode={false} ride={ride} />
@@ -97,10 +104,17 @@ export default function StreamRoom() {
               {s.kind === "house" && <HouseBadge className="mt-1.5" />}
             </div>
             <div className="flex items-center gap-2">
-              <Button size="md" variant={following ? "secondary" : "primary"} onClick={() => { setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "We'll ping you when they go live", tone: "neutral" }); }}>
+              <Button size="md" variant={following ? "secondary" : "primary"} onClick={async () => {
+                if (api.streams.follow && api.streams.unfollow) {
+                  try { await (following ? api.streams.unfollow(s.id) : api.streams.follow(s.id)); setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "You'll get a ping when they go live", tone: "neutral" }); }
+                  catch (e) { toast({ title: "Couldn't update your follow", body: (e as Error).message, tone: "no" }); }
+                  return;
+                }
+                setFollowing(!following); if (!following) toast({ title: `Following ${c.name}`, body: "Live alerts aren't available yet", tone: "neutral" });
+              }}>
                 {following ? <><Icon name="check" size={15} />Following</> : <><Icon name="bell" size={15} />Follow</>}
               </Button>
-              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", body: "Demo · nothing was posted", tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
+              <Button variant="secondary" size="icon" aria-label="Copy stream link" onClick={() => { navigator.clipboard?.writeText(location.href).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }}><Icon name="share" size={16} /></Button>
             </div>
           </div>
 
@@ -138,7 +152,7 @@ function MoreMarkets({ streamId }: { streamId: string }) {
   );
 }
 /** One line on how this stream's calls are proven (by grade). */
-const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : "Stream verified. Proof of Moment commits a frame hash every 2 seconds.";
+const proofNote = (s: Stream) => s.kind === "house" ? "House stream. The runner signs a state checkpoint every 2 seconds, and anyone can replay a window." : s.grade === "F" ? "Game feed signed by the creator's Bridge key, cross-checked against the scoreboard." : s.grade === "C" ? "Answers were salted, hashed and posted before air." : onChain ? "Proof of Moment: the stream's frames are hashed every 2 seconds and their root is committed to Solana. A call is proven once that root is on chain." : "Proof of Moment commits a frame hash every 2 seconds.";
 
 function MarketRow({ m }: { m: SegmentMarket }) {
   const { toast, mode } = useUI();
@@ -172,19 +186,32 @@ function MarketRow({ m }: { m: SegmentMarket }) {
 }
 
 function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
+  const toast = useUI((s) => s.toast);
   const [tab, setTab] = useState<"chat" | "coin" | "challenges">("chat");
   const msgs = useChat(streamId);
   const ref = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
   useEffect(() => { const el = ref.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, [msgs.length]);
   const v = useShowCoin(coin);
+  /** Demo: a toast. On chain: back the newest open challenge of this stream's coin (the creator opens them in Studio). */
+  const fundChallenge = async () => {
+    const md = useUI.getState().mode;
+    if (!onChain || !api.coins.funds || !api.coins.backFund || !coin) { toast({ title: "Challenges aren't open yet", body: onChain ? "Nothing was funded" : "Demo · nothing was funded", tone: "neutral" }); return; }
+    try {
+      const open = (await api.coins.funds(coin, md)).find((f) => f.chain.canBack);
+      if (!open) { toast({ title: "No open challenge to back", body: "The creator opens challenges in Studio", tone: "neutral" }); return; }
+      const amt = md === "play" ? 100 : 0.1;
+      await api.coins.backFund({ sym: coin, fundId: open.chain.id, amount: amt, mode: md });
+      toast({ title: `Backed "${open.title}"`, body: money(amt, md), tone: "yes" });
+    } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+  };
   /** On chain: the relay's holder badge (indexer). Mock: about a third of chatters are holders, with a level from their name. */
   const flairOf = (who: string, holder?: boolean) => { if (holder !== undefined) return who === "you" ? v?.lvl.idx ?? (holder ? 0 : -1) : holder ? 0 : -1; if (!coin) return -1; if (who === "you") return v?.lvl.idx ?? -1; let h = 0; for (const ch of who) h = (h * 31 + ch.charCodeAt(0)) % 101; return h % 3 === 0 ? h % 4 : -1; };
   return (
     <div className="surface flex h-[520px] flex-col overflow-hidden rounded-[22px] lg:h-[calc(100vh-260px)] lg:min-h-[480px]">
-      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges", l: "Challenges" }]} />
+      <Tabs className="px-4" value={tab} onChange={setTab} options={[{ v: "chat", l: "Chat" }, ...(coin ? [{ v: "coin" as const, l: <><Coin sym={coin} size={16} />${coin}</> }] : []), { v: "challenges" as const, l: "Challenges" }]} />
       {tab === "chat" && <>
-        {v && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
+        {v && v.c.votes[0] && <PinnedVote sym={v.c.sym} q={v.c.votes[0].q} unlocked={v.lvl.idx >= 1} streamId={streamId} onOpen={() => setTab("coin")} />}
         <div ref={ref} className="thin-scroll flex-1 space-y-2 overflow-y-auto px-4 py-3">
           <div className="flex items-start gap-2 rounded-[12px] bg-white/[.03] p-2.5 text-[12.5px] text-fg-3"><Icon name="proof" size={14} className="mt-0.5 shrink-0 text-yes" />{proofNote(streams.find((x) => x.id === streamId)!)}</div>
           <AnimatePresence initial={false}>
@@ -210,13 +237,51 @@ function ChatPanel({ streamId, coin }: { streamId: string; coin?: string }) {
       </>}
       {tab === "coin" && coin && <div className="thin-scroll flex-1 overflow-y-auto p-4"><CoinPanel sym={coin} streamId={streamId} /></div>}
       {tab === "challenges" && <div className="thin-scroll flex-1 space-y-2 overflow-y-auto p-4">
-        {[["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
+        {onChain ? <ChainChallenges streamId={streamId} coin={coin} /> : [["Eat the next dish in one bite", 1820, 2500], ["Switch to the fan-picked loadout", 940, 1000], ["Ten-second silent stare", 310, 800]].map(([t, a, b]) => (
           <div key={t as string} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{t}</div></div><Bar value={((a as number) / (b as number)) * 100} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{fmt(a as number)} pts pledged</span><span>goal {fmt(b as number)}</span></div></div>
         ))}
-        <Button variant="secondary" className="w-full"><Icon name="gift" size={15} />Fund a challenge</Button>
+        <Button variant="secondary" className="w-full" onClick={() => void fundChallenge()}><Icon name="gift" size={15} />Fund a challenge</Button>
       </div>}
     </div>
   );
+}
+
+/**
+ * Solana mode, Challenges tab: the real challenges to this stream's calls (the disputes on their verdicts: indexer, else the chain) and the
+ * viewer challenges the creator opened on the stream's coin (creator funds with one milestone), drawn in the same cards as the demo list.
+ */
+function ChainChallenges({ streamId, coin }: { streamId: string; coin?: string }) {
+  const mode = useUI((s) => s.mode);
+  const toast = useUI((s) => s.toast);
+  const [list, setList] = useState<Dispute[] | undefined>();
+  const [funds, setFunds] = useState<Awaited<ReturnType<NonNullable<typeof api.coins.funds>>> | undefined>();
+  const [busy, setBusy] = useState<string | null>(null);
+  const loadFunds = () => { if (coin && api.coins.funds) return api.coins.funds(coin, mode).then(setFunds, () => setFunds((x) => x ?? [])); setFunds([]); };
+  useEffect(() => {
+    let live = true;
+    const load = () => api.resolvers.disputes().then((d) => live && setList(d), () => live && setList((x) => x ?? []));
+    load(); void loadFunds(); const t = setInterval(() => { load(); void loadFunds(); }, 15_000);
+    return () => { live = false; clearInterval(t); };
+  }, [coin, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mine = (list ?? []).filter((d) => d.streamId === streamId);
+  const act = async (id: string, f: () => Promise<unknown>, done: string) => { setBusy(id); try { await f(); toast({ title: done, tone: "neutral" }); await loadFunds(); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(null); };
+  if (!mine.length && !funds?.length) return <div className="p-8 text-center text-[14px] text-fg-3">{list && funds ? "No challenges on this stream yet." : "Loading challenges…"}</div>;
+  const amt = mode === "play" ? 100 : 0.1;
+  return <>{(funds ?? []).map((f) => (
+    <div key={f.chain.id} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{f.title}</div><Chip className="h-5 text-[10.5px]" tone={f.chain.status === "failed" ? "no" : f.chain.status === "raising" ? "tally" : "neutral"}>{f.chain.status === "raising" ? "Open" : f.chain.status === "funded" ? "Funded" : f.chain.status === "done" ? "Paid out" : "Failed"}</Chip></div>
+      <Bar value={f.goal ? Math.min(100, (f.raised / f.goal) * 100) : 0} color="#ff4f1a" className="mt-3" />
+      <div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{money(mode === "play" ? f.raised * 100 : f.raised, mode)} pledged</span><span>goal {money(mode === "play" ? f.goal * 100 : f.goal, mode)}</span></div>
+      {(f.chain.canBack || f.chain.canRefund) && <div className="mt-2.5 flex flex-wrap gap-2">
+        {f.chain.canBack && coin && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(f.chain.id, () => api.coins.backFund!({ sym: coin, fundId: f.chain.id, amount: amt, mode }), `Backed with ${money(amt, mode)}`)}>Back it · {money(amt, mode)}</Button>}
+        {f.chain.canRefund && coin && <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(f.chain.id, () => api.coins.refundFund!({ sym: coin, fundId: f.chain.id, mode }), "Refunded")}>Take my share back</Button>}
+      </div>}
+    </div>
+  ))}{mine.map((d) => {
+    const total = d.votes.uphold + d.votes.reject;
+    return (
+      <div key={d.id} className="rounded-[14px] border border-line-1 p-3.5"><div className="flex items-start gap-2"><Icon name="versus" size={15} className="mt-0.5 text-tally" /><div className="flex-1 text-[13.5px] font-semibold">{d.question || `Call ${d.callId}`}</div><Chip className="h-5 text-[10.5px]" tone={d.status === "open" ? "tally" : d.status === "upheld" ? "warn" : "neutral"}>{d.status === "open" ? "Open" : d.status === "upheld" ? "Overturned" : "Result kept"}</Chip></div><Bar value={total ? (d.votes.uphold / total) * 100 : 0} color="#ff4f1a" className="mt-3" /><div className="num mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span>{money(toUnit(d.bond, mode), mode)} bond</span><span>{d.votes.uphold} overturn · {d.votes.reject} keep</span></div></div>
+    );
+  })}</>;
 }
 
 /** Pinned at the top of chat: the live holder vote. Locked viewers see it, with one tap to unlock. */
@@ -238,7 +303,7 @@ function BondCard({ creatorId }: { creatorId: string }) {
   const c = api.streams.creator(creatorId)!;
   return (
     <div className="surface rounded-[22px] p-5">
-      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">Healthy</Chip></div>
+      <div className="flex items-center justify-between"><span className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="bond" size={16} className="text-yes" />Fair-play bond</span><Chip tone="yes">{onChain ? "Sample figures" : "Healthy"}</Chip></div>
       <div className="mt-3 text-[26px] font-semibold tracking-[-0.03em]"><Ticker value={c.bond} format={(v) => fmt(v, 1)} /> <span className="num text-[13px] text-fg-3">SOL</span></div>
       <p className="mt-1.5 text-[12.5px] leading-relaxed text-fg-3">{c.name} can only influence markets up to 80% of this bond. Rigging a moment always costs more than it pays.</p>
       <Bar value={(c.exposure / c.exposureCap) * 100} className="mt-4" />

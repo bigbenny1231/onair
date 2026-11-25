@@ -163,6 +163,7 @@ export type RegisterCoinInstructionData = {
   name: string;
   symbol: string;
   uri: string;
+  contentHash: ReadonlyUint8Array;
 };
 
 export type RegisterCoinInstructionDataArgs = {
@@ -170,6 +171,7 @@ export type RegisterCoinInstructionDataArgs = {
   name: string;
   symbol: string;
   uri: string;
+  contentHash: ReadonlyUint8Array;
 };
 
 export function getRegisterCoinInstructionDataEncoder(): Encoder<RegisterCoinInstructionDataArgs> {
@@ -180,6 +182,7 @@ export function getRegisterCoinInstructionDataEncoder(): Encoder<RegisterCoinIns
       ["name", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
       ["symbol", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
       ["uri", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: REGISTER_COIN_DISCRIMINATOR }),
   );
@@ -192,6 +195,7 @@ export function getRegisterCoinInstructionDataDecoder(): Decoder<RegisterCoinIns
     ["name", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
     ["symbol", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
     ["uri", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
+    ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
@@ -255,6 +259,7 @@ export type RegisterCoinAsyncInput<
   name: RegisterCoinInstructionDataArgs["name"];
   symbol: RegisterCoinInstructionDataArgs["symbol"];
   uri: RegisterCoinInstructionDataArgs["uri"];
+  contentHash: RegisterCoinInstructionDataArgs["contentHash"];
 };
 
 export async function getRegisterCoinInstructionAsync<
@@ -492,7 +497,7 @@ export async function getRegisterCoinInstructionAsync<
   if (!accounts.creatorProfile.value) {
     accounts.creatorProfile.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([99, 114, 101, 97, 116, 111, 114]),
@@ -711,6 +716,7 @@ export type RegisterCoinInput<
   name: RegisterCoinInstructionDataArgs["name"];
   symbol: RegisterCoinInstructionDataArgs["symbol"];
   uri: RegisterCoinInstructionDataArgs["uri"];
+  contentHash: RegisterCoinInstructionDataArgs["contentHash"];
 };
 
 export function getRegisterCoinInstruction<

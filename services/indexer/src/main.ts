@@ -2,11 +2,16 @@
 import { createApi } from "./api.ts";
 import { address } from "@solana/kit";
 import { OnairClient, TOKEN_2022_PROGRAM, TOKEN_PROGRAM } from "./chain/onair-client.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, redactUrl } from "./config.ts";
 import { Db } from "./db.ts";
 import { Ingestor } from "./ingest.ts";
+import { readPoolFees } from "./pool-fees.ts";
 
 const log = (msg: string, extra: Record<string, unknown> = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), msg, ...extra }));
+
+// A bug or a hostile request must cost one request, not the process (RT-D-1).
+process.on("uncaughtException", (e) => log("uncaughtException (kept serving)", { error: String((e as Error)?.stack ?? e).slice(0, 2000) }));
+process.on("unhandledRejection", (e) => log("unhandledRejection (kept serving)", { error: String((e as Error)?.stack ?? e).slice(0, 2000) }));
 
 const cfg = loadConfig();
 const db = new Db(cfg.databaseUrl);
@@ -26,8 +31,8 @@ async function heldMints(wallet: string): Promise<string[]> {
   }
   return out;
 }
-const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, corsOrigin: cfg.corsOrigin, log, heldMints });
-server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: cfg.rpcUrl.replace(/\/\/[^@/]*@/, "//") }));
+const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, internalToken: cfg.internalToken, poolFees: (pools) => readPoolFees(client, pools), corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy, followsPublic: cfg.followsPublic, followSessionTtlS: cfg.followSessionTtlS });
+server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: redactUrl(cfg.rpcUrl) }));
 await ingestor.start();
 log("ingester running");
 

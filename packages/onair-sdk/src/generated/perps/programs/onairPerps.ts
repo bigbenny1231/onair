@@ -44,7 +44,9 @@ import {
 } from "../accounts";
 import {
   getCloseInstructionAsync,
+  getCloseWithLimitInstructionAsync,
   getCreateMarketInstructionAsync,
+  getDelistMarketInstructionAsync,
   getFreezeMomentInstruction,
   getKnockoutInstructionAsync,
   getOpenInstructionAsync,
@@ -52,7 +54,9 @@ import {
   getSettleCutInstructionAsync,
   getSettleOutcomeInstructionAsync,
   parseCloseInstruction,
+  parseCloseWithLimitInstruction,
   parseCreateMarketInstruction,
+  parseDelistMarketInstruction,
   parseFreezeMomentInstruction,
   parseKnockoutInstruction,
   parseOpenInstruction,
@@ -60,12 +64,16 @@ import {
   parseSettleCutInstruction,
   parseSettleOutcomeInstruction,
   type CloseAsyncInput,
+  type CloseWithLimitAsyncInput,
   type CreateMarketAsyncInput,
+  type DelistMarketAsyncInput,
   type FreezeMomentInput,
   type KnockoutAsyncInput,
   type OpenAsyncInput,
   type ParsedCloseInstruction,
+  type ParsedCloseWithLimitInstruction,
   type ParsedCreateMarketInstruction,
+  type ParsedDelistMarketInstruction,
   type ParsedFreezeMomentInstruction,
   type ParsedKnockoutInstruction,
   type ParsedOpenInstruction,
@@ -76,10 +84,15 @@ import {
   type SettleCutAsyncInput,
   type SettleOutcomeAsyncInput,
 } from "../instructions";
-import { findEscrowPda, findGranteeAuthPda, findPerpMarketPda } from "../pdas";
+import {
+  findDelistMarkerPda,
+  findEscrowPda,
+  findGranteeAuthPda,
+  findPerpMarketPda,
+} from "../pdas";
 
 export const ONAIR_PERPS_PROGRAM_ADDRESS =
-  "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH" as Address<"52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH">;
+  "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC" as Address<"D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC">;
 
 export enum OnairPerpsAccount {
   PerpMarket,
@@ -122,6 +135,7 @@ export enum OnairPerpsEvent {
   MarkPoked,
   MomentFrozen,
   PerpMarketCreated,
+  PerpMarketDelisted,
   PerpSettled,
   PositionClosed,
   PositionOpened,
@@ -168,6 +182,17 @@ export function identifyOnairPerpsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([241, 201, 17, 6, 95, 92, 94, 47]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsEvent.PerpMarketDelisted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([181, 13, 17, 229, 147, 4, 206, 249]),
       ),
       0,
@@ -204,7 +229,9 @@ export function identifyOnairPerpsEvent(
 
 export enum OnairPerpsInstruction {
   Close,
+  CloseWithLimit,
   CreateMarket,
+  DelistMarket,
   FreezeMoment,
   Knockout,
   Open,
@@ -232,12 +259,34 @@ export function identifyOnairPerpsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([103, 223, 94, 243, 30, 125, 153, 155]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsInstruction.CloseWithLimit;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([103, 226, 97, 235, 200, 188, 251, 254]),
       ),
       0,
     )
   ) {
     return OnairPerpsInstruction.CreateMarket;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([159, 116, 65, 106, 234, 42, 248, 251]),
+      ),
+      0,
+    )
+  ) {
+    return OnairPerpsInstruction.DelistMarket;
   }
   if (
     containsBytes(
@@ -312,14 +361,20 @@ export function identifyOnairPerpsInstruction(
 }
 
 export type ParsedOnairPerpsInstruction<
-  TProgram extends string = "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH",
+  TProgram extends string = "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC",
 > =
   | ({
       instructionType: OnairPerpsInstruction.Close;
     } & ParsedCloseInstruction<TProgram>)
   | ({
+      instructionType: OnairPerpsInstruction.CloseWithLimit;
+    } & ParsedCloseWithLimitInstruction<TProgram>)
+  | ({
       instructionType: OnairPerpsInstruction.CreateMarket;
     } & ParsedCreateMarketInstruction<TProgram>)
+  | ({
+      instructionType: OnairPerpsInstruction.DelistMarket;
+    } & ParsedDelistMarketInstruction<TProgram>)
   | ({
       instructionType: OnairPerpsInstruction.FreezeMoment;
     } & ParsedFreezeMomentInstruction<TProgram>)
@@ -351,11 +406,25 @@ export function parseOnairPerpsInstruction<TProgram extends string>(
         ...parseCloseInstruction(instruction),
       };
     }
+    case OnairPerpsInstruction.CloseWithLimit: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairPerpsInstruction.CloseWithLimit,
+        ...parseCloseWithLimitInstruction(instruction),
+      };
+    }
     case OnairPerpsInstruction.CreateMarket: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: OnairPerpsInstruction.CreateMarket,
         ...parseCreateMarketInstruction(instruction),
+      };
+    }
+    case OnairPerpsInstruction.DelistMarket: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairPerpsInstruction.DelistMarket,
+        ...parseDelistMarketInstruction(instruction),
       };
     }
     case OnairPerpsInstruction.FreezeMoment: {
@@ -432,10 +501,20 @@ export type OnairPerpsPluginInstructions = {
     input: CloseAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCloseInstructionAsync> & SelfPlanAndSendFunctions;
+  closeWithLimit: (
+    input: CloseWithLimitAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getCloseWithLimitInstructionAsync> &
+    SelfPlanAndSendFunctions;
   createMarket: (
     input: CreateMarketAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCreateMarketInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  delistMarket: (
+    input: DelistMarketAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getDelistMarketInstructionAsync> &
     SelfPlanAndSendFunctions;
   freezeMoment: (
     input: FreezeMomentInput,
@@ -470,6 +549,7 @@ export type OnairPerpsPluginPdas = {
   granteeAuth: typeof findGranteeAuthPda;
   perpMarket: typeof findPerpMarketPda;
   escrow: typeof findEscrowPda;
+  delistMarker: typeof findDelistMarkerPda;
 };
 
 export type OnairPerpsPluginRequirements = ClientWithRpc<
@@ -499,10 +579,26 @@ export function onairPerpsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          closeWithLimit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseWithLimitInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           createMarket: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
               getCreateMarketInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          delistMarket: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDelistMarketInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -569,6 +665,11 @@ export function onairPerpsProgram(
             }),
           escrow: (seeds, pdaConfig) =>
             findEscrowPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          delistMarker: (seeds, pdaConfig) =>
+            findDelistMarkerPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

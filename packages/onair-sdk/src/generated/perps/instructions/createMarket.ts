@@ -52,7 +52,12 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findEscrowPda, findGranteeAuthPda, findPerpMarketPda } from "../pdas";
+import {
+  findDelistMarkerPda,
+  findEscrowPda,
+  findGranteeAuthPda,
+  findPerpMarketPda,
+} from "../pdas";
 import { ONAIR_PERPS_PROGRAM_ADDRESS } from "../programs";
 
 export const CREATE_MARKET_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -80,6 +85,8 @@ export type CreateMarketInstruction<
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountPmMarket extends string | AccountMeta<string> = string,
+  TAccountOracleLp extends string | AccountMeta<string> = string,
+  TAccountDelistMarker extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -119,6 +126,12 @@ export type CreateMarketInstruction<
       TAccountPmMarket extends string
         ? ReadonlyAccount<TAccountPmMarket>
         : TAccountPmMarket,
+      TAccountOracleLp extends string
+        ? ReadonlyAccount<TAccountOracleLp>
+        : TAccountOracleLp,
+      TAccountDelistMarker extends string
+        ? ReadonlyAccount<TAccountDelistMarker>
+        : TAccountDelistMarker,
       ...TRemainingAccounts,
     ]
   >;
@@ -201,7 +214,14 @@ export type CreateMarketAsyncInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
+  /**
+   * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+   * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+   */
   admin: TAccountAdmin;
   coreConfig?: TAccountCoreConfig;
   perpMarket?: TAccountPerpMarket;
@@ -214,6 +234,10 @@ export type CreateMarketAsyncInput<
   tokenProgram?: TAccountTokenProgram;
   /** The link's pm-AMM market: seeds the mark at creation. */
   pmMarket: TAccountPmMarket;
+  /** the depth only (RT-B-3). */
+  oracleLp: TAccountOracleLp;
+  /** ignores it). Only the PDA address is checked here. */
+  delistMarker?: TAccountDelistMarker;
   sym: CreateMarketInstructionDataArgs["sym"];
   kind: CreateMarketInstructionDataArgs["kind"];
   mode: CreateMarketInstructionDataArgs["mode"];
@@ -235,6 +259,8 @@ export async function getCreateMarketInstructionAsync<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketAsyncInput<
@@ -248,7 +274,9 @@ export async function getCreateMarketInstructionAsync<
     TAccountGranteeAuth,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountPmMarket
+    TAccountPmMarket,
+    TAccountOracleLp,
+    TAccountDelistMarker
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -299,6 +327,14 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
     >
   >
 > {
@@ -358,6 +394,16 @@ export async function getCreateMarketInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    oracleLp: {
+      value: input.oracleLp ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    delistMarker: {
+      value: input.delistMarker ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -371,7 +417,7 @@ export async function getCreateMarketInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -410,6 +456,17 @@ export async function getCreateMarketInstructionAsync<
     accounts.tokenProgram.value =
       "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address<"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA">;
   }
+  if (!accounts.delistMarker.value) {
+    accounts.delistMarker.value = await findDelistMarkerPda(
+      {
+        marketLink: getAddressFromResolvedInstructionAccount(
+          "marketLink",
+          accounts.marketLink.value,
+        ),
+      },
+      { programAddress },
+    );
+  }
 
   return Object.freeze({
     accounts: [
@@ -424,6 +481,8 @@ export async function getCreateMarketInstructionAsync<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("pmMarket", accounts.pmMarket),
+      getAccountMeta("oracleLp", accounts.oracleLp),
+      getAccountMeta("delistMarker", accounts.delistMarker),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -474,6 +533,14 @@ export async function getCreateMarketInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
     >
   >);
 }
@@ -492,7 +559,14 @@ export type CreateMarketInput<
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
+  /**
+   * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+   * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+   */
   admin: TAccountAdmin;
   coreConfig: TAccountCoreConfig;
   perpMarket: TAccountPerpMarket;
@@ -505,6 +579,10 @@ export type CreateMarketInput<
   tokenProgram?: TAccountTokenProgram;
   /** The link's pm-AMM market: seeds the mark at creation. */
   pmMarket: TAccountPmMarket;
+  /** the depth only (RT-B-3). */
+  oracleLp: TAccountOracleLp;
+  /** ignores it). Only the PDA address is checked here. */
+  delistMarker: TAccountDelistMarker;
   sym: CreateMarketInstructionDataArgs["sym"];
   kind: CreateMarketInstructionDataArgs["kind"];
   mode: CreateMarketInstructionDataArgs["mode"];
@@ -526,6 +604,8 @@ export function getCreateMarketInstruction<
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountPmMarket extends InstructionAccountInput,
+  TAccountOracleLp extends InstructionAccountInput,
+  TAccountDelistMarker extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: CreateMarketInput<
@@ -539,7 +619,9 @@ export function getCreateMarketInstruction<
     TAccountGranteeAuth,
     TAccountSystemProgram,
     TAccountTokenProgram,
-    TAccountPmMarket
+    TAccountPmMarket,
+    TAccountOracleLp,
+    TAccountDelistMarker
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -589,6 +671,14 @@ export function getCreateMarketInstruction<
   ResolvedInstructionAccountMeta<
     TAccountPmMarket,
     InstructionAccountInputAddress<TAccountPmMarket>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountOracleLp,
+    InstructionAccountInputAddress<TAccountOracleLp>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDelistMarker,
+    InstructionAccountInputAddress<TAccountDelistMarker>
   >
 > {
   // Program address.
@@ -647,6 +737,16 @@ export function getCreateMarketInstruction<
       isSigner: false,
       isWritable: false,
     },
+    oracleLp: {
+      value: input.oracleLp ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    delistMarker: {
+      value: input.delistMarker ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -679,6 +779,8 @@ export function getCreateMarketInstruction<
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("pmMarket", accounts.pmMarket),
+      getAccountMeta("oracleLp", accounts.oracleLp),
+      getAccountMeta("delistMarker", accounts.delistMarker),
     ],
     data: getCreateMarketInstructionDataEncoder().encode(
       args as CreateMarketInstructionDataArgs,
@@ -729,6 +831,14 @@ export function getCreateMarketInstruction<
     ResolvedInstructionAccountMeta<
       TAccountPmMarket,
       InstructionAccountInputAddress<TAccountPmMarket>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountOracleLp,
+      InstructionAccountInputAddress<TAccountOracleLp>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDelistMarker,
+      InstructionAccountInputAddress<TAccountDelistMarker>
     >
   >);
 }
@@ -739,6 +849,10 @@ export type ParsedCreateMarketInstruction<
 > = {
   programAddress: Address<TProgram>;
   accounts: {
+    /**
+     * The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+     * on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+     */
     admin: TAccountMetas[0];
     coreConfig: TAccountMetas[1];
     perpMarket: TAccountMetas[2];
@@ -751,6 +865,10 @@ export type ParsedCreateMarketInstruction<
     tokenProgram: TAccountMetas[9];
     /** The link's pm-AMM market: seeds the mark at creation. */
     pmMarket: TAccountMetas[10];
+    /** the depth only (RT-B-3). */
+    oracleLp: TAccountMetas[11];
+    /** ignores it). Only the PDA address is checked here. */
+    delistMarker: TAccountMetas[12];
   };
   data: CreateMarketInstructionData;
 };
@@ -763,12 +881,12 @@ export function parseCreateMarketInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedCreateMarketInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 11) {
+  if (instruction.accounts.length < 13) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 11,
+        expectedAccountMetas: 13,
       },
     );
   }
@@ -792,6 +910,8 @@ export function parseCreateMarketInstruction<
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
       pmMarket: getNextAccount(),
+      oracleLp: getNextAccount(),
+      delistMarker: getNextAccount(),
     },
     data: getCreateMarketInstructionDataDecoder().decode(instruction.data),
   };

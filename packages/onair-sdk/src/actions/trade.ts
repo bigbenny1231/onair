@@ -33,7 +33,11 @@ export interface OpenPerpInput {
   wrapLamports?: bigint;
 }
 
-/** Opens a position; gives the instructions and the new position address (id = next_position_id now). */
+/**
+ * Opens a position; gives the instructions and the new position address (id = next_position_id now).
+ * The program refuses a mark older than 5 s (StaleMark): put `pokeMarkIx` for the same perp immediately before these
+ * instructions in the same transaction (the app's sdkPort does).
+ */
 export async function openPerpIxs(read: Reader, i: OpenPerpInput): Promise<{ ixs: Instruction[]; position: Address }> {
   const m = await read.perpMarket(i.perpMarket);
   if (!m) throw new Error("perp market not found");
@@ -43,22 +47,33 @@ export async function openPerpIxs(read: Reader, i: OpenPerpInput): Promise<{ ixs
   const side = i.side === "LONG" ? PERP_SIDE.LONG : PERP_SIDE.SHORT;
   const ixx = perpsIx.getOpenInstruction({
     owner: i.owner, coreConfig: await pda.core.config(), excluded: await pda.core.excluded(i.owner.address), perpMarket: i.perpMarket, position,
-    ownerToken, escrow: m.escrow, ...(await tempoAccounts(m.mode as ModeCode)), tokenProgram: TOKEN_PROGRAM,
+    ownerToken, escrow: m.escrow, ...(await tempoAccounts(m.mode as ModeCode)), tokenProgram: TOKEN_PROGRAM, pmMarket: m.pmMarket,
     side, collateral: i.collateral, leverage: i.leverage, limitMark: i.limitMark ?? (side === PERP_SIDE.LONG ? 1_000_000n : 0n),
   }, { programAddress: pda.programIds().perps });
   return { ixs: [...pre, ixx], position };
 }
 
-/** Owner closes at the current 15 s average mark (gain capped, loss floored at the collateral). */
-export async function closePerpIx(read: Reader, i: { owner: TransactionSigner; position: Address }): Promise<Instruction> {
+/**
+ * Owner closes at the current 15 s average mark (gain capped, loss floored at the collateral). The last poke must be
+ * at most 5 s old (StaleMark): send `pokeMarkIx` right before it in the same transaction. P2-03: pass `minPayout` (the
+ * dry-run payout less the slippage you accept) and the program reverts with Slippage when the payout at send time is lower.
+ */
+export async function closePerpIx(read: Reader, i: { owner: TransactionSigner; position: Address; minPayout?: bigint }): Promise<Instruction[]> {
   const p = await read.perpPosition(i.position);
   if (!p) throw new Error("position not found");
   const m = await read.perpMarket(p.market);
   if (!m) throw new Error("perp market not found");
-  return perpsIx.getCloseInstruction({
-    signer: i.owner, perpMarket: p.market, position: i.position, owner: p.owner, ownerToken: await pda.ata(p.owner, m.mint), escrow: m.escrow,
+  // The program pays to the owner's token account and requires it to exist; the app closes the wSOL account after a
+  // sale, so create it (idempotent, permissionless, the signer pays the rent) in front of the close.
+  const { ix: ensureOwnerToken, ata: ownerToken } = await ensureAtaIx(i.owner, p.owner, m.mint);
+  const accounts = {
+    signer: i.owner, perpMarket: p.market, position: i.position, owner: p.owner, ownerToken, escrow: m.escrow,
     ...(await tempoAccounts(m.mode as ModeCode)), tokenProgram: TOKEN_PROGRAM,
-  }, { programAddress: pda.programIds().perps });
+  };
+  const close = i.minPayout === undefined
+    ? perpsIx.getCloseInstruction(accounts, { programAddress: pda.programIds().perps })
+    : perpsIx.getCloseWithLimitInstruction({ ...accounts, minPayout: i.minPayout }, { programAddress: pda.programIds().perps });
+  return [ensureOwnerToken, close];
 }
 
 /** Permissionless mark update (keeper crank; also useful right before a close). */

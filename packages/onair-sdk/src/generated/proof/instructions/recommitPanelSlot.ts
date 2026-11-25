@@ -37,7 +37,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findRegistryPda, findSnapshotPda } from "../pdas";
+import { findSnapshotPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const RECOMMIT_PANEL_SLOT_DISCRIMINATOR: ReadonlyUint8Array =
@@ -114,7 +114,7 @@ export type RecommitPanelSlotAsyncInput<
 > = {
   verdict: TAccountVerdict;
   slotHashes?: TAccountSlotHashes;
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
   snapshot?: TAccountSnapshot;
 };
 
@@ -198,9 +198,6 @@ export async function getRecommitPanelSlotInstructionAsync<
   if (!accounts.slotHashes.value) {
     accounts.slotHashes.value =
       "SysvarS1otHashes111111111111111111111111111" as Address<"SysvarS1otHashes111111111111111111111111111">;
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
   }
   if (!accounts.snapshot.value) {
     accounts.snapshot.value = await findSnapshotPda(

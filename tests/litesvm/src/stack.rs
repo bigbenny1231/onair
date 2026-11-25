@@ -41,6 +41,37 @@ pub fn load(svm: &mut LiteSVM, id: Pubkey, name: &str) {
         .unwrap_or_else(|e| panic!("{name}.so missing ({e:?}); run scripts/chain/test-all.sh or the build scripts first"));
 }
 
+/// bpf_loader_upgradeable.
+pub const LOADER_V3: Pubkey = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// Deploys `target/deploy/<name>.so` the way `solana program deploy` does: a Program account linking
+/// to the ProgramData PDA, whose upgrade authority is `authority` (None = immutable). Programs whose
+/// init instruction is gated on the upgrade authority (onair_calls init_config) need this instead of `load`.
+pub fn deploy_upgradeable(svm: &mut LiteSVM, id: Pubkey, name: &str, authority: Option<Pubkey>) {
+    let elf = std::fs::read(so_path(name)).unwrap_or_else(|e| panic!("{name}.so missing ({e:?})"));
+    let pd = Pubkey::find_program_address(&[id.as_ref()], &LOADER_V3).0;
+    let mut prog = vec![];
+    prog.extend_from_slice(&2u32.to_le_bytes());
+    prog.extend_from_slice(pd.as_ref());
+    let mut data = vec![];
+    data.extend_from_slice(&3u32.to_le_bytes());
+    data.extend_from_slice(&0u64.to_le_bytes());
+    match authority {
+        Some(a) => {
+            data.push(1);
+            data.extend_from_slice(a.as_ref());
+        }
+        None => data.push(0),
+    }
+    // the ELF starts at byte 45 (ProgramData header is 45 bytes with the authority present)
+    data.resize(45, 0);
+    data.extend_from_slice(&elf);
+    let rent = |len: usize| svm.minimum_balance_for_rent_exemption(len);
+    let (pl, dl) = (rent(prog.len()), rent(data.len()));
+    svm.set_account(id, solana_account::Account { lamports: pl, data: prog, owner: LOADER_V3, executable: true, rent_epoch: 0 }).unwrap();
+    svm.set_account(pd, solana_account::Account { lamports: dl, data, owner: LOADER_V3, executable: false, rent_epoch: 0 }).unwrap();
+}
+
 /// The deployed stack: core + proof initialized, with the admin and the proof verdict key.
 pub struct Stack {
     pub core: Core,
@@ -48,6 +79,11 @@ pub struct Stack {
     /// creator authority -> feed key
     pub feeds: HashMap<Pubkey, Keypair>,
     pub registry_ready: bool,
+    /// The proof config's cluster tag (P1-14), the 32 bytes every settle message ends with. Zero until a test sets one
+    /// through `update_extra_params`.
+    pub cluster_tag: [u8; 32],
+    /// Whether `open_dispute` issues a Real-mode disputer an eligibility pass (P1-10); a test turns it off to see the refusal.
+    pub grant_pass: bool,
 }
 
 /// A fresh svm with core and proof loaded (h::new_svm) plus the named extra programs.
@@ -110,7 +146,37 @@ pub fn init_core_proof(svm: &mut LiteSVM) -> Stack {
     let cfg: onair_core::Config = fetch(svm, &p::config());
     assert_eq!(cfg.calls_caller, p::calls_caller(), "core caches the real onair_calls CALLER_AUTH");
     assert_eq!(cfg.proof_caller, p::proof_caller(), "core caches the real onair_proof CALLER_AUTH");
-    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false }
+    // N7: initialize derives a non-zero cluster tag; the settle messages the helpers sign carry the one on chain.
+    let proof_cfg: onair_proof::ProofConfig = fetch(svm, &p::proof_config());
+    assert_ne!(proof_cfg.cluster_tag, [0u8; 32], "onair_proof initialize derives a cluster tag");
+    Stack { core, verdict_key, feeds: HashMap::new(), registry_ready: false, cluster_tag: proof_cfg.cluster_tag, grant_pass: true }
+}
+
+/// P1-01: creates the Real-mode resolver pool (registry + wSOL stake vault) once; the native mint must exist.
+pub fn init_real_pool(svm: &mut LiteSVM, stack: &Stack) {
+    let admin = stack.core.admin.pubkey();
+    if exists(svm, &p::registry_real()) {
+        return;
+    }
+    ok(send(
+        svm,
+        &[ix(
+            PROOF_ID,
+            pa::InitRealPool {
+                admin,
+                proof_config: p::proof_config(),
+                mint: mode_mint(1),
+                proof_auth: p::proof_auth(),
+                registry: p::registry_real(),
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            pi::InitRealPool {},
+        )],
+        &stack.core.admin,
+        &[],
+    ));
 }
 
 impl Stack {
@@ -156,13 +222,14 @@ impl Stack {
     pub fn settle_feed_ixs(&self, payer: &Pubkey, creator_auth: &Pubkey, subject: &Pubkey, g: u8, mode: u8, out: u8, round: u64) -> Vec<Instruction> {
         let feed = self.feed(creator_auth);
         let root = evidence_root(subject, out);
-        let msg = messages::settle_message(&PROOF_ID, g, mode, subject, out, &root, round).to_vec();
+        let msg = messages::settle_message(&PROOF_ID, g, mode, subject, out, &root, round, &self.cluster_tag).to_vec();
         let settle = ix(
             PROOF_ID,
             pa::SettleFeed {
                 payer: *payer,
                 proof_config: p::proof_config(),
                 creator: p::creator(creator_auth),
+                floor_shard: p::floor_of(subject),
                 verdict: p::verdict_of(creator_auth, subject),
                 window: (g == grade::REPLAY).then(|| p::commit(&p::creator(creator_auth), subject, commit_kind::WINDOW)),
                 instructions: IX_SYSVAR_ID,
@@ -212,17 +279,26 @@ impl Stack {
     /// Grade M path: post_ai_verdict by the proof verdict key.
     pub fn ai_verdict(&self, svm: &mut LiteSVM, creator_auth: &Pubkey, subject: &Pubkey, mode: u8, out: u8, agree: bool, conf: u16) -> TxResult {
         let cfg: onair_proof::ProofConfig = fetch(svm, &p::proof_config());
-        let fast = agree && conf >= cfg.min_confidence_bps;
+        // P1-15: the fast path also needs the subject's pot within ai_fast_max_pot[mode] (a delegated call's pot is unreadable).
+        let pot_ok = match svm.get_account(subject) {
+            Some(a) if (a.owner == CALLS_ID || a.owner == onair_proof::DELEGATION_PROGRAM_ID) && a.data.len() >= 185 && a.data[..8] == onair_proof::account_discriminator(b"Call") => {
+                let rd = |o: usize| u64::from_le_bytes(a.data[o..o + 8].try_into().unwrap());
+                a.owner == CALLS_ID && rd(169) + rd(177) <= cfg.ai_fast_max_pot[mode as usize]
+            }
+            _ => true,
+        };
+        let fast = agree && conf >= cfg.min_confidence_bps && pot_ok;
         let v = p::verdict_of(creator_auth, subject);
         let i = ix(
             PROOF_ID,
             pa::PostAiVerdict {
                 verdict_key: self.verdict_key.pubkey(),
                 proof_config: p::proof_config(),
+                floor_shard: p::floor_of(subject),
                 creator: p::creator(creator_auth),
                 verdict: v,
                 system_program: SYSTEM_ID,
-                registry: p::registry(),
+                registry: p::registry_of(mode),
                 snapshot: (!fast).then(|| p::snapshot(&v)),
             },
             pi::PostAiVerdict { subject: *subject, mode, outcome_: out, evidence_root: evidence_root(subject, out), models_agree: agree, confidence_bps: conf },
@@ -267,7 +343,7 @@ impl Stack {
                     let cur: Verdict = fetch(svm, &v);
                     if cur.status == st::PENDING {
                         while resolvers.len() < 3 {
-                            let r = self.resolver(svm);
+                            let r = self.resolver_for(svm, mode);
                             resolvers.push(r);
                         }
                         ok(self.draw_panel(svm, subject, creator_auth, panel_kind::REVIEW));
@@ -294,6 +370,44 @@ impl Stack {
     }
 
     // -------------------------------------------------------------- resolvers and disputes
+
+    /// A resolver of the mode's pool: Play stakes PTS, Real stakes wSOL (the Real pool is created on first use).
+    pub fn resolver_for(&self, svm: &mut LiteSVM, mode: u8) -> Keypair {
+        if mode == 1 { self.resolver_real(svm) } else { self.resolver(svm) }
+    }
+
+    /// P1-01: a Silver, pass-holding wallet staked into the Real pool with `real_resolver_stake` wSOL.
+    pub fn resolver_real(&self, svm: &mut LiteSVM) -> Keypair {
+        if !exists(svm, &mode_mint(1)) {
+            panic!("the native mint must exist before Real resolvers stake");
+        }
+        init_real_pool(svm, self);
+        let w = funded(svm);
+        let admin = self.core.admin.pubkey();
+        ok(send(svm, &[claim_ix(&w.pubkey())], &w, &[]));
+        ok(send(svm, &[issue_pass_ix(&admin, &w.pubkey())], &self.core.admin, &[]));
+        ok(send(svm, &[rep_ix(&admin, &w.pubkey(), 600)], &self.core.admin, &[]));
+        let cfg: onair_proof::ProofConfig = fetch(svm, &p::proof_config());
+        let from = token_account(svm, &mode_mint(1), &w.pubkey(), cfg.real_resolver_stake);
+        let i = ix(
+            PROOF_ID,
+            pa::StakeResolverReal {
+                wallet: w.pubkey(),
+                proof_config: p::proof_config(),
+                profile: p::profile(&w.pubkey()),
+                excluded: p::excluded(&w.pubkey()),
+                resolver: p::resolver_real(&w.pubkey()),
+                registry: p::registry_real(),
+                from,
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            pi::StakeResolverReal {},
+        );
+        ok(send(svm, &[i], &w, &[]));
+        w
+    }
 
     /// A Silver, pass-holding wallet with the resolver stake, staked through stake_resolver.
     pub fn resolver(&self, svm: &mut LiteSVM) -> Keypair {
@@ -326,8 +440,19 @@ impl Stack {
     /// open_dispute from a fresh wallet holding `fund` of the mode token. Gives (disputer, its token account).
     pub fn open_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, claimed: u8, fund: u64) -> (Keypair, Pubkey, TxResult) {
         let d = funded(svm);
-        let from = token_account(svm, &mode_mint(mode), &d.pubkey(), fund);
+        let from = ata_account(svm, &mode_mint(mode), &d.pubkey(), fund);
         let v = p::verdict_of(creator_auth, subject);
+        // P1-10: a Real dispute needs an eligible Profile (a daily claim creates it, the admin issues the pass).
+        let disputer_profile = if mode == 1 {
+            let admin = self.core.admin.pubkey();
+            ok(send(svm, &[claim_ix(&d.pubkey())], &d, &[]));
+            if self.grant_pass {
+                ok(send(svm, &[issue_pass_ix(&admin, &d.pubkey())], &self.core.admin, &[]));
+            }
+            Some(p::profile(&d.pubkey()))
+        } else {
+            None
+        };
         let i = ix(
             PROOF_ID,
             pa::OpenDispute {
@@ -345,8 +470,10 @@ impl Stack {
                 token_program: TOKEN_ID,
                 system_program: SYSTEM_ID,
                 subject: *subject,
-                registry: p::registry(),
+                registry: p::registry_of(mode),
                 snapshot: p::snapshot(&v),
+                disputer_lock: p::disputer_lock(&d.pubkey()),
+                disputer_profile,
             },
             pi::OpenDispute { claimed_outcome: claimed },
         );
@@ -356,9 +483,10 @@ impl Stack {
 
     pub fn draw_panel(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, kind: u8) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
+        let vmode = fetch::<onair_proof::Verdict>(svm, &v).mode;
         // Resolvers that joined after the slot was committed are not in its snapshot; re-commit to pick them up.
         let snap: onair_proof::DrawSnapshot = fetch(svm, &p::snapshot(&v));
-        let reg: onair_proof::ResolverRegistry = fetch(svm, &p::registry());
+        let reg: onair_proof::ResolverRegistry = fetch(svm, &p::registry_of(vmode));
         if snap.entries.len() != reg.entries.len() {
             refresh_snapshot(svm, &v);
         }
@@ -371,7 +499,7 @@ impl Stack {
                 proof_config: p::proof_config(),
                 verdict: v,
                 creator: p::creator(creator_auth),
-                registry: p::registry(),
+                registry: p::registry_of(vmode),
                 dispute: (kind == panel_kind::DISPUTE).then(|| p::dispute(&v)),
                 panel: p::panel(&v, kind),
                 system_program: SYSTEM_ID,
@@ -398,6 +526,7 @@ impl Stack {
     pub fn rule_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
         let payer = funded(svm);
+        let disputer = fetch::<onair_proof::Dispute>(svm, &p::dispute(&v)).disputer;
         let i = ix(
             PROOF_ID,
             pa::RuleDispute {
@@ -414,8 +543,14 @@ impl Stack {
                 dispute_pool: p::dispute_pool(mode),
                 escrow: p::escrow(mode),
                 disputer_token: *disputer_token,
+                mint: mode_mint(mode),
+                disputer,
+                payer: payer.pubkey(),
+                associated_token_program: ATA_ID,
+                system_program: SYSTEM_ID,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
+                disputer_lock: p::disputer_lock(&disputer),
             },
             pi::RuleDispute {},
         );
@@ -426,6 +561,7 @@ impl Stack {
     pub fn lapse_dispute(&self, svm: &mut LiteSVM, subject: &Pubkey, creator_auth: &Pubkey, mode: u8, disputer_token: &Pubkey) -> TxResult {
         let v = p::verdict_of(creator_auth, subject);
         let payer = funded(svm);
+        let disputer = fetch::<onair_proof::Dispute>(svm, &p::dispute(&v)).disputer;
         let i = ix(
             PROOF_ID,
             pa::LapseDispute {
@@ -441,9 +577,15 @@ impl Stack {
                 proof_auth: p::proof_auth(),
                 escrow: p::escrow(mode),
                 disputer_token: *disputer_token,
+                mint: mode_mint(mode),
+                disputer,
+                payer: payer.pubkey(),
+                associated_token_program: ATA_ID,
+                system_program: SYSTEM_ID,
                 core_program: CORE_ID,
                 token_program: TOKEN_ID,
-                registry: p::registry(),
+                registry: p::registry_of(mode),
+                disputer_lock: p::disputer_lock(&disputer),
             },
             pi::LapseDispute {},
         );
@@ -461,7 +603,7 @@ impl Stack {
                 panel: p::panel(&v, panel_kind::REVIEW),
                 snapshot: p::snapshot(&v),
                 snapshot_payer: snapshot_payer(svm, &v),
-                registry: p::registry(),
+                registry: p::registry_of(fetch::<onair_proof::Verdict>(svm, &v).mode),
             },
             pi::LapseReview {},
         );
@@ -474,7 +616,12 @@ impl Stack {
         let payer = funded(svm);
         let i = ix(
             PROOF_ID,
-            pa::TallyPanel { proof_config: p::proof_config(), panel: p::panel(&v, panel_kind::REVIEW), verdict: v },
+            pa::TallyPanel {
+                proof_config: p::proof_config(),
+                floor_shard: p::floor_of(&fetch::<onair_proof::Verdict>(svm, &v).subject),
+                panel: p::panel(&v, panel_kind::REVIEW),
+                verdict: v,
+            },
             pi::TallyPanel {},
         );
         send(svm, &[i], &payer, &[])
@@ -487,9 +634,11 @@ impl Stack {
             return;
         }
         let admin = self.core.admin.pubkey();
+        onair_litesvm_tests::coins_helpers::set_program_upgrade_authority(svm, &VAULTS_ID, &admin);
+        let pd = onair_litesvm_tests::coins_helpers::program_data_pda(&VAULTS_ID);
         ok(send(
             svm,
-            &[ix(VAULTS_ID, qa::InitRegistry { registry: vault_registry(), admin, system_program: SYSTEM_ID }, qi::InitRegistry {})],
+            &[ix(VAULTS_ID, qa::InitRegistry { registry: vault_registry(), admin, system_program: SYSTEM_ID, program: VAULTS_ID, program_data: pd }, qi::InitRegistry {})],
             &self.core.admin,
             &[],
         ));

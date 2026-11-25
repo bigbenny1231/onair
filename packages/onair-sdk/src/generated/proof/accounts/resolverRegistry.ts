@@ -21,6 +21,8 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -60,11 +62,19 @@ export type ResolverRegistry = {
   discriminator: ReadonlyUint8Array;
   entries: Array<RegistryEntry>;
   bump: number;
+  /** 0 = Play (PTS stake), 1 = Real (wSOL stake). A Real call or market opens against the Real registry only. */
+  mode: number;
+  /** Sum of the stake of every entry, in the mode's mint (the capacity a Real open checks). */
+  totalStake: bigint;
 };
 
 export type ResolverRegistryArgs = {
   entries: Array<RegistryEntryArgs>;
   bump: number;
+  /** 0 = Play (PTS stake), 1 = Real (wSOL stake). A Real call or market opens against the Real registry only. */
+  mode: number;
+  /** Sum of the stake of every entry, in the mode's mint (the capacity a Real open checks). */
+  totalStake: number | bigint;
 };
 
 /** Gets the encoder for {@link ResolverRegistryArgs} account data. */
@@ -74,6 +84,8 @@ export function getResolverRegistryEncoder(): Encoder<ResolverRegistryArgs> {
       ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
       ["entries", getArrayEncoder(getRegistryEntryEncoder())],
       ["bump", getU8Encoder()],
+      ["mode", getU8Encoder()],
+      ["totalStake", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: RESOLVER_REGISTRY_DISCRIMINATOR }),
   );
@@ -85,6 +97,8 @@ export function getResolverRegistryDecoder(): Decoder<ResolverRegistry> {
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
     ["entries", getArrayDecoder(getRegistryEntryDecoder())],
     ["bump", getU8Decoder()],
+    ["mode", getU8Decoder()],
+    ["totalStake", getU64Decoder()],
   ]);
 }
 

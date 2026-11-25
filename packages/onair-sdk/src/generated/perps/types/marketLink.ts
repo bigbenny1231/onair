@@ -10,10 +10,14 @@ import {
   combineCodec,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getI64Decoder,
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
   getU32Decoder,
   getU32Encoder,
   getU64Decoder,
@@ -58,6 +62,21 @@ export type MarketLink = {
   bump: number;
   /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
   voidAt: bigint;
+  /** P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it). */
+  seedPriceBps: number;
+  /**
+   * P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'
+   * refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
+   */
+  voidYes: bigint;
+  voidNo: bigint;
+  /**
+   * NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+   * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+   */
+  creatorDeposits: number;
+  /** The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp. */
+  isHouse: boolean;
 };
 
 export type MarketLinkArgs = {
@@ -87,6 +106,21 @@ export type MarketLinkArgs = {
   bump: number;
   /** When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at). */
   voidAt: number | bigint;
+  /** P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it). */
+  seedPriceBps: number;
+  /**
+   * P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'
+   * refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
+   */
+  voidYes: number | bigint;
+  voidNo: number | bigint;
+  /**
+   * NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+   * `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+   */
+  creatorDeposits: number;
+  /** The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp. */
+  isHouse: boolean;
 };
 
 export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
@@ -113,6 +147,11 @@ export function getMarketLinkEncoder(): FixedSizeEncoder<MarketLinkArgs> {
     ["authBump", getU8Encoder()],
     ["bump", getU8Encoder()],
     ["voidAt", getI64Encoder()],
+    ["seedPriceBps", getU16Encoder()],
+    ["voidYes", getU64Encoder()],
+    ["voidNo", getU64Encoder()],
+    ["creatorDeposits", getU8Encoder()],
+    ["isHouse", getBooleanEncoder()],
   ]);
 }
 
@@ -140,6 +179,11 @@ export function getMarketLinkDecoder(): FixedSizeDecoder<MarketLink> {
     ["authBump", getU8Decoder()],
     ["bump", getU8Decoder()],
     ["voidAt", getI64Decoder()],
+    ["seedPriceBps", getU16Decoder()],
+    ["voidYes", getU64Decoder()],
+    ["voidNo", getU64Decoder()],
+    ["creatorDeposits", getU8Decoder()],
+    ["isHouse", getBooleanDecoder()],
   ]);
 }
 

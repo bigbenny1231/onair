@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, fmt, money, onChain, streams, useApiList, useWallet, vaults } from "@/data";
+import { api, fmt, money, onChain, onSlippage, realModeLine, setSlippageBps, SLIPPAGE_CHOICES, slippageBps, streams, useApiList, useWallet, vaults } from "@/data";
 import type { Position } from "@/data/types";
 import { LiveChart } from "@/components/charts/LiveChart";
-import { Chip, Glow, Sparkline, Stat, Tabs } from "@/components/ui";
+import { Button, Chip, Glow, Segmented, Sparkline, Stat, Tabs } from "@/components/ui";
 import { Ticker } from "@/components/ui/Ticker";
 import { IconTile, Identicon, VaultMark } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
@@ -32,7 +32,7 @@ export default function Portfolio() {
         <motion.div key={mode} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn("pointer-events-none absolute -right-32 -top-40 h-[420px] w-[420px] rounded-full blur-[100px]", mode === "play" ? "bg-play/20" : "bg-real/20")} />
         <div className="relative flex flex-wrap items-start justify-between gap-4">
           <div>
-            <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : "Real mode · devnet test SOL, no value"}</Chip>
+            <Chip tone={mode === "play" ? "play" : "real"}>{mode === "play" ? "Play mode · free points" : realModeLine}</Chip>
             <div className="mt-4 text-[46px] font-semibold leading-none tracking-[-0.05em] md:text-[72px]"><Ticker value={w.balance[mode]} format={(n) => money(n, mode)} flash /></div>
             <p className="mt-3 text-[14px] text-fg-3">{onChain
               ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.eligible ? " · eligibility pass active" : ""}`)
@@ -46,6 +46,7 @@ export default function Portfolio() {
           <Stat label="Best streak" value={onChain ? `${bestStreak(calls)} straight` : "9 straight"} />
           <Stat label="Open positions" value={open.length} />
         </div>
+        {onChain && <WalletActions />}
       </section>
 
       <Tabs className="mt-10" value={tab} onChange={setTab} options={[{ v: "positions", l: "Positions", n: open.length }, { v: "activity", l: "Activity" }, { v: "vaults", l: "Vaults" }]} />
@@ -69,6 +70,37 @@ export default function Portfolio() {
       )}
       {tab === "vaults" && <VaultsTab />}
     </Page>
+  );
+}
+
+/**
+ * Solana mode: the exits and the safety knob that live next to the balance. Withdraw sends the app wallet back to the owner's own wallet
+ * (and ends the session key), Claim takes settled wins and overturned-verdict dispute payouts into the app wallet, and Slippage bounds every swap and perp open.
+ */
+function WalletActions() {
+  const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
+  const w = useWallet();
+  const [busy, setBusy] = useState<"" | "withdraw" | "claim">("");
+  const [slip, setSlip] = useState(slippageBps());
+  useEffect(() => onSlippage(() => setSlip(slippageBps())), []);
+  const held = w.appWallet?.[mode] ?? 0;
+  const due = (w.claimable?.wins ?? 0) + (w.claimable?.disputes ?? 0);
+  const run = async (what: "withdraw" | "claim") => {
+    setBusy(what);
+    try {
+      if (what === "withdraw") { const r = await api.wallet.withdraw!({ mode }); toast({ title: r.amount > 0 ? `Withdrew ${money(r.amount, mode)}` : "Session ended", body: `tx ${r.tx.slice(0, 6)}…${r.tx.slice(-6)}`, tone: "yes" }); }
+      else { const r = await api.wallet.claimDue!(); toast({ title: `Claimed ${r.claimed}`, tone: "yes" }); }
+    } catch (e) { toast({ title: what === "withdraw" ? "Couldn't withdraw" : "Couldn't claim", body: (e as Error).message, tone: "no" }); } finally { setBusy(""); }
+  };
+  return (
+    <div className="relative mt-6 flex flex-wrap items-center gap-3 border-t border-line-1 pt-5">
+      <div className="num text-[12.5px] text-fg-3">In the app wallet <span className="font-semibold text-fg-2">{money(held, mode)}</span></div>
+      {mode === "real" && (w.wrappedSol ?? 0) > 0 && <div className="num text-[12.5px] text-fg-3">Wrapped SOL waiting <span className="font-semibold text-fg-2">{money(w.wrappedSol!, mode)}</span></div>}
+      <Button variant="secondary" size="sm" disabled={busy !== "" || !api.wallet.withdraw} onClick={() => run("withdraw")}><Icon name="download" size={14} />{busy === "withdraw" ? "Withdrawing…" : "Withdraw to wallet"}</Button>
+      {due > 0 && <Button variant="secondary" size="sm" disabled={busy !== ""} onClick={() => run("claim")}><Icon name="check" size={14} />{busy === "claim" ? "Claiming…" : `Claim ${due} ${due === 1 ? "payout" : "payouts"}`}</Button>}
+      <div className="ml-auto flex items-center gap-2 text-[12.5px] text-fg-3"><span>Slippage</span>
+        <Segmented size="sm" value={String(slip)} onChange={(v) => setSlippageBps(+v)} options={SLIPPAGE_CHOICES.map((b) => ({ v: String(b), l: `${b / 100}%` }))} /></div>
+    </div>
   );
 }
 
@@ -106,7 +138,7 @@ function VaultsTab() {
   const { items: list } = useApiList(`vaults:${mode}`, () => api.vaults.list(), vaults);
   return (
     <div className="mt-6">
-      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged on Solana devnet.</p></div></div>
+      <div className="surface flex items-start gap-4 rounded-[22px] p-5"><IconTile name="agent" size={44} tone="#7d9dff" /><div><div className="text-[15px] font-semibold">Quorum agent vaults</div><p className="mt-1 max-w-[760px] text-[13.5px] leading-relaxed text-fg-3">Agents quote markets with the SOL you deposit. A quorum signs every move, and each one is logged {onChain ? "on chain" : "(demo log)"}.</p></div></div>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         {list.map((v, i) => (
           <motion.button key={v.id} data-vault={v.id} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.smooth, delay: i * 0.06 }} onClick={() => open({ k: "vault", id: v.id })} className="press rounded-[22px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-tally">

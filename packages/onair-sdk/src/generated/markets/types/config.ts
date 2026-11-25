@@ -10,6 +10,8 @@ import {
   combineCodec,
   getAddressDecoder,
   getAddressEncoder,
+  getArrayDecoder,
+  getArrayEncoder,
   getBooleanDecoder,
   getBooleanEncoder,
   getI64Decoder,
@@ -18,6 +20,8 @@ import {
   getStructEncoder,
   getU16Decoder,
   getU16Encoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   type Address,
@@ -49,6 +53,12 @@ export type Config = {
   bondCooldown: bigint;
   mintAuthBump: number;
   vaultAuthBump: number;
+  /**
+   * Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with
+   * `record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may
+   * take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here.
+   */
+  disputeForfeited: Array<bigint>;
 };
 
 export type ConfigArgs = {
@@ -72,6 +82,12 @@ export type ConfigArgs = {
   bondCooldown: number | bigint;
   mintAuthBump: number;
   vaultAuthBump: number;
+  /**
+   * Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with
+   * `record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may
+   * take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here.
+   */
+  disputeForfeited: Array<number | bigint>;
 };
 
 export function getConfigEncoder(): FixedSizeEncoder<ConfigArgs> {
@@ -90,6 +106,7 @@ export function getConfigEncoder(): FixedSizeEncoder<ConfigArgs> {
     ["bondCooldown", getI64Encoder()],
     ["mintAuthBump", getU8Encoder()],
     ["vaultAuthBump", getU8Encoder()],
+    ["disputeForfeited", getArrayEncoder(getU64Encoder(), { size: 2 })],
   ]);
 }
 
@@ -109,6 +126,7 @@ export function getConfigDecoder(): FixedSizeDecoder<Config> {
     ["bondCooldown", getI64Decoder()],
     ["mintAuthBump", getU8Decoder()],
     ["vaultAuthBump", getU8Decoder()],
+    ["disputeForfeited", getArrayDecoder(getU64Decoder(), { size: 2 })],
   ]);
 }
 

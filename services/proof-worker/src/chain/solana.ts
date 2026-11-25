@@ -21,7 +21,7 @@ import {
 } from "@solana/kit";
 import type { Logger } from "../log.js";
 import { checkCommitArgs, PermanentChainError, type ChainAdapter, type CommitFramesArgs, type CommitResult } from "./adapter.js";
-import { creatorFeedKey, framesPda, HandCodec, ONAIR_PROOF_PROGRAM_ID, type CommitFramesCodec } from "./codec.js";
+import { creatorFeedKey, framesPda, verdictPda, HandCodec, ONAIR_PROOF_PROGRAM_ID, type CommitFramesCodec } from "./codec.js";
 
 export interface SolanaAdapterOptions {
   rpcUrl: string;
@@ -126,7 +126,7 @@ export class SolanaChainAdapter implements ChainAdapter {
       [feed.address, feed],
     ]);
     const accounts = this.codec
-      .accountMetas({ payer: payer.address, feed: feed.address, creator: address(creator), frames })
+      .accountMetas({ payer: payer.address, feed: feed.address, creator: address(creator), frames, verdict: await verdictPda(creator, args.subject, this.programId) })
       .map((m) => (signerFor.has(m.address) && (m.role === AccountRole.READONLY_SIGNER || m.role === AccountRole.WRITABLE_SIGNER) ? { ...m, signer: signerFor.get(m.address)! } : m)) as unknown as InstructionWithSigners["accounts"];
     const instruction = { programAddress: this.programId, accounts, data: this.codec.instructionData(args) };
 

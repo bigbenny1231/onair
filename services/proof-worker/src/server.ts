@@ -4,11 +4,12 @@ import { timingSafeEqual } from "node:crypto";
 import type { Logger } from "./log.js";
 import type { BlobStore, CallRecord } from "./store.js";
 import type { StudioSessions } from "./studio.js";
+import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
 
-function json(res: ServerResponse, status: number, body: unknown) {
+function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   const text = JSON.stringify(body ?? null);
-  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "access-control-allow-origin": "*" });
+  res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "access-control-allow-origin": "*", ...extra });
   res.end(text);
 }
 
@@ -65,7 +66,7 @@ export function callView(rec: CallRecord, base = "") {
  *   GET  /calls/:callId/proof/:hash     inclusion proof for one frame (or /proof?index=N)
  *   GET  /calls/:callId/clip            the 12 s clip cut at window close (video/mp4)
  * Studio (PROOF_STUDIO=on; wallet-signed requests from the creator's browser, see studio.ts):
- *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls
+ *   GET /studio/config, POST /studio/streams, GET /studio/streams/:key, POST /studio/streams/stop, POST /studio/calls, POST /studio/credit (prepaid frame fees of a creator without a bond)
  * Internal (Bearer PROOF_WORKER_TOKEN; indexer and Studio backend):
  *   POST   /streams          {streamId, creator?, source: {kind:"url", url} | {kind:"livekit", room, identity}}
  *   GET    /streams/:id
@@ -73,7 +74,9 @@ export function callView(rec: CallRecord, base = "") {
  *   POST   /calls            {callId, streamId, openAt, lockAt?, watchEndsAt?}   (unix ms)
  *   POST   /calls/:id/close  close now (tests and operators)
  */
-export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions } = {}): Server {
+export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions; trustProxy?: boolean; studioIpLimit?: { burst: number; refillS: number }; now?: () => number } = {}): Server {
+  // Studio POSTs are cheap to send and costly to serve (signature check, chain reads, ingest ports): bound them per client address.
+  const ipBucket = new RateLimiter(opts.studioIpLimit?.burst ?? 30, opts.studioIpLimit?.refillS ?? 2);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://proof");
@@ -134,10 +137,15 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       // ---- Studio (wallet-signed; see studio.ts)
       if (opts.studio && path.startsWith("/studio/")) {
         const st = opts.studio;
+        if (method === "POST") {
+          const wait = ipBucket.take(clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], opts.trustProxy ?? false), opts.now?.() ?? Date.now());
+          if (wait) return json(res, 429, { error: "too many requests" }, { "retry-after": String(wait) });
+        }
         if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
-        if (method === "POST" && path === "/studio/calls") return json(res, 200, callView(st.openCall(await body(req)) as CallRecord, opts.publicBase));
+        if (method === "POST" && path === "/studio/credit") return json(res, 200, await st.addCredit(await body(req)));
+        if (method === "POST" && path === "/studio/calls") return json(res, 200, callView((await st.openCall(await body(req))) as CallRecord, opts.publicBase));
         const k = /^\/studio\/streams\/([A-Za-z0-9_-]{8,128})$/.exec(path);
         if (method === "GET" && k) {
           const info = st.info(k[1]!);
@@ -158,7 +166,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
         const info = worker.startStream({
           streamId: String(b.streamId ?? ""),
           creator: typeof b.creator === "string" ? b.creator : undefined,
-          source: src.kind === "url" ? { kind: "url", url: src.url as string } : { kind: "livekit", room: src.room as string, identity: src.identity as string },
+          source: src.kind === "url" ? { kind: "url", url: src.url as string } : { kind: "livekit", room: src.room as string, identity: src.identity as string, ...(src.allowScreenShare === true ? { allowScreenShare: true } : {}) },
         });
         return json(res, 200, info);
       }
@@ -171,7 +179,7 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
       if (method === "POST" && path === "/calls") {
         const b = await body(req);
         const num = (k: string) => (b[k] === undefined ? undefined : Number(b[k]));
-        const rec = worker.openCall({ callId: String(b.callId ?? ""), streamId: String(b.streamId ?? ""), openAt: num("openAt") ?? NaN, lockAt: num("lockAt"), watchEndsAt: num("watchEndsAt") });
+        const rec = worker.openCall({ callId: String(b.callId ?? ""), streamId: String(b.streamId ?? ""), openAt: num("openAt") ?? NaN, lockAt: num("lockAt"), watchEndsAt: num("watchEndsAt"), verified: true });
         return json(res, 200, callView(rec, opts.publicBase));
       }
       m = /^\/calls\/([1-9A-HJ-NP-Za-km-z]{32,44})\/close$/.exec(path);

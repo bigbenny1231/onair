@@ -8,10 +8,10 @@
  * Run: ONAIR_E2E=1 npx vitest run src/data/solana/integration.validator.test.ts  (about 2 minutes)
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { generateKeyPairSigner, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, type Address, type KeyPairSigner } from "@solana/kit";
+import { generateKeyPairSigner, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction, signBytes, type Address, type KeyPairSigner } from "@solana/kit";
 import type { Wallet } from "@wallet-standard/base";
-import { actions, admin, Onair, OUTCOME, pda, toBase } from "@onair/sdk";
-import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
+import { actions, admin, modeMint, Onair, OUTCOME, pda, toBase, TOKEN_PROGRAM } from "@onair/sdk";
+import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "../../../packages/onair-sdk/test/validator";
 import { questions } from "../fixtures";
 import { services as mock } from "../mock";
 import type { LiveCall, Mode } from "../types";
@@ -34,6 +34,8 @@ function testWallet(key: KeyPairSigner) {
     version: "1.0.0", name: "Phantom", icon: "data:image/svg+xml;base64,AA==", chains: ["solana:localnet"], accounts: [account],
     features: {
       "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
+      // Phantom, Solflare and Backpack sign messages (ed25519, deterministic): the session key is derived from it so a reload can find it again.
+      "solana:signMessage": { version: "1.0.0", signMessage: async (...inputs: { message: Uint8Array }[]) => Promise.all(inputs.map(async (i) => ({ signedMessage: i.message, signature: new Uint8Array(await signBytes(key.keyPair.privateKey, i.message)) }))) },
       "solana:signTransaction": {
         version: "1.0.0", supportedTransactionVersions: [0],
         signTransaction: async (...inputs: { transaction: Uint8Array }[]) => {
@@ -54,7 +56,7 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
   beforeAll(async () => {
     startValidator(); await waitHealthy();
     o = new Onair({ rpcUrl: RPC, pollMs: 250 });
-    [adminK, keeper, creator] = await Promise.all([funded(100), funded(10), funded(10)]);
+    [adminK, keeper, creator] = await Promise.all([fundAdmin(100), funded(10), funded(10)]);
     feed = await generateKeyPairSigner();
     const rec = await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()));
     for (const b of await admin.bootstrapIxs({ admin: adminK, verdictKey: (await generateKeyPairSigner()).address, keeper: keeper.address, feeRecipients: rec.map((r) => r.address) as [Address, Address, Address] })) await send(b, adminK);
@@ -122,6 +124,53 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
     // 150 staked on NO against 100 on YES: 150 + 98 back, in the internal Wallet after the claim
     expect((await o.read.wallet(walletPda))!.balance - before).toBe(PTS(248));
     await until(async () => api.wallet.get().balance.play === 1098, 15_000, 300);
+
+    // Withdraw while the session key exists: the key holds ~0.08 SOL. One transaction withdraws, revokes the token and sweeps the key to ZERO
+    // (leaving 5000 lamports on a rent-exempt system account fails the whole transaction with InsufficientFundsForRent).
+    const keyAddr = wm.session!.key.address;
+    expect(await o.client.lamports(keyAddr)).toBeGreaterThan(0n);
+    const w = await api.wallet.withdraw!({ mode: "play" });
+    expect(w.amount).toBe(1098);
+    expect(wm.session).toBeUndefined();
+    expect(await o.client.lamports(keyAddr)).toBe(0n);
+    expect(await o.read.session(await pda.calls.session(user.address, keyAddr))).toBeNull();
+    expect((await o.read.wallet(walletPda))!.balance).toBe(0n);
+    expect(await o.client.tokenBalance(await pda.ata(user.address, await modeMint(0), TOKEN_PROGRAM))).toBe(PTS(1098));
+  }, 180_000);
+
+  it("a reload finds the session key again (derived from a signed message): resumes it, then Withdraw closes it", async () => {
+    const mem = new Map<string, string>();
+    const fake = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) };
+    (globalThis as { localStorage?: unknown }).localStorage = fake; (globalThis as { sessionStorage?: unknown }).sessionStorage = fake;
+    try {
+      const user = await funded(5);
+      await send([await actions.core.claimDailyIx(user)], user);
+      const tw = testWallet(user);
+      const a = make([tw as unknown as Wallet]);
+      const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32(questions["bullet-gauntlet"]![1]!) });
+      await send([opened.ix], creator);
+      let live: LiveCall | undefined;
+      const off = a.api.streams.subscribeCall("bullet-gauntlet", (c) => { live = c; });
+      await until(async () => live?.status === "open" && live.lockAt > Date.now(), 20_000, 200);
+      await a.api.wallet.connect!();
+      await a.api.calls.place({ callId: live!.id, streamId: "bullet-gauntlet", side: "YES", amount: 40, mode: "play" });
+      const keyAddr = a.wm.session!.key.address;
+      expect(await o.client.lamports(keyAddr)).toBeGreaterThan(0n);
+      // "reload": a new WalletManager and port over the same wallet; the old page's memory is gone
+      const b = make([tw as unknown as Wallet]);
+      await b.api.wallet.connect!();
+      expect(b.wm.session?.key.address).toBe(keyAddr); // resumed by connect (recoverSession)
+      let liveB: LiveCall | undefined;
+      const offB = b.api.streams.subscribeCall("bullet-gauntlet", (c) => { liveB = c; });
+      await until(async () => liveB?.status === "open", 20_000, 200);
+      const before = tw.approvals;
+      await b.api.calls.place({ callId: liveB!.id, streamId: "bullet-gauntlet", side: "YES", amount: 10, mode: "play" });
+      expect(tw.approvals).toBe(before); // still signed by the recovered key: no wallet approval
+      await b.api.wallet.withdraw!({ mode: "play" });
+      expect(await o.client.lamports(keyAddr)).toBe(0n);
+      expect(await o.read.session(await pda.calls.session(user.address, keyAddr))).toBeNull();
+      off(); offB();
+    } finally { delete (globalThis as { localStorage?: unknown }).localStorage; delete (globalThis as { sessionStorage?: unknown }).sessionStorage; }
   }, 180_000);
 
   it("plays with a devnet/localnet burner when no wallet is installed (airdrop + daily points)", async () => {
@@ -129,7 +178,7 @@ describe.skipIf(!ENABLED)("solana data layer on solana-test-validator", () => {
     await api.wallet.connect!();
     expect(wm.kind).toBe("burner");
     await until(async () => api.wallet.get().balance.play >= 1000, 30_000, 300);
-    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("burner?") });
+    const opened = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32(questions["bullet-gauntlet"]![2]!) });
     await send([opened.ix], creator);
     let live: LiveCall | undefined;
     const off = api.streams.subscribeCall("bullet-gauntlet", (x) => { live = x; });

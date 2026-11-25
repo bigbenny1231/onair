@@ -40,22 +40,67 @@ export type IxProof = Proof & { feedKey?: string; status: "pending" | "provision
 export type IxResolver = Resolver & { wallet: string };
 /** Dispute whose callId is the call address. */
 export type IxDispute = Dispute;
+/** `GET /v1/events` (the public raw feed): `data` is the decoded event, u64 as decimal strings. */
+export interface IxEvent { signature: string; seq: number; slot: number; block_time: number | null; program: string; name: string; data: Record<string, unknown> }
 export interface IxLeader { rank: number; wallet: string; name: string; pnl: number; wins: number; calls: number; staked: number; winRate: number }
 export interface IxBadges { wallet: string; holder: boolean; coins: { mint: string; sym: string }[]; resolver: boolean; creator: boolean }
 
-export type Fetch = (url: string) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+export type Fetch = (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export class Indexer {
-  constructor(readonly base: string | undefined, private readonly f: Fetch = (u) => fetch(u)) {}
+  constructor(readonly base: string | undefined, private readonly f: Fetch = (u, i) => fetch(u, i)) {}
   get enabled() { return !!this.base; }
-  private async get<T>(path: string): Promise<T | undefined> {
-    if (!this.base) return undefined;
+  /** R2 (RT-D-7): identical reads in flight share one request (a markets call per row is one call), and a read the indexer refuses with 429 keeps showing the last good answer instead of dropping the data. */
+  private flights = new Map<string, Promise<unknown>>();
+  private last = new Map<string, { at: number; v: unknown }>();
+  private static readonly STALE_MS = 5 * 60_000;
+  private get<T>(path: string): Promise<T | undefined> {
+    if (!this.base) return Promise.resolve(undefined);
+    const live = this.flights.get(path);
+    if (live) return live as Promise<T | undefined>;
+    const p = this.fetchOnce<T>(path).finally(() => this.flights.delete(path));
+    this.flights.set(path, p);
+    return p;
+  }
+  private async fetchOnce<T>(path: string): Promise<T | undefined> {
     try {
-      const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`);
-      return r.ok ? ((await r.json()) as T) : undefined;
+      const r = await this.f(`${this.base!.replace(/\/$/, "")}${path}`);
+      if (r.ok) {
+        const v = (await r.json()) as T;
+        this.last.set(path, { at: Date.now(), v });
+        if (this.last.size > 200) this.last.delete(this.last.keys().next().value!);
+        return v;
+      }
+      const old = this.last.get(path);
+      return r.status === 429 && old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined;
     } catch { return undefined; }
   }
+  /** A creator's commitments of one kind in a time range (unix s), oldest first: the house's open-anchor commitments of a call. Untrusted: each is checked on chain by the caller. */
+  commitments(creator: string, kind: number, from: number, to: number): Promise<{ address: string; subject: string; hash: string; committedAt: number }[] | undefined> {
+    return this.get(`/v1/commitments?creator=${encodeURIComponent(creator)}&kind=${kind}&from=${Math.max(1, Math.floor(from))}&to=${Math.floor(to)}`);
+  }
+  /** A signed write (follow / unfollow, a follows session): the body is the exact signed message and its hex signature. Throws the indexer's own error text; answers its JSON. */
+  async signed(method: "POST" | "DELETE" | "PUT", path: string, body: unknown): Promise<Record<string, unknown> | undefined> {
+    if (!this.base) throw new Error("Connect the indexer first");
+    const r = await this.f(`${this.base.replace(/\/$/, "")}${path}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const out = (await r.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+    if (!r.ok) throw new Error((out as { error?: string } | undefined)?.error ?? `The indexer answered ${r.status}`);
+    return out;
+  }
+  /** The streams a wallet follows, read with the wallet's session token (private: the indexer answers nobody else). "unauthorized" = no valid session (expired, or the indexer restarted). */
+  async followsMe(token: string): Promise<{ stream: string; since: number }[] | "unauthorized" | undefined> {
+    if (!this.base) return undefined;
+    try {
+      const r = await this.f(`${this.base.replace(/\/$/, "")}/v1/follows/me`, { headers: { authorization: `Bearer ${token}` } });
+      if (r.status === 401) return "unauthorized";
+      return r.ok ? ((await r.json()) as { stream: string; since: number }[]) : undefined;
+    } catch { return undefined; }
+  }
+  /** The push socket: the same host, ws or wss. */
+  get wsUrl() { return this.base ? this.base.replace(/^http/, "ws").replace(/\/$/, "") : undefined; }
   catalog = () => this.get<Catalog>("/v1/catalog");
+  /** Newest first. */
+  events = (name: string, sinceSlot?: number, limit = 100) => this.get<IxEvent[]>(`/v1/events?name=${encodeURIComponent(name)}${sinceSlot !== undefined ? `&sinceSlot=${sinceSlot}` : ""}&limit=${limit}`);
   calls = (stream: string, limit = 12) => this.get<IxCall[]>(`/v1/streams/${stream}/calls?limit=${limit}`);
   currentRide = (stream: string) => this.get<IxRide>(`/v1/streams/${stream}/ride`);
   question = (hash: string) => this.get<{ text: string }>(`/v1/questions/${hash}`);

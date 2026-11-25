@@ -47,9 +47,18 @@ fn vault_pda(k: u8, mode: u8) -> Pubkey {
     pda(&[seeds::VAULT, &[k], &[mode]], &QV)
 }
 
+fn init_registry_ix(admin: &Keypair) -> Instruction {
+    ix(
+        QV,
+        qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS, program: QV, program_data: program_data_pda(&QV) },
+        qi::InitRegistry {},
+    )
+}
+
 fn init_registry(env: &mut Env, admin: &Keypair) -> TxResult {
+    set_program_upgrade_authority(&mut env.svm, &QV, &admin.pubkey());
     env.send(
-        &[ix(QV, qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS }, qi::InitRegistry {})],
+        &[init_registry_ix(admin)],
         &[admin],
     )
 }
@@ -80,7 +89,7 @@ fn setup(k: u8) -> V {
     let mut env = Env::new(&[("quorum_vaults", QV), ("mock_grantee", MOCK_GRANTEE_ID)]);
     let admin = env.funded();
     let mint = env.create_mint(&admin.pubkey(), 6);
-    env.ok(&[ix(QV, qa::InitRegistry { registry: registry(), admin: admin.pubkey(), system_program: SYS }, qi::InitRegistry {})], &[&admin]);
+    init_registry(&mut env, &admin).map_err(|e| e.meta.logs.join("\n")).unwrap();
     let (_, n) = kind::quorum(k).unwrap();
     let signers: Vec<Keypair> = (0..n).map(|_| env.funded()).collect();
     init_vault(&mut env, &admin, k, 0, mint, signers.iter().map(|s| s.pubkey()).collect(), policy()).map_err(|e| e.meta.logs.join("\n")).unwrap();
@@ -207,6 +216,16 @@ impl V {
     fn quorum(&mut self, id: u64) {
         let t = self.vault().threshold as usize;
         self.approve_n(id, t);
+    }
+    /// Deploys `amount` through an approved Transfer proposal (NAV unchanged, nav marks become possible).
+    fn deploy(&mut self, amount: u64) -> Pubkey {
+        let strategy = self.env.funded();
+        let dest = self.env.token_account(&self.mint.clone(), &strategy.pubkey(), 0);
+        let id = self.propose(action::TRANSFER, amount, dest, 0, 0);
+        self.quorum(id);
+        let s0 = self.signers[0].insecure_clone();
+        self.execute_transfer(&s0, id, dest).map_err(|e| e.meta.logs.join("\n")).unwrap();
+        dest
     }
     fn execute(&mut self, who: &Keypair, id: u64) -> TxResult {
         let i = ix(QV, qa::Execute { vault: self.vault, signer: who.pubkey(), proposal: self.proposal_key(id) }, qi::Execute {});
@@ -375,13 +394,16 @@ fn deposit_mints_shares_at_nav() {
     println!("deposit: {} CU", r.compute_units_consumed);
     assert_eq!(v.env.balance(&a.shares), 5_000 * PTS, "first deposit is 1:1");
     // NAV rises 2% (one agent's max step), so the next depositor gets fewer shares
+    v.deploy(1_000 * PTS);
     let s0 = v.signers[0].insecure_clone();
     v.mark(&s0, 100 * PTS as i64).unwrap();
+    expect_err(v.deposit(&b, 1_020 * PTS), e(VaultError::NavJustMarked), "deposit in the second of a mark");
+    v.env.warp(2);
     v.deposit(&b, 1_020 * PTS).unwrap();
     let got = v.env.balance(&b.shares);
     assert!(got <= 1_000 * PTS && got >= 1_000 * PTS - 2, "shares at NAV, floored: {got}");
     let vault = v.vault();
-    assert_eq!(vault.free, 6_020 * PTS);
+    assert_eq!(vault.free, 5_020 * PTS);
     assert_eq!(vault.nav().unwrap(), 6_120 * PTS);
     let ev = events::<quorum_vaults::Deposited>(&r.logs);
     assert_eq!(ev.len(), 1);
@@ -430,20 +452,25 @@ fn withdraw_queue_fifo_delay_and_liquidity() {
     let alw = v.grant(4_000 * PTS, 4_000 * PTS);
     let gauth = v.grantee_auth();
     let pool = v.env.token_account(&v.mint.clone(), &gauth, 0);
-    v.draw(pool, 3_500 * PTS).unwrap();
+    v.draw(pool, 2_500 * PTS).unwrap();
     v.check(&[alw]);
     let before_a = v.env.balance(&a.tokens);
+    let before_b0 = v.env.balance(&b.tokens);
     let r = v.process(5, &[(ra, &a), (rb, &b)]).unwrap();
     println!("process_withdrawals (1 paid): {} CU", r.compute_units_consumed);
-    assert_eq!(v.env.balance(&a.tokens) - before_a, 1_000 * PTS, "paid at NAV");
+    // P2-01: the 2,500 lent out are priced at 90% for the exit (haircut 250), so 1,000 shares of 5,000 pay 950 PTS
+    let paid_a = v.env.balance(&a.tokens) - before_a;
+    assert_eq!(paid_a, (1_000 * PTS as u128 * (4_750 * PTS as u128 + 1) / (5_000 * PTS as u128 + 1)) as u64, "paid at the exit NAV");
+    assert!(paid_a < 1_000 * PTS && paid_a >= 949 * PTS);
     assert!(!v.env.exists(&ra), "request closed");
     assert_eq!(v.vault().queue_head, 1, "queue stops at the request free funds cannot cover");
     v.check(&[alw]);
     // the grantee repays, then the rest of the queue clears
-    v.repay(pool, 3_500 * PTS, 0).unwrap();
-    let before_b = v.env.balance(&b.tokens);
+    v.repay(pool, 2_500 * PTS, 0).unwrap();
+    // NF-5: B's request was partly filled behind A's (what the gate allowed, at the exit price), the rest now at par
     v.process(5, &[(rb, &b)]).unwrap();
-    assert_eq!(v.env.balance(&b.tokens) - before_b, 2_000 * PTS);
+    let got_b = v.env.balance(&b.tokens) - before_b0;
+    assert!(got_b > 1_950 * PTS && got_b <= 2_000 * PTS, "B got {got_b}");
     let vault = v.vault();
     assert_eq!((vault.queue_head, vault.queue_tail, vault.queued_shares), (2, 2, 0));
     assert_eq!(v.env.supply(&v.share_mint), 2_000 * PTS);
@@ -458,15 +485,17 @@ fn withdraw_rounding_never_favors_the_withdrawer() {
     v.deposit(&a, 3 * PTS).unwrap();
     // NAV up by a non-round amount
     let s0 = v.signers[0].insecure_clone();
-    let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 1_234_567);
+    let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 700_000);
     v.quorum(id);
     v.execute(&s0, id).unwrap();
+    v.env.warp(2); // deposits wait out the second of a mark
     v.deposit(&b, 7 * PTS + 1).unwrap();
     let nav = v.vault().nav().unwrap();
     let supply = v.env.supply(&v.share_mint);
     let shares = v.env.balance(&b.shares);
     let fair = (shares as u128 * nav as u128 / supply as u128) as u64;
     // mark back so deployed-less NAV stays payable from free
+    v.env.warp(301); // P2-02: quorum marks are spaced
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 0);
     v.quorum(id);
     v.execute(&s0, id).unwrap();
@@ -631,18 +660,26 @@ fn mark_nav_limits() {
     let a = v.user(100_000 * PTS);
     v.deposit(&a, 10_000 * PTS).unwrap();
     let s1 = v.signers[1].insecure_clone();
+    // nothing deployed: nothing to mark
+    expect_err(v.mark(&s1, 1), e(VaultError::MarkTooLarge), "mark with nothing deployed");
+    v.deploy(5_000 * PTS);
     // 2% of 10,000 = 200 points per single-agent step
     v.mark(&s1, 200 * PTS as i64).unwrap();
     assert_eq!(v.vault().nav().unwrap(), 10_200 * PTS);
+    expect_err(v.mark(&s1, 0), e(VaultError::MarkTooSoon), "second mark right away");
+    v.env.warp(301);
     expect_err(v.mark(&s1, 500 * PTS as i64), e(VaultError::MarkTooLarge), "step over 2%");
-    v.mark(&s1, -4 * PTS as i64).unwrap();
+    expect_err(v.mark(&s1, 3_000 * PTS as i64), e(VaultError::MarkTooLarge), "over half of deployed");
+    v.mark(&s1, 0).unwrap();
     let outsider = v.env.funded();
     expect_err(v.mark(&outsider, 0), e(VaultError::NotSigner), "outsider marks");
-    // a quorum mark has no step limit, but NAV can never go negative
+    // P2-02: a quorum mark is spaced from the last mark and moves NAV at most 25% of base NAV (so NAV cannot go negative in one step)
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, -(20_000 * PTS as i64));
     v.quorum(id);
     let s0 = v.signers[0].insecure_clone();
-    expect_err(v.execute(&s0, id), e(VaultError::NegativeNav), "mark below zero");
+    expect_err(v.execute(&s0, id), e(VaultError::MarkTooSoon), "quorum mark right after a mark");
+    v.env.warp(301);
+    expect_err(v.execute(&s0, id), e(VaultError::MarkTooLarge), "mark below zero is over the quorum step");
     let id = v.propose(action::MARK_NAV, 0, Pubkey::default(), 0, 1_500 * PTS as i64);
     v.quorum(id);
     let r = v.execute(&s0, id).unwrap();
@@ -659,8 +696,8 @@ fn set_policy_admin_only_and_signer_rotation() {
     let s0 = v.signers[0].insecure_clone();
     expect_fail(v.set_policy(&s0, policy(), None, None), "an agent sets policy");
     let admin = v.admin.insecure_clone();
-    v.set_policy(&admin, Policy { withdraw_delay: 60, ..policy() }, None, None).unwrap();
-    assert_eq!(v.vault().withdraw_delay, 60);
+    v.set_policy(&admin, Policy { withdraw_delay: 7_200, ..policy() }, None, None).unwrap();
+    assert_eq!(v.vault().withdraw_delay, 7_200);
     expect_err(v.set_policy(&admin, Policy { max_mark_step_bps: 5_000, ..policy() }, None, None), e(VaultError::BadPolicy), "mark step over 20%");
     // an open proposal stops counting once the signer set changes
     let id = v.propose(action::UNPAUSE, 0, Pubkey::default(), 0, 0);

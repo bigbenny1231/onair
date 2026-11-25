@@ -53,13 +53,13 @@ export type SettleCallInstruction<
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountWindow extends string | AccountMeta<string> = string,
   TAccountProofProgram extends string | AccountMeta<string> =
-    "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+    "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
   TAccountRide extends string | AccountMeta<string> = string,
   TAccountCoreConfig extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TAccountTreasury extends string | AccountMeta<string> = string,
   TAccountSentinelVault extends string | AccountMeta<string> = string,
   TAccountSentinelAllowance extends string | AccountMeta<string> = string,
@@ -68,7 +68,10 @@ export type SettleCallInstruction<
   TAccountGranteeAuth extends string | AccountMeta<string> = string,
   TAccountTokenProgram extends string | AccountMeta<string> = string,
   TAccountVaultsProgram extends string | AccountMeta<string> =
-    "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+    "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
+  TAccountCoreVaultAuth extends string | AccountMeta<string> = string,
+  TAccountBondVault extends string | AccountMeta<string> = string,
+  TAccountDisputePool extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -128,6 +131,15 @@ export type SettleCallInstruction<
       TAccountVaultsProgram extends string
         ? ReadonlyAccount<TAccountVaultsProgram>
         : TAccountVaultsProgram,
+      TAccountCoreVaultAuth extends string
+        ? ReadonlyAccount<TAccountCoreVaultAuth>
+        : TAccountCoreVaultAuth,
+      TAccountBondVault extends string
+        ? WritableAccount<TAccountBondVault>
+        : TAccountBondVault,
+      TAccountDisputePool extends string
+        ? WritableAccount<TAccountDisputePool>
+        : TAccountDisputePool,
       ...TRemainingAccounts,
     ]
   >;
@@ -184,6 +196,10 @@ export type SettleCallInput<
     InstructionAccountInput,
   TAccountVaultsProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput = InstructionAccountInput,
 > = {
   stream: TAccountStream;
   call: TAccountCall;
@@ -209,6 +225,9 @@ export type SettleCallInput<
   granteeAuth?: TAccountGranteeAuth;
   tokenProgram?: TAccountTokenProgram;
   vaultsProgram?: TAccountVaultsProgram;
+  coreVaultAuth?: TAccountCoreVaultAuth;
+  bondVault?: TAccountBondVault;
+  disputePool?: TAccountDisputePool;
 };
 
 export function getSettleCallInstruction<
@@ -230,6 +249,9 @@ export function getSettleCallInstruction<
   TAccountGranteeAuth extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountVaultsProgram extends InstructionAccountInput,
+  TAccountCoreVaultAuth extends InstructionAccountInput,
+  TAccountBondVault extends InstructionAccountInput,
+  TAccountDisputePool extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CALLS_PROGRAM_ADDRESS,
 >(
   input: SettleCallInput<
@@ -250,7 +272,10 @@ export function getSettleCallInstruction<
     TAccountEscrow,
     TAccountGranteeAuth,
     TAccountTokenProgram,
-    TAccountVaultsProgram
+    TAccountVaultsProgram,
+    TAccountCoreVaultAuth,
+    TAccountBondVault,
+    TAccountDisputePool
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -328,6 +353,18 @@ export function getSettleCallInstruction<
   ResolvedInstructionAccountMeta<
     TAccountVaultsProgram,
     InstructionAccountInputAddress<TAccountVaultsProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreVaultAuth,
+    InstructionAccountInputAddress<TAccountCoreVaultAuth>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountBondVault,
+    InstructionAccountInputAddress<TAccountBondVault>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputePool,
+    InstructionAccountInputAddress<TAccountDisputePool>
   >
 > {
   // Program address.
@@ -413,6 +450,21 @@ export function getSettleCallInstruction<
       isSigner: false,
       isWritable: false,
     },
+    coreVaultAuth: {
+      value: input.coreVaultAuth ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    bondVault: {
+      value: input.bondVault ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    disputePool: {
+      value: input.disputePool ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -422,15 +474,15 @@ export function getSettleCallInstruction<
   // Resolve default values.
   if (!accounts.proofProgram.value) {
     accounts.proofProgram.value =
-      "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">;
+      "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">;
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.vaultsProgram.value) {
     accounts.vaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
 
   return Object.freeze({
@@ -453,6 +505,9 @@ export function getSettleCallInstruction<
       getAccountMeta("granteeAuth", accounts.granteeAuth),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("vaultsProgram", accounts.vaultsProgram),
+      getAccountMeta("coreVaultAuth", accounts.coreVaultAuth),
+      getAccountMeta("bondVault", accounts.bondVault),
+      getAccountMeta("disputePool", accounts.disputePool),
     ],
     data: getSettleCallInstructionDataEncoder().encode({}),
     programAddress,
@@ -529,6 +584,18 @@ export function getSettleCallInstruction<
     ResolvedInstructionAccountMeta<
       TAccountVaultsProgram,
       InstructionAccountInputAddress<TAccountVaultsProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreVaultAuth,
+      InstructionAccountInputAddress<TAccountCoreVaultAuth>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountBondVault,
+      InstructionAccountInputAddress<TAccountBondVault>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputePool,
+      InstructionAccountInputAddress<TAccountDisputePool>
     >
   >);
 }
@@ -563,6 +630,9 @@ export type ParsedSettleCallInstruction<
     granteeAuth?: TAccountMetas[15] | undefined;
     tokenProgram?: TAccountMetas[16] | undefined;
     vaultsProgram?: TAccountMetas[17] | undefined;
+    coreVaultAuth?: TAccountMetas[18] | undefined;
+    bondVault?: TAccountMetas[19] | undefined;
+    disputePool?: TAccountMetas[20] | undefined;
   };
   data: SettleCallInstructionData;
 };
@@ -575,12 +645,12 @@ export function parseSettleCallInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedSettleCallInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 18) {
+  if (instruction.accounts.length < 21) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 18,
+        expectedAccountMetas: 21,
       },
     );
   }
@@ -617,6 +687,9 @@ export function parseSettleCallInstruction<
       granteeAuth: getNextOptionalAccount(),
       tokenProgram: getNextOptionalAccount(),
       vaultsProgram: getNextOptionalAccount(),
+      coreVaultAuth: getNextOptionalAccount(),
+      bondVault: getNextOptionalAccount(),
+      disputePool: getNextOptionalAccount(),
     },
     data: getSettleCallInstructionDataDecoder().decode(instruction.data),
   };

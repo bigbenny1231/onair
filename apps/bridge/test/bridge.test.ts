@@ -40,7 +40,7 @@ function lichessBridge(o: { url?: string; dir?: string; clock: Clock }) {
   const transport = o.url
     ? new RelayClient({ url: o.url, feedKey: key.publicKeyBase58, sessionId: bytesToHex(sessionId), minBackoffMs: 20, maxBackoffMs: 100, outbox: new Outbox(join(dir, "outbox"), { sessionId: bytesToHex(sessionId), feedKey: key.publicKeyBase58, game: "lichess", recording: recorder.path, ackSeq: 0, lastSeq: 0, pendingSettles: [], closed: false }) })
     : new LogTransport(join(dir, "relay-log", "s.jsonl"));
-  const bridge = new Bridge({ key, game: "lichess", source: src, mapper: new LichessMapper({ delayPlies: 3 }), transport, recorder, log: logs.log, clock: o.clock.now, tickMs: 60_000, sessionId });
+  const bridge = new Bridge({ key, game: "lichess", source: src, mapper: new LichessMapper({ delayPlies: 3 }), transport, recorder, log: logs.log, clock: o.clock.now, tickMs: 60_000, sessionId, trustRelayCalls: true });
   cleanups.push(async () => {
     await bridge.stop().catch(() => undefined);
     await transport.stop();

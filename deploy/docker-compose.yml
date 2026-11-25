@@ -10,7 +10,9 @@ x-logging: &logging
 
 services:
   caddy:
-    image: caddy:2.11.9
+    # Caddy with the caddy-ratelimit module (P5-05), built from deploy/caddy/Dockerfile.
+    build: ./caddy
+    image: onair/caddy:local
     restart: unless-stopped
     ports:
       - "80:80"
@@ -19,6 +21,16 @@ services:
     environment:
       ONAIR_DOMAIN: ${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+      # Per-address rate limits, events per minute (see the top of Caddyfile).
+      RL_API_EVENTS: ${RL_API_EVENTS:-3000}
+      RL_LIVE_EVENTS: ${RL_LIVE_EVENTS:-1200}
+      RL_RELAY_EVENTS: ${RL_RELAY_EVENTS:-600}
+      RL_PROOF_STUDIO_EVENTS: ${RL_PROOF_STUDIO_EVENTS:-30}
+      RL_PROOF_EVENTS: ${RL_PROOF_EVENTS:-3000}
+      RL_STUDIO_EVENTS: ${RL_STUDIO_EVENTS:-20}
+      RL_STUDIO_TEXT_EVENTS: ${RL_STUDIO_TEXT_EVENTS:-30}
+      RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
+      RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -30,11 +42,26 @@ services:
 
   ollama:
     image: ollama/ollama:0.40.17
-    restart: unless-stopped
+    # P5-17: until the models are pinned (OLLAMA_*_MANIFEST) the entrypoint exits without serving; do not spin it up for ever. Set
+    # OLLAMA_RESTART=unless-stopped once every model you use is pinned.
+    restart: ${OLLAMA_RESTART:-on-failure:3}
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     environment:
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
       OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      # P5-17: the MANIFEST sha256 each model must have (the manifest names every layer: weights, template, system prompt, parameters;
+      # small layers are re-hashed at start); see deploy/ollama/pins.env and deploy/ollama/pin.sh. A model that differs is removed and the
+      # container refuses to serve it (the gateway uses Haiku meanwhile). The older weights-only pin is refused unless OLLAMA_ALLOW_PARTIAL_PIN=true.
+      OLLAMA_GUARD_MANIFEST: ${OLLAMA_GUARD_MANIFEST:-}
+      OLLAMA_HOST_MANIFEST: ${OLLAMA_HOST_MANIFEST:-}
+      OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
+      OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      # P4-01: the re-derivable headline chess model (empty = off) and its manifest pin.
+      OLLAMA_HEADLINE_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      OLLAMA_HEADLINE_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
+      OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
+      OLLAMA_ALLOW_PARTIAL_PIN: ${OLLAMA_ALLOW_PARTIAL_PIN:-false}
+      OLLAMA_VERIFY_WEIGHTS: ${OLLAMA_VERIFY_WEIGHTS:-false}
       OLLAMA_GUARD_KEEP_ALIVE: ${OLLAMA_GUARD_KEEP_ALIVE:-24h}
       # One request at a time per model on 2 vCPU; both models may be loaded together.
       OLLAMA_NUM_PARALLEL: "1"
@@ -44,8 +71,9 @@ services:
     volumes:
       - ./ollama/entrypoint.sh:/entrypoint.sh:ro
       - ollama_models:/root/.ollama
-    # egress only for pulling models; no port is published.
-    networks: [internal, egress]
+    # Only the AI gateway talks to Ollama (private, internal "llm" network): Ollama itself has no route out and no
+    # neighbour but the gateway can reach it (RT-D-12). Models are pulled by the one-shot `ollama-pull` job below.
+    networks: [llm]
     # Planned: 2 vCPU and 3 GB. Gemma 4 E2B alone is about 4.5 GB on disk, so 3 GB fits only the
     # guard model. The default is 5g so both run locally; set OLLAMA_MEM_LIMIT=3g with
     # OLLAMA_HOST_MODEL=none to keep the planned cap (host lines then go to Haiku). See README.
@@ -57,6 +85,36 @@ services:
       timeout: 3s
       retries: 3
       start_period: 30m
+    logging: *logging
+
+  # One-shot job that downloads the models into the shared volume (it alone sits on the egress network):
+  #   docker compose --profile setup run --rm ollama-pull
+  # Run it once before the first start, and again after changing OLLAMA_GUARD_MODEL / OLLAMA_HOST_MODEL.
+  ollama-pull:
+    profiles: [setup]
+    image: ollama/ollama:0.40.17
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    environment:
+      OLLAMA_PULL_ONLY: "1"
+      OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
+      OLLAMA_HOST_MODEL: ${OLLAMA_HOST_MODEL:-gemma4:e2b}
+      # P5-17: the MANIFEST sha256 each model must have (the manifest names every layer: weights, template, system prompt, parameters;
+      # small layers are re-hashed at start); see deploy/ollama/pins.env and deploy/ollama/pin.sh. A model that differs is removed and the
+      # container refuses to serve it (the gateway uses Haiku meanwhile). The older weights-only pin is refused unless OLLAMA_ALLOW_PARTIAL_PIN=true.
+      OLLAMA_GUARD_MANIFEST: ${OLLAMA_GUARD_MANIFEST:-}
+      OLLAMA_HOST_MANIFEST: ${OLLAMA_HOST_MANIFEST:-}
+      OLLAMA_GUARD_DIGEST: ${OLLAMA_GUARD_DIGEST:-}
+      OLLAMA_HOST_DIGEST: ${OLLAMA_HOST_DIGEST:-}
+      # P4-01: the re-derivable headline chess model (empty = off) and its manifest pin.
+      OLLAMA_HEADLINE_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      OLLAMA_HEADLINE_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
+      OLLAMA_ALLOW_UNPINNED: ${OLLAMA_ALLOW_UNPINNED:-false}
+      OLLAMA_ALLOW_PARTIAL_PIN: ${OLLAMA_ALLOW_PARTIAL_PIN:-false}
+      OLLAMA_VERIFY_WEIGHTS: ${OLLAMA_VERIFY_WEIGHTS:-false}
+    volumes:
+      - ./ollama/entrypoint.sh:/entrypoint.sh:ro
+      - ollama_models:/root/.ollama
+    networks: [egress]
     logging: *logging
 
   ai-gateway:
@@ -72,6 +130,10 @@ services:
       GEMINI_PRICE_OUTPUT_PER_M: ${GEMINI_PRICE_OUTPUT_PER_M:-}
       GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
       GATEWAY_MONTHLY_CAP_USD: ${GATEWAY_MONTHLY_CAP_USD:-30}
+      # Restates this month's spend if the ledger volume is lost (the cap is a soft guard; the real stop is the provider-side limit).
+      GATEWAY_MIN_SPENT_USD: ${GATEWAY_MIN_SPENT_USD:-0}
+      # Each caller has its own token and may run only its own jobs; GATEWAY_TOKEN (full access) is for admin use only.
+      GATEWAY_CALLER_TOKENS: relay:${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}:chat_moderation,house:${GATEWAY_TOKEN_HOUSE:?set GATEWAY_TOKEN_HOUSE in .env}:coach_pick|headline_chess,agents:${GATEWAY_TOKEN_AGENTS:?set GATEWAY_TOKEN_AGENTS in .env}:host_lines|question_check|coin_screening|vault_review|verdict_moment|verdict_moment_second|verdict_feed_check
       GATEWAY_DRY_RUN: ${GATEWAY_DRY_RUN:-false}
       GATEWAY_JUDGING_WEEK: ${GATEWAY_JUDGING_WEEK:-auto}
       OLLAMA_GUARD_MODEL: ${OLLAMA_GUARD_MODEL:-hf.co/QuantFactory/Qwen3Guard-Gen-0.6B-GGUF:Q4_K_M}
@@ -82,13 +144,59 @@ services:
       OLLAMA_URL: http://ollama:11434
       GATEWAY_DATA_DIR: /data
       PORT: "8787"
+      # P4-01: the attestation key for gateway-signed headline moves, a 32-byte Ed25519 seed (64 hex) in a file only this container reads
+      # (keys/gateway/attest.key, chmod 600, owner uid 1000; see deploy/README.md). Empty = no attestation (Real-mode streams then take no
+      # headline calls). The gateway refuses a key file readable by group or others.
+      GATEWAY_ATTEST_KEY_FILE: ${GATEWAY_ATTEST_KEY_FILE:-}
+      # P4-01: the re-derivable headline model: the Ollama model (OLLAMA_HEADLINE_MODEL) and its manifest digest (OLLAMA_HEADLINE_MANIFEST).
+      # Both set = the gateway can play the headline game with it in greedy mode and anyone can re-derive every move.
+      GATEWAY_HEADLINE_LOCAL_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      GATEWAY_HEADLINE_LOCAL_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
     volumes:
       - gateway_data:/data
-    networks: [internal, egress]
+      # The key directory is mounted read-only (a directory, so an absent key never turns into a created directory); only this service gets it.
+      - ./keys/gateway:/run/secrets/gateway:ro
+    # ONE instance only: the spend ledger and the once-per-position decision log are single-writer (a second replica is refused by their lease).
+    deploy:
+      replicas: 1
+    networks: [internal, llm, egress]
     depends_on:
       ollama: { condition: service_started }
     cpus: 0.5
     mem_limit: 256m
+    logging: *logging
+
+  # P4-01 (optional, profile "signer"): the attestation key in its OWN container. This is the same image as the gateway, but it holds NO API keys,
+  # has no route to the internet (internal + llm networks only) and serves only the re-derivable local headline model. Point the house runner at
+  # it (AI_ATTEST_URL below) and leave GATEWAY_ATTEST_KEY_FILE empty on ai-gateway, so a compromise of the container with the API keys does not
+  # reach the signing key, and the signing container has nothing to spend. Its decision log lives in its own volume (single writer, one replica).
+  #   docker compose --profile signer up -d attest-signer
+  attest-signer:
+    profiles: [signer]
+    build: ../services/ai-gateway
+    image: onair/ai-gateway:local
+    restart: unless-stopped
+    environment:
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_SIGNER:?set GATEWAY_TOKEN_SIGNER in .env}
+      GATEWAY_CALLER_TOKENS: house:${GATEWAY_TOKEN_ATTEST:?set GATEWAY_TOKEN_ATTEST in .env}:headline_chess
+      GATEWAY_ATTEST_KEY_FILE: /run/secrets/gateway/attest.key
+      GATEWAY_ATTEST_CACHE_PATH: /data/attest.jsonl
+      GATEWAY_HEADLINE_LOCAL_MODEL: ${OLLAMA_HEADLINE_MODEL:-}
+      GATEWAY_HEADLINE_LOCAL_MANIFEST: ${OLLAMA_HEADLINE_MANIFEST:-}
+      OLLAMA_URL: http://ollama:11434
+      GATEWAY_DATA_DIR: /data
+      PORT: "8787"
+    volumes:
+      - signer_data:/data
+      # its OWN key directory (keys/signer/attest.key): the container with the API keys never mounts the signing key when the signer is used
+      - ./keys/signer:/run/secrets/gateway:ro
+    networks: [internal, llm]
+    deploy:
+      replicas: 1
+    depends_on:
+      ollama: { condition: service_started }
+    cpus: 0.25
+    mem_limit: 192m
     logging: *logging
 
   agents:
@@ -97,7 +205,8 @@ services:
     restart: unless-stopped
     environment:
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      AGENTS_GATEWAY_TOKEN: ${GATEWAY_TOKEN_AGENTS:?set GATEWAY_TOKEN_AGENTS in .env}
+      AGENTS_DATA_DIR: /data
       # "logging" (default) or "solana": verdicts, panels, screening and vault proposals on chain.
       AGENTS_CHAIN: ${AGENTS_CHAIN:-logging}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
@@ -106,19 +215,44 @@ services:
       SCREENING_TTL_S: ${SCREENING_TTL_S:-86400}
       AGENT_DEV_KEYS: ${AGENT_DEV_KEYS:-false}
       VERDICT_MIN_CONFIDENCE: ${VERDICT_MIN_CONFIDENCE:-0.7}
-      VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-accept}
+      # Fail closed: a grade F feed the AI could not cross-check goes to the staked panel. "accept" must be chosen on purpose.
+      VERDICT_UNCHECKED_FEED: ${VERDICT_UNCHECKED_FEED:-panel}
       HOST_CONCURRENCY: ${HOST_CONCURRENCY:-1}
       SCREENING_EXTRA_TERMS_FILE: ${SCREENING_EXTRA_TERMS_FILE:-}
       AGENTS_POLICY_PATH: ${AGENTS_POLICY_PATH:-}
       GATEWAY_URL: http://ai-gateway:8787
+      AI_GATEWAY_URL: http://ai-gateway:8787
+      # Where the agents get their events (they poll; no other service has to know them). Wave 2 services; empty = source off.
+      INDEXER_URL: ${AGENTS_INDEXER_URL:-http://indexer:8080}
+      # P5-10 / P5-09: sent as a bearer token on the indexer's internal views (vault-state, compact perps and markets, event kinds).
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
+      PROOF_WORKER_URL: ${AGENTS_PROOF_URL:-http://proof-worker:8791}
+      HOUSE_URL: ${AGENTS_HOUSE_URL:-http://house-runner:8090}
+      FEEDER_ENABLED: ${FEEDER_ENABLED:-true}
+      FEED_POLL_MS: ${FEED_POLL_MS:-5000}
+      FEED_VAULT_MS: ${FEED_VAULT_MS:-60000}
+      FEED_SCAN_MS: ${FEED_SCAN_MS:-120000}
+      SCREENING_FETCH_URI: ${SCREENING_FETCH_URI:-true}
+      # Studio coin screening is public (wallet-signed) at /studio/screen-coin through Caddy: page origins that may call it.
+      AGENTS_STUDIO_ORIGINS: ${AGENTS_STUDIO_ORIGINS:-}
+      # The audience every wallet-signed Studio message must name ("aud"), so a request captured for another deployment is refused
+      # here. Default: this box's public address. The web build must sign the SAME value (VITE_AGENTS_STUDIO_AUDIENCE), or every
+      # screen_coin is refused. With AGENTS_CHAIN=solana the service will not start without one.
+      AGENTS_STUDIO_AUDIENCE: ${AGENTS_STUDIO_AUDIENCE:-https://${ONAIR_DOMAIN}/studio}
+      STUDIO_TRUST_PROXY: "true"
       AGENT_KEYS_DIR: /keys
       PORT: "8788"
     volumes:
-      # One Solana keypair file per role (sentinel.json, oracle.json, ...). Created on the box,
+      # One Solana keypair file per role (sentinel.json, oracle.json, ...) in keys/agents/. Only this
+      # directory is mounted, so the agents never see the house, keeper or proof keys. Created on the box,
       # readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
-    # Internal only while chain writes use the logging adapter; add egress with the Solana adapter.
-    networks: [internal]
+      - ./keys/agents:/keys:ro
+      - agents-data:/data
+      # policies.json and screening-terms.txt (see agents-config/README.md).
+      - ./agents-config:/config:ro
+    # Egress: Solana RPC (AGENTS_CHAIN=solana), coin metadata URIs and the indexer feed. The agents only
+    # fetch public https addresses (private ranges are refused in code).
+    networks: [internal, egress]
     depends_on:
       ai-gateway: { condition: service_healthy }
     cpus: 0.5
@@ -129,16 +263,32 @@ services:
 
   house-runner:
     profiles: [wave2]
-    build: ../services/house-runner
+    build:
+      # Repository root: the runner imports packages/house-sim by path.
+      context: ..
+      dockerfile: services/house-runner/Dockerfile
     image: onair/house-runner:local
     restart: unless-stopped
     environment:
+      # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
+      ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      # The runner reads AI_GATEWAY_URL / AI_GATEWAY_TOKEN (coach_pick and headline_chess jobs, POST /v1/run).
+      AI_GATEWAY_URL: http://ai-gateway:8787
+      AI_GATEWAY_TOKEN: ${GATEWAY_TOKEN_HOUSE:?set GATEWAY_TOKEN_HOUSE in .env}
+      # P4-01: calls on LLM headline games on Real-mode streams need an independent check of the model's moves: off (Play streams only,
+      # the default), rederivable (the gateway's pinned local model plays; anyone re-derives every move) or independent-key.
+      HEADLINE_REAL_STREAMS: ${HEADLINE_REAL_STREAMS:-off}
+      # P4-01: set both to take attestations from the separate attest-signer service (profile "signer") instead of the gateway.
+      AI_ATTEST_URL: ${AI_ATTEST_URL:-}
+      AI_ATTEST_TOKEN: ${GATEWAY_TOKEN_ATTEST:-}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       # "logging" (default, no chain writes) or "solana" (needs the HOUSE_* settings below).
       CHAIN_ADAPTER: ${CHAIN_ADAPTER:-logging}
+      # "drand" (quicknet over HTTP). "local" is the LOCAL TEST BEACON and is refused unless the RPC is a local validator.
+      BEACON_MODE: ${HOUSE_BEACON_MODE:-drand}
       HOUSE_KEEPER_KEYPAIR: ${HOUSE_KEEPER_KEYPAIR:-}
+      # Required with CHAIN_ADAPTER=solana (an in-memory key is refused): the house creator's feed key.
       HOUSE_FEED_KEY_FILE: ${HOUSE_FEED_KEY_FILE:-}
       HOUSE_AUTHORITY: ${HOUSE_AUTHORITY:-}
       HOUSE_STREAMS: ${HOUSE_STREAMS:-}
@@ -146,11 +296,16 @@ services:
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       SOLANA_COMMITMENT: ${SOLANA_COMMITMENT:-confirmed}
       AGENTS_URL: http://agents:8788
-      GATEWAY_URL: http://ai-gateway:8787
+      # Where viewers fetch replay bundles: Caddy serves the runner under /live (prefix stripped).
+      PUBLIC_BASE_URL: https://${ONAIR_DOMAIN:?set ONAIR_DOMAIN in .env}/live
+      # Bundles, resume state, private pack secrets and the call map survive restarts on this volume.
+      DATA_DIR: /data
       PORT: "8090"
     volumes:
-      # Keeper keypair and feed key files, readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
+      # Only the house keys (HOUSE_FEED_KEY_FILE, HOUSE_KEEPER_KEYPAIR, e.g. /keys/house-feed.hex and
+      # /keys/house-keeper.json), readable by uid 1000 only, never committed. Not the keeper's or anyone else's key.
+      - ./keys/house:/keys:ro
+      - house_data:/data
     networks: [internal, egress]
     cpus: 1.5
     mem_limit: 1g
@@ -168,7 +323,15 @@ services:
       DATABASE_URL: postgres://onair:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/onair
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      # P5-10: bearer token of the internal routes (agents' compact views, admin meta). The relay and the agents send it; Caddy never
+      # proxies those routes. Empty: they answer 401 to everyone.
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
       INDEXER_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-*}
+      # Per-address limits (POST /v1/questions, WebSocket clients) use the client address Caddy puts in X-Forwarded-For.
+      INDEXER_TRUST_PROXY: ${INDEXER_TRUST_PROXY:-true}
+      INDEXER_WS_MAX_PER_IP: ${INDEXER_WS_MAX_PER_IP:-20}
+      INDEXER_FOLLOWS_PUBLIC: ${INDEXER_FOLLOWS_PUBLIC:-false}
+      INDEXER_FOLLOW_SESSION_TTL_S: ${INDEXER_FOLLOW_SESSION_TTL_S:-7200}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
       HOST: 0.0.0.0
@@ -180,7 +343,7 @@ services:
     mem_limit: 512m
     logging: *logging
 
-  # Cranks time-driven instructions (lock, settle, record pot, finalize, panel draws, perps exits).
+  # Cranks time-driven instructions (lock, settle, record pot, finalize, panel draws, perps exits, close_* rent and dust, vault withdrawals).
   # Idempotent: a second keeper (or a restart mid-pass) only gets refusals. Needs no database.
   keeper:
     profiles: [wave2]
@@ -193,12 +356,53 @@ services:
       KEEPER_KEYPAIR: ${KEEPER_KEYPAIR:-/keys/keeper.json}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       KEEPER_INTERVAL_MS: ${KEEPER_INTERVAL_MS:-2000}
+      # P5-02: priority fee on every crank (micro-lamports per compute unit), re-broadcast period, items in flight per phase.
+      KEEPER_PRIORITY_MICROLAMPORTS: ${KEEPER_PRIORITY_MICROLAMPORTS:-1000}
+      KEEPER_REBROADCAST_MS: ${KEEPER_REBROADCAST_MS:-2000}
+      KEEPER_CONCURRENCY: ${KEEPER_CONCURRENCY:-4}
+      # P5-01: rent / dust cranks (close_*) and the vault withdrawal queues: a pass every N keeper passes, at most N closes per pass.
+      KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
+      KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
+      KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
     volumes:
-      # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only.
-      - ./keys:/keys:ro
+      # keeper.json: a Solana keypair file that pays the crank fees, readable by uid 1000 only. Only this file.
+      - ./keys/keeper/keeper.json:/keys/keeper.json:ro
     healthcheck:
       disable: true
     networks: [internal, egress]
+    cpus: 0.25
+    mem_limit: 256m
+    logging: *logging
+
+  # Puts the relay's verified Bridge (Grade F) settles on chain: connects to the relay's /settlers socket, builds
+  # [Ed25519 precompile, settle_feed] from the Bridge's own signature, signs ONLY as fee payer with its own key,
+  # and reports back once the verdict is confirmed (the relay acks the Bridge only then). Holds no feed key.
+  settler:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    command: ["node", "src/settler/main.ts"]
+    environment:
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      SETTLER_KEYPAIR: /keys/settler.json
+      RELAY_WS_URL: ws://relay:8795/settlers
+      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
+      ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
+      SETTLER_INTERVAL_MS: ${SETTLER_INTERVAL_MS:-1000}
+      # Fee payer protection: verdicts one creator may land per UTC day (0 = unlimited) and the payer floor (settles wait below it).
+      SETTLER_DAILY_PER_CREATOR: ${SETTLER_DAILY_PER_CREATOR:-200}
+      SETTLER_MIN_BALANCE_LAMPORTS: ${SETTLER_MIN_BALANCE_LAMPORTS:-20000000}
+      # P5-03: the per-creator daily counters (budget.json) live here, so a restart keeps them.
+      SETTLER_DATA_DIR: /data
+    volumes:
+      # settler.json: a funded Solana keypair that pays settle fees and Verdict rent, readable by uid 1000 only.
+      - ./keys/settler/settler.json:/keys/settler.json:ro
+      - settler_data:/data
+    healthcheck:
+      disable: true
+    networks: [internal, egress]
+    depends_on: [relay]
     cpus: 0.25
     mem_limit: 256m
     logging: *logging
@@ -217,20 +421,42 @@ services:
       HOUSE_HTTP_URL: http://house-runner:8090
       INDEXER_URL: http://indexer:8080
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
+      INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
+      # P5-06: the relay's public WebSocket origin; chat sign-ins name it (`relay: <origin>`). Must equal new URL(VITE_RELAY_URL).origin.
+      RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-wss://${ONAIR_DOMAIN}}
+      # P5-16: the Bridge test vectors' feed key has a public private key; refused unless this is true (development only).
+      RELAY_ALLOW_FIXTURE_KEY: ${RELAY_ALLOW_FIXTURE_KEY:-false}
+      # P5-08: signed house events kept for disputers (/house/archive/...): windows, bytes, ms kept after the verdict.
+      RELAY_ARCHIVE_MAX_WINDOWS: ${RELAY_ARCHIVE_MAX_WINDOWS:-120}
+      RELAY_ARCHIVE_MAX_BYTES: ${RELAY_ARCHIVE_MAX_BYTES:-67108864}
+      RELAY_ARCHIVE_RETENTION_MS: ${RELAY_ARCHIVE_RETENTION_MS:-7200000}
+      # Kept on the relay_data volume so a restart does not lose the signed events a disputer may need.
+      RELAY_ARCHIVE_FILE: /data/house-archive.json
       # "logging" (show every line, log it) or "gateway" (chat_moderation job on the local guard model).
-      RELAY_MODERATION: ${RELAY_MODERATION:-logging}
+      RELAY_MODERATION: ${RELAY_MODERATION:-gateway}
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
       GATEWAY_URL: http://ai-gateway:8787
-      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?set GATEWAY_TOKEN in .env}
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}
       RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
       RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
       RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}
-      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:-}
+      RELAY_SETTLE_TOKEN: ${RELAY_SETTLE_TOKEN:?set RELAY_SETTLE_TOKEN in .env}
       RELAY_SETTLE_URL: ${RELAY_SETTLE_URL:-}
-      RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-*}
+      # Settles accepted from Bridges wait here (durable, append-only log) until the settler confirms them on chain.
+      RELAY_SETTLE_QUEUE: /data/settle-queue.json
+      RELAY_MAX_SESSION_BYTES: ${RELAY_MAX_SESSION_BYTES:-8388608}
+      RELAY_MAX_TOTAL_BYTES: ${RELAY_MAX_TOTAL_BYTES:-100663296}
+      RELAY_MAX_PENDING_SETTLES: ${RELAY_MAX_PENDING_SETTLES:-5000}
+      RELAY_MAX_PENDING_SETTLES_PER_KEY: ${RELAY_MAX_PENDING_SETTLES_PER_KEY:-50}
+      RELAY_MAX_PENDING_SETTLE_BYTES: ${RELAY_MAX_PENDING_SETTLE_BYTES:-67108864}
+      RELAY_MAX_PENDING_SETTLE_BYTES_PER_KEY: ${RELAY_MAX_PENDING_SETTLE_BYTES_PER_KEY:-8388608}
+      # Empty: the relay's own host and loopback only. A comma separated list of origins otherwise.
+      RELAY_CORS_ORIGIN: ${RELAY_CORS_ORIGIN:-}
       ONAIR_PROGRAM_IDS: ${ONAIR_PROGRAM_IDS:-}
       HOST: 0.0.0.0
       PORT: "8795"
+    volumes:
+      - relay_data:/data
     networks: [internal]
     depends_on: [house-runner, indexer]
     cpus: 0.5
@@ -249,22 +475,61 @@ services:
       PROOF_COMMITMENT: ${PROOF_COMMITMENT:-confirmed}
       PROOF_FEED_KEYPAIRS: ${PROOF_FEED_KEYPAIRS:-}
       PROOF_PAYER_KEYPAIR: ${PROOF_PAYER_KEYPAIR:-}
+      # payer coverage needs a REAL on-chain creator bond of at least PROOF_PAYER_MIN_BOND_LAMPORTS (a creator without one prepays its calls from its own wallet);
+      # one bonded wallet may use PROOF_PAYER_WALLET_SHARE of the day (services/proof-worker/src/budget.ts)
+      PROOF_PAYER_MIN_BOND_LAMPORTS: ${PROOF_PAYER_MIN_BOND_LAMPORTS:-100000000}
+      PROOF_PAYER_WALLET_SHARE: ${PROOF_PAYER_WALLET_SHARE:-0.2}
+      # a bonded wallet also spends at most this x its real bond a day (a farm of bonded wallets must lock more than it burns)
+      PROOF_PAYER_BOND_MULTIPLE: ${PROOF_PAYER_BOND_MULTIPLE:-0.5}
+      PROOF_PAYER_DAILY_LAMPORTS: ${PROOF_PAYER_DAILY_LAMPORTS:-500000000}
+      PROOF_PAYER_LAMPORTS_PER_CALL: ${PROOF_PAYER_LAMPORTS_PER_CALL:-2500000}
       PROOF_DEFAULT_CREATOR: ${PROOF_DEFAULT_CREATOR:-}
       PROOF_CLIP_MODE: ${PROOF_CLIP_MODE:-copy}
       PROOF_JPEG_QUALITY: ${PROOF_JPEG_QUALITY:-4}
       LIVEKIT_URL: ${LIVEKIT_URL:-}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      # Must carry {streamKey}: the RTMP listener only accepts a publisher that uses that per-stream secret,
+      # e.g. rtmp://onair.example.com:{port}/live/{streamKey}
       PROOF_RTMP_PUSH_URL: ${PROOF_RTMP_PUSH_URL:-}
+      # Studio (creator browser starts its own ingest with a wallet signature). Required with PROOF_CHAIN=solana:
+      # the worker's public URL, signed by the Studio as "aud"; a dedicated PROOF_PAYER_KEYPAIR pays FrameRoot rent.
+      PROOF_STUDIO: ${PROOF_STUDIO:-}
+      PROOF_STUDIO_AUDIENCE: ${PROOF_STUDIO_AUDIENCE:-}
+      # Caddy is the only way in and overwrites X-Forwarded-For with the real client address, so the worker may key its Studio
+      # rate limit on it (only when the TCP peer is itself private, like the other services). Without this every creator shares
+      # the Caddy container's one bucket.
+      PROOF_TRUST_PROXY: ${PROOF_TRUST_PROXY:-true}
+      # P5-14 / P6-20: only these source ranges may publish to the RTMP listeners (the LiveKit egress addresses). Empty: any source
+      # that reaches the port (the host firewall below is then the only gate).
+      PROOF_RTMP_ALLOW_CIDRS: ${PROOF_RTMP_ALLOW_CIDRS:-}
+      PROOF_STUDIO_RTMP_PORT_BASE: ${PROOF_STUDIO_RTMP_PORT_BASE:-1955}
+      PROOF_STUDIO_RTMP_PORTS: ${PROOF_STUDIO_RTMP_PORTS:-8}
+      # Where ffmpeg binds inside the container, and the ingest URL creators are handed (the box's PUBLIC host, e.g.
+      # rtmp://onair.example.com:{port}/live). The default public URL is loopback and only works on the box itself.
+      PROOF_STUDIO_RTMP_LISTEN: ${PROOF_STUDIO_RTMP_LISTEN:-rtmp://0.0.0.0:{port}/live/{streamKey}}
+      PROOF_STUDIO_RTMP_PUBLIC: ${PROOF_STUDIO_RTMP_PUBLIC:-rtmp://127.0.0.1:{port}/live}
+      ONAIR_CORE_PROGRAM_ID: ${ONAIR_CORE_PROGRAM_ID:-}
+      ONAIR_CALLS_PROGRAM_ID: ${ONAIR_CALLS_PROGRAM_ID:-}
       PROOF_PUBLIC_BASE: /proof
       PROOF_DATA_DIR: /data
       PORT: "8791"
     volumes:
       - proof_data:/data
-      # Feed keypair files (proof-feed.json, ...), readable by uid 1000 only, never committed.
-      - ./keys:/keys:ro
-    # Public reads go through Caddy at /proof/*. LiveKit egress pushes RTMP to 1935+: publish
-    # those ports (or put them behind a firewall rule for LiveKit's egress IPs) when LIVEKIT_URL is set.
+      # Feed keypair files (proof-feed.json, ...) in keys/proof/, readable by uid 1000 only, never committed.
+      - ./keys/proof:/keys:ro
+    # Public reads go through Caddy at /proof/*. Two RTMP ranges (P5-14), each published on its own address and closed to the
+    # internet by default (127.0.0.1); open one on purpose in .env and firewall it (deploy/README.md, "RTMP ingest ports"):
+    #   1935-1950  LiveKit egress -> worker (PROOF_RTMP_PORT_BASE / PROOF_RTMP_PORTS, defaults 1935 and 16). Only the egress
+    #              addresses may reach it: PROOF_RTMP_BIND = the interface that faces them, host firewall = their addresses, and
+    #              PROOF_RTMP_ALLOW_CIDRS the same list for the worker's own accept check.
+    #   1955-1962  Studio: creators' encoders (PROOF_STUDIO_RTMP_PORT_BASE / _PORTS, defaults 1955 and 8). Public by nature, so
+    #              PROOF_STUDIO_RTMP_BIND=0.0.0.0 only when Studio is on; every session needs its per-stream secret, and the worker
+    #              caps protected sockets per /24 and in total (P6-20).
+    # The two ranges below match those defaults (change both together).
+    ports:
+      - "${PROOF_RTMP_BIND:-127.0.0.1}:1935-1950:1935-1950"
+      - "${PROOF_STUDIO_RTMP_BIND:-127.0.0.1}:1955-1962:1955-1962"
     networks: [internal, egress]
     cpus: 1.0
     mem_limit: 512m
@@ -293,6 +558,9 @@ services:
 networks:
   # Public side: only Caddy.
   edge: {}
+  # AI gateway <-> Ollama only. No route out.
+  llm:
+    internal: true
   # Service to service. No route out.
   internal:
     internal: true
@@ -304,5 +572,10 @@ volumes:
   caddy_config: {}
   ollama_models: {}
   gateway_data: {}
+  agents-data: {}
+  house_data: {}
   postgres_data: {}
   proof_data: {}
+  relay_data: {}
+  settler_data: {}
+  signer_data: {}

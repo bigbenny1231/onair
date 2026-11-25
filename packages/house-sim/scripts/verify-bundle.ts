@@ -1,7 +1,7 @@
 /**
  * Verify replay bundles from the command line.
  * Usage: node scripts/verify-bundle.ts <bundle.json>... [--feed-key <hex>] [--local-test-chain <seed>]
- * --local-test-chain accepts bundles from a runner started with BEACON_MODE=local (LOCAL TEST BEACON, not drand).
+ * Prints the trust label (deterministic, gateway-attested, operator-trusted). --local-test-chain accepts bundles from a runner started with BEACON_MODE=local (LOCAL TEST BEACON, not drand).
  */
 import { readFileSync } from "node:fs";
 import { LocalTestBeacon } from "../src/drand-local.ts";
@@ -29,7 +29,7 @@ for (const file of args) {
   if (bundle.channel === "engine-room" && !engine) engine = new UciClient(nodeStockfishTransport());
   const r = await verify(bundle, { chains, ...(feedKey ? { expectedFeedKey: feedKey } : {}), ...(engine ? { engine } : {}) });
   const fails = r.checks.filter((c) => !c.ok);
-  console.log(`${r.ok ? "OK  " : "FAIL"} ${bundle.channel} #${bundle.windowId} outcome ${r.outcome} (${r.checks.length} checks)${fails.length ? ": " + fails.map((f) => f.name + (f.detail ? ` [${f.detail}]` : "")).join("; ") : ""}`);
+  console.log(`${r.ok ? "OK  " : "FAIL"} ${bundle.channel} #${bundle.windowId} outcome ${r.outcome} trust ${r.trust} (${r.checks.length} checks)${fails.length ? ": " + fails.map((f) => f.name + (f.detail ? ` [${f.detail}]` : "")).join("; ") : ""}`);
   if (!r.ok) bad += 1;
 }
 engine?.terminate();

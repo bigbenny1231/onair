@@ -54,14 +54,7 @@ fn initialize_sets_config_mint_and_pass_mint() {
         &mut svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: core.admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(core.admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 8000 },
         )],
         &core.admin,
@@ -74,18 +67,12 @@ fn initialize_sets_config_mint_and_pass_mint() {
 fn initialize_rejects_cap_above_100_percent() {
     let mut svm = new_svm();
     let admin = funded(&mut svm);
+    make_core_admin(&mut svm, &admin.pubkey());
     let r = send(
         &mut svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 10_001 },
         )],
         &admin,
@@ -320,6 +307,7 @@ fn creator_bonds_in_both_modes_through_one_path() {
                 authority: auth.pubkey(),
                 config: p::config(),
                 creator: p::creator(&auth.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed.pubkey()),
                 system_program: SYSTEM_ID,
             },
             i::RegisterCreator { feed_key: feed.pubkey() },
@@ -387,7 +375,7 @@ fn exposure_cap_is_80_percent_of_bond_per_mode() {
         &mut svm,
         &[ix(
             CORE_ID,
-            a::AdminConfig { admin, config: p::config() },
+            a::AdminConfig { admin, config: p::config(), proof_config: p::proof_config() },
             i::UpdateConfig { exposure_cap_bps: 5000, bond_cooldown: 900, paused: false },
         )],
         &core.admin,
@@ -552,6 +540,7 @@ fn house_creator_registration_and_feed_key_rules() {
                     creator: p::creator(&fake.pubkey()),
                     authority_excluded: p::excluded(&fake.pubkey()),
                     feed_excluded: p::excluded(&fake_feed.pubkey()),
+                    feed_key_claim: p::feed_key_claim(&fake_feed.pubkey()),
                     system_program: SYSTEM_ID,
                 },
                 i::RegisterHouseCreator { feed_key: fake_feed.pubkey() },
@@ -588,6 +577,7 @@ fn house_creator_registration_and_feed_key_rules() {
                     creator: p::creator(&h2.pubkey()),
                     authority_excluded: p::excluded(&h2.pubkey()),
                     feed_excluded: p::excluded(&f2.pubkey()),
+                    feed_key_claim: p::feed_key_claim(&f2.pubkey()),
                     system_program: SYSTEM_ID,
                 },
                 i::RegisterHouseCreator { feed_key: f2.pubkey() },
@@ -600,16 +590,23 @@ fn house_creator_registration_and_feed_key_rules() {
 
     // House feed key rotation needs the new key excluded first.
     let new_key = Keypair::new().pubkey();
-    let rotate = |auth: solana_pubkey::Pubkey, k: solana_pubkey::Pubkey| {
+    let rotate = |auth: solana_pubkey::Pubkey, old: solana_pubkey::Pubkey, k: solana_pubkey::Pubkey| {
         ix(
             CORE_ID,
-            a::SetFeedKey { authority: auth, creator: p::creator(&auth), new_key_excluded: p::excluded(&k) },
+            a::SetFeedKey {
+                authority: auth,
+                creator: p::creator(&auth),
+                new_key_excluded: p::excluded(&k),
+                new_feed_key_claim: p::feed_key_claim(&k),
+                old_feed_key_claim: p::feed_key_claim(&old),
+                system_program: SYSTEM_ID,
+            },
             i::SetFeedKey { new_key: k },
         )
     };
-    expect_code(send(&mut svm, &[rotate(house.pubkey(), new_key)], &house, &[]), ce(CoreError::HouseKeyNotExcluded));
+    expect_code(send(&mut svm, &[rotate(house.pubkey(), feed.pubkey(), new_key)], &house, &[]), ce(CoreError::HouseKeyNotExcluded));
     ok(send(&mut svm, &[set_excluded_ix(&admin, &new_key, 1)], &core.admin, &[]));
-    ok(send(&mut svm, &[rotate(house.pubkey(), new_key)], &house, &[]));
+    ok(send(&mut svm, &[rotate(house.pubkey(), feed.pubkey(), new_key)], &house, &[]));
     assert_eq!(fetch::<Creator>(&svm, &p::creator(&house.pubkey())).feed_key, new_key);
 
     // House bond and cap use the same path as any creator.
@@ -621,9 +618,9 @@ fn house_creator_registration_and_feed_key_rules() {
     );
 
     // Ordinary creators rotate freely.
-    let (auth, _) = register_creator(&mut svm);
+    let (auth, old_feed) = register_creator(&mut svm);
     let k = Keypair::new().pubkey();
-    ok(send(&mut svm, &[rotate(auth.pubkey(), k)], &auth, &[]));
+    ok(send(&mut svm, &[rotate(auth.pubkey(), old_feed.pubkey(), k)], &auth, &[]));
     assert_eq!(fetch::<Creator>(&svm, &p::creator(&auth.pubkey())).feed_key, k);
 }
 
@@ -634,7 +631,7 @@ fn pause_and_admin_config() {
     let admin = core.admin.pubkey();
     let user = funded(&mut svm);
     let upd = |who: solana_pubkey::Pubkey, cap: u16, cd: i64, paused: bool| {
-        ix(CORE_ID, a::AdminConfig { admin: who, config: p::config() }, i::UpdateConfig {
+        ix(CORE_ID, a::AdminConfig { admin: who, config: p::config(), proof_config: p::proof_config() }, i::UpdateConfig {
             exposure_cap_bps: cap,
             bond_cooldown: cd,
             paused,
@@ -647,4 +644,60 @@ fn pause_and_admin_config() {
     expect_code(send(&mut svm, &[claim_ix(&user.pubkey())], &user, &[]), ce(CoreError::Paused));
     ok(send(&mut svm, &[upd(admin, 8000, 900, false)], &core.admin, &[]));
     ok(send(&mut svm, &[claim_ix(&user.pubkey())], &user, &[]));
+}
+
+/// RT-C-8: a feed key belongs to one creator. A second registration (or rotation) onto a key that is taken fails,
+/// rotating away frees the old key, and the house creator's key is claimed too.
+#[test]
+fn feed_key_is_unique_across_creators() {
+    use onair_core::{accounts as a, instruction as i};
+    let mut svm = new_svm();
+    let core = core_initialize(&mut svm);
+    let (_auth, feed) = register_creator(&mut svm);
+    let reg = |svm: &mut litesvm::LiteSVM, who: &Keypair, key: solana_pubkey::Pubkey| {
+        send(
+            svm,
+            &[ix(
+                CORE_ID,
+                a::RegisterCreator {
+                    authority: who.pubkey(),
+                    config: p::config(),
+                    creator: p::creator(&who.pubkey()),
+                    feed_key_claim: p::feed_key_claim(&key),
+                    system_program: SYSTEM_ID,
+                },
+                i::RegisterCreator { feed_key: key },
+            )],
+            who,
+            &[],
+        )
+    };
+    let victim_squatter = funded(&mut svm);
+    expect_fail(reg(&mut svm, &victim_squatter, feed.pubkey()));
+    // rotation onto a taken key fails; onto a free key works and frees the old one
+    let (auth2, feed2) = register_creator(&mut svm);
+    let rotate = |auth: solana_pubkey::Pubkey, old: solana_pubkey::Pubkey, k: solana_pubkey::Pubkey| {
+        ix(
+            CORE_ID,
+            a::SetFeedKey {
+                authority: auth,
+                creator: p::creator(&auth),
+                new_key_excluded: p::excluded(&k),
+                new_feed_key_claim: p::feed_key_claim(&k),
+                old_feed_key_claim: p::feed_key_claim(&old),
+                system_program: SYSTEM_ID,
+            },
+            i::SetFeedKey { new_key: k },
+        )
+    };
+    expect_fail(send(&mut svm, &[rotate(auth2.pubkey(), feed2.pubkey(), feed.pubkey())], &auth2, &[]));
+    let fresh = Keypair::new().pubkey();
+    ok(send(&mut svm, &[rotate(auth2.pubkey(), feed2.pubkey(), fresh)], &auth2, &[]));
+    assert!(svm.get_account(&p::feed_key_claim(&feed2.pubkey())).map(|a| a.lamports == 0).unwrap_or(true), "old claim closed");
+    // the freed key can be registered by someone else now
+    ok(reg(&mut svm, &victim_squatter, feed2.pubkey()));
+    // the house creator's feed key is claimed as well
+    let (_house, hfeed) = register_house(&mut svm, &core);
+    let late = funded(&mut svm);
+    expect_fail(reg(&mut svm, &late, hfeed.pubkey()));
 }

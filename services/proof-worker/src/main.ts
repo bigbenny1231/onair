@@ -2,12 +2,15 @@ import { address } from "@solana/kit";
 import type { ChainAdapter } from "./chain/adapter.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
 import { loadKeypairFile, SolanaChainAdapter } from "./chain/solana.js";
+import { solanaChainReader } from "./chain/calls.js";
+import { randomBytes } from "node:crypto";
 import { checkSourceUrl, loadConfig, type Config } from "./config.js";
 import { JsonLogger } from "./log.js";
 import { createProofServer } from "./server.js";
 import { FfmpegFrameSource } from "./sources/ffmpeg.js";
 import { IngressClient, IngressInput } from "livekit-server-sdk";
 import { LiveKitFrameSource, lkClients } from "./sources/livekit.js";
+import { PayerBudget } from "./budget.js";
 import { livekitIngress, rtmpIngress, StudioSessions, type StudioIngress } from "./studio.js";
 import type { FrameSource } from "./sources/types.js";
 import { CallStore, LocalDiskBlobStore } from "./store.js";
@@ -17,6 +20,8 @@ import { ProofWorker, type StreamSpec } from "./worker.js";
 export function sourceFactory(cfg: Config) {
   const lk = cfg.livekit ? lkClients(cfg.livekit.url, cfg.livekit.apiKey, cfg.livekit.apiSecret) : null;
   const portOf = new Map<string, number>();
+  // One secret per LiveKit stream: the listener only accepts a publisher that uses it in the RTMP path.
+  const keyOf = new Map<string, string>();
   const ffmpeg = (input: string, segmentsDir: string, extra: Partial<ConstructorParameters<typeof FfmpegFrameSource>[0]> = {}) =>
     new FfmpegFrameSource({
       input,
@@ -49,15 +54,18 @@ export function sourceFactory(cfg: Config) {
       if (port === undefined) throw new Error("no free RTMP listener port for another LiveKit stream");
       portOf.set(spec.streamId, port);
     }
-    const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamId}", spec.streamId);
+    let key = keyOf.get(spec.streamId);
+    if (!key) keyOf.set(spec.streamId, (key = randomBytes(18).toString("base64url").replace(/[-_]/g, "x")));
+    const fill = (t: string) => t.replaceAll("{port}", String(port)).replaceAll("{streamId}", spec.streamId).replaceAll("{streamKey}", key!);
     return new LiveKitFrameSource({
       room: spec.source.room,
       identity: spec.source.identity,
+      allowScreenShare: spec.source.allowScreenShare === true,
       rooms: lk.rooms,
       egress: lk.egress,
       listenUrl: fill(cfg.livekit.listenUrl),
       pushUrl: fill(cfg.livekit.pushUrl),
-      makeListener: (listenUrl) => ffmpeg(listenUrl, segmentsDir, { listen: true }),
+      makeListener: (listenUrl) => ffmpeg(listenUrl, segmentsDir, { listen: true, allowCidrs: cfg.livekit!.allowCidrs }),
     });
   };
 }
@@ -97,6 +105,8 @@ async function main() {
     makeSource: sourceFactory(cfg),
     logger,
     closeGraceMs: cfg.closeGraceMs,
+    callFrameRetentionMs: cfg.callFrameRetentionMs,
+    requireVerified: cfg.chain === "solana",
     clipSeconds: cfg.clipSeconds,
     ffmpegPath: cfg.ffmpegPath,
   });
@@ -120,11 +130,22 @@ async function main() {
       }, cfg.studio.livekitInput);
     } else ingress = rtmpIngress(cfg.studio.rtmp);
     const feedKeys = cfg.chain === "solana" ? (await Promise.all(cfg.feedKeypairs.map(loadKeypairFile))).map((k) => k.address as string) : [];
-    studio = new StudioSessions({ worker, ingress, feedKeys, coreProgram: address(cfg.studio.coreProgramId) });
+    studio = new StudioSessions({
+      worker, ingress, feedKeys, coreProgram: address(cfg.studio.coreProgramId),
+      audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits,
+      budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
+      // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays
+      ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),
+      chain: cfg.chain === "solana" ? solanaChainReader({ rpcUrl: cfg.rpcUrl!, coreProgramId: cfg.studio.coreProgramId, callsProgramId: cfg.studio.callsProgramId, commitment: cfg.commitment }) : undefined,
+    });
   }
 
+  const sweeper = setInterval(() => { void studio?.sweep(); void worker.pruneFrames().catch(() => undefined); }, 60_000);
+  sweeper.unref();
   const server = createProofServer(worker, store, cfg.token, logger, {
     studio,
+    trustProxy: cfg.trustProxy,
+    studioIpLimit: cfg.studio?.ipLimit,
     publicBase: cfg.publicBase,
     allowedSources: (src) => {
       const s = src as { kind: string; url?: string };
@@ -136,6 +157,7 @@ async function main() {
   const stop = async () => {
     logger.log("info", "proof worker stopping");
     if (repost) clearInterval(repost);
+    clearInterval(sweeper);
     server.close();
     await studio?.shutdown();
     await worker.shutdown();

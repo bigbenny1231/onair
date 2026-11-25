@@ -1,0 +1,457 @@
+/**
+ * Devnet bootstrap: initializes the protocol accounts after the seven Onair programs are deployed.
+ *
+ * It runs the same init sequence as the local bootstrap (src/dev/bootstrap.ts) and the protocol part of the
+ * local seed (src/dev/seed.ts: quorum registry and the four Play vaults with the Oracle and Tempo allowances,
+ * the Meteora DBC configs and onair_coins init_config), and skips what is demo data (PTS deposits into the
+ * vaults, the house market, perp and coin, the demo creator unless --demo-creator).
+ *
+ *   - Refuses unless the RPC is devnet (genesis hash). `--allow-local-test` lifts that, only for a 127.0.0.1 RPC.
+ *   - The deployer keypair (the programs' upgrade authority) is the admin; it is read from a file and never printed.
+ *     It pays for everything and funds the operational keys by SOL transfer (no airdrop).
+ *   - Operational keys (keeper, verdict key, house authority, house feed key, settler, three fee recipients unless
+ *     DEVNET_FEE_RECIPIENTS gives addresses, the quorum vault signers, the DBC config accounts) are generated in
+ *     memory and written to the key dir (mode 600) BEFORE any transaction, so a re-run after a partial failure
+ *     reuses them. Existing key files are never overwritten.
+ *   - Idempotent: a step whose account already exists is skipped.
+ *   - Only public addresses are printed or written to the JSON output.
+ *
+ * Environment:
+ *   DEVNET_RPC_URL             default https://api.devnet.solana.com
+ *   DEVNET_DEPLOYER_KEYPAIR    path to the deployer keypair JSON (required)
+ *   DEVNET_PUBKEYS             devnet/pubkeys.json (program ids and the expected deployer address); default the repo's
+ *   BOOTSTRAP_KEYS_DIR         directory for the private operational keys (required, created with mode 700)
+ *   BOOTSTRAP_OUT_JSON         path of the public output JSON (default <repo>/devnet/bootstrap.json)
+ *   DEVNET_FEE_RECIPIENTS      three comma-separated addresses (default: generated)
+ *   DEVNET_FUND_SOL            JSON {role: SOL} overriding the funding targets, e.g. {"keeper":2}
+ *   DEVNET_ALLOWANCE_PTS       JSON {oracle, tempo}: allowance caps in PTS (defaults 2000 Oracle -> markets and 1500 Tempo -> perps;
+ *                              the workflow reads the repo variable of the same name); the caps are one-off at init, raise them later
+ *                              with a quorum proposal, not by re-running
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { address, createKeyPairSignerFromBytes, generateKeyPairSigner, AccountRole, type Instruction, type KeyPairSigner } from "@solana/kit";
+import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
+import { base58Decode, base58Encode, BPF_LOADER_UPGRADEABLE, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_2022_PROGRAM, TOKEN_PROGRAM, u64le, type ProgramIds } from "../chain/onair-client.ts";
+import { DEFAULT_BLOCKING_MASK, OnairIx } from "../chain/onair-ix.ts";
+import { claimDaily, PTS } from "../dev/local.ts";
+import { HOUSE_CHANNELS, keypairJson } from "../dev/bootstrap.ts";
+import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, transferIx, VAULTS } from "../dev/seed.ts";
+
+export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+const LAMPORTS = 1_000_000_000;
+/** onair_calls set_house_params at the programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%, reveal grace 120 s), explicit so the numbers are on chain. */
+export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+
+/** onair_proof params::MARKET_VERDICT_LATEST_SECS (3 h), the default bound for a market verdict; set_market_verdict_secs accepts 0 or 1 h up to EXIT_DELAY - dispute window - 15 min. */
+export const MARKET_VERDICT_SECS = 3 * 3600;
+const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_markets", "onair_calls", "onair_perps", "onair_coins"] as const;
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+/** SOL each operational key is topped up to (a re-run tops up what was spent, never above). */
+export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
+export const DEFAULT_ALLOWANCE_PTS = { oracle: 2_000n, tempo: 1_500n };
+
+/**
+ * What --real-pool costs the deployer in SOL: each resolver wallet gets its stake plus 0.1 SOL for rent and fees, the house's Real bond is posted in wSOL, and 0.1 SOL is
+ * left for the deployer's own fees. 10 resolvers x (0.5 + 0.1) + 2 + 0.1 = 8.1 SOL with the defaults. An underfunded run stops at the first step it cannot fund; the next run resumes.
+ */
+export function realPoolCostSol(o: { resolvers?: number; stakeSol?: number; houseBondSol?: number } = {}): number {
+  return Math.round(((o.resolvers ?? 10) * ((o.stakeSol ?? 0.5) + 0.1) + (o.houseBondSol ?? 2) + 0.1) * 1e6) / 1e6;
+}
+
+export interface DevnetBootstrapOptions {
+  admin: KeyPairSigner;
+  keysDir: string;
+  /** Lets the run proceed on a non-devnet chain, only for a 127.0.0.1 / localhost RPC (tests). */
+  allowLocalTest?: boolean;
+  rpcUrl: string;
+  feeRecipients?: string[];
+  fundSol?: Partial<typeof DEFAULT_FUND_SOL>;
+  allowancePts?: Partial<typeof DEFAULT_ALLOWANCE_PTS>;
+  demoCreator?: boolean;
+  /**
+   * OFF by default (it spends real devnet SOL): stakes the Real resolver pool with `realPool.resolvers` (10) generated resolver keys at
+   * `stakeSol` (0.5) each and posts the house's Real bond (`houseBondSol`, 2) in wSOL, so Real mode can be exercised without manual steps.
+   * The resolver keys are written to the same ops key directory as every other key (mode 600, reused on a re-run, never printed).
+   * Needs realPoolCostSol() on the deployer on top of the usual funding: resolvers x (stakeSol + 0.1) + houseBondSol + 0.1 = 10 x 0.6 + 2 + 0.1 = 8.1 SOL by default.
+   * CLI: --real-pool. Each step is skipped once done, so a re-run only tops up what is missing.
+   */
+  realPool?: { resolvers?: number; stakeSol?: number; houseBondSol?: number };
+  repoRoot?: string;
+  log?: (s: string) => void;
+}
+
+export interface DevnetBootstrapResult {
+  cluster: "devnet" | "local-test";
+  programs: Record<string, string>;
+  admin: string;
+  keeper: string; verdictKey: string; house: string; houseFeed: string; settler: string; feeRecipients: string[];
+  /** The coins screening key (P5-12d): its own key, not the keeper's. On a chain whose coins config already named another, that one. */
+  screening: string;
+  houseCreator: string;
+  houseStreams: Record<string, string>;
+  vaults: Record<string, string>;
+  vaultSigners: Record<string, string[]>;
+  allowances: Record<string, { grantee: string; address: string }>;
+  dbcConfig: { play: string; real: string };
+  accounts: { config: Record<string, string>; created: string[]; skipped: string[] };
+  demoCreator?: { creator: string; stream: string };
+  /** Public addresses of the generated Real resolver keys (--real-pool); the keys themselves stay in the ops key directory. */
+  realPool?: Record<string, string>;
+}
+
+/** Writes keys under `dir` (mode 600), reusing a file that exists. Never overwrites. */
+class KeyStore {
+  readonly dir: string;
+  constructor(dir: string) { this.dir = dir; mkdirSync(dir, { recursive: true, mode: 0o700 }); }
+  path(name: string) { return join(this.dir, `${name}.json`); }
+  has(name: string) { return existsSync(this.path(name)); }
+  async get(name: string): Promise<KeyPairSigner> {
+    if (this.has(name)) return createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(this.path(name), "utf8")) as number[]), true);
+    const k = await generateKeyPairSigner(true);
+    writeFileSync(this.path(name), JSON.stringify(await keypairJson(k)), { mode: 0o600, flag: "wx" });
+    return k;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The program account's upgrade authority, read from its ProgramData account; null if not an upgradeable program. */
+export async function upgradeAuthority(client: OnairClient, programId: string): Promise<string | null> {
+  const prog = await client.fetchRaw(programId);
+  if (!prog || prog.owner !== BPF_LOADER_UPGRADEABLE || prog.data.length < 36 || prog.data[0] !== 2) return null;
+  const pd = await client.pda(BPF_LOADER_UPGRADEABLE, [base58Decode(programId)]);
+  const raw = await client.fetchRaw(pd);
+  if (!raw || raw.data.length < 45 || raw.data[0] !== 3) return null;
+  if (raw.data[12] !== 1) return "";
+  return base58Encode(raw.data.slice(13, 45));
+}
+
+export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOptions): Promise<DevnetBootstrapResult> {
+  const log = o.log ?? (() => {});
+  const { admin } = o;
+  const p = client.pdas;
+  const repoRoot = o.repoRoot ?? REPO;
+
+  // ---- guard: devnet only
+  const local = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(o.rpcUrl);
+  const genesis = String(await client.rpc.getGenesisHash().send());
+  if (genesis === MAINNET_GENESIS) throw new Error("refusing: this RPC is Solana mainnet");
+  if (genesis !== DEVNET_GENESIS) {
+    if (!(o.allowLocalTest && local)) throw new Error(`refusing: RPC genesis ${genesis} is not devnet (the test override only works for a 127.0.0.1 RPC)`);
+    log("TEST MODE: local validator, devnet guard bypassed by --allow-local-test");
+  } else if (o.allowLocalTest) {
+    throw new Error("--allow-local-test is for a local validator, not devnet");
+  }
+  const cluster = genesis === DEVNET_GENESIS ? "devnet" as const : "local-test" as const;
+
+  // ---- programs exist and the deployer is their upgrade authority (the init gates require it)
+  for (const name of ONAIR_PROGRAMS) {
+    const auth = await upgradeAuthority(client, client.ids[name]);
+    if (auth === null) throw new Error(`${name} (${client.ids[name]}) is not deployed as an upgradeable program on this cluster`);
+    if (auth !== admin.address) throw new Error(`${name} upgrade authority is ${auth || "none"}, not the deployer ${admin.address}`);
+  }
+  if (!(await client.fetchRaw(SEED_PROGRAMS.dbc))) throw new Error(`Meteora DBC (${SEED_PROGRAMS.dbc}) is not on this cluster`);
+  log("programs present, deployer is the upgrade authority");
+
+  // ---- keys: all generated (or loaded) and persisted before any transaction
+  const ks = new KeyStore(o.keysDir);
+  const has = async (addr: string) => { const r = await client.fetchRaw(addr); return !!r && r.data.length > 0; };
+  const roles = ["keeper", "verdict", "house", "houseFeed", "settler"] as const; // screening is separate: older key sets lack it
+  if ((await has(await p.core.config())) && !roles.some((r) => ks.has(r))) {
+    throw new Error(`core is already initialized but ${o.keysDir} holds no operational keys: restore devnet/ops-keys.enc into it first (a fresh key set would not match the on-chain config)`);
+  }
+  const [keeper, verdictKey, house, houseFeed, settler] = (await Promise.all(roles.map((r) => ks.get(r)))) as [KeyPairSigner, KeyPairSigner, KeyPairSigner, KeyPairSigner, KeyPairSigner];
+  let feeRecipients: string[];
+  if (o.feeRecipients?.length) {
+    if (o.feeRecipients.length !== 3) throw new Error("feeRecipients needs exactly 3 addresses");
+    feeRecipients = o.feeRecipients.map((a) => address(a));
+  } else feeRecipients = (await Promise.all([0, 1, 2].map((i) => ks.get(`feeRecipient${i}`)))).map((k) => k.address);
+  const vaultSigners: Record<string, KeyPairSigner[]> = {};
+  for (const v of VAULTS) vaultSigners[v.id] = await Promise.all(Array.from({ length: v.quorum[1] }, (_, i) => ks.get(`vault_${v.id}_${i}`)));
+  const dbcCfg = { play: await ks.get("dbcConfigPlay"), real: await ks.get("dbcConfigReal") };
+  // P5-12d: the screening attestations are signed by their own key (the keeper's must not double as the screening authority).
+  const screeningKey = await ks.get("screening");
+  const demo = o.demoCreator ? { auth: await ks.get("demoCreator"), feed: await ks.get("demoCreatorFeed") } : null;
+  log(`keys ready in ${o.keysDir}`);
+
+  const created: string[] = [];
+  const skipped: string[] = [];
+  /** Runs `fn` unless `marker` already exists; retries a dropped or expired send (the marker is re-checked each time). */
+  const step = async (label: string, marker: string | (() => Promise<boolean>), fn: () => Promise<unknown>) => {
+    const done = typeof marker === "string" ? () => has(marker) : marker;
+    for (let attempt = 1; ; attempt++) {
+      if (await done()) { skipped.push(label); log(`exists, skipped: ${label}`); return; }
+      try { await fn(); created.push(label); log(`done: ${label}`); return; }
+      catch (e) {
+        const permanent = (e as { permanent?: boolean }).permanent !== false && (e as { code?: number }).code !== undefined;
+        if (permanent || attempt >= 4) throw new Error(`${label}: ${(e as Error).message}`);
+        log(`retrying ${label} (${(e as Error).message.slice(0, 120)})`);
+        await sleep(1500 * attempt);
+      }
+    }
+  };
+
+  // ---- fund the operational keys from the deployer (a top-up to the target, so a re-run sends nothing extra)
+  const fund = { ...DEFAULT_FUND_SOL, ...o.fundSol };
+  const targets: [string, string, number][] = [
+    ["keeper", keeper.address, fund.keeper!], ["settler", settler.address, fund.settler!], ["house", house.address, fund.house!],
+    ["verdict", verdictKey.address, fund.verdict!], ["houseFeed", houseFeed.address, fund.houseFeed!], ["screening", screeningKey.address, fund.screening!],
+    ["vault oracle proposer", vaultSigners.oracle![0]!.address, fund.vaultProposer!], ["vault tempo proposer", vaultSigners.tempo![0]!.address, fund.vaultProposer!],
+  ];
+  if (demo) targets.push(["demo creator", demo.auth.address, fund.demoCreator!]);
+  const balanceOf = async (a: string) => BigInt((await client.rpc.getBalance(address(a)).send()).value);
+  const owed = [];
+  for (const [label, a, sol] of targets) {
+    const want = BigInt(Math.round(sol * LAMPORTS));
+    const have = await balanceOf(a);
+    if (have < want) owed.push({ label, a, amount: want - have });
+  }
+  const need = owed.reduce((n, x) => n + x.amount, 0n);
+  const reserve = BigInt(2 * LAMPORTS); // account rent for the init sequence, DBC configs, fees
+  const adminBal = await balanceOf(admin.address);
+  if (adminBal < need + reserve) throw new Error(`deployer has ${Number(adminBal) / LAMPORTS} SOL, needs about ${Number(need + reserve) / LAMPORTS} (funding ${Number(need) / LAMPORTS} + ${Number(reserve) / LAMPORTS} reserve): fund it at https://faucet.solana.com`);
+  for (const x of owed) {
+    const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(x.amount), 4);
+    await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(x.a), role: AccountRole.WRITABLE }], data } as Instruction], { payer: admin });
+    log(`funded ${x.label} ${x.a} with ${Number(x.amount) / LAMPORTS} SOL`);
+  }
+  if (!owed.length) log("operational keys already funded");
+
+  // ---- core
+  const ids = client.ids;
+  const ptsMint = await p.core.ptsMint();
+  await step("core.initialize", await p.core.config(), async () =>
+    client.send([await client.ix("onair_core", "initialize", { calls_program: ids.onair_calls, proof_program: ids.onair_proof, exposure_cap_bps: 8000 }, { admin })]));
+  for (const mode of [0, 1]) {
+    await step(`core.init_mode_vaults(${mode})`, await p.core.bondVault(mode), async () =>
+      client.send([await client.ix("onair_core", "init_mode_vaults", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, bond_vault: await p.core.bondVault(mode), dispute_pool: await p.core.disputePool(mode) })]));
+  }
+  await step("core.init_pass_mint", await p.core.passMint(), async () =>
+    client.send([await client.ix("onair_core", "init_pass_mint", {}, { admin, token_2022_program: TOKEN_2022_PROGRAM })]));
+
+  // ---- proof
+  await step("proof.initialize", await p.proof.config(), async () =>
+    client.send([await client.ix("onair_proof", "initialize", { verdict_key: verdictKey.address }, { admin, pts_mint: ptsMint })]));
+  for (const mode of [0, 1]) {
+    await step(`proof.init_escrow(${mode})`, await p.proof.escrow(mode), async () =>
+      client.send([await client.ix("onair_proof", "init_escrow", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, escrow: await p.proof.escrow(mode) })]));
+  }
+
+  await step("proof.init_real_pool", await p.proof.registryReal(), async () =>
+    client.send([await client.ix("onair_proof", "init_real_pool", {}, { admin })]));
+  // R3-9: how late after a market's end a non-VOID verdict may still be written. The default (3 h) is written explicitly so the value on chain is
+  // the one the runbook states; a later admin change (a non-zero value) is never overwritten by a re-run.
+  await step("proof.set_market_verdict_secs", async () => {
+    const cfg = await client.account<{ market_verdict_secs: bigint | number | string }>("onair_proof", await p.proof.config(), "ProofConfig");
+    return !!cfg && BigInt(cfg.market_verdict_secs) !== 0n;
+  }, async () => client.send([await client.ix("onair_proof", "set_market_verdict_secs", { secs: MARKET_VERDICT_SECS }, { admin })]));
+
+  // ---- calls
+  await step("calls.init_config", await p.calls.config(), async () =>
+    client.send([await client.ix("onair_calls", "init_config", { keeper: keeper.address, fee_recipients: feeRecipients }, { admin })]).then(async () => {
+      // P1 round 2 (N3 / N4 / N8): the house exposure caps and the reveal grace, written explicitly in the same step (a fresh CallsConfig only; the
+      // layout grew, so a config from the previous build is created again, never migrated).
+      await client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]);
+    }));
+  for (const mode of [0, 1]) {
+    await step(`calls.init_treasury(${mode})`, await p.calls.treasury(mode), async () =>
+      client.send([await client.ix("onair_calls", "init_treasury", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM })]));
+  }
+
+  // ---- house creator and its three streams (ids 0, 1, 2 under the house authority, Play mode)
+  const houseCreator = await p.core.creator(house.address);
+  await step("core.register_house_creator", houseCreator, async () =>
+    client.send([await client.ix("onair_core", "register_house_creator", { feed_key: houseFeed.address }, { admin, house_authority: house })]));
+  const houseStreams: Record<string, string> = {};
+  for (const [i, ch] of HOUSE_CHANNELS.entries()) {
+    houseStreams[ch] = await p.calls.stream(house.address, i);
+    await step(`calls.create_stream(house ${ch})`, houseStreams[ch], async () =>
+      client.send([await client.ix("onair_calls", "create_stream", { id: BigInt(i), mode: 0, coin_mint: null, label: "" }, { authority: house, treasury: await p.calls.treasury(0) })]));
+  }
+
+  // ---- N10: the house bond (house calls refuse to open without one, HouseBondRequired) and the Real resolver pool registry + wSOL
+  // stake vault. The house bond here is five throwaway funders' daily claims (5,000 PTS); the Real pool is
+  // staked by 10+ resolvers at 0.5 SOL each (resolver wallets, not this script) and the house's Real bond is posted by the house
+  // authority with wSOL: both need SOL the deployer does not hand out, so they are operator steps.
+  // The house wallet is on the excluded list (it may not claim PTS itself), so throwaway funder wallets claim their daily 1,000 PTS and pass it on: five
+  // of them make the 5,000 PTS Play bond (exposure cap 4,000: the seeds of house calls and the players' stakes fit under the default house limits). The funders
+  // are generated here and never stored: they hold PTS for one transaction. A re-run sees the bond and sends nothing.
+  const housePts = await client.ata(house.address, ptsMint);
+  const HOUSE_BOND = 5_000n * PTS;
+  await step("core.post_bond(house)", async () => {
+    const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
+    return !!c && BigInt(c.bond[0] ?? 0) >= HOUSE_BOND;
+  }, async () => {
+    const ata = await ensureAtaIx(client, admin, house.address, ptsMint);
+    await client.send([ata.ix]);
+    for (let i = 0; i < 5; i++) {
+      const funder = await generateKeyPairSigner(true);
+      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(30_000_000n), 4); // fees and the funder's own PTS token account rent
+      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: funder.address, role: AccountRole.WRITABLE }], data } as Instruction]);
+      const from = await claimDaily(client, funder);
+      await client.send([transferIx(from, housePts, funder, 1_000n * PTS)]);
+    }
+    await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: HOUSE_BOND }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]);
+  });
+
+  // ---- optional (--real-pool): the Real resolver pool and the house's Real bond (N10). Spends devnet SOL: off unless asked for.
+  const realPoolKeys: Record<string, string> = {};
+  if (o.realPool) {
+    log(`--real-pool: needs about ${realPoolCostSol(o.realPool)} SOL on the deployer on top of the usual funding`);
+    const n = o.realPool.resolvers ?? 10;
+    const stake = BigInt(Math.round((o.realPool.stakeSol ?? 0.5) * LAMPORTS));
+    const bondLamports = BigInt(Math.round((o.realPool.houseBondSol ?? 2) * LAMPORTS));
+    const wsolIxs = async (wallet: KeyPairSigner, amount: bigint) => {
+      const { ix: createAta, ata } = await ensureAtaIx(client, wallet, wallet.address, NATIVE_MINT);
+      const tdata = new Uint8Array(12); tdata.set([2, 0, 0, 0]); tdata.set(u64le(amount), 4);
+      const transfer = { programAddress: SYSTEM_PROGRAM, accounts: [{ address: wallet.address, role: AccountRole.WRITABLE_SIGNER, signer: wallet }, { address: ata, role: AccountRole.WRITABLE }], data: tdata } as Instruction;
+      const sync = { programAddress: TOKEN_PROGRAM, accounts: [{ address: ata, role: AccountRole.WRITABLE }], data: Uint8Array.of(17) } as Instruction; // SyncNative
+      return { ixs: [createAta, transfer, sync], ata };
+    };
+    const topUp = async (label: string, who: string, want: bigint) => {
+      const have = BigInt((await client.rpc.getBalance(address(who)).send()).value);
+      if (have >= want) return;
+      const adminLeft = BigInt((await client.rpc.getBalance(admin.address).send()).value);
+      if (adminLeft < want - have + BigInt(LAMPORTS / 10)) throw new Error(`deployer has ${Number(adminLeft) / LAMPORTS} SOL, cannot fund ${label} (--real-pool needs about ${realPoolCostSol(o.realPool)} SOL in all: ${n} x ${Number(stake) / LAMPORTS + 0.1} + ${Number(bondLamports) / LAMPORTS} + 0.1)`);
+      const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(want - have), 4);
+      await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: address(who), role: AccountRole.WRITABLE }], data } as Instruction]);
+      log(`funded ${label} ${who} with ${Number(want - have) / LAMPORTS} SOL`);
+    };
+    for (let i = 0; i < n; i++) {
+      const name = `resolver-real-${i}`;
+      const wallet = await ks.get(name);
+      realPoolKeys[name] = wallet.address;
+      await step(`proof.stake_resolver_real[${i}]`, await p.proof.resolverReal(wallet.address), async () => {
+        await topUp(name, wallet.address, stake + BigInt(LAMPORTS / 10)); // the stake plus rent for the profile, resolver and token accounts and fees
+        // A resolver needs a Profile (claim_daily makes it), the eligibility pass and Silver reputation, both from the core admin (the deployer).
+        if (!(await has(await p.core.profile(wallet.address)))) await claimDaily(client, wallet);
+        await client.send([
+          await client.ix("onair_core", "issue_pass", {}, { admin, wallet: wallet.address, pass_mint: await p.core.passMint() }),
+          await client.ix("onair_core", "update_reputation", { delta: 500 }, { authority: admin, profile: await p.core.profile(wallet.address) }),
+        ]);
+        const { ixs } = await wsolIxs(wallet, stake);
+        await client.send([...ixs, await client.ix("onair_proof", "stake_resolver_real", {}, { wallet, from: await client.ata(wallet.address, NATIVE_MINT), registry: await p.proof.registryReal(), stake_vault: await p.proof.stakeVaultReal() })], { payer: wallet });
+      });
+    }
+    await step("core.post_bond(house, real)", async () => {
+      const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
+      return !!c && BigInt(c.bond[1] ?? 0) >= bondLamports;
+    }, async () => {
+      await topUp("house (real bond)", house.address, bondLamports + BigInt(LAMPORTS / 10));
+      const { ixs, ata } = await wsolIxs(house, bondLamports);
+      await client.send([...ixs, await client.ix("onair_core", "post_bond", { mode: 1, amount: bondLamports }, { authority: house, from: ata, bond_vault: await p.core.bondVault(1) })], { payer: house });
+    });
+  }
+
+  // ---- quorum vaults: registry, the four Play vaults, Oracle -> markets and Tempo -> perps allowances
+  await step("vaults.init_registry", await p.vaults.registry(), async () =>
+    client.send([await client.ix("quorum_vaults", "init_registry", {}, { admin })]));
+  const vaults: Record<string, string> = {};
+  for (const v of VAULTS) {
+    vaults[v.id] = await p.vaults.vault(v.kind, 0);
+    await step(`vaults.initialize_vault(${v.id})`, vaults[v.id]!, async () =>
+      client.send([await client.ix("quorum_vaults", "initialize_vault", {
+        vault_kind: v.kind, mode: 0, signers: vaultSigners[v.id]!.map((s) => s.address), policy: { withdraw_delay: 3600n, deposit_cap: 0n, max_mark_step_bps: 200, proposal_ttl: 3600n },
+      }, { admin, vault: vaults[v.id]!, mint: ptsMint, token_program: TOKEN_PROGRAM })]));
+  }
+  const caps = { ...DEFAULT_ALLOWANCE_PTS, ...o.allowancePts };
+  const allowances: DevnetBootstrapResult["allowances"] = {};
+  for (const [vid, grantee, cap] of [["oracle", ids.onair_markets, caps.oracle], ["tempo", ids.onair_perps, caps.tempo]] as const) {
+    const v = VAULTS.find((x) => x.id === vid)!;
+    const allowance = await p.vaults.allowance(vaults[vid]!, grantee);
+    allowances[vid] = { grantee, address: allowance };
+    await step(`vaults.set_allowance(${vid} -> ${grantee === ids.onair_markets ? "onair_markets" : "onair_perps"})`, allowance, () =>
+      setAllowance(client, admin, vaults[vid]!, vaultSigners[vid]!, v.quorum[0], grantee, cap * PTS));
+  }
+
+  // ---- coins: DBC configs (Play quoted in PTS, Real in wrapped SOL), then onair_coins init_config
+  const dbcIdl = JSON.parse(readFileSync(`${repoRoot}/idls/dbc.json`, "utf8")) as Idl;
+  const dbc = new IdlCodec({ ...dbcIdl, address: SEED_PROGRAMS.dbc });
+  const curveFile = JSON.parse(readFileSync(`${repoRoot}/scripts/chain/dbc-config.json`, "utf8"));
+  const feeClaimer = await client.pda("onair_coins", ["fee_claimer"]);
+  const eventAuthority = await client.pda(SEED_PROGRAMS.dbc, ["__event_authority"]);
+  for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
+    await step(`dbc.create_config(${mode})`, dbcCfg[mode].address, () =>
+      createDbcConfig(client, { dbc, config: dbcCfg[mode], quote, admin, feeClaimer, eventAuthority, curveFile, mode }));
+  }
+  await step("coins.init_config", await client.pda("onair_coins", ["coins_config"]), async () =>
+    client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
+      params: {
+        screening_key: screeningKey.address, keeper: keeper.address, dbc_config: [dbcCfg.play.address, dbcCfg.real.address], quote_mint: [ptsMint, NATIVE_MINT],
+        ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
+        min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n, blocking_risk_mask: DEFAULT_BLOCKING_MASK,
+      },
+    }, { admin }), [dbcCfg.play.address, dbcCfg.real.address])], { computeUnits: 400_000 }));
+
+  // ---- optional demo creator (a creator with a feed key, 1,000 points of bond and one Play stream)
+  let demoCreator: DevnetBootstrapResult["demoCreator"];
+  if (demo) {
+    const creator = await p.core.creator(demo.auth.address);
+    const creatorStream = await p.calls.stream(demo.auth.address, 0);
+    await step("core.register_creator(demo)", creator, async () =>
+      client.send([await client.ix("onair_core", "register_creator", { feed_key: demo.feed.address }, { authority: demo.auth })]));
+    // Three steps with their own markers, so a run that failed between two of them resumes where it stopped (claim_daily can be done
+    // once a day: repeating it after a later failure would fail the whole re-run, P5-12g).
+    const demoPts = await client.ata(demo.auth.address, ptsMint);
+    await step("core.claim_daily(demo)", demoPts, () => claimDaily(client, demo.auth));
+    await step("core.post_bond(demo)", async () => {
+      const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", creator, "Creator");
+      return !!c && BigInt(c.bond[0] ?? 0) >= 1_000n * PTS;
+    }, async () => client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: 1_000n * PTS }, { authority: demo.auth, from: demoPts, bond_vault: await p.core.bondVault(0) })]));
+    await step("calls.create_stream(demo creator)", creatorStream, async () =>
+      client.send([await client.ix("onair_calls", "create_stream", { id: 0n, mode: 0, coin_mint: null, label: "" }, { authority: demo.auth, treasury: await p.calls.treasury(0) })]));
+    demoCreator = { creator, stream: creatorStream };
+  }
+
+  // A chain whose coins config exists already names the screening key it was initialized with: report that one, not a fresh file.
+  const coinsCfg = await client.account<{ screening_key?: string }>("onair_coins", await client.pda("onair_coins", ["coins_config"]), "CoinsConfig").catch(() => null);
+  const screening = coinsCfg?.screening_key && coinsCfg.screening_key !== screeningKey.address ? coinsCfg.screening_key : screeningKey.address;
+  if (screening !== screeningKey.address) log(`coins config names the older screening key ${screening}; ${o.keysDir}/screening.json is not the one on chain`);
+  return {
+    cluster,
+    screening,
+    programs: Object.fromEntries(ONAIR_PROGRAMS.map((n) => [n, ids[n]])),
+    admin: admin.address, keeper: keeper.address, verdictKey: verdictKey.address, house: house.address, houseFeed: houseFeed.address, settler: settler.address, feeRecipients,
+    houseCreator, houseStreams, vaults,
+    vaultSigners: Object.fromEntries(Object.entries(vaultSigners).map(([k, v]) => [k, v.map((s) => s.address)])),
+    allowances, dbcConfig: { play: dbcCfg.play.address, real: dbcCfg.real.address },
+    accounts: {
+      config: { core: await p.core.config(), proof: await p.proof.config(), calls: await p.calls.config(), coins: await client.pda("onair_coins", ["coins_config"]), vaultRegistry: await p.vaults.registry(), ptsMint, passMint: await p.core.passMint() },
+      created, skipped,
+    },
+    ...(demoCreator ? { demoCreator } : {}),
+    ...(o.realPool ? { realPool: realPoolKeys } : {}),
+  };
+}
+
+/* ---------------- CLI ---------------- */
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const must = (k: string) => { const v = process.env[k]; if (!v) throw new Error(`${k} is required`); return v; };
+  const rpcUrl = process.env.DEVNET_RPC_URL ?? "https://api.devnet.solana.com";
+  const allowLocalTest = args.includes("--allow-local-test");
+  let programIds: ProgramIds | undefined;
+  const pubkeysPath = process.env.DEVNET_PUBKEYS ?? (allowLocalTest ? undefined : join(REPO, "devnet/pubkeys.json"));
+  const pubkeys = pubkeysPath ? (JSON.parse(readFileSync(pubkeysPath, "utf8")) as Record<string, string>) : undefined;
+  if (pubkeys) programIds = Object.fromEntries(ONAIR_PROGRAMS.map((n) => [n, pubkeys[n]!]));
+  const admin = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(must("DEVNET_DEPLOYER_KEYPAIR"), "utf8")) as number[]), true);
+  if (pubkeys && admin.address !== pubkeys.deployer) throw new Error(`the deployer keypair is ${admin.address}, devnet/pubkeys.json says ${pubkeys.deployer}`);
+  const outJson = process.env.BOOTSTRAP_OUT_JSON ?? join(REPO, "devnet/bootstrap.json");
+  const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}) });
+  const result = await bootstrapDevnet(client, {
+    admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
+    realPool: args.includes("--real-pool") ? {} : undefined,
+    feeRecipients: process.env.DEVNET_FEE_RECIPIENTS?.split(",").map((s) => s.trim()).filter(Boolean),
+    fundSol: process.env.DEVNET_FUND_SOL ? JSON.parse(process.env.DEVNET_FUND_SOL) : undefined,
+    allowancePts: process.env.DEVNET_ALLOWANCE_PTS ? Object.fromEntries(Object.entries(JSON.parse(process.env.DEVNET_ALLOWANCE_PTS) as Record<string, number>).map(([k, v]) => [k, BigInt(v)])) : undefined,
+    log: (s) => console.log(`bootstrap: ${s}`),
+  });
+  mkdirSync(dirname(outJson), { recursive: true });
+  writeFileSync(outJson, JSON.stringify(result, null, 2) + "\n");
+  console.log(`bootstrap: ${result.accounts.created.length} steps done, ${result.accounts.skipped.length} already existed; public addresses in ${outJson}`);
+}

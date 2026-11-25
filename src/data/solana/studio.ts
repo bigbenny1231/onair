@@ -9,10 +9,11 @@
  * services/agents/src/studio.ts; the Bridge status this reads is GET {relay}/bridges/:feedKey ->
  * { connected, game?, lastEventAt? }.
  */
-import { actions, CALL_PHASE, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
-import type { CreatorDispute, HostCall, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
+import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Mode, ShowPack, Side } from "../types";
+import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
 import type { StudioPort } from "./studioPort";
 
 export interface StudioDeps {
@@ -20,12 +21,24 @@ export interface StudioDeps {
   mode: { get(): Mode; subscribe(cb: () => void): Unsub };
   /** Proof worker base (its /studio routes). */
   proofUrl: string;
+  /** The proof worker's PROOF_STUDIO_AUDIENCE: signed into every request to it as "aud" so a captured request cannot be replayed at another worker. */
+  audience?: string;
+  /** Audience signed into the agents service's screen_coin request (AGENTS_STUDIO_AUDIENCE); omitted when unset. */
+  agentsAudience?: string;
+  /** Indexer base: where the host console publishes a call's question text (signed, POST /v1/questions). */
+  indexerUrl?: string;
   /** Agents base (its /studio/screen-coin route); unset = coin launch is refused with a clear message. */
   agentsUrl?: string;
   /** Bridge relay HTTP base; unset = Bridge status comes from the chain only. */
   relayUrl?: string;
   /** Prefix for the coin metadata uri (the uri is screened and bound on chain; empty by default). */
   coinUriBase?: string;
+  /** Feed keys this build trusts the proof worker to sign frame roots with (VITE_PROOF_FEED_KEYS). With none, the worker must be reached over this origin, https or loopback. */
+  feedKeyPins?: string[];
+  /** The stable app id in the pack key message (VITE_PACK_APP_ID, default "onair"). Never change it after launch: packs sealed under one id open only with it. */
+  packAppId?: string;
+  /** Origins an older (v2) pack may have been sealed on besides this page's own (VITE_PACK_ORIGINS, comma separated): preview URLs, www and apex, localhost. */
+  packOrigins?: string[];
   fetch?: typeof fetch;
   now?: () => number;
   pollMs?: number;
@@ -33,6 +46,8 @@ export interface StudioDeps {
 }
 
 export const STUDIO_DOMAIN = "onair-studio-v1";
+/** Domain of the signed question metadata the indexer accepts (services/indexer/src/api.ts). */
+export const QUESTION_META_DOMAIN = "onair-question-meta-v1";
 const enc = new TextEncoder();
 const hex = (b: ArrayLike<number>) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const unhex = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
@@ -51,11 +66,17 @@ const LAPSE_SECS = 6 * 3600;
 /** onair_proof dispute_status::LAPSED (wave 1d): the verdict stands and the bond went back. */
 const DISPUTE_LAPSED = 3;
 
+/** A same-origin path, https, or a loopback address: where a MITM cannot put its own answers in. */
+export function trustedChannel(url: string): boolean {
+  if (url.startsWith("/") && !url.startsWith("//")) return true;
+  try { const u = new URL(url); return u.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname); } catch { return false; }
+}
+
 /** A Studio request body: the exact signed message and its Ed25519 signature (hex). */
-export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now()) {
+export async function signStudio(port: StudioPort, action: string, payload: Record<string, unknown>, nowMs = Date.now(), aud?: string) {
   const authority = port.owner();
   if (!authority) throw new Error("Connect a wallet first");
-  const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, authority, ts: Math.floor(nowMs / 1000), payload });
+  const message = JSON.stringify({ domain: STUDIO_DOMAIN, action, ...(aud !== undefined ? { aud } : {}), authority, ts: Math.floor(nowMs / 1000), payload });
   const signature = hex(await port.signMessage(enc.encode(message)));
   return { message, signature };
 }
@@ -82,6 +103,23 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const set = (p: Partial<StudioState>) => { st = { ...st, ...p }; emit(); };
   let workerKeys: string[] | undefined;
   let streamKey: string | undefined;
+  /** The worker's payer and per-call fee (GET /studio/config): a creator without a real bond prepays its calls' frame proofs to it. */
+  let feeInfo: { payer: string; callFeeLamports: number; minBondLamports: number } | undefined;
+  /** Calls the worker did not register because this creator has no bond and no prepaid credit; they are registered after payFrameFees(). */
+  /** ZR5 (M4): the frame-fee payment that was sent and not yet credited, per wallet (browser storage; blocked storage just means no memory of it). */
+  const pendingFeeKey = (owner: string) => `onair.studio.pending-fee.v1.${owner}`;
+  const readPendingFee = (owner: string): { sig: string; calls: number; at: number } | undefined => {
+    try {
+      const raw = storage?.getItem(pendingFeeKey(owner));
+      if (!raw) return undefined;
+      const v = JSON.parse(raw) as { sig?: unknown; calls?: unknown; at?: unknown };
+      return typeof v.sig === "string" && v.sig && Number.isSafeInteger(v.calls) && (v.calls as number) > 0 ? { sig: v.sig, calls: v.calls as number, at: Number(v.at) || 0 } : undefined;
+    } catch { return undefined; }
+  };
+  const writePendingFee = (owner: string, v: { sig: string; calls: number; at: number } | null) => {
+    try { storage?.setItem(pendingFeeKey(owner), v ? JSON.stringify(v) : ""); } catch { /* storage blocked: the payment is still reported with its signature */ }
+  };
+  const unfunded = new Map<string, { openAt: number; lockAt: number; watchEndsAt: number }>();
 
   async function json<T>(url: string, init?: RequestInit): Promise<T> {
     const r = await http(url, init);
@@ -92,10 +130,59 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const post = <T>(url: string, body: unknown) => json<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
+
+  /**
+   * Posts open_call to the proof worker. A creator without a real bond is not covered by the worker's payer (`credit_required`): the call is kept in
+   * `unfunded` and the host console offers to prepay its frame fee (payFrameFees), instead of the call silently having no frame proof.
+   */
+  async function postOpenCall(callId: string, window: { openAt: number; lockAt: number; watchEndsAt: number }) {
+    if (!streamKey) return;
+    try {
+      await post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId, ...window }, now(), d.audience));
+      unfunded.delete(callId);
+    } catch (e) {
+      if (/credit_required/.test(errText(e))) { unfunded.set(callId, window); void workerConfig().catch(() => undefined).then(() => showEmit()); showEmit(); }
+    }
+  }
+  /** Tell the proof worker about a call on the creator's session so its frames are hashed and rooted (best effort: the call itself is already on chain). */
+  async function registerWithWorker(callId: string) {
+    if (!streamKey) return;
+    const c = await port.call(callId);
+    if (c) await postOpenCall(callId, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
+  }
+
+  /**
+   * Publish a call's question text (and a Bridge template and params when the question has them) to the indexer, signed by the
+   * creator's wallet. The relay hands a creator's call to their Bridge only once the indexer has it. The indexer answers 409
+   * until it has indexed the call, so this retries a few times; failures are not shown (the call itself is already on chain).
+   */
+  async function publishQuestion(stream: string, q: { q: string; template?: string; params?: Record<string, unknown> }) {
+    if (!d.indexerUrl) return false;
+    const authority = port.owner(); if (!authority) return false;
+    const message = JSON.stringify({ domain: QUESTION_META_DOMAIN, authority, stream, questionHash: hex(await actions.proof.questionHash(q.q)), text: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}), ts: Math.floor(now() / 1000) });
+    const body = JSON.stringify({ message, signature: hex(await port.signMessage(enc.encode(message))) });
+    for (let i = 0; i < 6; i++) {
+      const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/questions`, { method: "POST", headers: { "content-type": "application/json" }, body });
+      if (r.status !== 409) return r.ok;
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+    return false;
+  }
+  /**
+   * Publish a fund title or a vote question to the agents' public text store (POST /studio/text, signed by the wallet): the chain keeps only
+   * its sha256, and every viewer reads the words back from GET /text/:hash. Throws when it is not stored, so the launch stops BEFORE any
+   * transaction (a challenge nobody can read is not worth the fee).
+   */
+  async function publishText(text: string) {
+    if (!d.agentsUrl) throw new Error("Challenges and holder votes publish their wording through the agents service (set VITE_AGENTS_URL). Nothing was opened.");
+    try { await post(`${d.agentsUrl.replace(/\/$/, "")}/studio/text`, await signStudio(port, "publish_text", { text }, now(), d.agentsAudience)); }
+    catch (e) { throw new Error(`The wording could not be published (${errText(e)}). Nothing was opened.`); }
+  }
   async function workerConfig() {
     if (!workerKeys) {
-      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/config`);
+      const c = await json<{ feedKeys: string[]; ingest: "livekit" | "rtmp"; payer?: string; callFeeLamports?: number; minBondLamports?: number }>(`${d.proofUrl}/studio/config`);
       workerKeys = c.feedKeys;
+      if (c.payer) feeInfo = { payer: c.payer, callFeeLamports: Number(c.callFeeLamports ?? 0), minBondLamports: Number(c.minBondLamports ?? 0) };
     }
     return workerKeys;
   }
@@ -115,14 +202,15 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     const md = mode.get();
     const [c, params, stream] = await Promise.all([port.creator(owner), port.coreParams(), port.stream(owner, md)]);
     if (!workerKeys) await workerConfig().catch(() => undefined);
-    if (!c) { set({ registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
+    const coinSym = (await port.coinOf(owner).catch(() => undefined))?.symbol;
+    if (!c) { set({ coinSym, registered: false, bond: 0, exposure: 0, exposureCap: 0, bondMode: md, streamAddress: stream?.address, bridgeStatus: { state: "no-key", via: "chain" } }); return; }
     const bond = toSolEq(md, c.bond[md]);
     const exposure = toSolEq(md, c.exposure[md]);
     const capBps = params?.exposureCapBps ?? 8000;
     const cooldownEndsAt = (c.lastExposureAt + (params?.bondCooldown ?? 0)) * 1000;
     const free = c.exposure[md] === 0n && c.disputesOpen === 0 && now() >= cooldownEndsAt;
     set({
-      registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
+      coinSym, registered: true, bondMode: md, bond, exposure, exposureCap: (bond * capBps) / 10_000, cooldownEndsAt, disputesOpen: c.disputesOpen,
       withdrawable: free ? bond : 0, feedKey: c.feedKey, streamAddress: stream?.address, bridgeStatus: await bridgeStatus(c.feedKey),
       ingest: st.ingest ? { ...st.ingest, frameRoots: (workerKeys ?? []).includes(c.feedKey) } : st.ingest,
     });
@@ -149,25 +237,28 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     state: () => st,
     subscribe(cb) { subs.add(cb); quietRefresh(); watch(); return () => { subs.delete(cb); if (!subs.size && timer) { clearInterval(timer); timer = undefined; } }; },
 
-    async goLive() {
+    async goLive(opts) {
       const owner = await ensureOwner();
       const md = mode.get();
       const keys = await workerConfig().catch((e) => { throw new Error(`The proof worker is not reachable (${errText(e)})`); });
       const c = await port.creator(owner);
       if (!c) {
         if (!keys[0]) throw new Error("The proof worker has no feed key configured");
+        // The key goes on chain as THIS creator's feed signer: it must come from a worker this build trusts (RT-E-12), not from whatever answered /studio/config.
+        const pins = d.feedKeyPins?.filter(Boolean) ?? [];
+        if (pins.length ? !pins.includes(keys[0]) : !trustedChannel(d.proofUrl)) throw new Error(pins.length ? "The proof worker's feed key is not one this app trusts. Nothing was registered." : "The proof worker is not reached over a trusted connection (use https, or pin its feed key). Nothing was registered.");
         await port.registerCreator(keys[0]);
       }
       let stream = (await port.stream(owner, md))?.address;
       if (!stream) stream = (await port.createStream(md)).stream;
-      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md }, now()));
+      const r = await post<{ streamKey: string; ingestUrl: string; whipUrl?: string; kind: "livekit" | "rtmp" }>(`${d.proofUrl}/studio/streams`, await signStudio(port, "start_stream", { stream, mode: md, ...(opts?.allowScreenShare ? { allowScreenShare: true } : {}) }, now(), d.audience));
       streamKey = r.streamKey;
       set({ streamKey: r.streamKey, ingestUrl: r.ingestUrl, streamAddress: stream, live: false, ingest: { kind: r.kind, whipUrl: r.whipUrl, proof: "running", frameRoots: keys.includes((await port.creator(owner))?.feedKey ?? "") } });
       await refresh().catch(() => undefined);
       return { ingestUrl: r.ingestUrl, streamKey: r.streamKey };
     },
     async endLive() {
-      if (streamKey) await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now()));
+      if (streamKey) await post(`${d.proofUrl}/studio/streams/stop`, await signStudio(port, "stop_stream", { streamKey }, now(), d.audience));
       streamKey = undefined;
       set({ live: false, streamKey: undefined, ingest: st.ingest ? { ...st.ingest, proof: "off" } : undefined });
     },
@@ -212,15 +303,20 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       yield { step: "Creator bond checked", ok: true };
       const mint = await port.newMint();
       const uri = d.coinUriBase ? `${d.coinUriBase}${sym}` : "";
-      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[] }>(
-        `${d.agentsUrl}/studio/screen-coin`, await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now()),
+      // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
+      const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
+      const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));
+      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[]; contentHash?: string }>(
+        `${d.agentsUrl}/studio/screen-coin`, { ...signedReq, mintSignature },
       );
       set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
       if (r.status === "failed") throw new Error(`Screening said no: ${r.checks.filter((x) => !x.pass).map((x) => x.detail ?? x.id).join("; ") || (r.reasons ?? []).join("; ") || "see the checks"}`);
       if (r.status === "held" || !r.tx) throw new Error("Screening is holding this coin for review; nothing was launched");
       yield { step: "Name and ticker screened", ok: true };
       yield { step: `Screening attested on chain by ${short(r.signer ?? "")}`, ok: true };
-      const reg = await port.registerCoin({ mint, mode: md, name, symbol: sym, uri });
+      // P3-07 / P6-09: register_coin repeats the digest the screener attested (sha256 of the metadata and image bytes it judged).
+      if (!r.contentHash || !/^[0-9a-f]{64}$/.test(r.contentHash)) throw new Error("Screening did not return the content digest it attested; nothing was launched");
+      const reg = await port.registerCoin({ mint, mode: md, name, symbol: sym, uri, contentHash: unhex(r.contentHash) });
       yield { step: "Coin registered with onair_coins", ok: true };
       yield { step: "DBC pool opened", ok: true };
       set({ coinLaunched: sym });
@@ -232,15 +328,144 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   const packKey = () => `onair.studio.pack.${port.owner() ?? ""}`;
   let pack: StoredPack | undefined;
   let packOwner: string | undefined;
+  /** Secrets (seed, answers) of the pack: in memory only, never in plain storage (P6-05). */
+  interface PackSecrets { seed: string; answers: Side[]; /** packs committed before the sealed format: their salts were stored, not derived */ salts?: string[] }
+  /** What the sealed blob holds: enough to rebuild the pack on another device. */
+  interface PackBlob extends PackSecrets { id: string; title: string; committedAt: number; questions: { q: string; template?: string; params?: Record<string, unknown> }[]; calls: StoredPack["calls"] }
+  let unlocked: PackSecrets | undefined;
+  const masterKeys = new Map<string, CryptoKey>();
+  /** Backups the last recoverPack() found but could not open (so the user is told, not left with a silent skip). */
+  let recoverIssues: { root: string; reason: string }[] = [];
+  let lastBackupTs = 0;
   const loadPack = () => {
     const owner = port.owner();
     if (owner === packOwner) return;
-    packOwner = owner; pack = undefined;
+    packOwner = owner; pack = undefined; unlocked = undefined;
     Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
     if (!storage || !owner) return;
     try { const raw = storage.getItem(packKey()); if (raw) pack = JSON.parse(raw) as StoredPack; } catch { /* storage blocked */ }
+    // A pack committed before the sealed format keeps its answers and salts in plain storage: use them (no throw), and the next save seals them.
+    const legacy = pack as (StoredPack & { sealed?: string }) | undefined;
+    if (legacy && !legacy.sealed && legacy.questions.length && legacy.questions.every((q) => (q.answer === "YES" || q.answer === "NO") && typeof q.salt === "string")) {
+      unlocked = { seed: "", answers: legacy.questions.map((q) => q.answer), salts: legacy.questions.map((q) => q.salt!) };
+    }
   };
-  const savePack = () => { if (!storage || !pack) return; try { storage.setItem(packKey(), JSON.stringify(pack)); } catch { /* storage blocked */ } };
+  /**
+   * The wallet signs the pack key message once per session; the same signature on any device gives the same key. `verify` (the first save of a
+   * pack) signs a second time and refuses a wallet whose two signatures differ: such a wallet (multi-party, some smart-contract wallets) could never
+   * derive the same key again, so a pack sealed with it could not be opened later.
+   */
+  async function packMaster(root: string, verify = false) {
+    const ck = `v3|${root}`;
+    const hit = masterKeys.get(ck); if (hit && !verify) return hit;
+    const message = packKeyMessageV3(root, d.packAppId || PACK_APP_ID);
+    const sig = await port.signMessage(message);
+    if (verify) {
+      const again = await port.signMessage(message);
+      if (again.length !== sig.length || again.some((b, i) => b !== sig[i])) throw new Error("Your wallet signs the same message differently every time, so a key derived from it could not open this pack later. Use a wallet with ordinary (deterministic) Ed25519 signatures");
+    }
+    const k = await masterKey(sig);
+    masterKeys.set(ck, k); return k;
+  }
+  /** The older keys, in the order they are tried: v2 for this page's origin and every configured origin (a preview or www/apex deployment sealed it), then v1. Each is cached per pack root. */
+  function olderKeyCandidates(root: string): { id: string; message: () => Uint8Array }[] {
+    const here = (globalThis as { location?: { origin?: string } }).location?.origin;
+    const origins = [...new Set([...(here ? [here] : []), ...(d.packOrigins ?? [])])];
+    return [...origins.map((o) => ({ id: `v2|${o}|${root}`, message: () => packKeyMessage(root, o) })), { id: `v1|${root}`, message: () => legacyPackKeyMessage(root) }];
+  }
+  /**
+   * Opens a sealed pack. A blob with the v3 marker needs only the v3 key (one signature). Anything else was sealed before v3: the v2 key for each known origin,
+   * then the v1 key (a signature each, cached per root so Recover never asks twice for one). A wallet that refuses to sign stops the search (no more prompts);
+   * a key that does not open the blob moves on to the next.
+   */
+  async function unsealPack(root: string, sealed: string): Promise<PackBlob> {
+    let first: unknown;
+    if (isSealedV3(sealed)) {
+      const key = await packMaster(root);
+      try { return await unseal<PackBlob>(key, sealed, true); } catch (e) { first = e; }
+    }
+    for (const c of olderKeyCandidates(root)) {
+      let key = masterKeys.get(c.id);
+      if (!key) { key = await masterKey(await port.signMessage(c.message())); masterKeys.set(c.id, key); }
+      try { return await unseal<PackBlob>(key, sealed); } catch (e) { first ??= e; }
+    }
+    throw first ?? new Error("This backup could not be opened with this wallet");
+  }
+  const saltsOf = (seed: string, n: number) => Promise.all(Array.from({ length: n }, (_, i) => deriveSalt(unhex(seed), i).then(hex)));
+  /** Put the answers and salts back in memory (one wallet signature when this page does not hold them yet). */
+  async function unlockPack(): Promise<void> {
+    if (!pack || unlocked) return;
+    const sealed = (pack as StoredPack & { sealed?: string }).sealed;
+    if (!sealed) throw new Error("This pack's answers are not on this device. Use \"Recover pack\" to bring them back from your backup");
+    const blob = await unsealPack(pack.root, sealed);
+    unlocked = { seed: blob.seed, answers: blob.answers, ...(blob.salts ? { salts: blob.salts } : {}) };
+    const salts = blob.salts ?? (await saltsOf(blob.seed, pack.questions.length));
+    pack.questions.forEach((q, i) => { q.answer = blob.answers[i]!; q.salt = salts[i]!; });
+  }
+  async function blobOf(verify = false): Promise<string | undefined> {
+    if (!pack || !unlocked) return undefined;
+    const b: PackBlob = { ...unlocked, id: pack.id, title: pack.title, committedAt: pack.committedAt, questions: pack.questions.map((q) => ({ q: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) })), calls: pack.calls };
+    return seal(await packMaster(pack.root, verify), b, true);
+  }
+  /**
+   * Seals the pack under the wallet-derived key and writes it to storage (plain copy without answers or salts + the sealed blob), then backs the
+   * ciphertext up to the indexer. `strict` (the first save, BEFORE the commit transaction) throws when the wallet refuses the key signature or
+   * storage is unusable, so nothing is committed that this device cannot reveal later. The backup state is kept on the pack, so the user can be told
+   * when it did not go through (`pack.backup`).
+   */
+  async function persistPack(o: { strict?: boolean; backup?: boolean } = {}): Promise<void> {
+    if (!pack) return;
+    const cur = pack as StoredPack & { sealed?: string };
+    let sealed = cur.sealed;
+    try { sealed = (await blobOf(!!o.strict)) ?? sealed; } catch (e) { if (o.strict) throw new Error(`The pack could not be sealed with your wallet (${errText(e)}). Nothing was committed.`); /* keep the older sealed copy */ }
+    if (o.strict && !sealed) throw new Error("The pack could not be sealed. Nothing was committed.");
+    cur.sealed = sealed;
+    if (storage) {
+      const stripped = { ...pack, questions: pack.questions.map(({ answer: _a, salt: _s, ...rest }) => rest) };
+      try { storage.setItem(packKey(), JSON.stringify({ ...stripped, sealed })); } catch (e) { if (o.strict) throw new Error(`This browser would not keep the pack (${errText(e)}). Nothing was committed.`); }
+    } else if (o.strict) throw new Error("This browser keeps nothing between visits, so the sealed pack could not be saved. Nothing was committed.");
+    if (o.backup !== false && sealed) await backupPack(pack.root, sealed).then(() => setBackup("saved"), (e) => setBackup("failed", errText(e)));
+  }
+  /** Fire-and-forget save for edits that happen while the show runs (calls opened, reveals). */
+  const savePack = () => { void persistPack().catch(() => undefined).then(() => showEmit()); };
+  function setBackup(state: "saved" | "failed", reason?: string) {
+    if (!pack) return;
+    (pack as StoredPack & { backup?: unknown }).backup = { state, ...(reason ? { reason } : {}), at: now() };
+    showEmit();
+  }
+  /** A short-lived indexer session (one wallet signature, POST /v1/follows/session): the stored ciphertext is read only with the owner's session. */
+  let session: { owner: string; token: string; exp: number } | undefined;
+  async function indexerSession(owner: string): Promise<string> {
+    if (session && session.owner === owner && session.exp > now() + 30_000) return session.token;
+    if (!d.indexerUrl) throw new Error("no indexer is configured, so there is no backup to recover from");
+    const message = JSON.stringify({ domain: "onair-follows-session-v1", wallet: owner, ts: Math.floor(now() / 1000), nonce: hex(rand(16)) });
+    const signature = hex(await port.signMessage(enc.encode(message)));
+    const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/follows/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature }) });
+    const j = (await r.json().catch(() => ({}))) as { token?: string; expiresAt?: number; error?: string };
+    if (!r.ok || !j.token) throw new Error(j.error ?? `the indexer answered ${r.status}`);
+    session = { owner, token: j.token, exp: (j.expiresAt ?? 0) * 1000 };
+    return j.token;
+  }
+  /** The indexer keeps only ciphertext (PUT /v1/pack-backups/:commitment, signed by the creator's wallet). Throws with the reason when it is not stored. */
+  async function backupPack(commitment: string, sealed: string) {
+    const owner = port.owner();
+    if (!d.indexerUrl) throw new Error("no indexer is configured, so the pack lives on this device only");
+    if (!owner) throw new Error("wallet not connected");
+    const bytes = fromBase64(sealed);
+    const ts = Math.max(Math.floor(now() / 1000), lastBackupTs + 1); lastBackupTs = ts;
+    const message = JSON.stringify({ domain: PACK_BACKUP_DOMAIN, wallet: owner, commitment, ciphertextSha256: await sha256Hex(bytes), ts, nonce: hex(rand(16)) });
+    const signature = hex(await port.signMessage(enc.encode(message)));
+    // The indexer needs the commitment on chain before it takes a backup (it checks who committed it): retry a few times while it is indexed.
+    let last = "";
+    for (let i = 0; i < 6; i++) {
+      const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${commitment}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, signature, ciphertext: sealed }) });
+      if (r.ok) return;
+      last = ((await r.json().catch(() => ({}))) as { error?: string }).error ?? `the indexer answered ${r.status}`;
+      if (r.status !== 404) break;
+      await new Promise((res) => setTimeout(res, 1500));
+    }
+    throw new Error(last);
+  }
   const showSubs = new Set<() => void>();
   const showEmit = () => showSubs.forEach((cb) => cb());
   const hostCalls: Record<number, HostCall> = {};
@@ -291,29 +516,205 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     watching.set(i, port.onAccount(callId, () => void refreshCall(i).then(showEmit).catch(() => undefined)));
   };
 
+  /** How long a market or a vote runs for each length the Launch tab offers (a market needs at least 5 minutes on chain). */
+  const MARKET_SECS = { "30s": 600, "5m": 900, Segment: 1800, Stream: 4 * 3600 } as const;
+  const VOTE_SECS = { "30s": 60, "5m": 300, Segment: 3600, Stream: 24 * 3600 } as const;
+  /** A viewer challenge raises for a day (create_fund needs a deadline in the future, at most 90 days). */
+  const CHALLENGE_SECS = 24 * 3600;
+  const marketKindOf = (t: LaunchInput["template"], dur: LaunchInput["dur"]) => (t === "perp" ? 2 : dur === "Stream" ? 1 : 0);
+
+  async function launch(input: LaunchInput): Promise<LaunchResult> {
+    const md = input.mode;
+    const text = input.question.trim();
+    const owner = await ensureOwner();
+    if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
+    const stream = st.streamAddress ?? (await port.stream(owner, md))?.address;
+    if (!stream) throw new Error("Go live first: your stream is not on chain yet");
+    const needText = (min = 8) => { if (text.length < min) throw new Error("Write the question first (a clear yes or no that a camera can see)"); };
+    switch (input.template) {
+      case "call": {
+        needText();
+        const r = await port.openCall({ stream, questionHash: await actions.proof.questionHash(text) });
+        void publishQuestion(stream, { q: text }).catch(() => undefined);
+        await registerWithWorker(r.call);
+        quietRefresh();
+        return { kind: "call", id: r.call, tx: r.signature, title: "Call is on air", body: "Two vision models judge it from your stream; a panel hears any dispute" };
+      }
+      case "seg": case "ou": case "h2h": case "perp": {
+        needText();
+        const dur = MARKET_SECS[input.dur];
+        const s = await port.stream(owner, md);
+        const liquidity = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
+        const r = await port.launchMarket({
+          stream, mode: md, name: text.slice(0, 32), endTs: Math.floor(now() / 1000) + dur, kind: marketKindOf(input.template, input.dur), segment: s?.nextCall ?? 0, initialPriceBps: 5000, liquidity,
+          ...(input.template === "perp" ? { perp: { sym: text.replace(/[^A-Za-z0-9]/g, "").slice(0, 10).toUpperCase() || "SEASON" } } : {}),
+        });
+        quietRefresh();
+        return input.template === "perp" && r.perp
+          ? { kind: "perp", id: r.perp, tx: r.perpTx ?? r.signature, title: "Season perp is on air", body: "Opened with liquidity from the Oracle vault; holders can long or short it" }
+          : { kind: "market", id: r.market, tx: r.signature, title: "Market is on air", body: [r.seededNote ?? "Opened with liquidity from the Oracle vault", r.perpBlocked].filter(Boolean).join(". ") };
+      }
+      case "show": {
+        loadPack();
+        if (!pack) throw new Error("Commit a pack first (Show pack): a game show opens its sealed questions one by one");
+        const i = pack.questions.findIndex((_, k) => !pack!.calls[k]);
+        if (i < 0) throw new Error("Every question of this pack is already open");
+        const r = await shows.open(i);
+        return { kind: "show", id: r.callId, tx: pack.calls[i]?.tx ?? "", title: "Game show is on air", body: `Question ${i + 1} of ${pack.questions.length} is open` };
+      }
+      case "chal": case "vote": {
+        needText();
+        const coin = await port.coinOf(owner);
+        if (!coin) throw new Error("Launch your Show Coin first: challenges and holder votes belong to it");
+        if (coin.mode && coin.mode !== md) throw new Error(`Your Show Coin lives in ${coin.mode === "real" ? "Real" : "Play"} mode: switch mode to open this`);
+        const qh = await actions.proof.questionHash(text);
+        await publishText(text);
+        if (input.template === "chal") {
+          const goal = toBase(md, md === "play" ? input.exposure * 100 : input.exposure);
+          const r = await port.createFund({ mint: coin.mint, goal, deadline: Math.floor(now() / 1000) + CHALLENGE_SECS, titleHash: qh });
+          return { kind: "fund", id: r.fund, tx: r.signature, title: "Challenge is open", body: "Viewers can back it for 24 hours; holders vote to release it" };
+        }
+        const lim = await port.voteLimits();
+        const want = VOTE_SECS[input.dur];
+        const secs = lim ? Math.min(Math.max(want, lim.min), lim.max) : want;
+        const r = await port.createVote({ mint: coin.mint, action: 0, questionHash: qh, durationSecs: secs });
+        return { kind: "vote", id: r.vote, tx: r.signature, title: "Holder vote is open", body: "Holders lock their tokens on a side until it ends" };
+      }
+    }
+  }
+
   const shows: ShowService = {
+    launch,
     async commitPack({ title, questions }) {
       const owner = await ensureOwner();
       if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
       const id = hex(rand(8));
-      const qs = await Promise.all(questions.map(async (q) => {
-        const salt = rand(32);
+      const seed = hex(rand(32));
+      const salts = await saltsOf(seed, questions.length);
+      const qs = await Promise.all(questions.map(async (q, i) => {
+        const salt = unhex(salts[i]!);
         const leaf = await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(q.answer), salt);
-        return { q: q.q, answer: q.answer, salt: hex(salt), hash: hex(leaf) };
+        return { q: q.q, answer: q.answer, salt: hex(salt), hash: hex(leaf), ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) };
       }));
       const root = await packRoot(qs.map((q) => unhex(q.hash)));
       const subject = await actions.proof.packSubject(owner as Address, id);
-      const tx = await port.commitPack({ subject, root });
-      pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: tx.signature, calls: {} };
-      packOwner = owner;
+      // P6-05: the pack is sealed and written to this device BEFORE the commit transaction. The wallet's key signature is asked first: if it is refused (or
+      // storage is unusable) nothing is sent, so a committed root can never be left without its answers.
+      const before = { pack, packOwner, unlocked };
+      // the previous pack's stored copy, put back if this commit does not happen (it may be the only copy of its answers on this device)
+      let previousRaw: string | null = null;
+      try { previousRaw = storage?.getItem(packKey()) ?? null; } catch { /* storage blocked */ }
+      const restoreStored = () => { try { storage?.setItem(packKey(), previousRaw ?? ""); } catch { /* ignore */ } };
+      pack = { id, title, root: hex(root), questions: qs, committedAt: now(), subject, tx: "", calls: {} };
+      packOwner = owner; unlocked = { seed, answers: qs.map((q) => q.answer) };
+      try { await persistPack({ strict: true, backup: false }); } catch (e) { restoreStored(); ({ pack, packOwner, unlocked } = before); throw e; }
+      let tx;
+      try { tx = await port.commitPack({ subject, root }); } catch (e) {
+        // not committed: take the sealed draft back out of storage and keep the previous pack
+        restoreStored();
+        ({ pack, packOwner, unlocked } = before); throw e;
+      }
+      pack.tx = tx.signature;
       Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
-      savePack(); showEmit();
+      showEmit();
+      // the backup needs the commitment on chain; its result is kept on the pack (pack.backup) for the Show pack card to show
+      await persistPack().catch(() => undefined);
+      showEmit();
       return pack;
     },
     pack: () => { loadPack(); return pack; },
+    async backupPack() {
+      loadPack();
+      if (!pack) return undefined;
+      await ensureOwner();
+      await persistPack();
+      return (pack as StoredPack & { backup?: { state: "saved" | "failed"; reason?: string; at: number } }).backup;
+    },
+    recoverIssues: () => [...recoverIssues],
+    frameFees: () => (unfunded.size && feeInfo ? { unfunded: unfunded.size, perCallLamports: feeInfo.callFeeLamports, payer: feeInfo.payer, minBondLamports: feeInfo.minBondLamports } : undefined),
+    async payFrameFees(calls = 20) {
+      if (!feeInfo) await workerConfig();
+      if (!feeInfo || !feeInfo.callFeeLamports) throw new Error("This worker does not take prepaid frame fees");
+      if (!port.sendLamports) throw new Error("This wallet connection cannot send the payment");
+      const owner = await ensureOwner();
+      let n = Math.max(unfunded.size, Math.min(200, Math.max(1, Math.floor(calls))));
+      // ZR5 (M4): a payment that was sent but not yet credited is remembered (per wallet, in this browser's storage) and credited FIRST: a retry never sends
+      // a second transfer, so the first can never be stranded.
+      const pend = readPendingFee(owner);
+      let sig: string;
+      if (pend) { sig = pend.sig; n = pend.calls; }
+      else {
+        sig = await port.sendLamports(feeInfo.payer, BigInt(feeInfo.callFeeLamports) * BigInt(n));
+        writePendingFee(owner, { sig, calls: n, at: now() });
+      }
+      // the worker looks the transfer up on chain: it may not see it for a moment
+      let credit = 0, last: unknown;
+      for (let i = 0; i < 8; i++) {
+        try { credit = (await post<{ credit: number }>(`${d.proofUrl}/studio/credit`, await signStudio(port, "add_credit", { feeTx: sig }, now(), d.audience))).credit; last = undefined; break; }
+        catch (e) {
+          last = e;
+          // credited by an earlier attempt whose answer was lost: nothing more to do for this payment
+          if (/already credited/.test(errText(e))) { last = undefined; break; }
+          if (!/not found/.test(errText(e))) break;
+          await new Promise((res) => setTimeout(res, 1500));
+        }
+      }
+      if (last) {
+        // too old to credit: this payment cannot be recovered by retrying, so stop keeping it
+        if (/can no longer be credited/.test(errText(last))) writePendingFee(owner, null);
+        throw new Error(`Your payment went through (${sig}) but the worker has not credited it yet: ${errText(last)}. Try again in a moment; this payment is remembered and will not be paid twice.`);
+      }
+      writePendingFee(owner, null);
+      for (const [callId, w] of [...unfunded]) await postOpenCall(callId, w);
+      showEmit();
+      return { credit, paid: Number(feeInfo.callFeeLamports) * n, calls: n, remaining: unfunded.size };
+    },
+    async recoverPack() {
+      const owner = await ensureOwner();
+      if (!d.indexerUrl || !port.commitmentsOf) return undefined;
+      const rows = (await port.commitmentsOf()).slice(0, 40);
+      const token = await indexerSession(owner);
+      recoverIssues = [];
+      for (const c of rows) {
+        const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${c.hash}`, { headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
+        if (!r) { recoverIssues.push({ root: c.hash, reason: "the backup service could not be reached" }); continue; }
+        if (!r.ok) { if (r.status !== 404) recoverIssues.push({ root: c.hash, reason: `the backup service answered ${r.status}` }); continue; }
+        const b = (await r.json().catch(() => undefined)) as { ciphertext?: string } | undefined;
+        if (!b?.ciphertext) continue;
+        let opened: PackBlob | undefined;
+        try { opened = await unsealPack(c.hash, b.ciphertext); } catch (e) { recoverIssues.push({ root: c.hash, reason: `it could not be opened with this wallet (${errText(e)})` }); continue; }
+        const blob = opened;
+        if (!blob || !Array.isArray(blob.questions) || !Array.isArray(blob.answers) || typeof blob.seed !== "string") { recoverIssues.push({ root: c.hash, reason: "it opened but is not a question pack" }); continue; }
+        const salts = blob.salts ?? (await saltsOf(blob.seed, blob.questions.length));
+        const qs = await Promise.all(blob.questions.map(async (q, i) => ({ ...q, answer: blob.answers[i]!, salt: salts[i]!, hash: hex(await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(blob.answers[i]!), unhex(salts[i]!))) })));
+        // the backup is only trusted if it rebuilds the root the chain holds
+        if (hex(await packRoot(qs.map((q) => unhex(q.hash)))) !== c.hash) { recoverIssues.push({ root: c.hash, reason: "its contents do not rebuild the pack the chain holds" }); continue; }
+        const calls = { ...(blob.calls ?? {}) };
+        // The backup can be older than the chain: a question opened after it was written has a call on chain already, and opening it again would reopen it.
+        if (port.callsOfStream) {
+          const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
+          if (stream) {
+            const onChain = await port.callsOfStream(stream).catch(() => []);
+            for (const [i, q] of qs.entries()) {
+              if (calls[i]) continue;
+              const qh = hex(await actions.proof.questionHash(q.q));
+              const hit = onChain.find((x) => x.questionHash === qh && x.committed);
+              if (hit) calls[i] = { callId: hit.call, tx: "" };
+            }
+          }
+        }
+        pack = { id: blob.id, title: blob.title, root: c.hash, questions: qs, committedAt: blob.committedAt, subject: c.subject, tx: "", calls, ...({ sealed: b.ciphertext } as object) } as StoredPack;
+        packOwner = owner; unlocked = { seed: blob.seed, answers: blob.answers, ...(blob.salts ? { salts: blob.salts } : {}) };
+        Object.keys(hostCalls).forEach((k) => delete hostCalls[Number(k)]);
+        savePack(); showEmit();
+        return pack;
+      }
+      return undefined;
+    },
     async open(i) {
       loadPack();
       if (!pack) throw new Error("Commit a pack first");
+      await unlockPack();
       const q = pack.questions[i]; if (!q) throw new Error("No such question");
       if (pack.calls[i]) throw new Error("This question is already open");
       const owner = await ensureOwner();
@@ -322,17 +723,40 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(q.q), answer: outcomeOf(q.answer), salt: unhex(q.salt) });
       pack.calls[i] = { callId: r.call, tx: r.signature };
       savePack();
+      void publishQuestion(stream, q).catch(() => undefined);
       if (streamKey) {
         const c = await port.call(r.call);
-        if (c) void post(`${d.proofUrl}/studio/calls`, await signStudio(port, "open_call", { streamKey, callId: r.call, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 }, now())).catch(() => undefined);
+        if (c) void postOpenCall(r.call, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
       }
       watchCall(i, r.call);
       await refreshCall(i); showEmit();
       return { callId: r.call, hash: r.commitment };
     },
+    async openBridgeCall({ template, params }) {
+      // The text is built by the SDK's canonical function, the very one the Bridge rebuilds from template + params to pin the call (RT-C-2).
+      const question = canonicalQuestionText(template, params ?? {});
+      if (!question) throw new Error("That is not a question your Bridge can judge");
+      // The Bridge reads template + params from the indexer (the chain holds only the question hash), so without it the call could never be judged.
+      if (!d.indexerUrl) throw new Error("Connect the indexer first: your Bridge reads this question's template from it, and without it nobody can judge this call");
+      const owner = await ensureOwner();
+      if (!(await port.creator(owner))) throw new Error("Go live or connect your game first: that registers you as a creator");
+      if (st.bridgeStatus?.state === "no-key") throw new Error("Connect your game first: your Bridge's key must be your feed key, or nobody can settle this call");
+      const stream = st.streamAddress ?? (await port.stream(owner, mode.get()))?.address;
+      if (!stream) throw new Error("Go live first: calls open on your stream");
+      const r = await port.openQuestion({ stream, questionHash: await actions.proof.questionHash(question), answer: outcomeOf("NO"), salt: rand(32) }); // the sealed answer is never revealed: the Bridge's signed settle decides
+      // The indexer only accepts the text once the call is on chain, so it is published right after; the call is not announced on the stream until the Bridge can judge it.
+      const published = await publishQuestion(stream, { q: question, template, params }).catch(() => false);
+      if (!published) throw new Error("Your call is open but its question could not be published to the indexer, so your Bridge cannot judge it. It will void when its window ends; try again.");
+      if (streamKey) {
+        const c = await port.call(r.call);
+        if (c) void postOpenCall(r.call, { openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000 });
+      }
+      return { callId: r.call, question };
+    },
     async reveal(i) {
       loadPack();
       if (!pack) throw new Error("Commit a pack first");
+      await unlockPack();
       const q = pack.questions[i]!; const ref = pack.calls[i];
       if (!ref) throw new Error("Open this question first");
       let ok = true;

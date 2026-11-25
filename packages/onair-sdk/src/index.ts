@@ -20,26 +20,32 @@ import * as core from "./actions/core";
 import * as proof from "./actions/proof";
 import * as trade from "./actions/trade";
 import * as coins from "./actions/coins";
+import * as er from "./actions/er";
 
 export * from "./constants";
 export * as pda from "./pda";
 export * from "./events";
 export * from "./mode";
 export * as math from "./math";
+export * as dbcMath from "./dbcMath";
 export * as admin from "./admin";
 export * from "./session";
 export * from "./frames";
 export * from "./subject";
 export * as settle from "./settle";
 export * from "./client";
+export * from "./lookup";
+export * from "./cosign";
 export * from "./errors";
 export * from "./bond";
 export * from "./perps";
+export * from "./damm";
+export * from "./questions";
 export { reader, lister, decode, byAddress } from "./accounts";
 export type * from "./accounts";
 export * from "./generated";
 
-export const actions = { calls, core, proof, trade, coins };
+export const actions = { calls, core, proof, trade, coins, er };
 
 export interface OnairConfig extends OnairClientConfig { programs?: Partial<ProgramIds> }
 
@@ -57,6 +63,7 @@ export class Onair {
   }
   get rpc() { return this.client.rpc; }
   send(ixs: Instruction[], feePayer: TransactionSigner, opts?: SendOptions) { return this.client.send(ixs, feePayer, opts); }
+  simulate(ixs: Instruction[], feePayer: TransactionSigner, opts?: { computeUnits?: number; accounts?: Address[] }) { return this.client.simulate(ixs, feePayer, opts); }
   now() { return this.client.now(); }
   exists(a: Address) { return this.client.exists(a); }
 }

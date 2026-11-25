@@ -23,6 +23,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
   getU32Decoder,
   getU32Encoder,
   getU8Decoder,
@@ -63,6 +65,8 @@ export type FrameRoot = {
   lastTs: bigint;
   committedAt: bigint;
   bump: number;
+  /** How many times the feed key committed this root (1 = the first commit; replaced until the window closes). */
+  revision: number;
 };
 
 export type FrameRootArgs = {
@@ -74,6 +78,8 @@ export type FrameRootArgs = {
   lastTs: number | bigint;
   committedAt: number | bigint;
   bump: number;
+  /** How many times the feed key committed this root (1 = the first commit; replaced until the window closes). */
+  revision: number;
 };
 
 /** Gets the encoder for {@link FrameRootArgs} account data. */
@@ -89,6 +95,7 @@ export function getFrameRootEncoder(): FixedSizeEncoder<FrameRootArgs> {
       ["lastTs", getI64Encoder()],
       ["committedAt", getI64Encoder()],
       ["bump", getU8Encoder()],
+      ["revision", getU16Encoder()],
     ]),
     (value) => ({ ...value, discriminator: FRAME_ROOT_DISCRIMINATOR }),
   );
@@ -106,6 +113,7 @@ export function getFrameRootDecoder(): FixedSizeDecoder<FrameRoot> {
     ["lastTs", getI64Decoder()],
     ["committedAt", getI64Decoder()],
     ["bump", getU8Decoder()],
+    ["revision", getU16Decoder()],
   ]);
 }
 
@@ -184,5 +192,5 @@ export async function fetchAllMaybeFrameRoot(
 }
 
 export function getFrameRootSize(): number {
-  return 133;
+  return 135;
 }

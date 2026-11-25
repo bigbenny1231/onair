@@ -72,6 +72,7 @@ pub fn caller_auth() -> Pubkey { pda(&[seeds::CALLER_AUTH], &onair_calls::ID) }
 pub fn wallet_pda(owner: &Pubkey, mode: u8) -> Pubkey { pda(&[seeds::WALLET, owner.as_ref(), &[mode]], &onair_calls::ID) }
 pub fn stream_pda(auth: &Pubkey, id: u64) -> Pubkey { pda(&[seeds::STREAM, auth.as_ref(), &id.to_le_bytes()], &onair_calls::ID) }
 pub fn call_pda(stream: &Pubkey, idx: u64) -> Pubkey { pda(&[seeds::CALL, stream.as_ref(), &idx.to_le_bytes()], &onair_calls::ID) }
+pub fn program_data_pda() -> Pubkey { pda(&[onair_calls::ID.as_ref()], &stack::LOADER_V3) }
 pub fn position_pda(call: &Pubkey, owner: &Pubkey) -> Pubkey { pda(&[seeds::POSITION, call.as_ref(), owner.as_ref()], &onair_calls::ID) }
 pub fn ride_pda(stream: &Pubkey, id: u64) -> Pubkey { pda(&[seeds::RIDE, stream.as_ref(), &id.to_le_bytes()], &onair_calls::ID) }
 pub fn rider_pda(ride: &Pubkey, owner: &Pubkey) -> Pubkey { pda(&[seeds::RIDER, ride.as_ref(), owner.as_ref()], &onair_calls::ID) }
@@ -156,6 +157,8 @@ impl Env {
         let mut svm = stack::svm_with(&[("onair_calls", onair_calls::ID), ("quorum_vaults", quorum_vaults::ID)]);
         let st = stack::init_core_proof(&mut svm);
         let admin = st.core.admin.insecure_clone();
+        // init_config is gated on the upgrade authority: deploy onair_calls upgradeable under the admin.
+        stack::deploy_upgradeable(&mut svm, onair_calls::ID, "onair_calls", Some(admin.pubkey()));
         let keeper = Keypair::new();
         let recipients = [Keypair::new(), Keypair::new(), Keypair::new()];
         svm.airdrop(&keeper.pubkey(), 100_000_000_000).unwrap();
@@ -182,6 +185,8 @@ impl Env {
         let ix = calls_ix(
             onair_calls::accounts::InitConfig {
                 admin: kp(&env.admin),
+                program: onair_calls::ID,
+                program_data: program_data_pda(),
                 config: config_pda(),
                 system_program: anchor_lang::system_program::ID,
             },
@@ -288,7 +293,8 @@ impl Env {
     /// A creator registered through onair_core (house: register_house_creator by the admin); creator
     /// streams post a 1,000,000-point bond so the 80% exposure cap never binds in these tests.
     pub fn creator(&mut self, is_house: bool) -> Keypair {
-        let bond = if is_house { 0 } else { 1_000_000 * UNIT };
+        // P1-03: the house creator has a bond too (house calls count exposure on it).
+        let bond = 1_000_000 * UNIT;
         self.stack.creator(&mut self.svm, is_house, bond)
     }
 
@@ -364,7 +370,7 @@ impl Env {
                 stream,
                 system_program: anchor_lang::system_program::ID,
             },
-            onair_calls::instruction::CreateStream { id, mode: 0, coin_mint: coin },
+            onair_calls::instruction::CreateStream { id, mode: 0, coin_mint: coin, label: String::new() },
         );
         ok(self.send(&[ix], creator, &[]));
         self.streams.push(stream);
@@ -419,12 +425,10 @@ impl Env {
         pda(&[quorum_vaults::seeds::TREASURY, vault_pda(0).as_ref()], &quorum_vaults::ID)
     }
 
+    /// The onair_core accounts exposure runs through. P1-03: house streams count exposure on the house bond like creator
+    /// streams do, so they pass them too.
     fn core_group(&self, stream: &st::Stream) -> (Option<Pubkey>, Option<Pubkey>, Option<Pubkey>, Option<Pubkey>) {
-        if stream.is_house {
-            (None, None, None, None)
-        } else {
-            (Some(core_config_pda()), Some(stream.creator), Some(caller_auth()), Some(onair_core::ID))
-        }
+        (Some(core_config_pda()), Some(stream.creator), Some(caller_auth()), Some(onair_core::ID))
     }
 
     // ------------------------------------------------------------ calls
@@ -436,7 +440,7 @@ impl Env {
             args.secret_hash = window_hash(&call);
         }
         let ride = if args.ride_rung && s.active_ride != Pubkey::default() { Some(s.active_ride) } else { None };
-        let core = if args.ride_rung { self.core_group(&s) } else { (None, None, None, None) };
+        let core = if args.ride_rung || s.is_house { self.core_group(&s) } else { (None, None, None, None) };
         let seeded = args.seed_each > 0;
         let vault = vault_pda(0);
         let ix = calls_ix(
@@ -634,8 +638,15 @@ impl Env {
         (c, s, ride, [core.0, core.1, core.2, core.3], sentinel)
     }
 
+    /// N2: the onair_core vault owner / bond vault / dispute pool a house call's no-reveal void slashes through (settle_call and
+    /// void_forward carry them whenever the house call has anything staked).
+    pub fn house_pool_accounts(&self, s: &st::Stream, c: &st::Call) -> Option<(Pubkey, Pubkey, Pubkey)> {
+        (s.is_house && c.exposure > 0).then(|| (h::p::vault_auth(), h::p::bond_vault(s.mode), h::p::dispute_pool(s.mode)))
+    }
+
     pub fn ix_settle(&self, call: &Pubkey) -> Instruction {
-        let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
+        let (c, s, ride, core, sn) = self.settle_like_accounts(call);
+        let house_pool = self.house_pool_accounts(&s, &c);
         let window_pda = self.wpda(call);
         calls_ix(
             onair_calls::accounts::SettleCall {
@@ -656,8 +667,11 @@ impl Env {
                 sentinel_treasury: sn[3],
                 escrow: sn[4],
                 grantee_auth: sn[5],
-                token_program: sn[6],
+                token_program: sn[6].or(house_pool.is_some().then_some(spl_token::ID)),
                 vaults_program: sn[7],
+                core_vault_auth: house_pool.map(|p| p.0),
+                bond_vault: house_pool.map(|p| p.1),
+                dispute_pool: house_pool.map(|p| p.2),
             },
             onair_calls::instruction::SettleCall {},
         )
@@ -670,8 +684,34 @@ impl Env {
         r
     }
 
+    /// RT-A-2: permissionless release of the exposure `settle_call` kept on a call while its verdict was disputable.
+    pub fn ix_release_exposure(&self, call: &Pubkey) -> Instruction {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let core = self.core_group(&s);
+        calls_ix(
+            onair_calls::accounts::ReleaseCallExposure {
+                stream: c.stream,
+                call: *call,
+                verdict: self.vpda(call),
+                core_config: core.0.unwrap(),
+                creator: core.1.unwrap(),
+                caller_auth: core.2.unwrap(),
+                core_program: core.3.unwrap(),
+            },
+            onair_calls::instruction::ReleaseCallExposure {},
+        )
+    }
+
+    pub fn release_exposure(&mut self, call: &Pubkey) -> TxResult {
+        let ix = self.ix_release_exposure(call);
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
     pub fn void_forward(&mut self, signer: &Keypair, call: &Pubkey) -> TxResult {
-        let (c, _s, ride, core, sn) = self.settle_like_accounts(call);
+        let (c, s, ride, core, sn) = self.settle_like_accounts(call);
+        let house_pool = self.house_pool_accounts(&s, &c);
         let ix = calls_ix(
             onair_calls::accounts::VoidForward {
                 signer: kp(signer),
@@ -689,9 +729,12 @@ impl Env {
                 sentinel_treasury: sn[3],
                 escrow: sn[4],
                 grantee_auth: sn[5],
-                token_program: sn[6],
+                token_program: sn[6].or(house_pool.is_some().then_some(spl_token::ID)),
                 vaults_program: sn[7],
                 verdict: self.vpda(call),
+                core_vault_auth: house_pool.map(|p| p.0),
+                bond_vault: house_pool.map(|p| p.1),
+                dispute_pool: house_pool.map(|p| p.2),
             },
             onair_calls::instruction::VoidForward {},
         );
@@ -709,6 +752,102 @@ impl Env {
                 wallet: wallet_pda(owner, 0),
             },
             onair_calls::instruction::Claim {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    // ------------------------------------------------------------ close / rider dispute (audit fixes)
+    pub fn close_position(&mut self, call: &Pubkey, owner: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let pos = position_pda(call, owner);
+        let p: st::Position = self.get(&pos);
+        let ix = calls_ix(
+            onair_calls::accounts::ClosePosition {
+                stream: c.stream,
+                call: *call,
+                position: pos,
+                rent_receiver: p.rent_payer,
+                verdict: self.vpda(call),
+            },
+            onair_calls::instruction::ClosePosition {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_call(&mut self, call: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let ix = calls_ix(
+            onair_calls::accounts::CloseCall {
+                stream: c.stream,
+                call: *call,
+                rent_receiver: c.rent_payer,
+                verdict: self.vpda(call),
+            },
+            onair_calls::instruction::CloseCall {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_ride_position(&mut self, ride: &Pubkey, owner: &Pubkey) -> TxResult {
+        let r = self.ride(ride);
+        let s = self.stream(&r.stream);
+        let rp = rider_pda(ride, owner);
+        let p: st::RidePosition = self.get(&rp);
+        let busted = r.bust_call != Pubkey::default();
+        let ix = calls_ix(
+            onair_calls::accounts::CloseRidePosition {
+                stream: r.stream,
+                ride: *ride,
+                rider: rp,
+                rent_receiver: p.rent_payer,
+                bust_call: busted.then_some(r.bust_call),
+                // a closed busting call needs no verdict (its close already proved claims were over)
+                verdict: (busted && self.exists(&r.bust_call)).then(|| self.vpda(&r.bust_call)),
+            },
+            onair_calls::instruction::CloseRidePosition {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn close_ride(&mut self, ride: &Pubkey) -> TxResult {
+        let r = self.ride(ride);
+        let ix = calls_ix(
+            onair_calls::accounts::CloseRide { stream: r.stream, ride: *ride, rent_receiver: r.rent_payer },
+            onair_calls::instruction::CloseRide {},
+        );
+        let k = self.keeper.insecure_clone();
+        self.send(&[ix], &k, &[])
+    }
+
+    pub fn claim_ride_dispute(&mut self, call: &Pubkey, ride: &Pubkey, owner: &Pubkey) -> TxResult {
+        let c = self.call(call);
+        let s = self.stream(&c.stream);
+        let verdict = self.vpda(call);
+        let ix = calls_ix(
+            onair_calls::accounts::ClaimRideDisputePayout {
+                stream: c.stream,
+                call: *call,
+                ride: *ride,
+                rider: rider_pda(ride, owner),
+                wallet: wallet_pda(owner, s.mode),
+                verdict,
+                dispute: h::p::dispute(&verdict),
+                core_config: core_config_pda(),
+                caller_auth: caller_auth(),
+                core_vault_auth: h::p::vault_auth(),
+                dispute_pool: h::p::dispute_pool(s.mode),
+                treasury: treasury_pda(s.mode),
+                escrow: escrow_pda(s.mode),
+                token_program: spl_token::ID,
+                core_program: onair_core::ID,
+            },
+            onair_calls::instruction::ClaimRideDisputePayout {},
         );
         let k = self.keeper.insecure_clone();
         self.send(&[ix], &k, &[])
@@ -746,7 +885,8 @@ impl Env {
         let r = self.ride(ride);
         let s = self.stream(&r.stream);
         let rung = (r.rung_call != Pubkey::default()).then_some(r.rung_call);
-        let core = if rung.is_some() { self.core_group(&s) } else { (None, None, None, None) };
+        // N6: join_ride always carries the stream's creator (its feed key cannot ride); the rest of the core group rides along too.
+        let core = self.core_group(&s);
         calls_ix(
             onair_calls::accounts::JoinRide {
                 signer: *signer,

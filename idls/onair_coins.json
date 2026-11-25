@@ -1,5 +1,5 @@
 {
-  "address": "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+  "address": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
   "metadata": {
     "name": "onair_coins",
     "version": "0.1.0",
@@ -158,8 +158,271 @@
         {
           "name": "ttl_secs",
           "type": "i64"
+        },
+        {
+          "name": "content_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
         }
       ]
+    },
+    {
+      "name": "bind_damm_vault",
+      "docs": [
+        "Anyone (R3-6): bind the migrated DAMM pool's base-token vault to the coin once it graduated. Its balance is",
+        "liquidity, not circulating supply, so vote floors stop counting it (NF-7). Nobody chooses the vault: it must be the",
+        "base-token vault of the DAMM v2 pool that DBC's migration creates for this coin, derived from the coin's own DBC",
+        "config and mints: the config must migrate to DAMM v2 (`migration_option` 1), its `migration_fee_option` selects the",
+        "DAMM v2 config account (`DAMM_V2_MIGRATION_CONFIGS`), the pool is `[\"pool\", config, max(base, quote), min(base,",
+        "quote)]` and the vault `[\"token_vault\", base_mint, pool]` under the DAMM v2 program. A compromised keeper or admin",
+        "can therefore neither shrink the circulating supply (and the spend-vote floors) with a vault of their choosing nor",
+        "leave the pool vault uncounted-for: the bind is permissionless and idempotent."
+      ],
+      "discriminator": [
+        142,
+        8,
+        51,
+        97,
+        201,
+        55,
+        206,
+        26
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "dbc_config",
+          "docs": [
+            "The coin's DBC config (`coin.dbc_config`): its migration option and fee option derive the DAMM pool."
+          ]
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA (where DAMM pools hold tokens);",
+            "the handler requires it to be the derived pool's vault."
+          ]
+        },
+        {
+          "name": "damm_pool_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "bind_damm_vault_from_pool",
+      "docs": [
+        "R4 (NF-C), anyone: the fallback for `bind_damm_vault` when DBC migrated the coin with a DAMM v2 config that is not in",
+        "`DAMM_V2_MIGRATION_CONFIGS` (a DBC build that does not pin the config address, or a table entry that is wrong): the",
+        "vault is verified from the migrated DAMM pool itself instead of the table. The pool must be the DAMM v2 pool",
+        "`[\"pool\", config, max(base, quote), min(base, quote)]` of a config account owned by DAMM v2 whose",
+        "`pool_creator_authority` is DBC's pool authority (so only DBC's own migration could have created it: nobody can",
+        "make a decoy pool for the coin under such a config), the pool account is owned by DAMM v2 and names the coin's",
+        "base mint and quote mint, and the vault is that pool's vault for the base mint. Binding never re-points a bound coin."
+      ],
+      "discriminator": [
+        109,
+        229,
+        48,
+        121,
+        213,
+        65,
+        108,
+        233
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "damm_config"
+        },
+        {
+          "name": "damm_pool"
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "A token account of the coin's base mint owned by the DAMM v2 pool authority PDA; the handler requires it to be the pool's vault."
+          ]
+        },
+        {
+          "name": "damm_pool_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "signer",
+          "signer": true
+        }
+      ],
+      "args": []
     },
     {
       "name": "cast_vote",
@@ -314,6 +577,556 @@
           "type": "u64"
         }
       ]
+    },
+    {
+      "name": "claim_migration_fee",
+      "docs": [
+        "Claims the partner's migration fee from DBC into the holder fund (withdraw_migration_fee, flag 0).",
+        "Signed by this program's fee-claimer PDA. Anyone may call."
+      ],
+      "discriminator": [
+        220,
+        135,
+        158,
+        108,
+        138,
+        185,
+        28,
+        37
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_authority",
+          "address": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM"
+        },
+        {
+          "name": "dbc_config"
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "holder_fund",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "dbc_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "dbc_program",
+          "address": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_partner_pool_creation_fee",
+      "docs": [
+        "Claims the partner's pool-creation fee (SOL lamports the creator paid when opening the pool, partner share) from",
+        "the DBC pool, signed by this program's fee-claimer PDA (P3-02). Real coins (wrapped SOL quote): into the holder",
+        "fund, synced and booked. Play coins (PTS quote, no SOL fund): back to the coin creator's wallet, who paid it.",
+        "Anyone may call; the receiver is pinned."
+      ],
+      "discriminator": [
+        250,
+        238,
+        26,
+        4,
+        139,
+        10,
+        101,
+        248
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dbc_config"
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "holder_fund",
+          "docs": [
+            "Receives the fee on Real coins (wrapped SOL)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "creator_wallet",
+          "writable": true
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "dbc_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "dbc_program",
+          "address": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_partner_surplus",
+      "docs": [
+        "Claims the pool's partner surplus quote tokens (after migration) from DBC into the holder fund.",
+        "Signed by this program's fee-claimer PDA. Anyone may call."
+      ],
+      "discriminator": [
+        88,
+        48,
+        210,
+        241,
+        182,
+        188,
+        75,
+        118
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "pool_authority",
+          "address": "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM"
+        },
+        {
+          "name": "dbc_config"
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "holder_fund",
+          "writable": true
+        },
+        {
+          "name": "quote_vault",
+          "writable": true
+        },
+        {
+          "name": "quote_mint"
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "dbc_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "dbc_program",
+          "address": "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"
+        }
+      ],
+      "args": []
     },
     {
       "name": "claim_pool_fees",
@@ -555,6 +1368,305 @@
           "type": "u64"
         }
       ]
+    },
+    {
+      "name": "claim_position_fee",
+      "docs": [
+        "Claims the swap fees the fee-claimer PDA's DAMM v2 position earned after the pool migrated (P3-02), signed by",
+        "this program's fee-claimer PDA, into holder_base (base side) and holder_fund (quote side). The pool must trade",
+        "exactly this coin's base and quote mints. Anyone may call; the destinations are pinned. (The coin creator's own",
+        "position is theirs to claim on DAMM v2.)"
+      ],
+      "discriminator": [
+        180,
+        38,
+        154,
+        17,
+        133,
+        33,
+        162,
+        211
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "fee_claimer",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  95,
+                  99,
+                  108,
+                  97,
+                  105,
+                  109,
+                  101,
+                  114
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder_base",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114,
+                  95,
+                  98,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder_fund",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "quote_token_program"
+        },
+        {
+          "name": "damm_pool_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_pool"
+        },
+        {
+          "name": "position",
+          "writable": true
+        },
+        {
+          "name": "token_a_vault",
+          "writable": true
+        },
+        {
+          "name": "token_b_vault",
+          "writable": true
+        },
+        {
+          "name": "token_a_mint"
+        },
+        {
+          "name": "token_b_mint"
+        },
+        {
+          "name": "position_nft_account"
+        },
+        {
+          "name": "damm_event_authority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                45,
+                33,
+                53,
+                101,
+                122,
+                21,
+                156,
+                43,
+                135,
+                212,
+                182,
+                106,
+                112,
+                219,
+                142,
+                151,
+                82,
+                56,
+                159,
+                247,
+                106,
+                175,
+                32,
+                108,
+                237,
+                6,
+                58,
+                56,
+                249,
+                90,
+                237
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_program",
+          "address": "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
     },
     {
       "name": "contribute",
@@ -916,6 +2028,93 @@
           "name": "base_mint"
         },
         {
+          "name": "base_vault",
+          "docs": [
+            "The coin's DBC pool base vault (unsold curve tokens): excluded from the circulating supply (P3-04)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  111,
+                  107,
+                  101,
+                  110,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "base_mint"
+              },
+              {
+                "kind": "account",
+                "path": "coin.pool",
+                "account": "Coin"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault (NF-7): required once bound, ignored before."
+          ],
+          "optional": true
+        },
+        {
+          "name": "fund",
+          "docs": [
+            "Needed for RELEASE_MILESTONE (P3-03): the fund the vote is for."
+          ],
+          "writable": true,
+          "optional": true
+        },
+        {
           "name": "proposer_token",
           "docs": [
             "Needed only when the proposer is a holder rather than the creator or keeper."
@@ -1075,8 +2274,114 @@
           }
         },
         {
+          "name": "coin",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          },
+          "relations": [
+            "vote"
+          ]
+        },
+        {
           "name": "vote",
           "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_vault",
+          "docs": [
+            "The coin's DBC pool base vault (unsold curve tokens)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  111,
+                  107,
+                  101,
+                  110,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "base_mint"
+              },
+              {
+                "kind": "account",
+                "path": "coin.pool",
+                "account": "Coin"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault: required once bound."
+          ],
+          "optional": true
         }
       ],
       "args": []
@@ -1084,7 +2389,8 @@
     {
       "name": "fund_spend",
       "docs": [
-        "Pays a passed HolderFundSpend vote: `vote.amount` from the holder fund to `vote.target`."
+        "Pays a passed HolderFundSpend vote: `vote.amount` from the holder fund to `vote.target`. Payee bar and",
+        "timelock as in holder_base_spend (P3-01)."
       ],
       "discriminator": [
         38,
@@ -1136,6 +2442,166 @@
         },
         {
           "name": "quote_token_program"
+        },
+        {
+          "name": "payee_approval",
+          "docs": [
+            "The payee's approval record (created by the first successful spend to a non-creator, non-proposer payee)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  121,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              },
+              {
+                "kind": "account",
+                "path": "destination.owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "holder_base_spend",
+      "docs": [
+        "Pays a passed HolderBaseSpend vote: `vote.amount` base tokens (any base-side DBC fees) from the",
+        "holder base account to `vote.target`. P3-04: at most 25% of what holder_base ever took in per 7 days.",
+        "P3-01: a payee that no earlier spend vote paid (and any creator or proposer payee) needs the payee bar and",
+        "waits PAYEE_TIMELOCK_SECS after the vote passed, during which a 1% holder may veto it."
+      ],
+      "discriminator": [
+        200,
+        72,
+        158,
+        248,
+        82,
+        243,
+        196,
+        100
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vote",
+          "writable": true
+        },
+        {
+          "name": "holder_base",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114,
+                  95,
+                  98,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "destination",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "payee_approval",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  121,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              },
+              {
+                "kind": "account",
+                "path": "destination.owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -1143,7 +2609,8 @@
     {
       "name": "init_config",
       "docs": [
-        "One-time setup; the signer becomes admin."
+        "One-time setup; the signer, who must be the program's upgrade authority, becomes admin.",
+        "remaining_accounts: [Play DBC config, Real DBC config]."
       ],
       "discriminator": [
         23,
@@ -1189,6 +2656,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
+          ],
+          "address": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"
+        },
+        {
+          "name": "program_data"
         }
       ],
       "args": [
@@ -1402,38 +2879,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1615,14 +3092,26 @@
         {
           "name": "uri",
           "type": "string"
+        },
+        {
+          "name": "content_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
         }
       ]
     },
     {
       "name": "release_milestone",
       "docs": [
-        "Settles the next milestone with its executed holder vote. Passed: pays that milestone's share",
-        "of what was raised to the creator. Failed: the fund fails and backers can take refunds.",
+        "Settles the next milestone with its executed holder vote (the fund's pending vote). Passed AND approved by",
+        "backers holding at least half of the outside money raised: pays that milestone's share of what was raised to",
+        "the creator. Failed: starts the failure grace clock (the fund fails after FAIL_GRACE_SECS unless a passing vote",
+        "releases the milestone first; `refund` applies it), and the second failed vote fails the fund at once. A passed",
+        "vote the backers have not approved waits (error) for BACKER_WINDOW_SECS, then counts as failed.",
         "Anyone may call; the payout only goes to the creator's own token account."
       ],
       "discriminator": [
@@ -1685,9 +3174,107 @@
       "args": []
     },
     {
+      "name": "release_veto",
+      "docs": [
+        "Returns a vetoer's staked tokens once their lock has run, and closes the stake (rent back to the vetoer)."
+      ],
+      "discriminator": [
+        132,
+        210,
+        67,
+        229,
+        132,
+        129,
+        5,
+        151
+      ],
+      "accounts": [
+        {
+          "name": "vote",
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  111,
+                  116,
+                  101,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  116,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              },
+              {
+                "kind": "account",
+                "path": "vetoer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vetoer_token",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "vetoer",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "set_config",
       "docs": [
-        "Admin only. Existing coins keep the ladder they were registered with."
+        "Admin only. Existing coins keep the ladder they were registered with.",
+        "remaining_accounts: [Play DBC config, Real DBC config]."
       ],
       "discriminator": [
         108,
@@ -1749,6 +3336,75 @@
           }
         }
       ]
+    },
+    {
+      "name": "sync_holder_base",
+      "docs": [
+        "Anyone: books base tokens that reached holder_base outside the claim paths (direct transfers, DBC leftovers)",
+        "into `holder_base_in`, so the 25% spend cap sees them (NF-8)."
+      ],
+      "discriminator": [
+        198,
+        107,
+        244,
+        221,
+        77,
+        226,
+        230,
+        216
+      ],
+      "accounts": [
+        {
+          "name": "coin",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          }
+        },
+        {
+          "name": "holder_base",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  104,
+                  111,
+                  108,
+                  100,
+                  101,
+                  114,
+                  95,
+                  98,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
     },
     {
       "name": "unlock",
@@ -1846,6 +3502,307 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "veto_vote",
+      "docs": [
+        "NF-2: a holder stakes `amount` tokens (at least 1% of the live circulating supply, never the creator wallet)",
+        "against a spend vote. The tokens move into the vote's escrow and stay locked until the veto window is over, so a",
+        "flash-bought stake cannot veto. R3-5: a stake made while the vote is still open (before its result is known)",
+        "counts twice if it precedes the end by at least ANTI_SNIPE_SECS; one made in the last ANTI_SNIPE_SECS or after it passed (inside the timelock) counts once. The spend is cancelled (VETOED) once",
+        "`2 * veto_early + veto_late` exceeds the yes tally: at `execute_vote` for early stakes, at once for late ones. A",
+        "spend whose yes tally is at least that veto weight goes through anyway (holders override a veto by out-voting it,",
+        "no re-vote needed). Stake comes back through `release_veto`."
+      ],
+      "discriminator": [
+        145,
+        58,
+        51,
+        240,
+        18,
+        120,
+        70,
+        21
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110,
+                  115,
+                  95,
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "coin",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  105,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "coin.base_mint",
+                "account": "Coin"
+              }
+            ]
+          },
+          "relations": [
+            "vote"
+          ]
+        },
+        {
+          "name": "vote",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  111,
+                  116,
+                  101,
+                  95,
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              }
+            ]
+          }
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  116,
+                  111
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vote"
+              },
+              {
+                "kind": "account",
+                "path": "vetoer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vetoer_token",
+          "writable": true
+        },
+        {
+          "name": "base_mint"
+        },
+        {
+          "name": "base_vault",
+          "docs": [
+            "The coin's DBC pool base vault (unsold curve tokens)."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  111,
+                  107,
+                  101,
+                  110,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "base_mint"
+              },
+              {
+                "kind": "account",
+                "path": "coin.pool",
+                "account": "Coin"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                9,
+                96,
+                12,
+                165,
+                36,
+                247,
+                177,
+                183,
+                214,
+                204,
+                177,
+                195,
+                151,
+                58,
+                160,
+                51,
+                13,
+                25,
+                3,
+                218,
+                96,
+                28,
+                201,
+                181,
+                222,
+                227,
+                198,
+                98,
+                180,
+                202,
+                209,
+                73
+              ]
+            }
+          }
+        },
+        {
+          "name": "damm_vault",
+          "docs": [
+            "The coin's bound DAMM base vault: required once bound."
+          ],
+          "optional": true
+        },
+        {
+          "name": "vetoer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "base_token_program",
+          "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "vote_milestone",
+      "docs": [
+        "Backers weigh in on the fund's next milestone (P3-01), by contribution amount. Only once the fund is funded and",
+        "closed; the creator's own wallet cannot vote; a backer may change their mind until the milestone is released."
+      ],
+      "discriminator": [
+        43,
+        27,
+        71,
+        239,
+        231,
+        20,
+        102,
+        156
+      ],
+      "accounts": [
+        {
+          "name": "fund",
+          "writable": true,
+          "relations": [
+            "contribution"
+          ]
+        },
+        {
+          "name": "contribution",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  116,
+                  114,
+                  105,
+                  98
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "fund"
+              },
+              {
+                "kind": "account",
+                "path": "backer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "backer",
+          "signer": true,
+          "relations": [
+            "contribution"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "approve",
+          "type": "bool"
+        }
+      ]
     }
   ],
   "accounts": [
@@ -1902,6 +3859,19 @@
       ]
     },
     {
+      "name": "PayeeApproval",
+      "discriminator": [
+        158,
+        55,
+        169,
+        45,
+        104,
+        232,
+        67,
+        154
+      ]
+    },
+    {
       "name": "Screening",
       "discriminator": [
         18,
@@ -1912,6 +3882,19 @@
         67,
         119,
         112
+      ]
+    },
+    {
+      "name": "VetoStake",
+      "discriminator": [
+        152,
+        92,
+        139,
+        65,
+        167,
+        238,
+        10,
+        246
       ]
     },
     {
@@ -1995,6 +3978,19 @@
       ]
     },
     {
+      "name": "DammVaultBound",
+      "discriminator": [
+        36,
+        101,
+        124,
+        75,
+        171,
+        167,
+        106,
+        59
+      ]
+    },
+    {
       "name": "FundCreated",
       "discriminator": [
         31,
@@ -2017,6 +4013,32 @@
         179,
         72,
         68,
+        220
+      ]
+    },
+    {
+      "name": "HolderBaseSpent",
+      "discriminator": [
+        128,
+        92,
+        90,
+        178,
+        106,
+        189,
+        171,
+        6
+      ]
+    },
+    {
+      "name": "HolderBaseSynced",
+      "discriminator": [
+        170,
+        8,
+        42,
+        190,
+        239,
+        144,
+        61,
         220
       ]
     },
@@ -2047,6 +4069,19 @@
       ]
     },
     {
+      "name": "MilestoneBackerVote",
+      "discriminator": [
+        238,
+        205,
+        237,
+        90,
+        92,
+        4,
+        58,
+        225
+      ]
+    },
+    {
       "name": "MilestoneReleased",
       "discriminator": [
         49,
@@ -2057,6 +4092,45 @@
         165,
         109,
         181
+      ]
+    },
+    {
+      "name": "PayeeApproved",
+      "discriminator": [
+        187,
+        115,
+        229,
+        187,
+        225,
+        195,
+        105,
+        228
+      ]
+    },
+    {
+      "name": "PoolCreationFeeClaimed",
+      "discriminator": [
+        144,
+        94,
+        74,
+        82,
+        28,
+        252,
+        231,
+        65
+      ]
+    },
+    {
+      "name": "PositionFeesClaimed",
+      "discriminator": [
+        148,
+        219,
+        78,
+        107,
+        145,
+        5,
+        239,
+        72
       ]
     },
     {
@@ -2086,6 +4160,32 @@
       ]
     },
     {
+      "name": "VetoReleased",
+      "discriminator": [
+        220,
+        64,
+        63,
+        201,
+        163,
+        1,
+        11,
+        177
+      ]
+    },
+    {
+      "name": "VetoStaked",
+      "discriminator": [
+        56,
+        203,
+        7,
+        159,
+        2,
+        207,
+        251,
+        175
+      ]
+    },
+    {
       "name": "VoteCreated",
       "discriminator": [
         165,
@@ -2112,6 +4212,19 @@
       ]
     },
     {
+      "name": "VoteExtended",
+      "discriminator": [
+        95,
+        155,
+        247,
+        244,
+        214,
+        254,
+        197,
+        116
+      ]
+    },
+    {
       "name": "VoteUnlocked",
       "discriminator": [
         7,
@@ -2122,6 +4235,19 @@
         44,
         201,
         153
+      ]
+    },
+    {
+      "name": "VoteVetoed",
+      "discriminator": [
+        165,
+        153,
+        186,
+        198,
+        237,
+        218,
+        49,
+        77
       ]
     }
   ],
@@ -2290,6 +4416,121 @@
       "code": 6032,
       "name": "BadDeadline",
       "msg": "Deadline out of range"
+    },
+    {
+      "code": 6033,
+      "name": "VoteTooEarly",
+      "msg": "Milestone vote opened before the fund closed or before the last release"
+    },
+    {
+      "code": 6034,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
+    },
+    {
+      "code": 6035,
+      "name": "VoteTooLate",
+      "msg": "A money vote cannot be pushed past its maximum length by a last-minute yes vote"
+    },
+    {
+      "code": 6036,
+      "name": "SpendCap",
+      "msg": "The holder fund's spend limit for this period is used up"
+    },
+    {
+      "code": 6037,
+      "name": "PayeeBar",
+      "msg": "A spend to the creator or the proposer needs a larger yes vote"
+    },
+    {
+      "code": 6038,
+      "name": "PayeeTimelock",
+      "msg": "A spend to a new payee waits for its timelock after the vote passed"
+    },
+    {
+      "code": 6039,
+      "name": "NotVetoable",
+      "msg": "Only an open or a passed, unspent spend vote inside its timelock can be vetoed"
+    },
+    {
+      "code": 6040,
+      "name": "VetoTooSmall",
+      "msg": "The veto needs a holder of at least 1% of the circulating supply"
+    },
+    {
+      "code": 6041,
+      "name": "PendingVote",
+      "msg": "This fund already has a milestone vote pending"
+    },
+    {
+      "code": 6042,
+      "name": "BackerApproval",
+      "msg": "Backers have not approved this milestone yet"
+    },
+    {
+      "code": 6043,
+      "name": "CreatorCannotBackerVote",
+      "msg": "The coin creator's own wallet cannot vote as a backer"
+    },
+    {
+      "code": 6044,
+      "name": "RiskFlagged",
+      "msg": "Screening risk flags block this coin"
+    },
+    {
+      "code": 6045,
+      "name": "ContentMismatch",
+      "msg": "Content digest differs from what was screened"
+    },
+    {
+      "code": 6046,
+      "name": "BadDammAccount",
+      "msg": "The DAMM pool or position is not this coin's"
+    },
+    {
+      "code": 6047,
+      "name": "CreatorCannotVeto",
+      "msg": "The coin creator's wallet cannot veto"
+    },
+    {
+      "code": 6048,
+      "name": "DammVaultRequired",
+      "msg": "This coin's DAMM vault is bound: pass it"
+    },
+    {
+      "code": 6049,
+      "name": "VetoLocked",
+      "msg": "The veto stake is still locked"
+    },
+    {
+      "code": 6050,
+      "name": "CreatorDelegated",
+      "msg": "A backer's token account may not be delegated to the coin creator"
+    },
+    {
+      "code": 6051,
+      "name": "NotAdminOrKeeper",
+      "msg": "Not the config admin or the keeper"
+    },
+    {
+      "code": 6052,
+      "name": "NothingToSync",
+      "msg": "Nothing unbooked to sync"
+    },
+    {
+      "code": 6053,
+      "name": "NotDammMigration",
+      "msg": "The coin's DBC config does not migrate to a DAMM v2 pool this program knows"
+    },
+    {
+      "code": 6054,
+      "name": "DammPoolNotMigrated",
+      "msg": "The DAMM pool is not a pool DBC's migration created for this coin"
+    },
+    {
+      "code": 6055,
+      "name": "DammVaultBound",
+      "msg": "This coin's DAMM vault is already bound to another vault"
     }
   ],
   "types": [
@@ -2381,6 +4622,66 @@
           {
             "name": "holder_fund_bump",
             "type": "u8"
+          },
+          {
+            "name": "spend_period_start",
+            "docs": [
+              "Holder-fund spend period (RT-B-4): when it started and what was paid out in it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "spend_period_out",
+            "type": "u64"
+          },
+          {
+            "name": "holder_base_in",
+            "docs": [
+              "Base-token inflow of holder_base (DBC base-side fees, DAMM position fees); HOLDER_BASE_SPEND is capped on it."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "base_spend_period_start",
+            "type": "i64"
+          },
+          {
+            "name": "base_spend_period_out",
+            "type": "u64"
+          },
+          {
+            "name": "content_hash",
+            "docs": [
+              "The content digest the screening attested, readable back from the coin."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "symbol",
+            "docs": [
+              "The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol."
+            ],
+            "type": "string"
+          },
+          {
+            "name": "holder_base_out",
+            "docs": [
+              "Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "damm_base_vault",
+            "docs": [
+              "The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is",
+              "pool liquidity, not circulating supply. Default = not bound."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -2424,6 +4725,15 @@
           },
           {
             "name": "meta_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "content_hash",
             "type": {
               "array": [
                 "u8",
@@ -2573,6 +4883,13 @@
           {
             "name": "fee_claimer_bump",
             "type": "u8"
+          },
+          {
+            "name": "blocking_risk_mask",
+            "docs": [
+              "register_coin refuses a screening whose risk_flags share a bit with this mask."
+            ],
+            "type": "u32"
           }
         ]
       }
@@ -2687,6 +5004,10 @@
           {
             "name": "max_screening_ttl",
             "type": "i64"
+          },
+          {
+            "name": "blocking_risk_mask",
+            "type": "u32"
           }
         ]
       }
@@ -2743,6 +5064,17 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "voted_milestone",
+            "docs": [
+              "Milestone index + 1 this backer last voted on (0 = never), and how."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "voted_yes",
+            "type": "bool"
           }
         ]
       }
@@ -2910,6 +5242,70 @@
           {
             "name": "vault_bump",
             "type": "u8"
+          },
+          {
+            "name": "last_release_at",
+            "docs": [
+              "Deadline at creation, then the time of the last milestone release: the next milestone's vote must",
+              "start at or after it, and the stall refund clock runs from it."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "fail_marked_at",
+            "docs": [
+              "When the first failed milestone vote since the last release was settled (0 = none). The fund fails",
+              "FAIL_GRACE_SECS later unless a passing vote releases the milestone first."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "pending_vote",
+            "docs": [
+              "The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none)."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "fail_count",
+            "docs": [
+              "Failed milestone votes since the last release; the second one fails the fund at once."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "creator_raised",
+            "docs": [
+              "What the creator wallet itself put in (not counted toward backer approval)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "backer_yes",
+            "docs": [
+              "Backer weight (contribution amounts) for and against the next milestone."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "backer_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DammVaultBound",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
           }
         ]
       }
@@ -2980,12 +5376,57 @@
           {
             "name": "reason",
             "docs": [
-              "0 = goal missed by the deadline, 1 = holders voted a milestone down."
+              "0 = goal missed by the deadline, 1 = holders voted a milestone down and the grace ran out, 2 = stalled,",
+              "3 = a second failed milestone vote."
             ],
             "type": "u8"
           },
           {
             "name": "refund_base",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderBaseSpent",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "HolderBaseSynced",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total_in",
             "type": "u64"
           }
         ]
@@ -3051,6 +5492,45 @@
       }
     },
     {
+      "name": "MilestoneBackerVote",
+      "docs": [
+        "A backer voted on the fund's next milestone (P3-01)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "fund",
+            "type": "pubkey"
+          },
+          {
+            "name": "backer",
+            "type": "pubkey"
+          },
+          {
+            "name": "milestone",
+            "type": "u8"
+          },
+          {
+            "name": "approve",
+            "type": "bool"
+          },
+          {
+            "name": "weight",
+            "type": "u64"
+          },
+          {
+            "name": "backer_yes",
+            "type": "u64"
+          },
+          {
+            "name": "backer_no",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "MilestoneReleased",
       "type": {
         "kind": "struct",
@@ -3078,6 +5558,145 @@
           {
             "name": "done",
             "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PayeeApproval",
+      "docs": [
+        "A wallet a passed spend vote has paid before: later spends to it skip the payee bar and timelock (never for the",
+        "coin's creator or the vote's proposer)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "approved_at",
+            "type": "i64"
+          },
+          {
+            "name": "spends",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "expires_at",
+            "docs": [
+              "After this time the approval no longer counts."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "fund_budget",
+            "docs": [
+              "What later holder-fund / holder-base spends to this payee may still take without the payee bar: the approving",
+              "vote's amount times PAYEE_BUDGET_MULT, reduced by each spend."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "base_budget",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PayeeApproved",
+      "docs": [
+        "A spend to a new payee went through and the payee is now approved for this coin (P3-01)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PoolCreationFeeClaimed",
+      "docs": [
+        "The partner pool-creation fee (lamports) was claimed from the DBC pool (P3-02)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "receiver",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "to_holder_fund",
+            "docs": [
+              "1 = into the holder fund (wrapped SOL), 0 = to the coin creator (Play: no SOL fund)."
+            ],
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PositionFeesClaimed",
+      "docs": [
+        "Fees the fee-claimer's DAMM v2 position earned were claimed into holder_base / holder_fund (P3-02)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "position",
+            "type": "pubkey"
+          },
+          {
+            "name": "base_amount",
+            "type": "u64"
+          },
+          {
+            "name": "quote_amount",
+            "type": "u64"
           }
         ]
       }
@@ -3163,6 +5782,18 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "content_hash",
+            "docs": [
+              "sha256(metadataSha256 || imageSha256) the screening agent verified; clients compare fetched bytes with it."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -3209,6 +5840,101 @@
           {
             "name": "expires_at",
             "type": "i64"
+          },
+          {
+            "name": "content_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "VetoReleased",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VetoStake",
+      "docs": [
+        "A vetoer's tokens staked against one spend vote, held in the vote's escrow until `unlocks_at` (NF-2)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "unlocks_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VetoStaked",
+      "docs": [
+        "A vetoer staked tokens against a passed spend vote (NF-2); `cancelled` when the stake tipped the veto."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total_staked",
+            "type": "u64"
+          },
+          {
+            "name": "cancelled",
+            "type": "bool"
           }
         ]
       }
@@ -3297,6 +6023,62 @@
           {
             "name": "escrow_bump",
             "type": "u8"
+          },
+          {
+            "name": "quorum_floor",
+            "docs": [
+              "Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "payee_floor",
+            "docs": [
+              "Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "veto_floor",
+            "docs": [
+              "Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "passed_at",
+            "docs": [
+              "When execute_vote passed this vote (the timelock runs from it); 0 until then."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "extensions",
+            "docs": [
+              "How often a flipping last-window vote has already extended this money vote."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "veto_staked",
+            "docs": [
+              "Tokens vetoers have staked against this spend vote (NF-2): everything, early and late."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "veto_early",
+            "docs": [
+              "Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "last_vetoer",
+            "docs": [
+              "The vetoer whose stake was the latest one counted against this vote (what `VoteVetoed` reports for an early-veto cancel)."
+            ],
+            "type": "pubkey"
           }
         ]
       }
@@ -3416,6 +6198,29 @@
       }
     },
     {
+      "name": "VoteExtended",
+      "docs": [
+        "A last-window vote flipped a money vote's outcome and pushed its end out (P3-08)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "ends_at",
+            "type": "i64"
+          },
+          {
+            "name": "extensions",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
       "name": "VoteLock",
       "type": {
         "kind": "struct",
@@ -3466,6 +6271,33 @@
           },
           {
             "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "VoteVetoed",
+      "docs": [
+        "A holder cancelled a passed spend vote inside its timelock (P3-01)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "coin",
+            "type": "pubkey"
+          },
+          {
+            "name": "vote",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer",
+            "type": "pubkey"
+          },
+          {
+            "name": "vetoer_amount",
             "type": "u64"
           }
         ]

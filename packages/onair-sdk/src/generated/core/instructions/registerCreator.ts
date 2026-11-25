@@ -37,13 +37,14 @@ import {
 import {
   getAccountMetaFactory,
   getAddressFromResolvedInstructionAccount,
+  getNonNullResolvedInstructionInput,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
   type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import { findConfigPda, findCreatorPda } from "../pdas";
+import { findConfigPda, findCreatorPda, findFeedKeyClaimPda } from "../pdas";
 import { ONAIR_CORE_PROGRAM_ADDRESS } from "../programs";
 
 export const REGISTER_CREATOR_DISCRIMINATOR: ReadonlyUint8Array =
@@ -60,6 +61,7 @@ export type RegisterCreatorInstruction<
   TAccountAuthority extends string | AccountMeta<string> = string,
   TAccountConfig extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
+  TAccountFeedKeyClaim extends string | AccountMeta<string> = string,
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -77,6 +79,9 @@ export type RegisterCreatorInstruction<
       TAccountCreator extends string
         ? WritableAccount<TAccountCreator>
         : TAccountCreator,
+      TAccountFeedKeyClaim extends string
+        ? WritableAccount<TAccountFeedKeyClaim>
+        : TAccountFeedKeyClaim,
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
@@ -124,12 +129,16 @@ export type RegisterCreatorAsyncInput<
   TAccountAuthority extends InstructionSignerInput = InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
   authority: TAccountAuthority;
   config?: TAccountConfig;
   creator?: TAccountCreator;
+  /** One creator per feed key: a second registration with the same key fails here (RT-C-8). */
+  feedKeyClaim?: TAccountFeedKeyClaim;
   systemProgram?: TAccountSystemProgram;
   feedKey: RegisterCreatorInstructionDataArgs["feedKey"];
 };
@@ -138,6 +147,7 @@ export async function getRegisterCreatorInstructionAsync<
   TAccountAuthority extends InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
@@ -145,6 +155,7 @@ export async function getRegisterCreatorInstructionAsync<
     TAccountAuthority,
     TAccountConfig,
     TAccountCreator,
+    TAccountFeedKeyClaim,
     TAccountSystemProgram
   >,
   config?: {
@@ -164,6 +175,10 @@ export async function getRegisterCreatorInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountCreator,
       InstructionAccountInputAddress<TAccountCreator>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
     >,
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
@@ -192,6 +207,11 @@ export async function getRegisterCreatorInstructionAsync<
     config: { value: input.config ?? null, isSigner: false, isWritable: false },
     creator: {
       value: input.creator ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    feedKeyClaim: {
+      value: input.feedKeyClaim ?? null,
       isSigner: false,
       isWritable: true,
     },
@@ -224,6 +244,12 @@ export async function getRegisterCreatorInstructionAsync<
       { programAddress },
     );
   }
+  if (!accounts.feedKeyClaim.value) {
+    accounts.feedKeyClaim.value = await findFeedKeyClaimPda(
+      { feedKey: getNonNullResolvedInstructionInput("feedKey", args.feedKey) },
+      { programAddress },
+    );
+  }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
@@ -234,6 +260,7 @@ export async function getRegisterCreatorInstructionAsync<
       getAccountMeta("authority", accounts.authority),
       getAccountMeta("config", accounts.config),
       getAccountMeta("creator", accounts.creator),
+      getAccountMeta("feedKeyClaim", accounts.feedKeyClaim),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getRegisterCreatorInstructionDataEncoder().encode(
@@ -255,6 +282,10 @@ export async function getRegisterCreatorInstructionAsync<
       InstructionAccountInputAddress<TAccountCreator>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -265,12 +296,16 @@ export type RegisterCreatorInput<
   TAccountAuthority extends InstructionSignerInput = InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
   authority: TAccountAuthority;
   config: TAccountConfig;
   creator: TAccountCreator;
+  /** One creator per feed key: a second registration with the same key fails here (RT-C-8). */
+  feedKeyClaim: TAccountFeedKeyClaim;
   systemProgram?: TAccountSystemProgram;
   feedKey: RegisterCreatorInstructionDataArgs["feedKey"];
 };
@@ -279,6 +314,7 @@ export function getRegisterCreatorInstruction<
   TAccountAuthority extends InstructionSignerInput,
   TAccountConfig extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
+  TAccountFeedKeyClaim extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
@@ -286,6 +322,7 @@ export function getRegisterCreatorInstruction<
     TAccountAuthority,
     TAccountConfig,
     TAccountCreator,
+    TAccountFeedKeyClaim,
     TAccountSystemProgram
   >,
   config?: {
@@ -304,6 +341,10 @@ export function getRegisterCreatorInstruction<
   ResolvedInstructionAccountMeta<
     TAccountCreator,
     InstructionAccountInputAddress<TAccountCreator>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFeedKeyClaim,
+    InstructionAccountInputAddress<TAccountFeedKeyClaim>
   >,
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
@@ -334,6 +375,11 @@ export function getRegisterCreatorInstruction<
       isSigner: false,
       isWritable: true,
     },
+    feedKeyClaim: {
+      value: input.feedKeyClaim ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
     systemProgram: {
       value: input.systemProgram ?? null,
       isSigner: false,
@@ -359,6 +405,7 @@ export function getRegisterCreatorInstruction<
       getAccountMeta("authority", accounts.authority),
       getAccountMeta("config", accounts.config),
       getAccountMeta("creator", accounts.creator),
+      getAccountMeta("feedKeyClaim", accounts.feedKeyClaim),
       getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getRegisterCreatorInstructionDataEncoder().encode(
@@ -380,6 +427,10 @@ export function getRegisterCreatorInstruction<
       InstructionAccountInputAddress<TAccountCreator>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFeedKeyClaim,
+      InstructionAccountInputAddress<TAccountFeedKeyClaim>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
     >
@@ -395,7 +446,9 @@ export type ParsedRegisterCreatorInstruction<
     authority: TAccountMetas[0];
     config: TAccountMetas[1];
     creator: TAccountMetas[2];
-    systemProgram: TAccountMetas[3];
+    /** One creator per feed key: a second registration with the same key fails here (RT-C-8). */
+    feedKeyClaim: TAccountMetas[3];
+    systemProgram: TAccountMetas[4];
   };
   data: RegisterCreatorInstructionData;
 };
@@ -408,12 +461,12 @@ export function parseRegisterCreatorInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRegisterCreatorInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 4) {
+  if (instruction.accounts.length < 5) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 4,
+        expectedAccountMetas: 5,
       },
     );
   }
@@ -429,6 +482,7 @@ export function parseRegisterCreatorInstruction<
       authority: getNextAccount(),
       config: getNextAccount(),
       creator: getNextAccount(),
+      feedKeyClaim: getNextAccount(),
       systemProgram: getNextAccount(),
     },
     data: getRegisterCreatorInstructionDataDecoder().decode(instruction.data),

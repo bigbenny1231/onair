@@ -1,0 +1,105 @@
+# Hands the upgrade authority of the 7 Onair programs from the hot deployer key to a multisig address (P5-11, PROGRAMS-CROSS-9).
+# One flag flips it, default OFF: this workflow never runs on a push; it runs only when somebody dispatches it by hand, and then
+# only plans (a dry run: nothing changes) unless `execute` is ticked. It refuses until devnet-bootstrap has run (init is gated on
+# the upgrade authority, so the deployer must still hold it until then) and verifies all 7 programs afterwards.
+#
+# Run: Actions > devnet-authority > Run workflow: new_authority = the multisig address (defaults to the repo variable
+# DEVNET_UPGRADE_AUTHORITY), execute = false first (read the plan), then true.
+# The deployer keypair is decrypted from devnet/keys.enc with DEVNET_KEY_PASSPHRASE (only that file is extracted), used for the
+# transfer and shredded. Only public addresses are printed. After the handover the deployer key can no longer upgrade anything: the
+# next upgrade is a proposal in the multisig (devnet/README.md, "Upgrade authority").
+#
+# Hardening (round 2): the job runs only on the ref build/onair-v1 (a user with write access cannot dispatch it from another branch whose
+# scripts differ and that would then hold the decrypted key); the free-text new_authority input is validated as a base58 32-byte address
+# BEFORE it is written anywhere, and is written with printf '%s' so no newline can add environment variables for the key-handling steps; all
+# three chain workflows (deploy, bootstrap, authority) each have their own concurrency group and wait for each other (scripts/ci/wait-devnet-chain.sh), so a handover never overlaps an upgrade and no queued request is dropped. Set this by hand
+# in GitHub (Settings > Environments > devnet): required reviewers, "Deployment branches: build/onair-v1 only", and keep DEVNET_KEY_PASSPHRASE
+# as an environment secret of devnet (not a repo secret) so no other workflow or branch can read it.
+name: devnet-authority
+on:
+  workflow_dispatch:
+    inputs:
+      new_authority:
+        description: "Multisig address that becomes the upgrade authority (default: repo variable DEVNET_UPGRADE_AUTHORITY)"
+        required: false
+        type: string
+      execute:
+        description: "Really hand the programs over (false = dry run: plan and checks only)"
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
+# waits for the OLDER (smaller run id) unfinished runs of the other two, failing closed when GitHub cannot be asked (scripts/ci/wait-devnet-chain.sh).
+concurrency:
+  group: devnet-authority
+  cancel-in-progress: false
+env:
+  RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
+  # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted deployer key is mounted into this image.
+  IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
+jobs:
+  authority:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Same environment as the other devnet workflows: required reviewers there gate this one too.
+    environment: devnet
+    # Never from another branch: the scripts and steps of the ref run with the deployer key.
+    if: github.ref == 'refs/heads/build/onair-v1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/wait-devnet-chain.sh devnet-authority.yml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Check the inputs
+        env:
+          NEW: ${{ inputs.new_authority || vars.DEVNET_UPGRADE_AUTHORITY }}
+        run: |
+          set -euo pipefail
+          [ -n "$NEW" ] || { echo "::error::no new authority: pass new_authority or set the DEVNET_UPGRADE_AUTHORITY repo variable"; exit 1; }
+          # A base58 string of a Solana address (32 to 44 characters, no newline or any other character) that decodes to exactly 32 bytes.
+          # Nothing is written to GITHUB_ENV before this passes.
+          # (bash's [[ =~ ]] matches the whole value, so a newline in the input fails it: it cannot smuggle a second line)
+          [[ "$NEW" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "::error::new_authority is not a base58 address"; exit 1; }
+          node --input-type=module -e 'import { isAddress } from "./scripts/chain/authority-lib.mjs"; process.exit(isAddress(process.env.NEW) ? 0 : 1)' || { echo "::error::new_authority does not decode to a 32-byte address"; exit 1; }
+          printf 'NEW=%s\n' "$NEW" >> "$GITHUB_ENV"
+      - name: Unit checks of the handover logic
+        run: node --test scripts/chain/authority-lib.test.mjs
+      - name: Dry run (plan and checks, no key)
+        run: |
+          set -euo pipefail
+          # The solana CLI will not run `program show` without a signer: a throwaway, never funded, key stands in.
+          docker run --rm -v "$RUNNER_TEMP:/t" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force --outfile /t/readonly.json >/dev/null
+          export SOLANA="docker run --rm --network host -v $RUNNER_TEMP/readonly.json:/ro.json:ro -u $(id -u):$(id -g) -e HOME=/tmp $IMAGE solana"
+          scripts/chain/set-authority.sh --new-authority "$NEW" --rpc "$RPC" --read-keypair /ro.json
+          rm -f "$RUNNER_TEMP/readonly.json"
+      - name: Decrypt the deployer key
+        if: ${{ inputs.execute }}
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/k"
+          # Only the deployer keypair is extracted: the 7 program keys stay in the archive.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/k" --wildcards '*deployer.json'
+          pk=$(docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen pubkey /k/deployer.json)
+          [ "$pk" = "$(jq -r .deployer devnet/pubkeys.json)" ] || { echo "::error::deployer keypair does not match devnet/pubkeys.json"; exit 1; }
+          echo "deployer key decrypted and matches the public address"
+      - name: Hand the programs over
+        if: ${{ inputs.execute }}
+        run: |
+          set -euo pipefail
+          export SOLANA="docker run --rm --network host -v $RUNNER_TEMP/k:/k:ro -u $(id -u):$(id -g) -e HOME=/tmp $IMAGE solana"
+          scripts/chain/set-authority.sh --new-authority "$NEW" --rpc "$RPC" --keypair /k/deployer.json --execute
+      - name: Shred keys
+        if: always()
+        run: |
+          [ -d "$RUNNER_TEMP/k" ] && find "$RUNNER_TEMP/k" -type f -exec shred -u {} + || true
+          [ -f "$RUNNER_TEMP/readonly.json" ] && shred -u "$RUNNER_TEMP/readonly.json" || true

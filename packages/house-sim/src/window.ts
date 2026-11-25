@@ -146,8 +146,9 @@ export class EngineWindow implements WindowRun {
    * return the move it also records as a signed input at this offset. verify() leaves it out and
    * replays the recorded inputs.
    */
-  constructor(state: ChessState, engine: UciClient, entropy: Uint8Array, inputs: WindowInput[], pred: EnginePredicate, liveProvider?: MoveProvider) {
+  constructor(state: ChessState, engine: UciClient, entropy: Uint8Array, inputs: WindowInput[], pred: EnginePredicate, liveProvider?: MoveProvider, pairing?: Parameters<ChessSim["setPairing"]>[0]) {
     this.sim = ChessSim.restore(state);
+    if (pairing) this.sim.setPairing(pairing);
     this.startTick = this.sim.state.tick;
     if (this.startTick % 2 !== 0) throw new Error("Engine Room windows start on an even tick");
     this.initialStateHash = this.sim.stateHash();

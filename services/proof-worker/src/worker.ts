@@ -19,7 +19,7 @@ export const CLIP_SECONDS = 12;
 
 export type SourceSpec =
   | { kind: "url"; url: string; realtime?: boolean; timestamps?: "wallclock" | "stream"; listen?: boolean }
-  | { kind: "livekit"; room: string; identity: string };
+  | { kind: "livekit"; room: string; identity: string; /** the creator ticked "allow screen share" in Studio (P6-21); camera only otherwise */ allowScreenShare?: boolean };
 
 export interface StreamSpec {
   streamId: string;
@@ -36,6 +36,8 @@ export interface CallSpec {
   openAt: number;
   lockAt?: number;
   watchEndsAt?: number;
+  /** The caller proved the call on chain (Studio) or is the operator (bearer token). Only these get a root posted when requireVerified is set. */
+  verified?: boolean;
 }
 
 export class InputError extends Error {}
@@ -59,6 +61,17 @@ export interface WorkerOptions {
   ffmpegPath?: string;
   /** Restart a dropped live source after this many ms (doubling to 60 s). 0 = never. */
   restartMs?: number;
+  /** Post a root only for calls registered with verified: true (the worker pays the rent; OFF-PROOF-BRIDGE-9). */
+  requireVerified?: boolean;
+  /** Open calls one stream may hold at once. */
+  maxOpenCallsPerStream?: number;
+  /** Frames not in any call are deleted after this many ms (default 10 min). */
+  frameRetentionMs?: number;
+  /**
+   * Frames of a call are kept this long after its watch window ends (default 30 h: the dispute window plus 24 h), then deleted (P6-21).
+   * Frames are public, so they are not kept for ever; a dispute that needs them is long over by then.
+   */
+  callFrameRetentionMs?: number;
 }
 
 interface StreamState {
@@ -183,10 +196,7 @@ export class ProofWorker {
       st.recent.push(ref);
       while (st.recent.length && st.recent[0]!.ts < f.ts - RECENT_MS) st.recent.shift();
     }
-    for (const rec of this.o.calls.all()) {
-      if (rec.streamId !== streamId || rec.status !== "open") continue;
-      this.attach(rec, ref);
-    }
+    for (const rec of this.o.calls.openFor(streamId)) this.attach(rec, ref);
     return ref;
   }
 
@@ -202,6 +212,11 @@ export class ProofWorker {
 
   // ------------------------------------------------------------------ calls
 
+  /** True when this call id is already registered (the Studio does not debit a repeat). */
+  hasCall(callId: string): boolean {
+    return !!this.o.calls.get(callId);
+  }
+
   openCall(spec: CallSpec): CallRecord {
     if (!isAddress(spec.callId)) throw new InputError("callId must be the call's base58 subject pubkey");
     if (!STREAM_ID.test(spec.streamId)) throw new InputError("streamId must be 1-64 of [A-Za-z0-9_-]");
@@ -213,12 +228,13 @@ export class ProofWorker {
     }
     if (watchEndsAt - spec.openAt > 10 * 60_000) throw new InputError("a call window longer than 10 minutes is not a call");
     const existing = this.o.calls.get(spec.callId);
+    if (!existing && this.o.calls.openCount(spec.streamId) >= (this.o.maxOpenCallsPerStream ?? 64)) throw new InputError("this stream already has the most open calls it may");
     if (existing) {
       const same = existing.streamId === spec.streamId && existing.openAt === spec.openAt && existing.watchEndsAt === watchEndsAt;
       if (!same) throw new InputError(`call ${spec.callId} is already registered with a different window`);
       return existing;
     }
-    const rec: CallRecord = { callId: spec.callId, streamId: spec.streamId, openAt: spec.openAt, lockAt, watchEndsAt, status: "open", frames: [] };
+    const rec: CallRecord = { callId: spec.callId, streamId: spec.streamId, openAt: spec.openAt, lockAt, watchEndsAt, status: "open", frames: [], verified: spec.verified === true };
     const st = this.streams.get(spec.streamId);
     for (const ref of st?.recent ?? []) this.attach(rec, ref);
     this.o.calls.save(rec);
@@ -293,6 +309,14 @@ export class ProofWorker {
   private async post(rec: CallRecord): Promise<CallRecord> {
     if (!rec.root || rec.firstTs === undefined || rec.lastTs === undefined) throw new Error("call has no root to post");
     if (rec.permanent) return rec;
+    if (this.o.requireVerified && !rec.verified) {
+      rec.status = "failed";
+      rec.permanent = true;
+      rec.lastError = "call was not verified on chain; the worker only pays rent for verified calls";
+      this.o.calls.save(rec);
+      this.log.log("warn", "root not posted: call not verified", { callId: rec.callId });
+      return rec;
+    }
     rec.status = "posting";
     this.o.calls.save(rec);
     const creator = this.streams.get(rec.streamId)?.spec.creator ?? rec.creator;
@@ -345,6 +369,18 @@ export class ProofWorker {
     const index = which.hash !== undefined ? rec.frames.findIndex((f) => f.hash === which.hash) : which.index ?? -1;
     if (index < 0 || index >= rec.frames.length) return null;
     return buildProof(rec.frames.map((f) => fromHex(f.hash)), index);
+  }
+
+  /** Deletes stored frames that no call references and that are older than the retention window. */
+  async pruneFrames(): Promise<number> {
+    const keep = new Set<string>();
+    const callKeep = this.o.callFrameRetentionMs ?? 30 * 3_600_000;
+    for (const rec of this.o.calls.all()) {
+      if (callKeep > 0 && (rec.status === "posted" || rec.status === "no_frames" || rec.status === "failed") && this.now() > rec.watchEndsAt + callKeep) continue; // past the retention: the frames may go
+      for (const f of rec.frames) keep.add(f.hash);
+    }
+    for (const st of this.streams.values()) for (const f of st.recent) if (f.ts >= this.now() - RECENT_MS) keep.add(f.hash); // a stopped stream does not pin its last frames for ever
+    return this.o.store.pruneFrames ? this.o.store.pruneFrames((h) => keep.has(h), this.now() - (this.o.frameRetentionMs ?? 600_000)) : 0;
   }
 
   async shutdown() {

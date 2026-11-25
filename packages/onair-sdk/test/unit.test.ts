@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { AccountRole, address, createNoopSigner, generateKeyPairSigner, getAddressEncoder, getBase64Decoder, getProgramDerivedAddress, getU64Encoder } from "@solana/kit";
 import { describe, expect, it } from "vitest";
-import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient, latestCut, cutCheck, oiRoom, sideCap, perpsClient } from "../src";
+import { actions, admin, callsClient, eventTypeCount, findEvent, frameLeaf, frameMerkleRoot, fromBase, math, parseEvents, pda, proofClient, PROGRAM_IDS, settle, toBase, toHex, toSolEq, txComputeUnits, verifyFrameProof, DISPUTE_STATUS, LAPSE_SECS, VOID_REASON, verdictSubjectAccounts, type FrameProof, type Reader, ERROR_COPY, friendlyError, MIN_PANEL, REAL_MIN_RESOLVERS, subjectReadyAt, assertSubjectReady, drawableResolvers, realOpenReady, marketsClient, OnairTxError, bondCheck, bondFor, bondShortMessage, creatorBondCheck, MARKET_STATUS, VOID_REFUND_SECS, MARKET_STALE_SECS, findEvent as findEv, coreClient, latestCut, cutCheck, oiRoom, sideCap, perpsClient, coinsClient } from "../src";
 
 const A = address("7xQeVVnZ8b4Gy9JLmMxnSRpFkV6Nt1Y3k8p2uZcN9Dm1");
 const B = address("FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM");
@@ -108,7 +108,9 @@ describe("wave 1d builders", () => {
     const read = fakeReader({ [verdict]: { mode: 0, creator: B, subject: A } });
     const [ix] = await actions.proof.openDisputeIxs(read, { disputer: signer(A), subject: A, claimedOutcome: 2, creator: B, preflight: false });
     const keys = keysOf(ix!);
-    expect(keys.slice(-2)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict)]);
+    // (+ the optional disputer Profile of P1-10: absent in Play mode, the program id stands in for it)
+    expect(keys.slice(-4, -1)).toEqual([await pda.proof.registry(), await pda.proof.snapshot(verdict), await pda.proof.disputerLock(A)]);
+    expect(keys.at(-1)).toBe(PROGRAM_IDS.proof);
   });
 
   it("draw_panel and the lapses close the snapshot to its payer; lapse_dispute refunds the disputer's ATA", async () => {
@@ -122,8 +124,9 @@ describe("wave 1d builders", () => {
     expect(draw).toContain(dispute);
     expect(draw).toContain(await pda.proof.panel(verdict, 1));
     expect(keysOf(await actions.proof.lapseReviewIx(read, verdict))).toEqual([verdict, await pda.proof.panel(verdict, 0), snapshot, payer, await pda.proof.registry()]);
-    const ld = keysOf(await actions.proof.lapseDisputeIx(read, { verdict }));
-    expect(ld.at(-1)).toBe(await pda.proof.registry());
+    const ld = keysOf(await actions.proof.lapseDisputeIx(read, { verdict, payer: signer(A) }));
+    expect(ld.at(-1)).toBe(await pda.proof.disputerLock(A));
+    expect(ld.at(-2)).toBe(await pda.proof.registry());
     expect(ld.slice(0, 6)).toEqual([await pda.proof.config(), verdict, dispute, await pda.proof.panel(verdict, 1), snapshot, payer]);
     expect(ld[11]).toBe(await pda.ata(A, await pda.core.ptsMint()));
     expect(keysOf(await settle.recommitPanelSlotIx(verdict)).slice(-2)).toEqual([await pda.proof.registry(), snapshot]);
@@ -146,7 +149,7 @@ describe("wave 1f clients", () => {
   const entries = (n: number, w = 1n) => Promise.all(Array.from({ length: n }, async (_, i) => ({ wallet: await pda.calls.stream(B, BigInt(100 + i)), weight: w, openSeats: 0 })));
 
   it("Real open_call and create_market append the resolver registry; Play passes nothing", async () => {
-    const registry = await pda.proof.registry();
+    const registry = await pda.proof.registryReal(); // P1-01: Real opens read the wSOL-staked Real registry
     const stream = await pda.calls.stream(A, 1n);
     for (const mode of [0, 1]) {
       const read = fakeReader({ [stream]: { mode, nextCall: 3n, isHouse: false, creator: B } });
@@ -161,15 +164,22 @@ describe("wave 1f clients", () => {
     expect(await admin.realOpenAccounts(0)).toEqual([]);
   });
 
-  it("counts staked and drawable resolvers like the programs do", async () => {
+  it("counts staked and drawable resolvers like the programs do (Real opens read the Real pool and its stake)", async () => {
     const registry = await pda.proof.registry();
+    const real = await pda.proof.registryReal();
     const list = await entries(7);
     list[6]!.weight = 0n;
-    const read = fakeReader({ [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
-    expect(await realOpenReady(read)).toEqual({ ok: true, staked: 6, needed: REAL_MIN_RESOLVERS });
-    expect(await realOpenReady(fakeReader({ [registry]: { entries: await entries(5) } }))).toMatchObject({ ok: false, staked: 5 });
-    // creator authority, feed key and the disputer are barred from the snapshot
+    const read = fakeReader({ [registry]: { entries: list }, [real]: { entries: list, totalStake: 5_000_000_000n }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } });
+    expect(await realOpenReady(read)).toMatchObject({ ok: true, staked: 6, needed: REAL_MIN_RESOLVERS, stake: 5_000_000_000n });
+    expect(await realOpenReady(fakeReader({ [real]: { entries: await entries(5), totalStake: 5_000_000_000n } }))).toMatchObject({ ok: false, staked: 5 });
+    // six resolvers is not enough when the wSOL behind them does not cover the 5 SOL per-call pot cap (RealStakeTooLow on chain)
+    expect(await realOpenReady(fakeReader({ [real]: { entries: list, totalStake: 3_000_000_000n } }))).toMatchObject({ ok: false, staked: 6, stake: 3_000_000_000n, stakeNeeded: 5_000_000_000n });
+    // the Play registry does not count for a Real open
+    expect(await realOpenReady(fakeReader({ [registry]: { entries: list } }))).toMatchObject({ ok: false, staked: 0 });
+    // creator authority, feed key and the disputer are barred from the snapshot; the verdict's mode picks the pool
     expect(await drawableResolvers(read, { creator: B, disputer: list[2]!.wallet })).toBe(3);
+    expect(await drawableResolvers(read, { creator: B, disputer: list[2]!.wallet, mode: 1 })).toBe(3);
+    expect(await drawableResolvers(fakeReader({ [registry]: { entries: list }, [B]: { authority: list[0]!.wallet, feedKey: list[1]!.wallet } }), { creator: B, disputer: list[2]!.wallet, mode: 1 })).toBe(0);
     expect(MIN_PANEL).toBe(3);
   });
 
@@ -219,8 +229,12 @@ describe("wave 1g clients", () => {
     const callerAuth = await pda.markets.callerAuth();
     expect(callerAuth).toBe((await getProgramDerivedAddress({ programAddress: PROGRAM_IDS.markets, seeds: ["onair_caller"] }))[0]);
     const dep = await admin.depositLiquidityIx({ admin: signer(A), marketId: 42n, mode: 0, amount: 5n, creator: B });
-    expect(keysOf(dep).slice(-3)).toEqual([creator, callerAuth, PROGRAM_IDS.core]);
-    expect(dep.accounts!.at(-3)!.role).toBe(AccountRole.WRITABLE);
+    // the last account is the optional payer_token (P2-08): the program id when absent
+    expect(keysOf(dep).slice(-4, -1)).toEqual([creator, callerAuth, PROGRAM_IDS.core]);
+    expect(keysOf(dep).at(-1)).toBe(PROGRAM_IDS.markets);
+    expect(dep.accounts!.at(-4)!.role).toBe(AccountRole.WRITABLE);
+    const fee = await admin.depositLiquidityIx({ admin: signer(A), marketId: 42n, mode: 0, amount: 5n, creator: B, payerToken: A });
+    expect(keysOf(fee).at(-1)).toBe(A);
     const col = await admin.collectLiquidityIx({ cranker: signer(A), marketId: 42n, mode: 0, creator: B });
     expect(keysOf(col).slice(-4)).toEqual([await pda.core.config(), creator, callerAuth, PROGRAM_IDS.core]);
     expect(keysOf(col)).toContain(await pda.markets.lpYes(k.link));
@@ -285,7 +299,8 @@ describe("wave 1g clients", () => {
 
   it("decodes MarketLink.void_at and VoidRefunded, and has copy for the new errors", () => {
     const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
-    new DataView(link.buffer).setBigInt64(link.length - 8, 1_700_009_999n, true);
+    // void_at is followed by the P2-08 seed price (u16) and the P2-06 counted void tokens (two u64) and the NF-1 creator deposit count (u8) and the R4 is_house flag (bool)
+    new DataView(link.buffer).setBigInt64(link.length - 8 - 16 - 2 - 1 - 1, 1_700_009_999n, true);
     expect(marketsClient.getMarketLinkDecoder().decode(link).voidAt).toBe(1_700_009_999n);
     const ev = marketsClient.getVoidRefundedEventEncoder().encode({ link: A, holder: B, yes: 10n, no: 4n, payout: 7n });
     const line = `Program data: ${getBase64Decoder().decode(ev)}`;
@@ -335,10 +350,14 @@ describe("math", () => {
 });
 
 describe("settle message", () => {
-  it("is 123 bytes with the domain, program id and fields at fixed offsets", () => {
+  it("is 155 bytes with the domain, program id, fields and the cluster tag at fixed offsets", () => {
     const root = new Uint8Array(32).fill(7);
-    const m = settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n });
-    expect(m.length).toBe(123);
+    const tag = new Uint8Array(32).fill(0xab);
+    const m = settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n, clusterTag: tag });
+    expect(m.length).toBe(155);
+    expect(m.slice(123, 155).every((x) => x === 0xab)).toBe(true);
+    // no tag given: zero (the default ProofConfig.cluster_tag)
+    expect(settle.settleMessage({ grade: 0, mode: 1, subject: A, outcome: 2, evidenceRoot: root, drandRound: 258n }).slice(123).every((x) => x === 0)).toBe(true);
     expect(new TextDecoder().decode(m.slice(0, 15))).toBe("ONAIR_SETTLE_V1");
     expect(m[15]).toBe(0);
     expect(toHex(m.slice(16, 48))).toBe(toHex(new Uint8Array(ae.encode(PROGRAM_IDS.proof))));
@@ -444,5 +463,25 @@ describe("wave 1h clients", () => {
     expect(so.accounts.some((a) => a.address === PROGRAM_IDS.perps)).toBe(true); // the absent verdict is the program id
     const d = proofClient.getDisputeDecoder();
     expect(d.decode(proofClient.getDisputeEncoder().encode({ ...d.decode(new Uint8Array(proofClient.getDisputeSize())), marketSubject: true })).marketSubject).toBe(true);
+  });
+});
+
+describe("R4 interface additions", () => {
+  it("has builders and decoders for bind_damm_vault_from_pool, delist_market, MarketLink.is_house and Vote.last_vetoer", async () => {
+    expect(typeof coinsClient.getBindDammVaultFromPoolInstruction).toBe("function");
+    expect(typeof perpsClient.getDelistMarketInstruction).toBe("function");
+    // ZR5: delist takes the dust sweep account and the relist-lock marker; create_market takes the marker too
+    const zlink = address("SysvarRent111111111111111111111111111111111");
+    const signer = createNoopSigner(address("SysvarC1ock11111111111111111111111111111111"));
+    const dm = await pda.perps.delistMarker(zlink);
+    expect(dm).toBe((await perpsClient.findDelistMarkerPda({ marketLink: zlink }, { programAddress: PROGRAM_IDS.perps }))[0]);
+    const ixd = await admin.delistPerpMarketIx({ admin: signer, marketLink: zlink, marketCreator: zlink });
+    expect(ixd.accounts!.some((a) => a.address === dm)).toBe(true);
+    expect(ixd.accounts!.length).toBe(11);
+    const link = new Uint8Array(marketsClient.getMarketLinkSize()); link.set(marketsClient.MARKET_LINK_DISCRIMINATOR, 0);
+    link[link.length - 1] = 1;
+    expect(marketsClient.getMarketLinkDecoder().decode(link).isHouse).toBe(true);
+    const vote = new Uint8Array(coinsClient.getVoteSize()); vote.set(coinsClient.VOTE_DISCRIMINATOR, 0);
+    expect(coinsClient.getVoteDecoder().decode(vote).lastVetoer).toBeDefined();
   });
 });

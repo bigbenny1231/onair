@@ -11,7 +11,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AccountRole, createKeyPairSignerFromPrivateKeyBytes, getAddressDecoder } from "@solana/kit";
-import { COMMIT_FRAMES_DISCRIMINATOR, creatorPda, framesPda, HandCodec, ONAIR_CORE_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID } from "../chain/codec.js";
+import { COMMIT_FRAMES_DISCRIMINATOR, creatorPda, framesPda, verdictPda, HandCodec, ONAIR_CORE_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID } from "../chain/codec.js";
 import { buildProof, leafHash, merkleRoot, toHex } from "../merkle.js";
 
 export const TREE_SIZES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 21, 33];
@@ -63,7 +63,7 @@ export async function buildVectors() {
   const args = { subject, root: tree.root, frameCount: 21, firstTs: 1_795_521_600, lastTs: 1_795_521_640 };
   const creator = await creatorPda(authority.address);
   const frames = await framesPda(creator, subject);
-  const accounts = HandCodec.accountMetas({ payer: payer.address, feed: feed.address, creator, frames });
+  const accounts = HandCodec.accountMetas({ payer: payer.address, feed: feed.address, creator, frames, verdict: await verdictPda(creator, subject) });
   // A second root for the same subject: the program must refuse it (FrameRoot is init-once).
   const otherRoot = trees.find((t) => t.frameCount === 17)!;
   const conflictArgs = { ...args, root: otherRoot.root, frameCount: 17 };

@@ -1,7 +1,7 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, copy, money, multiplier, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, callPayoutPreview, copy, realModeLine, money, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
@@ -31,9 +31,14 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   const [state, setState] = useState<"idle" | "pending" | "done">("idle");
   const s = streams.find((x) => x.id === streamId)!;
   const confirmRef = useRef<() => void>();
+  // Solana mode: the first quick call's approval also funds a session budget and a key fee; say so before the hold (nothing in mock mode).
+  const [note, setNote] = useState<string | undefined>();
+  useEffect(() => { let live = true; const t = setTimeout(() => { void api.calls.approvalNote?.({ amount: amt, mode })?.then((n) => { if (live) setNote(n); }); }, 250); return () => { live = false; clearTimeout(t); }; }, [amt, mode, state]);
   useHotkeys({ enter: () => confirmRef.current?.() }, []);
   if (!call) return null;
-  const mult = multiplier(call, side);
+  // Your stake joins the winning pool, so the payout is worked out with it inside; later calls before the lock dilute it further.
+  const payNow = callPayoutPreview(amt, call.yesPool, call.noPool, side, mode);
+  const mult = amt > 0 ? payNow / amt : 1;
   const yes = yesShare(call);
   const price = side === "YES" ? yes : 100 - yes;
   const insufficient = w.balance[mode] < amt;
@@ -61,7 +66,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       </div>
       <div className="mt-6 grid grid-cols-2 gap-2 rounded-[18px] bg-white/[.04] p-1.5">
         {(["YES", "NO"] as Side[]).map((sd) => (
-          <button key={sd} onClick={() => setSide(sd)} className={cn("relative h-12 rounded-[13px] text-[15px] font-semibold transition-colors", side === sd ? (sd === "YES" ? "text-ink-0" : "text-white") : "text-fg-3 hover:text-fg-2")}>
+          <button key={sd} onClick={(e) => { setSide(sd); e.currentTarget.blur(); }} className={cn("relative h-12 rounded-[13px] text-[15px] font-semibold transition-colors", side === sd ? (sd === "YES" ? "text-ink-0" : "text-white") : "text-fg-3 hover:text-fg-2")}>
             {side === sd && <motion.span layoutId="side-pill" transition={spring.snappy} className={cn("absolute inset-0 rounded-[13px]", sd === "YES" ? "bg-yes" : "bg-no")} />}
             <span className="relative">{sd === "YES" ? "Yes" : "No"} <span className="num opacity-70">{(sd === "YES" ? yes : 100 - yes).toFixed(0)}¢</span></span>
           </button>
@@ -70,19 +75,21 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       <div className="mt-6 flex items-baseline justify-between"><span className="text-[13px] text-fg-3">Amount</span><span className="num text-[12px] text-fg-3">Balance {money(w.balance[mode], mode)}</span></div>
       <div className="num mt-1 text-[44px] font-semibold leading-none tracking-[-0.04em]">{mode === "play" ? amt : amt.toFixed(2)}<span className="ml-2 text-[20px] text-fg-3">{mode === "play" ? "pts" : "SOL"}</span></div>
       <div className="mt-4 grid grid-cols-4 gap-2">
-        {presets.map((p) => <button key={p} onClick={() => setAmt(p)} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold transition", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2 hover:bg-white/[.1]")}>{p}</button>)}
+        {presets.map((p) => <button key={p} onClick={(e) => { setAmt(p); e.currentTarget.blur(); }} className={cn("num h-10 rounded-[12px] text-[14px] font-semibold transition", amt === p ? "bg-fg-1 text-ink-0" : "bg-white/[.06] text-fg-2 hover:bg-white/[.1]")}>{p}</button>)}
       </div>
       <div className="mt-5 space-y-2.5 rounded-[16px] border border-line-1 bg-white/[.02] p-4 text-[14px]">
         <Row k="Price now" v={`${price.toFixed(0)}¢`} />
-        <Row k="Pays if right" v={<span className="text-yes">{money(amt * mult, mode)}</span>} />
+        <Row k="Pays if right" v={<span className="text-yes">{money(payNow, mode)}</span>} />
         <Row k="Multiplier" v={`${mult.toFixed(2)}×`} />
+        <div className="text-[11.5px] leading-snug text-fg-3">Includes your own stake in the pool. Calls placed before the lock can lower it.</div>
+        {note && <div className="text-[11.5px] leading-snug text-fg-3">{note}</div>}
         <Row k="Settles" v={copy.settles} />
       </div>
       <div className="mt-5">
         <HoldButton tone={side === "YES" ? "yes" : "no"} onConfirm={confirm} state={state} disabled={insufficient || call.status !== "open"}>
           {call.status !== "open" ? "Call is locked" : insufficient ? "Not enough balance" : `Hold to call ${side} · ${money(amt, mode)}`}
         </HoldButton>
-        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">Real mode · SOL</Chip>}<span>Press Enter to confirm</span></div>
+        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}<span>Press Enter to confirm</span></div>
       </div>
     </div>
   );

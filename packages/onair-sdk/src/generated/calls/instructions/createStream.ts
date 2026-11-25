@@ -7,6 +7,8 @@
  */
 
 import {
+  addDecoderSizePrefix,
+  addEncoderSizePrefix,
   combineCodec,
   fixDecoderSize,
   fixEncoderSize,
@@ -19,10 +21,14 @@ import {
   getProgramDerivedAddress,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
   getU8Encoder,
+  getUtf8Decoder,
+  getUtf8Encoder,
   SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
   SolanaError,
   transformEncoder,
@@ -108,12 +114,14 @@ export type CreateStreamInstructionData = {
   id: bigint;
   mode: number;
   coinMint: Option<Address>;
+  label: string;
 };
 
 export type CreateStreamInstructionDataArgs = {
   id: number | bigint;
   mode: number;
   coinMint: OptionOrNullable<Address | HasAddress>;
+  label: string;
 };
 
 export function getCreateStreamInstructionDataEncoder(): Encoder<CreateStreamInstructionDataArgs> {
@@ -123,6 +131,7 @@ export function getCreateStreamInstructionDataEncoder(): Encoder<CreateStreamIns
       ["id", getU64Encoder()],
       ["mode", getU8Encoder()],
       ["coinMint", getOptionEncoder(getAddressEncoder())],
+      ["label", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
     ]),
     (value) => ({ ...value, discriminator: CREATE_STREAM_DISCRIMINATOR }),
   );
@@ -134,6 +143,7 @@ export function getCreateStreamInstructionDataDecoder(): Decoder<CreateStreamIns
     ["id", getU64Decoder()],
     ["mode", getU8Decoder()],
     ["coinMint", getOptionDecoder(getAddressDecoder())],
+    ["label", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
   ]);
 }
 
@@ -165,6 +175,7 @@ export type CreateStreamAsyncInput<
   id: CreateStreamInstructionDataArgs["id"];
   mode: CreateStreamInstructionDataArgs["mode"];
   coinMint: CreateStreamInstructionDataArgs["coinMint"];
+  label: CreateStreamInstructionDataArgs["label"];
 };
 
 export async function getCreateStreamInstructionAsync<
@@ -267,7 +278,7 @@ export async function getCreateStreamInstructionAsync<
   if (!accounts.creator.value) {
     accounts.creator.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([99, 114, 101, 97, 116, 111, 114]),
@@ -358,6 +369,7 @@ export type CreateStreamInput<
   id: CreateStreamInstructionDataArgs["id"];
   mode: CreateStreamInstructionDataArgs["mode"];
   coinMint: CreateStreamInstructionDataArgs["coinMint"];
+  label: CreateStreamInstructionDataArgs["label"];
 };
 
 export function getCreateStreamInstruction<

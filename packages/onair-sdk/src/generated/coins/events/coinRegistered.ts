@@ -50,6 +50,7 @@ export type CoinRegisteredEvent = {
   pool: Address;
   holderFund: Address;
   metaHash: ReadonlyUint8Array;
+  contentHash: ReadonlyUint8Array;
 };
 
 export type CoinRegisteredEventArgs = {
@@ -62,6 +63,7 @@ export type CoinRegisteredEventArgs = {
   pool: Address | HasAddress;
   holderFund: Address | HasAddress;
   metaHash: ReadonlyUint8Array;
+  contentHash: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link CoinRegisteredEventArgs} event data. */
@@ -77,6 +79,7 @@ export function getCoinRegisteredEventEncoder(): FixedSizeEncoder<CoinRegistered
       ["pool", getAddressEncoder()],
       ["holderFund", getAddressEncoder()],
       ["metaHash", fixEncoderSize(getBytesEncoder(), 32)],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     [getConstantEncoder(COIN_REGISTERED_EVENT_DISCRIMINATOR)],
   );
@@ -95,6 +98,7 @@ export function getCoinRegisteredEventDecoder(): FixedSizeDecoder<CoinRegistered
       ["pool", getAddressDecoder()],
       ["holderFund", getAddressDecoder()],
       ["metaHash", fixDecoderSize(getBytesDecoder(), 32)],
+      ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
     ]),
     [getConstantDecoder(COIN_REGISTERED_EVENT_DISCRIMINATOR)],
   );

@@ -66,6 +66,11 @@ export type RidePosition = {
   cashedOut: boolean;
   payout: bigint;
   bump: number;
+  rentPayer: Address;
+  /** Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block). */
+  bustShares: bigint;
+  disputeClaimed: boolean;
+  disputePayout: bigint;
 };
 
 export type RidePositionArgs = {
@@ -78,6 +83,11 @@ export type RidePositionArgs = {
   cashedOut: boolean;
   payout: number | bigint;
   bump: number;
+  rentPayer: Address | HasAddress;
+  /** Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block). */
+  bustShares: number | bigint;
+  disputeClaimed: boolean;
+  disputePayout: number | bigint;
 };
 
 /** Gets the encoder for {@link RidePositionArgs} account data. */
@@ -93,6 +103,10 @@ export function getRidePositionEncoder(): FixedSizeEncoder<RidePositionArgs> {
       ["cashedOut", getBooleanEncoder()],
       ["payout", getU64Encoder()],
       ["bump", getU8Encoder()],
+      ["rentPayer", getAddressEncoder()],
+      ["bustShares", getU64Encoder()],
+      ["disputeClaimed", getBooleanEncoder()],
+      ["disputePayout", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: RIDE_POSITION_DISCRIMINATOR }),
   );
@@ -110,6 +124,10 @@ export function getRidePositionDecoder(): FixedSizeDecoder<RidePosition> {
     ["cashedOut", getBooleanDecoder()],
     ["payout", getU64Decoder()],
     ["bump", getU8Decoder()],
+    ["rentPayer", getAddressDecoder()],
+    ["bustShares", getU64Decoder()],
+    ["disputeClaimed", getBooleanDecoder()],
+    ["disputePayout", getU64Decoder()],
   ]);
 }
 
@@ -191,5 +209,5 @@ export async function fetchAllMaybeRidePosition(
 }
 
 export function getRidePositionSize(): number {
-  return 106;
+  return 155;
 }

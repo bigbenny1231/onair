@@ -73,7 +73,7 @@ describe("verdict service", () => {
 
   it("rejects too few or too many frames", async () => {
     const { svc } = mk({});
-    await expect(svc.gradeM({ subject: "s", question: "q?", frames: [frame("x")] })).rejects.toThrow(/2 to 4/);
+    await expect(svc.gradeM({ subject: "s", question: "q?", frames: [frame("x")] })).rejects.toThrow(/2 to 8/);
   });
 
   const feed = { subject: "match:9", feed: { home: 2, away: 1 }, frame: frame("board") };
@@ -96,9 +96,13 @@ describe("verdict service", () => {
   });
 
   it("grade F: an unreadable board or a capped model skips the check; the policy decides", async () => {
-    const unreadable = mk({ verdict_feed_check: board(true, 0.3) });
+    // "accept" is an explicit opt-in now; the default fails closed to the panel (OFFAI-2).
+    const unreadable = mk({ verdict_feed_check: board(true, 0.3) }, { minConfidence: 0.7, uncheckedFeedPolicy: "accept" });
     expect((await unreadable.svc.crossCheckFeed(feed)).crossCheck).toBe("skipped");
     expect(unreadable.chain.records).toHaveLength(0);
+    const dflt = mk({ verdict_feed_check: board(true, 0.3) });
+    await dflt.svc.crossCheckFeed(feed);
+    expect(dflt.chain.of("requestPanel")).toHaveLength(1);
     const strict = mk({ verdict_feed_check: { status: "panel" } }, { minConfidence: 0.7, uncheckedFeedPolicy: "panel" });
     const s = await strict.svc.crossCheckFeed(feed);
     expect(s.crossCheck).toBe("skipped");

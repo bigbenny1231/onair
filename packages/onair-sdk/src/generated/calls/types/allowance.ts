@@ -14,6 +14,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU16Decoder,
+  getU16Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -43,6 +45,8 @@ export type Allowance = {
   totalLoss: bigint;
   proposal: bigint;
   updatedAt: bigint;
+  /** Withdrawals price this allowance's outstanding at (10_000 - this) bps of par. */
+  exitHaircutBps: number;
 };
 
 export type AllowanceArgs = {
@@ -59,6 +63,8 @@ export type AllowanceArgs = {
   totalLoss: number | bigint;
   proposal: number | bigint;
   updatedAt: number | bigint;
+  /** Withdrawals price this allowance's outstanding at (10_000 - this) bps of par. */
+  exitHaircutBps: number;
 };
 
 export function getAllowanceEncoder(): FixedSizeEncoder<AllowanceArgs> {
@@ -75,6 +81,7 @@ export function getAllowanceEncoder(): FixedSizeEncoder<AllowanceArgs> {
     ["totalLoss", getU64Encoder()],
     ["proposal", getU64Encoder()],
     ["updatedAt", getI64Encoder()],
+    ["exitHaircutBps", getU16Encoder()],
   ]);
 }
 
@@ -92,6 +99,7 @@ export function getAllowanceDecoder(): FixedSizeDecoder<Allowance> {
     ["totalLoss", getU64Decoder()],
     ["proposal", getU64Decoder()],
     ["updatedAt", getI64Decoder()],
+    ["exitHaircutBps", getU16Decoder()],
   ]);
 }
 

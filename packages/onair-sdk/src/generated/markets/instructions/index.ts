@@ -12,4 +12,5 @@ export * from "./depositLiquidity";
 export * from "./refundVoid";
 export * from "./resolve";
 export * from "./routeFees";
+export * from "./sweepAuthority";
 export * from "./voidStale";

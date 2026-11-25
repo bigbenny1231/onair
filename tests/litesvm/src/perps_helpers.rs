@@ -45,6 +45,9 @@ pub const UNIT: u64 = 1_000_000; // 1 point (6 decimals)
 pub const PERP_LIQUIDITY: u64 = 200_000 * UNIT;
 pub const CREATOR_BOND: u64 = 10_000_000 * UNIT;
 
+/// Smallest first Oracle deposit pm-AMM accepts (MIN_DEPOSIT), used by the plain `create_market` helper.
+pub const FIRST_DEPOSIT: u64 = onair_markets::MIN_SEED;
+
 pub fn pk(s: &str) -> Pubkey {
     Pubkey::from_str(s).unwrap()
 }
@@ -143,7 +146,7 @@ impl Env {
         let cfg: onair_core::Config = self.get_anchor(&core_config());
         let ix = h::ix(
             onair_core::ID,
-            oa::AdminConfig { admin: self.admin.pubkey(), config: core_config() },
+            oa::AdminConfig { admin: self.admin.pubkey(), config: core_config(), proof_config: h::p::proof_config() },
             oi::UpdateConfig { exposure_cap_bps: cfg.exposure_cap_bps, bond_cooldown: cfg.bond_cooldown, paused },
         );
         let a = self.admin.insecure_clone();
@@ -295,11 +298,10 @@ impl Env {
 
     // ------------------------------------------------------------------ markets
 
-    /// Create a pm-AMM market through onair_markets and hand back its keys.
-    pub fn create_market(&mut self, market_id: u64, secs: i64, price_bps: u16) -> MarketKeys {
-        let k = MarketKeys::derive(market_id);
+    /// The create_market instruction for a market (it must be followed by the Oracle deposit in the same tx).
+    pub fn create_market_ix(&self, k: &MarketKeys, market_id: u64, secs: i64, price_bps: u16) -> Instruction {
         let now = self.now();
-        let ix = Instruction {
+        Instruction {
             program_id: onair_markets::ID,
             accounts: onair_markets::accounts::CreateMarket {
                 creator: self.creator.pubkey(),
@@ -321,6 +323,7 @@ impl Env {
                 system_program: system(),
                 token_program: spl_token(),
                 rent: pk("SysvarRent111111111111111111111111111111111"),
+                instructions: pk("Sysvar1nstructions1111111111111111111111111"),
             }
             .to_account_metas(None),
             data: onair_markets::instruction::CreateMarket {
@@ -334,17 +337,38 @@ impl Env {
                 segment: 3,
             }
             .data(),
-        };
+        }
+    }
+
+    /// Create a pm-AMM market through onair_markets and fund it with the Oracle's first deposit of `first` in the
+    /// SAME transaction (audit PMP-1: a market can no longer exist unfunded).
+    pub fn create_market_funded(&mut self, market_id: u64, secs: i64, price_bps: u16, first: u64) -> MarketKeys {
+        let k = MarketKeys::derive(market_id);
+        let create = self.create_market_ix(&k, market_id, secs, price_bps);
+        let dep = self.deposit_ix(&k, first);
         let c = self.creator.insecure_clone();
-        self.ok(&[ix], &c, &[]);
+        let a = self.admin.insecure_clone();
+        self.ok(&[create, dep], &c, &[&a]);
         k
     }
 
+    /// Create a pm-AMM market (funded in the same tx with the smallest first deposit pm-AMM takes) and hand back
+    /// its keys. Callers then add their own Oracle liquidity with `deposit`.
+    pub fn create_market(&mut self, market_id: u64, secs: i64, price_bps: u16) -> MarketKeys {
+        self.create_market_funded(market_id, secs, price_bps, FIRST_DEPOSIT)
+    }
+
     pub fn deposit_ix(&self, k: &MarketKeys, amount: u64) -> Instruction {
+        self.deposit_ix_as(k, &self.admin.pubkey(), &self.creator.pubkey(), amount, None)
+    }
+
+    /// The Oracle deposit signed by `funder` (the Onair admin, or the market's creator wallet `creator`, P2-09), with
+    /// the funder's collateral account when a seed-skew fee is due (P2-08).
+    pub fn deposit_ix_as(&self, k: &MarketKeys, funder: &Pubkey, creator: &Pubkey, amount: u64, payer_token: Option<Pubkey>) -> Instruction {
         Instruction {
             program_id: onair_markets::ID,
             accounts: onair_markets::accounts::DepositLiquidity {
-                admin: self.admin.pubkey(),
+                admin: *funder,
                 core_config: core_config(),
                 link: k.link,
                 authority: k.authority,
@@ -361,9 +385,10 @@ impl Env {
                 pm_amm_program: pm_amm_id(),
                 system_program: system(),
                 token_program: spl_token(),
-                core_creator: self.core_creator_of(k),
+                core_creator: pda(&[onair_core::seeds::CREATOR, creator.as_ref()], &onair_core::ID),
                 caller_auth: markets_caller(),
                 onair_core_program: onair_core::ID,
+                payer_token,
             }
             .to_account_metas(None),
             data: onair_markets::instruction::DepositLiquidity { amount }.data(),
@@ -589,22 +614,41 @@ impl Env {
 
     /// Overwrite the pm-AMM pool so its spot price is exactly Phi(z) (z in micro units) right
     /// now: L0 = 1e6, end in 400 s (sqrt = 20), y - x = z * L_eff. Perps only read these fields.
+    /// Pin the pool's price at z (micro): the stored reserves are set so that, read at pm-AMM's own time base
+    /// (`end_ts - last_accrual_ts`, with last_accrual_ts = now), the price is Phi(z). The pool keeps its real depth
+    /// (`l_zero`) and end, so the perp's live open-interest cap (audit PMP-2) still follows the Oracle liquidity.
     pub fn set_pm_z(&mut self, k: &MarketKeys, z_micro: i64) {
-        let now = self.now();
         let mut a = self.svm.get_account(&k.pm_market).unwrap();
         let mut m = onair_markets::pm_amm::accounts::Market::try_deserialize(&mut a.data.as_slice()).unwrap();
-        let l0_bits: u128 = 1_000_000u128 << 48;
-        let base: u128 = 50_000_000u128 << 48;
-        let d: u128 = (z_micro.unsigned_abs() as u128 * 20) << 48;
-        m.l_zero = l0_bits;
-        m.end_ts = now + 400;
-        if z_micro >= 0 {
-            m.reserve_yes = base;
-            m.reserve_no = base + d;
-        } else {
-            m.reserve_yes = base + d;
-            m.reserve_no = base;
+        let base: u128 = 10_000_000_000_000u128 << 48;
+        let now = self.now();
+        let secs = (m.end_ts - now).max(1) as u64;
+        m.last_accrual_ts = now;
+        let target = onair_math::perps::normal_cdf_ppm(z_micro);
+        // |y - x| = z * L0 * sqrt(secs) in the bit scale of l_zero; pm_amm_price_ppm floors twice, so nudge z by a
+        // few micro units until the price the program reads is exactly Phi(z).
+        let sq = {
+            let v = secs as u128 * 1_000_000_000_000;
+            let (mut x, mut y) = (v, (v + 1) / 2);
+            while y < x {
+                x = y;
+                y = (x + v / x) / 2;
+            }
+            x
+        };
+        let mut chosen = None;
+        for dz in 0..40i64 {
+            let z = z_micro + if z_micro >= 0 { dz } else { -dz };
+            let d: u128 = (m.l_zero / 1_000_000) * ((z.unsigned_abs() as u128) * sq) / 1_000_000;
+            let (x, y) = if z >= 0 { (base, base + d) } else { (base + d, base) };
+            if onair_math::perps::pm_amm_price_ppm(x, y, m.l_zero, secs) == Some(target) {
+                chosen = Some((x, y));
+                break;
+            }
         }
+        let (x, y) = chosen.expect("a reserve pair that reads as the wanted price");
+        m.reserve_yes = x;
+        m.reserve_no = y;
         let mut data = Vec::new();
         m.try_serialize(&mut data).unwrap();
         data.resize(a.data.len(), 0);
@@ -786,6 +830,8 @@ impl Env {
                 system_program: system(),
                 token_program: spl_token(),
                 pm_market: m.pm_market,
+                oracle_lp: m.lp_position,
+                delist_marker: pda(&[onair_perps::seeds::DELISTED, m.link.as_ref()], &onair_perps::ID),
             }
             .to_account_metas(None),
             data: onair_perps::instruction::CreateMarket {
@@ -921,6 +967,7 @@ impl Env {
                 quorum_vaults_program: quorum_vaults::ID,
                 system_program: system(),
                 token_program: spl_token(),
+                pm_market: k.m.pm_market,
             }
             .to_account_metas(None),
             data: onair_perps::instruction::Open { side, collateral, leverage, limit_mark: limit }.data(),

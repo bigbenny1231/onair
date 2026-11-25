@@ -86,6 +86,7 @@ fn setup() -> Env {
     let (auth, feed) = register_creator(&mut svm);
     CUR.with(|c| c.set(p::creator(&auth.pubkey())));
     bond(&mut svm, &auth, 0, 1_000 * PTS_UNIT);
+    use_zero_cluster_tag(&mut svm);
     Env { svm, core, verdict_key, auth, feed }
 }
 
@@ -108,6 +109,7 @@ fn settle_ix(payer: &Pubkey, creator: &Pubkey, subj: &Pubkey, g: u8, mode: u8, o
         a::SettleFeed {
             payer: *payer,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(subj),
             creator: *creator,
             verdict: p::verdict(creator, subj),
             window: if window { Some(p::commit(creator, subj, commit_kind::WINDOW)) } else { None },
@@ -131,7 +133,7 @@ impl WithSubject for Instruction {
 }
 
 fn msg(g: u8, mode: u8, subj: &Pubkey, out: u8, root: &[u8; 32], round: u64) -> Vec<u8> {
-    messages::settle_message(&PROOF_ID, g, mode, subj, out, root, round).to_vec()
+    messages::settle_message(&PROOF_ID, g, mode, subj, out, root, round, &[0u8; 32]).to_vec()
 }
 
 /// Grade F settle signed by the env creator's feed key. Gives back the subject.
@@ -178,6 +180,7 @@ fn ai_ix(vk: &Pubkey, auth: &Pubkey, subj: &Pubkey, out: u8, agree: bool, conf: 
         a::PostAiVerdict {
             verdict_key: *vk,
             proof_config: p::proof_config(),
+            floor_shard: p::floor_of(subj),
             creator: p::creator(auth),
             verdict: v,
             system_program: SYSTEM_ID,
@@ -198,6 +201,63 @@ fn make_resolver(env: &mut Env) -> Keypair {
     ok(send(&mut env.svm, &[rep_ix(&admin, &w.pubkey(), 600)], &env.core.admin, &[]));
     let from = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), params::RESOLVER_STAKE);
     ok(send(&mut env.svm, &[stake_ix(&w.pubkey(), &from)], &w, &[]));
+    w
+}
+
+/// P1-01: the Real-mode resolver pool (registry + wSOL stake vault), once.
+fn init_real_pool(env: &mut Env) {
+    let admin = env.core.admin.pubkey();
+    ok(send(
+        &mut env.svm,
+        &[ix(
+            PROOF_ID,
+            a::InitRealPool {
+                admin,
+                proof_config: p::proof_config(),
+                mint: NATIVE_MINT,
+                proof_auth: p::proof_auth(),
+                registry: p::registry_real(),
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::InitRealPool {},
+        )],
+        &env.core.admin,
+        &[],
+    ));
+}
+
+/// A Silver, pass-holding wallet staked into the Real pool with wSOL.
+fn make_resolver_real(env: &mut Env) -> Keypair {
+    let w = funded(&mut env.svm);
+    let admin = env.core.admin.pubkey();
+    ok(send(&mut env.svm, &[claim_ix(&w.pubkey())], &w, &[]));
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &w.pubkey())], &env.core.admin, &[]));
+    ok(send(&mut env.svm, &[rep_ix(&admin, &w.pubkey(), 600)], &env.core.admin, &[]));
+    let cfg: onair_proof::ProofConfig = fetch(&env.svm, &p::proof_config());
+    let from = token_account(&mut env.svm, &NATIVE_MINT, &w.pubkey(), cfg.real_resolver_stake);
+    ok(send(
+        &mut env.svm,
+        &[ix(
+            PROOF_ID,
+            a::StakeResolverReal {
+                wallet: w.pubkey(),
+                proof_config: p::proof_config(),
+                profile: p::profile(&w.pubkey()),
+                excluded: p::excluded(&w.pubkey()),
+                resolver: p::resolver_real(&w.pubkey()),
+                registry: p::registry_real(),
+                from,
+                stake_vault: p::stake_vault_real(),
+                token_program: TOKEN_ID,
+                system_program: SYSTEM_ID,
+            },
+            i::StakeResolverReal {},
+        )],
+        &w,
+        &[],
+    ));
     w
 }
 
@@ -282,14 +342,17 @@ fn open_dispute_ix(disputer: &Pubkey, subj: &Pubkey, creator: &Pubkey, from: &Pu
             token_program: TOKEN_ID,
             system_program: SYSTEM_ID,
             subject: *subj,
-            registry: p::registry(),
+            registry: p::registry_of(mode),
             snapshot: p::snapshot(&v),
+            disputer_lock: p::disputer_lock(disputer),
+            // P1-10: a Real-mode dispute names the disputer's (eligible) Profile
+            disputer_profile: (mode == 1).then(|| p::profile(disputer)),
         },
         i::OpenDispute { claimed_outcome: claimed },
     )
 }
 
-fn rule_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey) -> Instruction {
+fn rule_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey, disputer: &Pubkey, payer: &Pubkey) -> Instruction {
     let v = p::verdict(creator, subj);
     ix(
         PROOF_ID,
@@ -307,8 +370,14 @@ fn rule_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey) -
             dispute_pool: p::dispute_pool(mode),
             escrow: p::escrow(mode),
             disputer_token: *disputer_token,
+            mint: mode_mint(mode),
+            disputer: *disputer,
+            payer: *payer,
+            associated_token_program: ATA_ID,
+            system_program: SYSTEM_ID,
             core_program: CORE_ID,
             token_program: TOKEN_ID,
+            disputer_lock: p::disputer_lock(disputer),
         },
         i::RuleDispute {},
     )
@@ -327,8 +396,8 @@ fn record_pot_ix(caller: &Pubkey, subj: &Pubkey, mode: u8, pot: u64) -> Instruct
 #[test]
 fn settle_message_layout_is_stable() {
     let subj = Pubkey::new_from_array([2u8; 32]);
-    let m = messages::settle_message(&PROOF_ID, 2, 1, &subj, 1, &[3u8; 32], 0x0102030405060708);
-    assert_eq!(m.len(), 123);
+    let m = messages::settle_message(&PROOF_ID, 2, 1, &subj, 1, &[3u8; 32], 0x0102030405060708, &[0xCDu8; 32]);
+    assert_eq!(m.len(), 155);
     assert_eq!(&m[0..16], b"ONAIR_SETTLE_V1\0");
     assert_eq!(&m[16..48], PROOF_ID.as_ref());
     assert_eq!((m[48], m[49]), (2, 1));
@@ -336,6 +405,8 @@ fn settle_message_layout_is_stable() {
     assert_eq!(m[82], 1);
     assert_eq!(&m[83..115], &[3u8; 32]);
     assert_eq!(&m[115..123], &[8, 7, 6, 5, 4, 3, 2, 1]);
+    // P1-14: the cluster tag closes the message.
+    assert_eq!(&m[123..155], &[0xCDu8; 32]);
     // Golden values for the TypeScript port (see docs/build/SIGNED_MESSAGES.md).
     let q = messages::question_commitment(&subj, &[4u8; 32], 2, &[5u8; 32]);
     let w = messages::window_commitment(&subj, &[6u8; 32]);
@@ -515,7 +586,7 @@ fn settle_feed_rejects_missing_forged_wrong_key_and_wrong_message() {
         msg(grade::FEED, 0, &subject(&mut env.svm), outcome::YES, &root, 0),
         msg(grade::FEED, 0, &s, outcome::YES, &[8u8; 32], 0),
         msg(grade::FEED, 0, &s, outcome::YES, &root, 5),
-        messages::settle_message(&CORE_ID, grade::FEED, 0, &s, outcome::YES, &root, 0).to_vec(),
+        messages::settle_message(&CORE_ID, grade::FEED, 0, &s, outcome::YES, &root, 0, &[0u8; 32]).to_vec(),
     ] {
         expect_code(
             send(&mut env.svm, &[ed25519_ix(&env.feed, &wrong), settle.clone()], &payer, &[]),
@@ -673,6 +744,7 @@ fn grade_c_commit_and_reveal() {
                 payer: payer.pubkey(),
                 signer,
                 proof_config: p::proof_config(),
+                floor_shard: p::floor_of(&s),
                 creator,
                 commitment: p::commit(&creator, &s, commit_kind::QUESTION),
                 verdict: p::verdict(&creator, &s),
@@ -718,7 +790,7 @@ fn commit_frames_by_feed_key_only_once() {
     let frames = |feed: Pubkey, count: u32| {
         ix(
             PROOF_ID,
-            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&creator, &s), system_program: SYSTEM_ID },
+            a::CommitFrames { payer: payer.pubkey(), feed, creator, frames: p::frames(&creator, &s), verdict: p::verdict(&creator, &s), system_program: SYSTEM_ID },
             i::CommitFrames { subject: s, root: [4u8; 32], frame_count: count, first_ts: T0, last_ts: T0 + 30 },
         )
     };
@@ -810,11 +882,18 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
     let xf = token_account(&mut env.svm, &p::pts_mint(), &x.pubkey(), params::RESOLVER_STAKE);
     expect_code(send(&mut env.svm, &[stake_ix(&x.pubkey(), &xf)], &x, &[]), pe(ProofError::WalletExcluded));
 
-    // Unstake hands back the stake and leaves the registry.
+    // Unstake hands back the stake and leaves the registry (RT-A-4: it needs a prior exit announcement).
     let to = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), 0);
+    expect_code(
+        send(&mut env.svm, &[unstake_ix(&w.pubkey(), &to)], &w, &[]),
+        pe(ProofError::ExitNotRequested),
+    );
+    ok(send(&mut env.svm, &[request_unstake_ix(&w.pubkey())], &w, &[]));
+    expect_code(send(&mut env.svm, &[unstake_ix(&w.pubkey(), &to)], &w, &[]), pe(ProofError::ExitTooEarly));
+    warp(&mut env.svm, params::EXIT_DELAY_SECS);
     ok(send(
         &mut env.svm,
-        &[ix(
+        &[with_floors(ix(
             PROOF_ID,
             a::UnstakeResolver {
                 wallet: w.pubkey(),
@@ -827,7 +906,7 @@ fn stake_resolver_requires_silver_pass_stake_and_not_excluded() {
                 token_program: TOKEN_ID,
             },
             i::UnstakeResolver {},
-        )],
+        ))],
         &w,
         &[],
     ));
@@ -872,7 +951,7 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     let panel: Panel = fetch(&env.svm, &panel_key);
     assert_eq!(panel.members.len(), 5);
     assert!(!panel.members.contains(&auth.pubkey()));
-    assert_eq!(panel.closes_at, T0 + 60);
+    assert_eq!(panel.closes_at, T0 + 60 + params::NOTICE_SECS, "the vote window opens after the notice window (P1-10)");
 
     // The draw is reproducible from the documented seed.
     let v: Verdict = fetch(&env.svm, &vkey);
@@ -899,14 +978,14 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
 
     let tally = ix(
         PROOF_ID,
-        a::TallyPanel { proof_config: p::proof_config(), panel: panel_key, verdict: vkey },
+        a::TallyPanel { proof_config: p::proof_config(), floor_shard: p::floor_of(&s), panel: panel_key, verdict: vkey },
         i::TallyPanel {},
     );
     expect_code(send(&mut env.svm, &[tally.clone()], &payer, &[]), pe(ProofError::PanelStillOpen));
 
     // Seated resolvers cannot leave before their seat settles.
     let to = token_account(&mut env.svm, &p::pts_mint(), &mem[0], 0);
-    let unstake = ix(
+    let unstake = with_floors(ix(
         PROOF_ID,
         a::UnstakeResolver {
             wallet: mem[0],
@@ -919,17 +998,19 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
             token_program: TOKEN_ID,
         },
         i::UnstakeResolver {},
-    );
+    ));
     expect_code(send(&mut env.svm, &[unstake.clone()], kp(&mem[0]), &[]), pe(ProofError::SeatOpen));
+    // the exit may be announced while seated; the stake is only released once the seat settles
+    ok(send(&mut env.svm, &[request_unstake_ix(&mem[0])], kp(&mem[0]), &[]));
 
-    warp(&mut env.svm, 60);
+    warp(&mut env.svm, 60 + params::NOTICE_SECS); // the panel closes the notice window plus the vote window after the draw
     expect_code(send(&mut env.svm, &[vote_ix(&mem[4], &panel_key, outcome::YES)], kp(&mem[4]), &[]), pe(ProofError::PanelClosed));
     // Seats cannot settle before the tally.
     expect_code(send(&mut env.svm, &[settle_seat_ix(&panel_key, &mem[0])], &payer, &[]), pe(ProofError::PanelStillOpen));
     ok(send(&mut env.svm, &[tally], &payer, &[]));
     let v: Verdict = fetch(&env.svm, &vkey);
     assert_eq!((v.outcome, v.status), (outcome::YES, status::PROVISIONAL));
-    assert_eq!(v.dispute_ends_at, T0 + 60 + 600);
+    assert_eq!(v.dispute_ends_at, T0 + 60 + params::NOTICE_SECS + 600);
 
     for w in &mem {
         let r = ok(send(&mut env.svm, &[settle_seat_ix(&panel_key, w)], &payer, &[]));
@@ -955,7 +1036,8 @@ fn review_panel_draw_vote_tally_and_seat_settlement() {
     let e3 = reg.entries.iter().find(|e| e.wallet == mem[3]).unwrap();
     assert_eq!(e3.weight, 9_500 * 580);
 
-    // Now the seat is settled, the resolver may leave (with what is left of the stake).
+    // Now the seat is settled, the resolver may leave (with what is left of the stake) once the exit delay passed.
+    warp(&mut env.svm, params::EXIT_DELAY_SECS);
     ok(send(&mut env.svm, &[unstake], kp(&mem[0]), &[]));
     assert_eq!(token_balance(&env.svm, &to), params::RESOLVER_STAKE);
 }
@@ -982,8 +1064,8 @@ fn one_seat_cannot_decide_a_panel() {
     let w = panel.members[0];
     let k = rs.iter().find(|k| k.pubkey() == w).unwrap();
     ok(send(&mut env.svm, &[vote_ix(&w, &panel_key, outcome::NO)], k, &[]));
-    warp(&mut env.svm, 60);
-    let tally = ix(PROOF_ID, a::TallyPanel { proof_config: p::proof_config(), panel: panel_key, verdict: vkey }, i::TallyPanel {});
+    warp(&mut env.svm, 60 + params::NOTICE_SECS);
+    let tally = ix(PROOF_ID, a::TallyPanel { proof_config: p::proof_config(), floor_shard: p::floor_of(&s), panel: panel_key, verdict: vkey }, i::TallyPanel {});
     ok(send(&mut env.svm, &[tally], &payer, &[]));
     let panel: Panel = fetch(&env.svm, &panel_key);
     assert!(!panel.has_majority);
@@ -999,8 +1081,8 @@ fn one_seat_cannot_decide_a_panel() {
     ready_panel_slot(&mut d.env.svm, &vp(&d.subj));
     ok(send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]));
     vote_all(&mut d, panel_kind::DISPUTE, &[outcome::NO]);
-    warp(&mut d.env.svm, 61);
-    ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken)], &payer, &[]));
+    warp(&mut d.env.svm, 61 + params::NOTICE_SECS);
+    ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey())], &payer, &[]));
     let v: Verdict = fetch(&d.env.svm, &vp(&d.subj));
     assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES), "one overturn vote of several seats does not overturn");
     assert_eq!(fetch::<Dispute>(&d.env.svm, &p::dispute(&vp(&d.subj))).status, dispute_status::UPHELD);
@@ -1024,7 +1106,7 @@ fn dispute_setup() -> DisputeEnv {
     let admin = env.core.admin.pubkey();
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &subj, 0, 200 * PTS_UNIT)], &admin));
     let disputer = funded(&mut env.svm);
-    let dtoken = token_account(&mut env.svm, &p::pts_mint(), &disputer.pubkey(), 100 * PTS_UNIT);
+    let dtoken = ata_account(&mut env.svm, &p::pts_mint(), &disputer.pubkey(), 100 * PTS_UNIT);
     DisputeEnv { env, resolvers, subj, disputer, dtoken }
 }
 
@@ -1087,7 +1169,7 @@ fn dispute_overturn_slashes_bond_and_never_claws_back() {
     );
     ok(send(&mut d.env.svm, &[draw_ix(&payer.pubkey(), &d.subj, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]));
     // Ruling waits for the panel.
-    let rule = rule_ix(&d.subj, &creator, 0, &d.dtoken);
+    let rule = rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey());
     expect_code(send(&mut d.env.svm, &[rule.clone()], &payer, &[]), pe(ProofError::PanelStillOpen));
     let members = vote_all(&mut d, panel_kind::DISPUTE, &[outcome::NO, outcome::NO, outcome::NO, outcome::YES, outcome::NO]);
     assert_eq!(members.len(), 5, "11 seats wanted, 5 resolvers available");
@@ -1110,7 +1192,7 @@ fn dispute_overturn_slashes_bond_and_never_claws_back() {
     assert_eq!(token_balance(&d.env.svm, &p::dispute_pool(0)), pool_before + 180 * PTS_UNIT);
     // Overturned verdicts do not finalize; the payout already made under YES is never reversed here.
     expect_code(send(&mut d.env.svm, &[finalize_ix(&d.subj)], &payer, &[]), pe(ProofError::BadStatus));
-    expect_code(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken)], &payer, &[]), pe(ProofError::PanelClosed));
+    expect_code(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey())], &payer, &[]), pe(ProofError::PanelClosed));
 
     // Panel seats settle against the ruling: the lone YES voter was wrong.
     let panel_key = p::panel(&vkey, panel_kind::DISPUTE);
@@ -1138,9 +1220,9 @@ fn dispute_upheld_keeps_verdict_and_bond_funds_pool() {
         let k = d.resolvers.iter().find(|k| k.pubkey() == *w).unwrap();
         ok(send(&mut d.env.svm, &[vote_ix(w, &panel_key, c)], k, &[]));
     }
-    warp(&mut d.env.svm, 61);
+    warp(&mut d.env.svm, 61 + params::NOTICE_SECS);
     let pool_before = token_balance(&d.env.svm, &p::dispute_pool(0));
-    let m = ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken)], &payer, &[]));
+    let m = ok(send(&mut d.env.svm, &[rule_ix(&d.subj, &creator, 0, &d.dtoken, &d.disputer.pubkey(), &payer.pubkey())], &payer, &[]));
     println!("rule_dispute (upheld) CU: {}", m.compute_units_consumed);
     let v: Verdict = fetch(&d.env.svm, &vp(&d.subj));
     assert_eq!((v.status, v.outcome), (status::FINAL, outcome::YES));
@@ -1161,7 +1243,13 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     let admin = env.core.admin.pubkey();
     let disputer = funded(&mut env.svm);
     let dk = disputer.pubkey();
-    let dtoken = token_account(&mut env.svm, &p::pts_mint(), &dk, 100 * PTS_UNIT);
+    let dtoken = ata_account(&mut env.svm, &p::pts_mint(), &dk, 100 * PTS_UNIT);
+    // One open dispute per wallet: each further dispute below comes from a fresh wallet.
+    let mut fresh = |env: &mut Env| {
+        let w = funded(&mut env.svm);
+        let t = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), 100 * PTS_UNIT);
+        (w, t)
+    };
 
     // No pot recorded: refused (any non-market subject, whoever owns the account). A small pot: 5-point floor.
     let s = settle_f(&mut env, outcome::YES);
@@ -1173,7 +1261,8 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     // Huge pot: capped at 50 points.
     let s2 = settle_f(&mut env, outcome::YES);
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &s2, 0, 1_000_000 * PTS_UNIT)], &admin));
-    ok(send(&mut env.svm, &[open_dispute_ix(&dk, &s2, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]));
+    let (w2, t2) = fresh(&mut env);
+    ok(send(&mut env.svm, &[open_dispute_ix(&w2.pubkey(), &s2, &creator, &t2, 0, outcome::NO)], &w2, &[]));
     assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&vp(&s2))).bond, 50 * PTS_UNIT);
 
     // Window: open at +599 s is fine, +600 s is too late.
@@ -1183,10 +1272,12 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
         ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), x, 0, 10 * PTS_UNIT)], &admin));
     }
     warp(&mut env.svm, 599);
-    ok(send(&mut env.svm, &[open_dispute_ix(&dk, &s3, &creator, &dtoken, 0, outcome::YES)], &disputer, &[]));
+    let (w3, t3) = fresh(&mut env);
+    ok(send(&mut env.svm, &[open_dispute_ix(&w3.pubkey(), &s3, &creator, &t3, 0, outcome::YES)], &w3, &[]));
     warp(&mut env.svm, 1);
+    let (w4, t4) = fresh(&mut env);
     expect_code(
-        send(&mut env.svm, &[open_dispute_ix(&dk, &s4, &creator, &dtoken, 0, outcome::YES)], &disputer, &[]),
+        send(&mut env.svm, &[open_dispute_ix(&w4.pubkey(), &s4, &creator, &t4, 0, outcome::YES)], &w4, &[]),
         pe(ProofError::DisputeWindowClosed),
     );
 
@@ -1203,7 +1294,12 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
     ok(send(&mut env.svm, &[set_excluded_ix(&admin, &x.pubkey(), 4)], &env.core.admin, &[]));
     expect_code(send(&mut env.svm, &[open_dispute_ix(&x.pubkey(), &s6, &creator, &xt, 0, outcome::NO)], &x, &[]), pe(ProofError::WalletExcluded));
 
-    // Real mode: bond is in wrapped SOL with the point-equivalent unit (min 5 x 0.01 SOL).
+    // Real mode: bond is in wrapped SOL with the point-equivalent unit (min 5 x 0.01 SOL). P1-01: a Real dispute is heard
+    // by the wSOL-staked pool, so the pool needs its three resolvers, and the disputer an eligibility pass (P1-10).
+    init_real_pool(&mut env);
+    for _ in 0..3 {
+        make_resolver_real(&mut env);
+    }
     bond(&mut env.svm, &env.auth, 1, SOL);
     let sr = subject(&mut env.svm);
     let root = [7u8; 32];
@@ -1215,11 +1311,15 @@ fn dispute_timing_bond_bounds_and_excluded_disputers() {
         &payer,
         &[],
     ));
-    let wsol = token_account(&mut env.svm, &NATIVE_MINT, &dk, SOL);
+    let (w5, _t5) = fresh(&mut env);
+    ok(send(&mut env.svm, &[claim_ix(&w5.pubkey())], &w5, &[]));
+    ok(send(&mut env.svm, &[issue_pass_ix(&admin, &w5.pubkey())], &env.core.admin, &[]));
+    let wsol = token_account(&mut env.svm, &NATIVE_MINT, &w5.pubkey(), SOL);
     ok(send_unchecked(&mut env.svm, &[record_pot_ix(&p::calls_caller(), &sr, 1, 1)], &admin));
     // Using a points account for a Real verdict is refused.
-    expect_code(send(&mut env.svm, &[open_dispute_ix(&dk, &sr, &creator, &dtoken, 1, outcome::NO)], &disputer, &[]), pe(ProofError::BadMode));
-    ok(send(&mut env.svm, &[open_dispute_ix(&dk, &sr, &creator, &wsol, 1, outcome::NO)], &disputer, &[]));
+    let t5 = token_account(&mut env.svm, &p::pts_mint(), &w5.pubkey(), 100 * PTS_UNIT);
+    expect_code(send(&mut env.svm, &[open_dispute_ix(&w5.pubkey(), &sr, &creator, &t5, 1, outcome::NO)], &w5, &[]), pe(ProofError::BadMode));
+    ok(send(&mut env.svm, &[open_dispute_ix(&w5.pubkey(), &sr, &creator, &wsol, 1, outcome::NO)], &w5, &[]));
     assert_eq!(token_balance(&env.svm, &p::escrow(1)), 50_000_000);
     assert_eq!(fetch::<Creator>(&env.svm, &creator).disputes_open, 4);
 }
@@ -1265,6 +1365,7 @@ fn another_creator_cannot_squat_a_subject_verdict() {
                 payer: payer.pubkey(),
                 signer: feed_b.pubkey(),
                 proof_config: p::proof_config(),
+                floor_shard: p::floor_of(&s2),
                 creator: b_creator,
                 commitment: p::commit(&b_creator, &s2, commit_kind::QUESTION),
                 verdict: p::verdict(&b_creator, &s2),
@@ -1356,7 +1457,7 @@ fn panel_draw_uses_committed_future_slot_and_recommits_when_aged_out() {
 
 // ------------------------------------------------------------------ wave 1d regressions
 
-fn lapse_dispute_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey, sp: &Pubkey) -> Instruction {
+fn lapse_dispute_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &Pubkey, sp: &Pubkey, disputer: &Pubkey, payer: &Pubkey) -> Instruction {
     let v = vp(subj);
     ix(
         PROOF_ID,
@@ -1373,9 +1474,15 @@ fn lapse_dispute_ix(subj: &Pubkey, creator: &Pubkey, mode: u8, disputer_token: &
             proof_auth: p::proof_auth(),
             escrow: p::escrow(mode),
             disputer_token: *disputer_token,
+            mint: mode_mint(mode),
+            disputer: *disputer,
+            payer: *payer,
+            associated_token_program: ATA_ID,
+            system_program: SYSTEM_ID,
             core_program: CORE_ID,
             token_program: TOKEN_ID,
             registry: p::registry(),
+            disputer_lock: p::disputer_lock(disputer),
         },
         i::LapseDispute {},
     )
@@ -1391,7 +1498,7 @@ fn lapse_review_ix(subj: &Pubkey, sp: &Pubkey) -> Instruction {
 }
 
 fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
-    ix(
+    with_floors(ix(
         PROOF_ID,
         a::UnstakeResolver {
             wallet: *w,
@@ -1404,7 +1511,7 @@ fn unstake_ix(w: &Pubkey, to: &Pubkey) -> Instruction {
             token_program: TOKEN_ID,
         },
         i::UnstakeResolver {},
-    )
+    ))
 }
 
 /// N3: the draw reads the registry snapshot frozen when the panel slot was committed. Staking, unstaking
@@ -1442,14 +1549,23 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     // newcomer stakes, and the creator points its feed key at a drawn resolver to have it barred. Snapshot
     // members are locked: an unpicked one cannot leave before the draw (wave 1e).
     let ato = token_account(&mut env.svm, &p::pts_mint(), &auth.pubkey(), 0);
+    announce_exit(&mut env.svm, &env.auth.insecure_clone());
     ok(send(&mut env.svm, &[unstake_ix(&auth.pubkey(), &ato)], &auth, &[]));
     let out = rs.iter().find(|k| !expected.contains(&k.pubkey())).unwrap();
     let to = token_account(&mut env.svm, &p::pts_mint(), &out.pubkey(), 0);
     expect_code(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]), pe(ProofError::SeatOpen));
     make_resolver(&mut env);
+    let old_feed = fetch::<Creator>(&env.svm, &creator).feed_key;
     let fk = ix(
         CORE_ID,
-        onair_core::accounts::SetFeedKey { authority: auth.pubkey(), creator, new_key_excluded: p::excluded(&expected[0]) },
+        onair_core::accounts::SetFeedKey {
+            authority: auth.pubkey(),
+            creator,
+            new_key_excluded: p::excluded(&expected[0]),
+            new_feed_key_claim: p::feed_key_claim(&expected[0]),
+            old_feed_key_claim: p::feed_key_claim(&old_feed),
+            system_program: SYSTEM_ID,
+        },
         onair_core::instruction::SetFeedKey { new_key: expected[0] },
     );
     ok(send(&mut env.svm, &[fk], &auth, &[]));
@@ -1466,6 +1582,7 @@ fn panel_draw_cannot_be_ground_after_the_slot_hash_is_public() {
     assert!(!exists(&env.svm, &p::snapshot(&vkey)));
     assert!(env.svm.get_account(&vk.pubkey()).unwrap().lamports > lamports_before);
     // The draw released the snapshot's locks: the unpicked resolver may leave now, a seated one may not.
+    announce_exit(&mut env.svm, out);
     ok(send(&mut env.svm, &[unstake_ix(&out.pubkey(), &to)], out, &[]));
     let seated = rs.iter().find(|k| expected.contains(&k.pubkey())).unwrap();
     let sto = token_account(&mut env.svm, &p::pts_mint(), &seated.pubkey(), 0);
@@ -1513,6 +1630,7 @@ fn pending_review_lapses_to_void() {
     let vk = env.verdict_key.insecure_clone();
     let r = make_resolver(&mut env);
     let r2 = make_resolver(&mut env);
+    announce_exit(&mut env.svm, &r);
     let s = subject(&mut env.svm);
     ok(send(&mut env.svm, &[ai_ix(&vk.pubkey(), &env.auth.pubkey(), &s, outcome::YES, false, 7_000)], &vk, &[]));
     // Wave 1f item 3: a snapshot nobody can draw a panel from (fewer than MIN_PANEL) takes no locks, so its
@@ -1583,7 +1701,7 @@ fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     let mut rs: Vec<Keypair> = (0..2).map(|_| make_resolver(&mut env)).collect();
     let disputer = funded(&mut env.svm);
     let dk = disputer.pubkey();
-    let dtoken = token_account(&mut env.svm, &p::pts_mint(), &dk, 100 * PTS_UNIT);
+    let dtoken = ata_account(&mut env.svm, &p::pts_mint(), &dk, 100 * PTS_UNIT);
     let payer = funded(&mut env.svm);
 
     // Two drawable resolvers: refused, nothing taken, the verdict finalizes as usual.
@@ -1621,9 +1739,9 @@ fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     let r0to = token_account(&mut env.svm, &p::pts_mint(), &r0.pubkey(), 0);
     expect_code(send(&mut env.svm, &[unstake_ix(&r0.pubkey(), &r0to)], &r0, &[]), pe(ProofError::SeatOpen));
     warp(&mut env.svm, params::LAPSE_SECS - 1);
-    expect_code(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]), pe(ProofError::LapseTooEarly));
+    expect_code(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk, &dk, &payer.pubkey())], &payer, &[]), pe(ProofError::LapseTooEarly));
     warp(&mut env.svm, 1);
-    let m = ok(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]));
+    let m = ok(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk, &dk, &payer.pubkey())], &payer, &[]));
     println!("lapse_dispute CU: {}", m.compute_units_consumed);
     let v: Verdict = fetch(&env.svm, &vp(&s));
     assert_eq!((v.status, v.outcome, v.original_outcome), (status::FINAL, outcome::VOID, outcome::YES));
@@ -1631,8 +1749,9 @@ fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     assert_eq!(token_balance(&env.svm, &dtoken), 100 * PTS_UNIT);
     assert_eq!(token_balance(&env.svm, &p::escrow(0)), 0);
     assert_eq!(fetch::<Creator>(&env.svm, &creator).disputes_open, 0);
-    expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk)], &payer, &[]));
+    expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s, &creator, 0, &dtoken, &dk, &dk, &payer.pubkey())], &payer, &[]));
     // The lapse released the snapshot lock.
+    announce_exit(&mut env.svm, &r0);
     ok(send(&mut env.svm, &[unstake_ix(&r0.pubkey(), &r0to)], &r0, &[]));
     assert_eq!(token_balance(&env.svm, &r0to), params::RESOLVER_STAKE);
 
@@ -1646,7 +1765,7 @@ fn unhearable_dispute_is_refused_and_an_undrawn_one_lapses_to_void() {
     ready_panel_slot(&mut env.svm, &vp(&s2));
     ok(send(&mut env.svm, &[draw_ix(&payer.pubkey(), &s2, &creator, panel_kind::DISPUTE, true, &dk)], &payer, &[]));
     warp(&mut env.svm, params::LAPSE_SECS);
-    expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s2, &creator, 0, &dtoken, &dk)], &payer, &[]));
+    expect_fail(send(&mut env.svm, &[lapse_dispute_ix(&s2, &creator, 0, &dtoken, &dk, &dk, &payer.pubkey())], &payer, &[]));
 }
 
 /// N5: the pot guard no longer trusts the subject's owner. A call delegated to the ER (its owner is the
@@ -1661,7 +1780,7 @@ fn dispute_bond_needs_a_pot_or_market_liquidity_whoever_owns_the_subject() {
     let creator = p::creator(&env.auth.pubkey());
     let disputer = funded(&mut env.svm);
     let dk = disputer.pubkey();
-    let dtoken = token_account(&mut env.svm, &p::pts_mint(), &dk, 200 * PTS_UNIT);
+    let dtoken = ata_account(&mut env.svm, &p::pts_mint(), &dk, 200 * PTS_UNIT);
     let put = |svm: &mut LiteSVM, key: &Pubkey, owner: Pubkey, data: Vec<u8>| {
         svm.set_account(*key, solana_account::Account { lamports: 10_000_000, data, owner, executable: false, rent_epoch: 0 }).unwrap();
     };
@@ -1682,7 +1801,10 @@ fn dispute_bond_needs_a_pot_or_market_liquidity_whoever_owns_the_subject() {
     for (lp, bond) in [(200 * PTS_UNIT, 20 * PTS_UNIT), (10_000 * PTS_UNIT, 50 * PTS_UNIT), (0, 5 * PTS_UNIT)] {
         let sm = settle_f(&mut env, outcome::YES);
         put(&mut env.svm, &sm, onair_proof::MARKETS_PROGRAM_ID, market(lp));
-        ok(send(&mut env.svm, &[open_dispute_ix(&dk, &sm, &creator, &dtoken, 0, outcome::NO)], &disputer, &[]));
+        // One open dispute per wallet: each market dispute comes from a fresh wallet.
+        let w = funded(&mut env.svm);
+        let wt = token_account(&mut env.svm, &p::pts_mint(), &w.pubkey(), 200 * PTS_UNIT);
+        ok(send(&mut env.svm, &[open_dispute_ix(&w.pubkey(), &sm, &creator, &wt, 0, outcome::NO)], &w, &[]));
         assert_eq!(fetch::<Dispute>(&env.svm, &p::dispute(&vp(&sm))).bond, bond, "liquidity {lp}");
     }
     // An onair_markets account that is not a MarketLink is refused.

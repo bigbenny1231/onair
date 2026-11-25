@@ -105,6 +105,48 @@ export const ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT = 0x179a; // 6042
 export const ONAIR_CALLS_ERROR__WINDOW_REQUIRED = 0x179b; // 6043
 /** TooFewResolvers: Real-mode calls need the onair_proof resolver registry with enough staked resolvers */
 export const ONAIR_CALLS_ERROR__TOO_FEW_RESOLVERS = 0x179c; // 6044
+/** RideStakeTooSmall: Ride stake is below the minimum */
+export const ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL = 0x179d; // 6045
+/** CloseNotReady: Account cannot be closed yet: value or a dispute claim is still pending */
+export const ONAIR_CALLS_ERROR__CLOSE_NOT_READY = 0x179e; // 6046
+/** BadRentReceiver: Rent receiver does not match the account that paid the rent */
+export const ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER = 0x179f; // 6047
+/** NotUpgradeAuthority: Not the program's upgrade authority */
+export const ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY = 0x17a0; // 6048
+/** HouseBondRequired: The house creator needs a posted bond to back its calls */
+export const ONAIR_CALLS_ERROR__HOUSE_BOND_REQUIRED = 0x17a1; // 6049
+/** HouseVoidRate: This house stream voided too many calls without revealing; it reopens after the cooloff */
+export const ONAIR_CALLS_ERROR__HOUSE_VOID_RATE = 0x17a2; // 6050
+/** RealStakeTooLow: The Real resolver pool stakes less than the per-call pot cap */
+export const ONAIR_CALLS_ERROR__REAL_STAKE_TOO_LOW = 0x17a3; // 6051
+/** PotCapExceeded: The call's pool would exceed the Real per-call pot cap */
+export const ONAIR_CALLS_ERROR__POT_CAP_EXCEEDED = 0x17a4; // 6052
+/** RideClaimsOpen: The riders of the busting call have not all claimed or closed yet */
+export const ONAIR_CALLS_ERROR__RIDE_CLAIMS_OPEN = 0x17a5; // 6053
+/** RemainderPending: A dispute payout or penalty has not been swept to the pool remainder yet */
+export const ONAIR_CALLS_ERROR__REMAINDER_PENDING = 0x17a6; // 6054
+/** NoPenalty: Not a house no-reveal void, or the penalty already ran */
+export const ONAIR_CALLS_ERROR__NO_PENALTY = 0x17a7; // 6055
+/** BadValidator: Not the pinned ER validator */
+export const ONAIR_CALLS_ERROR__BAD_VALIDATOR = 0x17a8; // 6056
+/** NotStale: The call is not stale on the ER yet */
+export const ONAIR_CALLS_ERROR__NOT_STALE = 0x17a9; // 6057
+/** LabelTooLong: Stream label is too long */
+export const ONAIR_CALLS_ERROR__LABEL_TOO_LONG = 0x17aa; // 6058
+/** RemainderSwept: The dispute remainder of this call was already swept; late claims are closed */
+export const ONAIR_CALLS_ERROR__REMAINDER_SWEPT = 0x17ab; // 6059
+/** DisputeRequired: An overturned verdict's Dispute account is required to sweep the remainder */
+export const ONAIR_CALLS_ERROR__DISPUTE_REQUIRED = 0x17ac; // 6060
+/** HouseCallCap: The players of this house call reached its stake limit */
+export const ONAIR_CALLS_ERROR__HOUSE_CALL_CAP = 0x17ad; // 6061
+/** WalletCap: This wallet reached its stake limit on this call */
+export const ONAIR_CALLS_ERROR__WALLET_CAP = 0x17ae; // 6062
+/** HouseHeadroom: The rest of the house bond's headroom is kept for the next seed */
+export const ONAIR_CALLS_ERROR__HOUSE_HEADROOM = 0x17af; // 6063
+/** FeedKeyBarred: The stream's feed key cannot bet on its own stream */
+export const ONAIR_CALLS_ERROR__FEED_KEY_BARRED = 0x17b0; // 6064
+/** BadParams: Parameter out of range */
+export const ONAIR_CALLS_ERROR__BAD_PARAMS = 0x17b1; // 6065
 
 export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__ALREADY_CLAIMED
@@ -112,33 +154,53 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__BAD_EXPIRY
   | typeof ONAIR_CALLS_ERROR__BAD_MINT
   | typeof ONAIR_CALLS_ERROR__BAD_MODE
+  | typeof ONAIR_CALLS_ERROR__BAD_PARAMS
   | typeof ONAIR_CALLS_ERROR__BAD_RECIPIENT
+  | typeof ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER
   | typeof ONAIR_CALLS_ERROR__BAD_RIDE
   | typeof ONAIR_CALLS_ERROR__BAD_SENTINEL
   | typeof ONAIR_CALLS_ERROR__BAD_SIDE
+  | typeof ONAIR_CALLS_ERROR__BAD_VALIDATOR
   | typeof ONAIR_CALLS_ERROR__BAD_VERDICT
   | typeof ONAIR_CALLS_ERROR__CALL_LOCKED
+  | typeof ONAIR_CALLS_ERROR__CLOSE_NOT_READY
+  | typeof ONAIR_CALLS_ERROR__DISPUTE_REQUIRED
   | typeof ONAIR_CALLS_ERROR__DRAND_MISMATCH
   | typeof ONAIR_CALLS_ERROR__EXCLUDED
+  | typeof ONAIR_CALLS_ERROR__FEED_KEY_BARRED
   | typeof ONAIR_CALLS_ERROR__HOLDER_GATE
+  | typeof ONAIR_CALLS_ERROR__HOUSE_BOND_REQUIRED
+  | typeof ONAIR_CALLS_ERROR__HOUSE_CALL_CAP
+  | typeof ONAIR_CALLS_ERROR__HOUSE_HEADROOM
   | typeof ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY
+  | typeof ONAIR_CALLS_ERROR__HOUSE_VOID_RATE
   | typeof ONAIR_CALLS_ERROR__INSUFFICIENT_BALANCE
+  | typeof ONAIR_CALLS_ERROR__LABEL_TOO_LONG
   | typeof ONAIR_CALLS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_CALLS_ERROR__MISSING_CORE_ACCOUNTS
   | typeof ONAIR_CALLS_ERROR__MISSING_PROOF_ACCOUNTS
   | typeof ONAIR_CALLS_ERROR__MISSING_SECRET
   | typeof ONAIR_CALLS_ERROR__MISSING_SENTINEL_ACCOUNTS
   | typeof ONAIR_CALLS_ERROR__NO_COIN
+  | typeof ONAIR_CALLS_ERROR__NO_PENALTY
   | typeof ONAIR_CALLS_ERROR__NOTHING_OWED
   | typeof ONAIR_CALLS_ERROR__NOTHING_TO_CASH_OUT
   | typeof ONAIR_CALLS_ERROR__NOTHING_TO_CLAIM
   | typeof ONAIR_CALLS_ERROR__NOT_OVERTURNED
+  | typeof ONAIR_CALLS_ERROR__NOT_STALE
+  | typeof ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof ONAIR_CALLS_ERROR__OWN_STREAM
   | typeof ONAIR_CALLS_ERROR__PAUSED
   | typeof ONAIR_CALLS_ERROR__POOL_EXCEEDED
+  | typeof ONAIR_CALLS_ERROR__POT_CAP_EXCEEDED
+  | typeof ONAIR_CALLS_ERROR__REAL_STAKE_TOO_LOW
+  | typeof ONAIR_CALLS_ERROR__REMAINDER_PENDING
+  | typeof ONAIR_CALLS_ERROR__REMAINDER_SWEPT
   | typeof ONAIR_CALLS_ERROR__RIDE_ALREADY_ACTIVE
+  | typeof ONAIR_CALLS_ERROR__RIDE_CLAIMS_OPEN
   | typeof ONAIR_CALLS_ERROR__RIDE_LOCKED
   | typeof ONAIR_CALLS_ERROR__RIDE_NOT_ACTIVE
+  | typeof ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL
   | typeof ONAIR_CALLS_ERROR__SEED_NOT_ALLOWED
   | typeof ONAIR_CALLS_ERROR__SESSION_CAP_EXCEEDED
   | typeof ONAIR_CALLS_ERROR__SESSION_EXPIRED
@@ -148,6 +210,7 @@ export type OnairCallsError =
   | typeof ONAIR_CALLS_ERROR__UNAUTHORIZED
   | typeof ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT
   | typeof ONAIR_CALLS_ERROR__VERDICT_NOT_READY
+  | typeof ONAIR_CALLS_ERROR__WALLET_CAP
   | typeof ONAIR_CALLS_ERROR__WINDOW_MISMATCH
   | typeof ONAIR_CALLS_ERROR__WINDOW_REQUIRED
   | typeof ONAIR_CALLS_ERROR__WRONG_PHASE
@@ -161,33 +224,53 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__BAD_EXPIRY]: `Session expiry out of range`,
     [ONAIR_CALLS_ERROR__BAD_MINT]: `Mint does not match the mode`,
     [ONAIR_CALLS_ERROR__BAD_MODE]: `Mode must be 0 (play) or 1 (real)`,
+    [ONAIR_CALLS_ERROR__BAD_PARAMS]: `Parameter out of range`,
     [ONAIR_CALLS_ERROR__BAD_RECIPIENT]: `Fee recipient account does not match`,
+    [ONAIR_CALLS_ERROR__BAD_RENT_RECEIVER]: `Rent receiver does not match the account that paid the rent`,
     [ONAIR_CALLS_ERROR__BAD_RIDE]: `Ride account or rung call missing or wrong`,
     [ONAIR_CALLS_ERROR__BAD_SENTINEL]: `Sentinel accounts do not match`,
     [ONAIR_CALLS_ERROR__BAD_SIDE]: `Side must be 1 (yes) or 2 (no)`,
+    [ONAIR_CALLS_ERROR__BAD_VALIDATOR]: `Not the pinned ER validator`,
     [ONAIR_CALLS_ERROR__BAD_VERDICT]: `Verdict does not match this call`,
     [ONAIR_CALLS_ERROR__CALL_LOCKED]: `Calls are locked for this window`,
+    [ONAIR_CALLS_ERROR__CLOSE_NOT_READY]: `Account cannot be closed yet: value or a dispute claim is still pending`,
+    [ONAIR_CALLS_ERROR__DISPUTE_REQUIRED]: `An overturned verdict's Dispute account is required to sweep the remainder`,
     [ONAIR_CALLS_ERROR__DRAND_MISMATCH]: `Verdict drand round does not match the call`,
     [ONAIR_CALLS_ERROR__EXCLUDED]: `Wallet is excluded from trading`,
+    [ONAIR_CALLS_ERROR__FEED_KEY_BARRED]: `The stream's feed key cannot bet on its own stream`,
     [ONAIR_CALLS_ERROR__HOLDER_GATE]: `Holder-only call: coin balance below the threshold`,
+    [ONAIR_CALLS_ERROR__HOUSE_BOND_REQUIRED]: `The house creator needs a posted bond to back its calls`,
+    [ONAIR_CALLS_ERROR__HOUSE_CALL_CAP]: `The players of this house call reached its stake limit`,
+    [ONAIR_CALLS_ERROR__HOUSE_HEADROOM]: `The rest of the house bond's headroom is kept for the next seed`,
     [ONAIR_CALLS_ERROR__HOUSE_NEEDS_REPLAY]: `House calls settle only on a Grade R verdict`,
+    [ONAIR_CALLS_ERROR__HOUSE_VOID_RATE]: `This house stream voided too many calls without revealing; it reopens after the cooloff`,
     [ONAIR_CALLS_ERROR__INSUFFICIENT_BALANCE]: `Insufficient wallet balance`,
+    [ONAIR_CALLS_ERROR__LABEL_TOO_LONG]: `Stream label is too long`,
     [ONAIR_CALLS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_CALLS_ERROR__MISSING_CORE_ACCOUNTS]: `Missing onair_core accounts for exposure`,
     [ONAIR_CALLS_ERROR__MISSING_PROOF_ACCOUNTS]: `Missing onair_proof accounts to record the pot`,
     [ONAIR_CALLS_ERROR__MISSING_SECRET]: `House calls need a sealed window secret`,
     [ONAIR_CALLS_ERROR__MISSING_SENTINEL_ACCOUNTS]: `Missing Sentinel vault accounts`,
     [ONAIR_CALLS_ERROR__NO_COIN]: `Holder-only calls need a coin mint on the stream`,
+    [ONAIR_CALLS_ERROR__NO_PENALTY]: `Not a house no-reveal void, or the penalty already ran`,
     [ONAIR_CALLS_ERROR__NOTHING_OWED]: `Nothing owed to this position from the dispute pool`,
     [ONAIR_CALLS_ERROR__NOTHING_TO_CASH_OUT]: `Nothing to cash out`,
     [ONAIR_CALLS_ERROR__NOTHING_TO_CLAIM]: `Nothing to claim`,
     [ONAIR_CALLS_ERROR__NOT_OVERTURNED]: `No overturned dispute for this call, or the call already settled on the corrected outcome`,
+    [ONAIR_CALLS_ERROR__NOT_STALE]: `The call is not stale on the ER yet`,
+    [ONAIR_CALLS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
     [ONAIR_CALLS_ERROR__OWN_STREAM]: `A creator cannot call on their own stream`,
     [ONAIR_CALLS_ERROR__PAUSED]: `Program is paused`,
     [ONAIR_CALLS_ERROR__POOL_EXCEEDED]: `Payouts would exceed the pool`,
+    [ONAIR_CALLS_ERROR__POT_CAP_EXCEEDED]: `The call's pool would exceed the Real per-call pot cap`,
+    [ONAIR_CALLS_ERROR__REAL_STAKE_TOO_LOW]: `The Real resolver pool stakes less than the per-call pot cap`,
+    [ONAIR_CALLS_ERROR__REMAINDER_PENDING]: `A dispute payout or penalty has not been swept to the pool remainder yet`,
+    [ONAIR_CALLS_ERROR__REMAINDER_SWEPT]: `The dispute remainder of this call was already swept; late claims are closed`,
     [ONAIR_CALLS_ERROR__RIDE_ALREADY_ACTIVE]: `Ride already active on this stream`,
+    [ONAIR_CALLS_ERROR__RIDE_CLAIMS_OPEN]: `The riders of the busting call have not all claimed or closed yet`,
     [ONAIR_CALLS_ERROR__RIDE_LOCKED]: `Riders are locked into the current rung`,
     [ONAIR_CALLS_ERROR__RIDE_NOT_ACTIVE]: `Ride is not active`,
+    [ONAIR_CALLS_ERROR__RIDE_STAKE_TOO_SMALL]: `Ride stake is below the minimum`,
     [ONAIR_CALLS_ERROR__SEED_NOT_ALLOWED]: `Only the keeper may request Sentinel seeds`,
     [ONAIR_CALLS_ERROR__SESSION_CAP_EXCEEDED]: `Session spend cap reached`,
     [ONAIR_CALLS_ERROR__SESSION_EXPIRED]: `Session expired`,
@@ -197,6 +280,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_CALLS_ERROR__UNAUTHORIZED]: `Not allowed`,
     [ONAIR_CALLS_ERROR__VERDICT_IN_FLIGHT]: `A verdict exists for this call; it cannot void as stale`,
     [ONAIR_CALLS_ERROR__VERDICT_NOT_READY]: `Verdict not ready`,
+    [ONAIR_CALLS_ERROR__WALLET_CAP]: `This wallet reached its stake limit on this call`,
     [ONAIR_CALLS_ERROR__WINDOW_MISMATCH]: `House Grade R verdict needs the window sealed at open`,
     [ONAIR_CALLS_ERROR__WINDOW_REQUIRED]: `House calls need the window commitment account`,
     [ONAIR_CALLS_ERROR__WRONG_PHASE]: `Call is not in the right phase`,

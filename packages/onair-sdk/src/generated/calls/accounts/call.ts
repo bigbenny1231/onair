@@ -17,12 +17,16 @@ import {
   fixEncoderSize,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getI64Decoder,
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -97,6 +101,43 @@ export type Call = {
   bump: number;
   /** Paid to wronged positions from the onair_core dispute pool after an overturn. */
   disputePaid: bigint;
+  /** Positions created on this call and not closed yet (close_call needs 0). */
+  openPositions: number;
+  /** Who paid this account's rent (the runner that opened it); close_call refunds them. */
+  rentPayer: Address;
+  /**
+   * The ride index the riders' block was valued at when the rung opened (it does not move during
+   * the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+   */
+  riderIndex: bigint;
+  /**
+   * P1-05: riders that held shares when this call busted its ride and have neither claimed their overturn
+   * compensation nor closed their position yet. close_call waits for 0 (or RIDE_CLAIM_ESCAPE_SECS).
+   */
+  rideClaimsOpen: number;
+  /** Why the call voided (void_reason::*), set by every void. */
+  voidReason: number;
+  /**
+   * P1-04: house no-reveal void: bond slashed into the dispute pool for this call's players (0 until
+   * `penalize_house_void` ran), and how much of it was claimed so far.
+   */
+  voidPenalty: bigint;
+  voidPenaltyPaid: bigint;
+  /** `penalize_house_void` ran (the penalty is final, even when it slashed 0). */
+  voidPenaltySet: boolean;
+  /** The riders' block's share of the penalty was credited to the ride. */
+  voidPenaltyRidePaid: boolean;
+  /** P1-03: the Sentinel took its seed compensation after an overturn. */
+  seedDisputeClaimed: boolean;
+  /** P1-11: the unclaimed dispute remainder was recorded as forfeited in onair_core. */
+  remainderSwept: boolean;
+  /** P1-13: when the call was delegated to the ER (0 = not delegated). */
+  delegatedAt: bigint;
+  /**
+   * ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+   * owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+   */
+  retainedForfeit: bigint;
 };
 
 export type CallArgs = {
@@ -142,6 +183,43 @@ export type CallArgs = {
   bump: number;
   /** Paid to wronged positions from the onair_core dispute pool after an overturn. */
   disputePaid: number | bigint;
+  /** Positions created on this call and not closed yet (close_call needs 0). */
+  openPositions: number;
+  /** Who paid this account's rent (the runner that opened it); close_call refunds them. */
+  rentPayer: Address | HasAddress;
+  /**
+   * The ride index the riders' block was valued at when the rung opened (it does not move during
+   * the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+   */
+  riderIndex: number | bigint;
+  /**
+   * P1-05: riders that held shares when this call busted its ride and have neither claimed their overturn
+   * compensation nor closed their position yet. close_call waits for 0 (or RIDE_CLAIM_ESCAPE_SECS).
+   */
+  rideClaimsOpen: number;
+  /** Why the call voided (void_reason::*), set by every void. */
+  voidReason: number;
+  /**
+   * P1-04: house no-reveal void: bond slashed into the dispute pool for this call's players (0 until
+   * `penalize_house_void` ran), and how much of it was claimed so far.
+   */
+  voidPenalty: number | bigint;
+  voidPenaltyPaid: number | bigint;
+  /** `penalize_house_void` ran (the penalty is final, even when it slashed 0). */
+  voidPenaltySet: boolean;
+  /** The riders' block's share of the penalty was credited to the ride. */
+  voidPenaltyRidePaid: boolean;
+  /** P1-03: the Sentinel took its seed compensation after an overturn. */
+  seedDisputeClaimed: boolean;
+  /** P1-11: the unclaimed dispute remainder was recorded as forfeited in onair_core. */
+  remainderSwept: boolean;
+  /** P1-13: when the call was delegated to the ER (0 = not delegated). */
+  delegatedAt: number | bigint;
+  /**
+   * ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+   * owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+   */
+  retainedForfeit: number | bigint;
 };
 
 /** Gets the encoder for {@link CallArgs} account data. */
@@ -176,6 +254,19 @@ export function getCallEncoder(): FixedSizeEncoder<CallArgs> {
       ["settledAt", getI64Encoder()],
       ["bump", getU8Encoder()],
       ["disputePaid", getU64Encoder()],
+      ["openPositions", getU32Encoder()],
+      ["rentPayer", getAddressEncoder()],
+      ["riderIndex", getU64Encoder()],
+      ["rideClaimsOpen", getU32Encoder()],
+      ["voidReason", getU8Encoder()],
+      ["voidPenalty", getU64Encoder()],
+      ["voidPenaltyPaid", getU64Encoder()],
+      ["voidPenaltySet", getBooleanEncoder()],
+      ["voidPenaltyRidePaid", getBooleanEncoder()],
+      ["seedDisputeClaimed", getBooleanEncoder()],
+      ["remainderSwept", getBooleanEncoder()],
+      ["delegatedAt", getI64Encoder()],
+      ["retainedForfeit", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CALL_DISCRIMINATOR }),
   );
@@ -212,6 +303,19 @@ export function getCallDecoder(): FixedSizeDecoder<Call> {
     ["settledAt", getI64Decoder()],
     ["bump", getU8Decoder()],
     ["disputePaid", getU64Decoder()],
+    ["openPositions", getU32Decoder()],
+    ["rentPayer", getAddressDecoder()],
+    ["riderIndex", getU64Decoder()],
+    ["rideClaimsOpen", getU32Decoder()],
+    ["voidReason", getU8Decoder()],
+    ["voidPenalty", getU64Decoder()],
+    ["voidPenaltyPaid", getU64Decoder()],
+    ["voidPenaltySet", getBooleanDecoder()],
+    ["voidPenaltyRidePaid", getBooleanDecoder()],
+    ["seedDisputeClaimed", getBooleanDecoder()],
+    ["remainderSwept", getBooleanDecoder()],
+    ["delegatedAt", getI64Decoder()],
+    ["retainedForfeit", getU64Decoder()],
   ]);
 }
 
@@ -290,5 +394,5 @@ export async function fetchAllMaybeCall(
 }
 
 export function getCallSize(): number {
-  return 292;
+  return 377;
 }

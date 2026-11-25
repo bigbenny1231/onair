@@ -10,7 +10,7 @@ use anchor_spl::token::{self, Mint, Token, TokenAccount};
 use anchor_spl::token_2022::Token2022;
 use anchor_spl::token_interface as ti;
 
-declare_id!("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+declare_id!("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 
 pub mod seeds {
     pub const CONFIG: &[u8] = b"config";
@@ -27,6 +27,8 @@ pub mod seeds {
     pub const PASS_MINT: &[u8] = b"pass_mint";
     pub const BOND_VAULT: &[u8] = b"bond_vault";
     pub const DISPUTE_POOL: &[u8] = b"dispute_pool";
+    /// FeedKeyClaim: [b"feed_key", key], one creator per feed key (RT-C-8).
+    pub const FEED_KEY: &[u8] = b"feed_key";
 }
 
 pub mod constants {
@@ -96,6 +98,11 @@ pub struct Config {
     pub bond_cooldown: i64,
     pub mint_auth_bump: u8,
     pub vault_auth_bump: u8,
+    // ---- appended in the audit fixes ----
+    /// Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with
+    /// `record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may
+    /// take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here.
+    pub dispute_forfeited: [u64; 2],
 }
 
 impl Config {
@@ -127,6 +134,16 @@ pub struct Creator {
     pub last_exposure_at: i64,
     /// Open disputes against this creator's verdicts (set by onair_proof). Withdrawals blocked while > 0.
     pub disputes_open: u16,
+}
+
+/// Claims a creator feed key for exactly one Creator: the relay maps a signing key to its creator and refuses an
+/// ambiguous key, so a second registration of the same public key must not exist (RT-C-8). Created by
+/// register_creator / register_house_creator / set_feed_key, closed when the key is rotated away.
+#[account]
+#[derive(InitSpace)]
+pub struct FeedKeyClaim {
+    pub creator: Pubkey,
+    pub bump: u8,
 }
 
 /// FROZEN INTERFACE (wave 0). Existence of this PDA means the wallet may not trade.
@@ -170,7 +187,18 @@ fn init_profile_if_new(profile: &mut Profile, wallet: Pubkey, bump: u8) {
 
 /// onair_markets program (Anchor.toml). Wave 1g: its CALLER_AUTH PDA may add and release exposure, so a market's
 /// Oracle liquidity sits on the creator's bond like a call's pot (no config field: the PDA is derived).
-pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+pub const MARKETS_PROGRAM_ID: Pubkey = pubkey!("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho");
+
+/// onair_calls and onair_proof program ids (Anchor.toml). `initialize` refuses any other pair, so the cached
+/// CALLER_AUTH PDAs in Config can never point at a wrong program. The one place the ids are written (onair_proof
+/// re-exports them); pinned against `onair_calls::ID` / `onair_proof::ID` by tests/litesvm/tests/audit_core_proof.rs.
+pub const CALLS_PROGRAM_ID: Pubkey = pubkey!("7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk");
+pub const PROOF_PROGRAM_ID: Pubkey = pubkey!("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q");
+
+/// onair_proof ProofConfig: seed and the byte offset of `dispute_window` (8-byte discriminator included). `update_config`
+/// refuses a bond cooldown shorter than it. Pinned by tests/litesvm/tests/audit_core_proof.rs.
+pub const PROOF_CONFIG_SEED: &[u8] = b"proof_config";
+pub const PROOF_CONFIG_DISPUTE_WINDOW_OFFSET: usize = 138;
 
 /// onair_markets' CALLER_AUTH PDA ([CALLER_AUTH] under onair_markets).
 pub fn markets_caller() -> Pubkey {
@@ -195,6 +223,10 @@ pub mod onair_core {
         exposure_cap_bps: u16,
     ) -> Result<()> {
         require!(exposure_cap_bps as u64 <= constants::BPS_DENOM, CoreError::BadCap);
+        // The caller programs are fixed: a wrong id would cache a CALLER_AUTH nobody can sign with (or one an
+        // attacker controls), and Config cannot be re-initialized.
+        require_keys_eq!(calls_program, CALLS_PROGRAM_ID, CoreError::WrongProgramId);
+        require_keys_eq!(proof_program, PROOF_PROGRAM_ID, CoreError::WrongProgramId);
         let c = &mut ctx.accounts.config;
         c.admin = ctx.accounts.admin.key();
         c.pts_mint = ctx.accounts.pts_mint.key();
@@ -210,6 +242,7 @@ pub mod onair_core {
         c.bond_cooldown = constants::DEFAULT_BOND_COOLDOWN;
         c.mint_auth_bump = ctx.bumps.mint_auth;
         c.vault_auth_bump = Pubkey::find_program_address(&[seeds::VAULT_AUTH], &crate::ID).1;
+        c.dispute_forfeited = [0; 2];
         emit!(Initialized {
             admin: c.admin,
             pts_mint: c.pts_mint,
@@ -229,6 +262,18 @@ pub mod onair_core {
     ) -> Result<()> {
         require!(exposure_cap_bps as u64 <= constants::BPS_DENOM, CoreError::BadCap);
         require!(bond_cooldown >= 0, CoreError::BadCooldown);
+        // A verdict stays disputable for onair_proof's dispute window after the exposure that backs it is released,
+        // so the bond must stay put at least that long (open disputes block withdrawal on their own).
+        let pc = &ctx.accounts.proof_config;
+        if *pc.owner == ctx.accounts.config.proof_program {
+            let data = pc.try_borrow_data()?;
+            let o = PROOF_CONFIG_DISPUTE_WINDOW_OFFSET;
+            let window = data
+                .get(o..o + 8)
+                .map(|b| i64::from_le_bytes(b.try_into().unwrap()))
+                .ok_or(CoreError::BadCooldown)?;
+            require!(bond_cooldown >= window, CoreError::CooldownBelowDisputeWindow);
+        }
         let c = &mut ctx.accounts.config;
         c.exposure_cap_bps = exposure_cap_bps;
         c.bond_cooldown = bond_cooldown;
@@ -335,6 +380,9 @@ pub mod onair_core {
         c.is_house = false;
         c.bump = ctx.bumps.creator;
         c.last_exposure_at = 0;
+        let claim = &mut ctx.accounts.feed_key_claim;
+        claim.creator = c.key();
+        claim.bump = ctx.bumps.feed_key_claim;
         emit!(CreatorRegistered { creator: c.key(), authority: c.authority, feed_key, is_house: false });
         Ok(())
     }
@@ -350,6 +398,9 @@ pub mod onair_core {
         c.is_house = true;
         c.bump = ctx.bumps.creator;
         let creator_key = c.key();
+        let claim = &mut ctx.accounts.feed_key_claim;
+        claim.creator = creator_key;
+        claim.bump = ctx.bumps.feed_key_claim;
         let wallet = c.authority;
 
         let a = &mut ctx.accounts.authority_excluded;
@@ -380,6 +431,26 @@ pub mod onair_core {
         }
         let c = &mut ctx.accounts.creator;
         let old = c.feed_key;
+        require_keys_neq!(new_key, old, CoreError::BadFeedKey);
+        let claim = &mut ctx.accounts.new_feed_key_claim;
+        claim.creator = c.key();
+        claim.bump = ctx.bumps.new_feed_key_claim;
+        // Release the old key: close its claim when it is ours.
+        let old_claim = ctx.accounts.old_feed_key_claim.to_account_info();
+        if !old_claim.data_is_empty() && *old_claim.owner == crate::ID {
+            let held = {
+                let d = old_claim.try_borrow_data()?;
+                FeedKeyClaim::try_deserialize(&mut &d[..])?.creator
+            };
+            if held == c.key() {
+                let auth = ctx.accounts.authority.to_account_info();
+                let lamports = old_claim.lamports();
+                **old_claim.try_borrow_mut_lamports()? = 0;
+                **auth.try_borrow_mut_lamports()? = auth.lamports().checked_add(lamports).ok_or(CoreError::MathOverflow)?;
+                old_claim.assign(&anchor_lang::system_program::ID);
+                old_claim.resize(0)?;
+            }
+        }
         c.feed_key = new_key;
         emit!(FeedKeySet { creator: c.key(), old_key: old, new_key });
         Ok(())
@@ -476,31 +547,17 @@ pub mod onair_core {
 
     /// Only onair_proof's CALLER_AUTH PDA. Moves up to `amount` (capped at the bond) into the dispute pool.
     pub fn slash_bond(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
-        let config = &ctx.accounts.config;
-        require_keys_eq!(ctx.accounts.caller_auth.key(), config.proof_caller, CoreError::UnauthorizedCaller);
-        let m = mode_index(mode)?;
-        let take = amount.min(ctx.accounts.creator.bond[m]);
-        if take > 0 {
-            let bump = [config.vault_auth_bump];
-            let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
-            token::transfer(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.key(),
-                    token::Transfer {
-                        from: ctx.accounts.bond_vault.to_account_info(),
-                        to: ctx.accounts.dispute_pool.to_account_info(),
-                        authority: ctx.accounts.vault_auth.to_account_info(),
-                    },
-                    signer,
-                ),
-                take,
-            )?;
-        }
-        let c = &mut ctx.accounts.creator;
-        c.bond[m] -= take;
-        c.slashed[m] = c.slashed[m].checked_add(take).ok_or(CoreError::MathOverflow)?;
-        emit!(BondSlashed { creator: c.key(), mode, requested: amount, slashed: take, bond: c.bond[m] });
-        Ok(())
+        require_keys_eq!(ctx.accounts.caller_auth.key(), ctx.accounts.config.proof_caller, CoreError::UnauthorizedCaller);
+        slash_inner(ctx, mode, amount)
+    }
+
+    /// Only onair_calls' CALLER_AUTH PDA, and only against the HOUSE creator's bond (P1-04): a house call whose
+    /// operator never revealed voids at no cost to the operator, so the void is priced by moving a slice of the house
+    /// bond into the dispute pool, where that call's players claim it. Same effect as `slash_bond`.
+    pub fn slash_house_bond(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
+        require_keys_eq!(ctx.accounts.caller_auth.key(), ctx.accounts.config.calls_caller, CoreError::UnauthorizedCaller);
+        require!(ctx.accounts.creator.is_house, CoreError::HouseOnly);
+        slash_inner(ctx, mode, amount)
     }
 
     /// Only onair_proof: count an open dispute against a creator (blocks bond withdrawal) or close one.
@@ -545,6 +602,46 @@ pub mod onair_core {
             amount,
         )?;
         emit!(DisputePaid { mode, to: ctx.accounts.to.key(), amount, caller });
+        Ok(())
+    }
+
+    /// onair_proof (an upheld dispute's bond moved from its escrow into the dispute pool) or onair_calls (a call's
+    /// unclaimed dispute remainder, P1-11): nothing owes it to anyone, so the admin may sweep it (`sweep_dispute_pool`).
+    pub fn record_forfeit(ctx: Context<RecordForfeit>, mode: u8, amount: u64) -> Result<()> {
+        let m = mode_index(mode)?;
+        let config = &mut ctx.accounts.config;
+        let caller = ctx.accounts.caller_auth.key();
+        require!(caller == config.proof_caller || caller == config.calls_caller, CoreError::UnauthorizedCaller);
+        config.dispute_forfeited[m] = config.dispute_forfeited[m].checked_add(amount).ok_or(CoreError::MathOverflow)?;
+        emit!(DisputeForfeited { mode, amount, forfeited: config.dispute_forfeited[m] });
+        Ok(())
+    }
+
+    /// Admin: sweep forfeited dispute bonds out of the dispute pool to `to` (the treasury). Bounded by
+    /// `config.dispute_forfeited[mode]`, which only counts upheld-dispute bonds, so the slashed bond a dispute
+    /// still owes (the disputer's reward and the wronged side's budget) can never be taken.
+    pub fn sweep_dispute_pool(ctx: Context<SweepDisputePool>, mode: u8, amount: u64) -> Result<()> {
+        let m = mode_index(mode)?;
+        require!(amount > 0, CoreError::ZeroAmount);
+        let config = &mut ctx.accounts.config;
+        require!(amount <= config.dispute_forfeited[m], CoreError::SweepExceedsFree);
+        require!(amount <= ctx.accounts.dispute_pool.amount, CoreError::SweepExceedsFree);
+        config.dispute_forfeited[m] -= amount;
+        let bump = [config.vault_auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.dispute_pool.to_account_info(),
+                    to: ctx.accounts.to.to_account_info(),
+                    authority: ctx.accounts.vault_auth.to_account_info(),
+                },
+                signer,
+            ),
+            amount,
+        )?;
+        emit!(DisputePoolSwept { mode, to: ctx.accounts.to.key(), amount, forfeited: config.dispute_forfeited[m] });
         Ok(())
     }
 
@@ -621,6 +718,35 @@ fn mode_index(mode: u8) -> Result<usize> {
     Ok(mode as usize)
 }
 
+/// Moves up to `amount` (capped at the bond) from the bond vault into the dispute pool. The caller has checked
+/// which program may slash.
+fn slash_inner(ctx: Context<SlashBond>, mode: u8, amount: u64) -> Result<()> {
+    let config = &ctx.accounts.config;
+    let m = mode_index(mode)?;
+    let take = amount.min(ctx.accounts.creator.bond[m]);
+    if take > 0 {
+        let bump = [config.vault_auth_bump];
+        let signer: &[&[&[u8]]] = &[&[seeds::VAULT_AUTH, &bump]];
+        token::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                token::Transfer {
+                    from: ctx.accounts.bond_vault.to_account_info(),
+                    to: ctx.accounts.dispute_pool.to_account_info(),
+                    authority: ctx.accounts.vault_auth.to_account_info(),
+                },
+                signer,
+            ),
+            take,
+        )?;
+    }
+    let c = &mut ctx.accounts.creator;
+    c.bond[m] -= take;
+    c.slashed[m] = c.slashed[m].checked_add(take).ok_or(CoreError::MathOverflow)?;
+    emit!(BondSlashed { creator: c.key(), mode, requested: amount, slashed: take, bond: c.bond[m] });
+    Ok(())
+}
+
 // ---------------------------------------------------------------- accounts
 
 #[derive(Accounts)]
@@ -639,6 +765,11 @@ pub struct Initialize<'info> {
     pub pts_mint: Account<'info, Mint>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// This program; its ProgramData names the upgrade authority, the only wallet that may initialize.
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()) @ CoreError::Unauthorized)]
+    pub program: Program<'info, crate::program::OnairCore>,
+    #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()) @ CoreError::Unauthorized)]
+    pub program_data: Account<'info, ProgramData>,
 }
 
 #[derive(Accounts)]
@@ -647,6 +778,36 @@ pub struct AdminConfig<'info> {
     pub admin: Signer<'info>,
     #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
     pub config: Account<'info, Config>,
+    /// CHECK: onair_proof's ProofConfig PDA ([PROOF_CONFIG_SEED] under config.proof_program); its dispute window is
+    /// read raw when it exists (empty before onair_proof is initialized).
+    #[account(seeds = [PROOF_CONFIG_SEED], seeds::program = config.proof_program, bump)]
+    pub proof_config: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct RecordForfeit<'info> {
+    #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// onair_proof's CALLER_AUTH PDA.
+    pub caller_auth: Signer<'info>,
+}
+
+#[derive(Accounts)]
+#[instruction(mode: u8)]
+pub struct SweepDisputePool<'info> {
+    #[account(address = config.admin @ CoreError::Unauthorized)]
+    pub admin: Signer<'info>,
+    #[account(mut, seeds = [seeds::CONFIG], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: vault owner PDA.
+    #[account(seeds = [seeds::VAULT_AUTH], bump = config.vault_auth_bump)]
+    pub vault_auth: UncheckedAccount<'info>,
+    #[account(mut, seeds = [seeds::DISPUTE_POOL, &[mode]], bump)]
+    pub dispute_pool: Account<'info, TokenAccount>,
+    /// The treasury token account that receives the swept funds (same mint as the pool).
+    #[account(mut, constraint = to.mint == dispute_pool.mint @ CoreError::BadMode)]
+    pub to: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
@@ -722,6 +883,7 @@ pub struct ClaimDaily<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(feed_key: Pubkey)]
 pub struct RegisterCreator<'info> {
     #[account(mut)]
     pub authority: Signer<'info>,
@@ -732,6 +894,12 @@ pub struct RegisterCreator<'info> {
         seeds = [seeds::CREATOR, authority.key().as_ref()], bump,
     )]
     pub creator: Account<'info, Creator>,
+    /// One creator per feed key: a second registration with the same key fails here (RT-C-8).
+    #[account(
+        init, payer = authority, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, feed_key.as_ref()], bump,
+    )]
+    pub feed_key_claim: Account<'info, FeedKeyClaim>,
     pub system_program: Program<'info, System>,
 }
 
@@ -758,12 +926,18 @@ pub struct RegisterHouseCreator<'info> {
         seeds = [seeds::EXCLUDED, feed_key.as_ref()], bump,
     )]
     pub feed_excluded: Account<'info, Excluded>,
+    #[account(
+        init, payer = admin, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, feed_key.as_ref()], bump,
+    )]
+    pub feed_key_claim: Account<'info, FeedKeyClaim>,
     pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
 #[instruction(new_key: Pubkey)]
 pub struct SetFeedKey<'info> {
+    #[account(mut)]
     pub authority: Signer<'info>,
     #[account(
         mut, seeds = [seeds::CREATOR, authority.key().as_ref()], bump = creator.bump,
@@ -773,6 +947,17 @@ pub struct SetFeedKey<'info> {
     /// CHECK: the new key's Excluded PDA; must exist for a house creator.
     #[account(seeds = [seeds::EXCLUDED, new_key.as_ref()], bump)]
     pub new_key_excluded: UncheckedAccount<'info>,
+    /// Claims the new key for this creator; fails when another creator already holds it (RT-C-8).
+    #[account(
+        init, payer = authority, space = 8 + FeedKeyClaim::INIT_SPACE,
+        seeds = [seeds::FEED_KEY, new_key.as_ref()], bump,
+    )]
+    pub new_feed_key_claim: Account<'info, FeedKeyClaim>,
+    /// CHECK: the claim on the key being rotated away (closed to the authority); absent for a creator registered
+    /// before claims existed.
+    #[account(mut, seeds = [seeds::FEED_KEY, creator.feed_key.as_ref()], bump)]
+    pub old_feed_key_claim: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -1029,6 +1214,19 @@ pub struct DisputeHoldChanged {
     pub disputes_open: u16,
 }
 #[event]
+pub struct DisputePoolSwept {
+    pub mode: u8,
+    pub to: Pubkey,
+    pub amount: u64,
+    pub forfeited: u64,
+}
+#[event]
+pub struct DisputeForfeited {
+    pub mode: u8,
+    pub amount: u64,
+    pub forfeited: u64,
+}
+#[event]
 pub struct DisputePaid {
     pub mode: u8,
     pub to: Pubkey,
@@ -1108,4 +1306,12 @@ pub enum CoreError {
     AlreadyEligible,
     #[msg("Wrong mint")]
     BadMint,
+    #[msg("calls_program / proof_program must be the real onair_calls / onair_proof ids")]
+    WrongProgramId,
+    #[msg("Bond cooldown must be at least onair_proof's dispute window")]
+    CooldownBelowDisputeWindow,
+    #[msg("Sweep is larger than the forfeited dispute bonds the pool holds")]
+    SweepExceedsFree,
+    #[msg("House creator only")]
+    HouseOnly,
 }

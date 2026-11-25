@@ -63,6 +63,7 @@ export type RevealInstruction<
   TAccountPayer extends string | AccountMeta<string> = string,
   TAccountSigner extends string | AccountMeta<string> = string,
   TAccountProofConfig extends string | AccountMeta<string> = string,
+  TAccountFloorShard extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountCommitment extends string | AccountMeta<string> = string,
   TAccountVerdict extends string | AccountMeta<string> = string,
@@ -84,6 +85,9 @@ export type RevealInstruction<
       TAccountProofConfig extends string
         ? ReadonlyAccount<TAccountProofConfig>
         : TAccountProofConfig,
+      TAccountFloorShard extends string
+        ? WritableAccount<TAccountFloorShard>
+        : TAccountFloorShard,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
         : TAccountCreator,
@@ -156,6 +160,7 @@ export type RevealAsyncInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountSigner extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountCommitment extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
@@ -165,6 +170,8 @@ export type RevealAsyncInput<
   payer: TAccountPayer;
   signer: TAccountSigner;
   proofConfig?: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   commitment: TAccountCommitment;
   verdict?: TAccountVerdict;
@@ -180,6 +187,7 @@ export async function getRevealInstructionAsync<
   TAccountPayer extends InstructionSignerInput,
   TAccountSigner extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountCommitment extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
@@ -190,6 +198,7 @@ export async function getRevealInstructionAsync<
     TAccountPayer,
     TAccountSigner,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountCommitment,
     TAccountVerdict,
@@ -212,6 +221,10 @@ export async function getRevealInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -250,6 +263,11 @@ export async function getRevealInstructionAsync<
       value: input.proofConfig ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -306,6 +324,7 @@ export async function getRevealInstructionAsync<
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("signer", accounts.signer),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("commitment", accounts.commitment),
       getAccountMeta("verdict", accounts.verdict),
@@ -330,6 +349,10 @@ export async function getRevealInstructionAsync<
       InstructionAccountInputAddress<TAccountProofConfig>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountCreator,
       InstructionAccountInputAddress<TAccountCreator>
     >,
@@ -352,6 +375,7 @@ export type RevealInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountSigner extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountCommitment extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
@@ -361,6 +385,8 @@ export type RevealInput<
   payer: TAccountPayer;
   signer: TAccountSigner;
   proofConfig: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   commitment: TAccountCommitment;
   verdict: TAccountVerdict;
@@ -376,6 +402,7 @@ export function getRevealInstruction<
   TAccountPayer extends InstructionSignerInput,
   TAccountSigner extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountCommitment extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
@@ -386,6 +413,7 @@ export function getRevealInstruction<
     TAccountPayer,
     TAccountSigner,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountCommitment,
     TAccountVerdict,
@@ -407,6 +435,10 @@ export function getRevealInstruction<
   ResolvedInstructionAccountMeta<
     TAccountProofConfig,
     InstructionAccountInputAddress<TAccountProofConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFloorShard,
+    InstructionAccountInputAddress<TAccountFloorShard>
   >,
   ResolvedInstructionAccountMeta<
     TAccountCreator,
@@ -444,6 +476,11 @@ export function getRevealInstruction<
       value: input.proofConfig ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -485,6 +522,7 @@ export function getRevealInstruction<
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("signer", accounts.signer),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("commitment", accounts.commitment),
       getAccountMeta("verdict", accounts.verdict),
@@ -507,6 +545,10 @@ export function getRevealInstruction<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -536,10 +578,12 @@ export type ParsedRevealInstruction<
     payer: TAccountMetas[0];
     signer: TAccountMetas[1];
     proofConfig: TAccountMetas[2];
-    creator: TAccountMetas[3];
-    commitment: TAccountMetas[4];
-    verdict: TAccountMetas[5];
-    systemProgram: TAccountMetas[6];
+    /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+    floorShard: TAccountMetas[3];
+    creator: TAccountMetas[4];
+    commitment: TAccountMetas[5];
+    verdict: TAccountMetas[6];
+    systemProgram: TAccountMetas[7];
   };
   data: RevealInstructionData;
 };
@@ -552,12 +596,12 @@ export function parseRevealInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRevealInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 7) {
+  if (instruction.accounts.length < 8) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 7,
+        expectedAccountMetas: 8,
       },
     );
   }
@@ -573,6 +617,7 @@ export function parseRevealInstruction<
       payer: getNextAccount(),
       signer: getNextAccount(),
       proofConfig: getNextAccount(),
+      floorShard: getNextAccount(),
       creator: getNextAccount(),
       commitment: getNextAccount(),
       verdict: getNextAccount(),

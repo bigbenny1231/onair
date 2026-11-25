@@ -5,13 +5,13 @@
 import { address, type Address } from "@solana/kit";
 
 export const PROGRAM_IDS = {
-  core: address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"),
-  calls: address("F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo"),
-  markets: address("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg"),
-  perps: address("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH"),
-  coins: address("FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs"),
-  proof: address("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ"),
-  vaults: address("4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"),
+  core: address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"),
+  calls: address("7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk"),
+  markets: address("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho"),
+  perps: address("D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC"),
+  coins: address("2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW"),
+  proof: address("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q"),
+  vaults: address("BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"),
   /** Partner programs. */
   pmAmm: address("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y"),
   dbc: address("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN"),
@@ -24,6 +24,8 @@ export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5D
 export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
+/** BPF Loader Upgradeable: every Onair program is deployed under it and its ProgramData names the upgrade authority. */
+export const BPF_LOADER_UPGRADEABLE = address("BPFLoaderUpgradeab1e11111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const RENT_SYSVAR = address("SysvarRent111111111111111111111111111111111");
 /** pm-AMM takes its protocol fee into this owner's collateral token account. */
@@ -68,6 +70,12 @@ export const MIN_PANEL = 3;
 export const REAL_MIN_RESOLVERS = 6;
 /** onair_calls void reasons (CallVoided.reason). BAD_VERDICT: the verdict was written under the wrong mode and can never settle the call. */
 export const VOID_REASON = { VERDICT: 0, NO_REVEAL: 1, NO_CALLERS: 2, NO_WINNERS: 3, OPERATOR: 4, STALE: 5, BAD_VERDICT: 6 } as const;
+/** onair_coins Vote.action codes, Vote.status and CreatorFund.status. */
+export const VOTE_ACTION = { SIGNAL: 0, SPAWN_MARKET: 1, HOLDER_CALL: 2, HOLDER_FUND_SPEND: 3, RELEASE_MILESTONE: 4, HOLDER_BASE_SPEND: 5 } as const;
+export const VOTE_STATUS = { OPEN: 0, PASSED: 1, FAILED: 2, VETOED: 3 } as const;
+export const FUND_STATUS = { RAISING: 0, FAILED: 1, DONE: 2 } as const;
+/** onair_proof params::EXIT_DELAY_SECS: a resolver's stake can be taken back this long after the exit was announced. */
+export const RESOLVER_EXIT_DELAY_SECS = 6 * 3600;
 /** onair_perps sides (PerpPosition.side). */
 /** onair_markets MarketLink.status. */
 export const MARKET_STATUS = { OPEN: 0, RESOLVED: 1, VOID: 2, COLLECTED: 3 } as const;
@@ -85,8 +93,29 @@ export const MIN_CUT_GAP_SECS = 300;
 export const CUT_GAP_DIVISOR = 4;
 /** Wave 1h: settle_cut averages the mark over this long before the cut (keepers keep poking through it). */
 export const CUT_TWAP_SECS = 120;
-/** Wave 1h: after this long past the cut, settle_cut takes a partial-weight average. */
-export const CUT_GRACE_SECS = 3_600;
+/** Wave 1h / P2-07: after this long past the cut, settle_cut takes a partial-weight average (at least CUT_MIN_PARTIAL_SECS of the window). */
+export const CUT_GRACE_SECS = 300;
+/** P2-07: the least TWAP weight (seconds of CUT_TWAP_SECS) a post-grace settle_cut accepts. */
+export const CUT_MIN_PARTIAL_SECS = 60;
+/** P2-05: one perp market may reserve at most this share (bps) of the Tempo allowance's max_outstanding. */
+export const PER_MARKET_DRAW_BPS = 2_500;
+/** P2-04: the Oracle's first deposit into a market is at least this (Play: 1 PTS, Real: 0.01 SOL), in base units. */
+export const MIN_SEED = { 0: 1_000_000n, 1: 10_000_000n } as const;
+/** P2-09: the most Oracle liquidity a market takes when its creator (not the Onair admin) funds it: 10,000 PTS / 5 SOL. */
+export const MAX_CREATOR_SEED = { 0: 10_000_000_000n, 1: 5_000_000_000n } as const;
+/** P2-08: skew fee = seed * (2|p - 0.5|)^2 * 70%, paid by a non-house creator's funder on the first deposit. */
+export function skewFee(seed: bigint, priceBps: number): bigint {
+  const d = BigInt(Math.abs(priceBps - 5_000) * 2);
+  return (seed * d * d * 7_000n) / 1_000_000_000_000n;
+}
+/** P2-01 / P2-02 (quorum_vaults): withdrawals price lent funds at (1 - exit haircut); a vault's default haircut is 10%, max 50%. */
+export const DEFAULT_EXIT_HAIRCUT_BPS = 1_000;
+export const MAX_EXIT_HAIRCUT_BPS = 5_000;
+/** P2-01: a withdrawal waits while paying it would leave free funds under this share of NAV. */
+export const VAULT_MIN_FREE_BPS = 2_000;
+/** P2-02: one quorum MarkNav moves NAV at most this share of base NAV, spaced 300 s; deposits pay the pre-mark-down NAV for a day. */
+export const QUORUM_MAX_STEP_BPS = 2_500;
+export const DEPOSIT_ANCHOR_SECS = 86_400;
 /** Wave 1h: open notional per side is capped at this share (bps) of the pool depth at the cut (PerpMarket.oi_cap). */
 export const OI_CAP_BPS = 100;
 /** pm-AMM prices and perp marks are YES ppm: 1_000_000 is 100%. */

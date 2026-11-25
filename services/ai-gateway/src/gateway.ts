@@ -6,6 +6,11 @@ import { moderationAction, parseGuardOutput, policyFallback } from "./fallbacks.
 import { costOf, type Ledger, type Reservation } from "./ledger.js";
 import { silentLogger, type Logger } from "./log.js";
 import { buildUser, SYSTEM_PROMPTS } from "./prompts.js";
+import { prefilterChat, prefilterFingerprint, type Prefilter } from "./prefilter.js";
+import { screenFingerprint, screenQuestion } from "./screen.js";
+import { AttestError, ATTEST_DECLINE, type Attestor } from "./attest.js";
+import { analysePosition, PositionError } from "./headline.js";
+import { LOCAL_TIMEOUT_MS } from "./headline-local.js";
 import { RefusalError } from "./providers/anthropic.js";
 import { SCHEMAS, semanticCheck, toWireSchema } from "./schemas.js";
 import {
@@ -30,12 +35,21 @@ export interface GatewayDeps {
   logger?: Logger;
   now?: () => Date;
   dryRun?: boolean;
+  /** P4-01: the headline-chess move attestor (absent = the attestation route is off). */
+  attestor?: Attestor;
 }
 
 export interface RunOptions {
   requestId?: string;
-  /** A caller may tighten (never extend) the job deadline. */
+  /** A caller may tighten (never extend) the job deadline. Ignored for headline_chess: its committed route deadline always applies (P4-01). */
   deadlineMs?: number;
+  /** Set only by the attestor's own calls (never from HTTP): run the model job itself instead of answering from the decision log. */
+  decision?: boolean;
+  /**
+   * Name of the authenticated caller (from its own bearer token). The per-user paid limit is keyed on it together with
+   * the userId the caller vouches for, so a client cannot pick or rotate the key; a caller-wide ceiling bounds the rest.
+   */
+  caller?: string;
 }
 
 const IMAGE_TOKENS = 1600;
@@ -64,11 +78,14 @@ export class Gateway {
   private outputValidators = new Map<JobName, ValidateFunction>();
   private wireSchemas = new Map<JobName, Record<string, unknown>>();
   private logger: Logger;
+  /** userId -> times of paid calls it caused in the last hour, per job. */
+  private paidByUser = new Map<string, number[]>();
   private now: () => Date;
 
   constructor(private readonly deps: GatewayDeps) {
     this.logger = deps.logger ?? silentLogger;
     this.now = deps.now ?? (() => new Date());
+    deps.ledger.setBudgets({ groupOf: deps.config.groupOf, ceilingShare: deps.config.groupCeilingShare });
     for (const job of JOB_NAMES) {
       this.inputValidators.set(job, this.ajv.compile(SCHEMAS[job].input));
       this.outputValidators.set(job, this.ajv.compile(SCHEMAS[job].output));
@@ -78,6 +95,11 @@ export class Gateway {
 
   get ledger(): Ledger {
     return this.deps.ledger;
+  }
+
+  /** P4-01: the headline-move attestor, when an attestation key is configured. */
+  get attestor(): Attestor | undefined {
+    return this.deps.attestor;
   }
 
   get dryRun(): boolean {
@@ -92,11 +114,31 @@ export class Gateway {
    * Fingerprint of everything that shapes AI behaviour: routes, model ids, prompts and schemas.
    * The house runner includes it in the config root it posts before air.
    */
-  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string> } {
+  /** The committed headline setup: the model ids a cloud attestation may name, and the re-derivable local model (null = not offered). */
+  headline(): { modelIds: string[]; local: { model: string; manifest: string; modelId: string; part: string; timeoutMs: number } | null; mode: "local-deterministic" | "cloud" } {
+    const route = this.deps.config.raw.jobs.headline_chess;
+    const aliases = new Set([...route.steps, ...(route.judgingWeek?.steps ?? [])].map((s) => s.model));
+    const cloud = [...aliases].map((a) => this.deps.config.models[a]?.id).filter((x): x is string => !!x).sort();
+    const l = this.deps.attestor?.local ?? null;
+    return {
+      modelIds: l ? [l.modelId] : cloud,
+      local: l ? { model: l.model, manifest: l.manifest, modelId: l.modelId, part: l.partValue(), timeoutMs: LOCAL_TIMEOUT_MS } : null,
+      mode: l ? "local-deterministic" : "cloud",
+    };
+  }
+
+  fingerprint(): { hash: string; models: Record<string, string | null>; prompts: Record<string, string>; screens: string; prefilter: string; attestKey: string | null; headline: ReturnType<Gateway["headline"]> & { cloudModelIds: string[] }; attestLogHead: { seq: number; h: string } | null } {
     const models = Object.fromEntries(Object.values(this.deps.config.models).map((m) => [m.alias, m.id]));
     const prompts = Object.fromEntries(JOB_NAMES.map((j) => [j, sha256Hex(SYSTEM_PROMPTS[j])]));
-    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS }));
-    return { hash, models, prompts };
+    const screens = screenFingerprint();
+    const prefilter = prefilterFingerprint();
+    // The deterministic screens (P4-09, P4-10) shape answers like a prompt does, so they are part of the hash the house commits (P4-04).
+    const headline = this.headline();
+    const route = this.deps.config.raw.jobs.headline_chess;
+    const cloudModelIds = [...new Set([...route.steps, ...(route.judgingWeek?.steps ?? [])].map((s) => this.deps.config.models[s.model]?.id).filter((x): x is string => !!x))].sort();
+    const hash = sha256Hex(canonicalJson({ jobs: this.deps.config.raw.jobs, models, prompts, schemas: SCHEMAS, screens, prefilter, perCallMaxUsd: this.deps.config.perCallMaxUsd, headline }));
+    // attestKey is the public key the house pins in its own config part `gateway.attest.key`; it is reported, not part of the AI-behaviour hash.
+    return { hash, models, prompts, screens, prefilter, attestKey: this.deps.attestor?.publicKeyHex ?? null, headline: { ...headline, cloudModelIds }, attestLogHead: this.deps.attestor?.head ?? null };
   }
 
   async run(job: string, input: unknown, opts: RunOptions = {}): Promise<RunResult> {
@@ -109,14 +151,71 @@ export class Gateway {
     const requestId = opts.requestId ?? randomUUID();
     const started = Date.now();
     const route = activeRoute(this.deps.config, j, this.now());
+    if (j === "headline_chess") {
+      // P4-01: the gateway derives what the model sees from the FEN itself, ignores the caller's legal list, side and deadline, and (with an
+      // attestor) answers a plain call from the same once-only decision log, so a caller cannot preview the model for free.
+      let pos;
+      try {
+        pos = analysePosition((input as any).fen, (input as any).history, (input as any).side);
+      } catch (e) {
+        if (e instanceof PositionError) throw new InputError(e.message);
+        throw e;
+      }
+      input = { ...(input as object), side: pos.side, legalMoves: pos.legal, history: pos.history };
+      opts = { ...opts, deadlineMs: undefined };
+      if (this.deps.attestor && !opts.decision) {
+        const mk = (status: RunResult["status"], output: unknown): RunResult => this.finish({ status, job: j, output, model: null, provider: null, capped: false, attempts: [], costUsd: 0, latencyMs: Date.now() - started, requestId });
+        try {
+          const d = await this.deps.attestor.play({ fen: pos.fen, history: pos.history });
+          return d.move === ATTEST_DECLINE ? mk("engine_only", null) : mk("ok", { move: d.move, comment: "" });
+        } catch (e) {
+          if (e instanceof AttestError) return mk("engine_only", null);
+          throw e;
+        }
+      }
+    }
     const deadline = started + Math.min(route.deadlineMs, opts.deadlineMs ?? Number.POSITIVE_INFINITY);
     const attempts: Attempt[] = [];
     let capped = false;
     let totalCost = 0;
     let escalated: { output: unknown; model: ModelSpec } | null = null;
 
+    // P4-09 / P4-10: deterministic screens run before any model is paid for.
+    let pre: Prefilter | null = null;
+    const anyInput = input as any;
+    if (j === "verdict_moment" || j === "verdict_moment_second") {
+      const sc = screenQuestion(String(anyInput.question ?? ""), typeof anyInput.context === "string" ? anyInput.context : undefined);
+      if (!sc.pass) {
+        // A question that addresses the grader is not judged by the grader: the staked panel decides.
+        const fb = policyFallback(j, "panel", input);
+        return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: sc.matches, reasons: sc.reasons } });
+      }
+    } else if (j === "question_check") {
+      const sc = screenQuestion(String(anyInput.question ?? ""), [anyInput.resolution, anyInput.source].filter((x) => typeof x === "string").join(" "));
+      if (!sc.pass) {
+        return this.finish({ status: "ok", job: j, output: { pass: false, reasons: sc.reasons, riskFlags: ["other"], rewrite: null }, model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: sc.matches, reasons: sc.reasons } });
+      }
+    } else if (j === "chat_moderation") {
+      pre = prefilterChat(String(anyInput.text ?? ""));
+      if (pre.verdict === "unsafe") {
+        return this.finish({ status: "ok", job: j, output: decorate(j, { verdict: "unsafe", categories: pre.categories.slice(0, 9) }), model: null, provider: null, capped, attempts, costUsd: 0, latencyMs: Date.now() - started, requestId, screen: { matches: pre.categories, reasons: ["pre-filter"] } });
+      }
+    }
+    const shape = (output: any) => (pre && pre.verdict === "controversial" && output?.verdict === "safe" ? { ...output, verdict: "controversial", categories: [...new Set([...(output.categories ?? []), ...pre.categories])].slice(0, 9) } : output);
+
+    // Who may cause paid calls: a userId's paid escalations are bounded per hour (anonymous = shared bucket).
+    // The userId is only as trustworthy as the service that sends it (the relay passes the verified wallet), so the key
+    // also holds the caller's name, and a caller-wide ceiling (perCallerPaidPerHour) bounds anyone rotating ids.
+    const caller = opts.caller ?? "anon-caller";
+    const userKey = `${j}:${caller}:${String((input as { userId?: unknown } | null)?.userId ?? "anon").slice(0, 64)}`;
+    const callerKey = `${j}:${caller}:*`;
     for (const step of route.steps) {
       const model = this.deps.config.models[step.model]!;
+      if (step.onlyAfterEscalation && !escalated) {
+        // The step before did not ask for a second look (it failed or is off): hold, never pay.
+        attempts.push({ model: model.alias, provider: model.provider, outcome: "unconfigured", ms: 0, costUsd: 0, detail: "step only runs after an escalation" });
+        continue;
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms: 0, costUsd: 0, detail: "job deadline passed" });
@@ -144,13 +243,29 @@ export class Gateway {
       let reservation: Reservation | null = null;
       let reserveUsd = 0;
       if (paid) {
+        const limit = this.deps.config.perUserPaidPerHour[j];
+        const callerLimit = this.deps.config.perCallerPaidPerHour[j];
+        if ((limit !== undefined && !this.userMayPay(userKey, limit)) || (callerLimit !== undefined && !this.userMayPay(callerKey, callerLimit))) {
+          capped = true;
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0, detail: "per-user paid limit" });
+          continue;
+        }
         reserveUsd = estimateCost(model.price, system.length + prompt.userText.length, prompt.images.length, maxTokens);
-        reservation = this.deps.ledger.reserve(reserveUsd);
+        const callCap = this.deps.config.perCallMaxUsd[j];
+        if (callCap !== undefined && reserveUsd > callCap) {
+          // P4-09: more frames never lift the per-call ceiling.
+          capped = true;
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0, detail: `per-call cost cap ($${callCap})` });
+          continue;
+        }
+        reservation = this.deps.ledger.reserve(reserveUsd, j);
         if (!reservation) {
           capped = true;
           attempts.push({ model: model.alias, provider: model.provider, outcome: "capped", ms: 0, costUsd: 0 });
           continue;
         }
+        if (limit !== undefined) this.noteUserPaid(userKey);
+        if (callerLimit !== undefined) this.noteUserPaid(callerKey);
       }
 
       const timeoutMs = Math.max(1, Math.min(step.timeoutMs ?? remaining, remaining));
@@ -222,7 +337,7 @@ export class Gateway {
           continue;
         }
         attempts.push({ model: model.alias, provider: model.provider, outcome: "ok", ms, costUsd: cost });
-        return this.finish({ status: "ok", job: j, output: decorate(j, output), model: model.alias, provider: model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+        return this.finish({ status: "ok", job: j, output: decorate(j, shape(output)), model: model.alias, provider: model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
       } catch (err) {
         const ms = Date.now() - t0;
         if (err instanceof RefusalError) {
@@ -291,10 +406,26 @@ export class Gateway {
 
     if (escalated && !capped) {
       // Every later step failed; keep the escalated answer (a controversial message is held).
-      return this.finish({ status: "ok", job: j, output: decorate(j, escalated.output), model: escalated.model.alias, provider: escalated.model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+      return this.finish({ status: "ok", job: j, output: decorate(j, shape(escalated.output)), model: escalated.model.alias, provider: escalated.model.provider, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
     }
     const fb = policyFallback(j, route.onCap, input);
-    return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId });
+    return this.finish({ status: fb.status, job: j, output: fb.output, model: null, provider: null, capped, attempts, costUsd: totalCost, latencyMs: Date.now() - started, requestId, ...(pre && pre.categories.length ? { screen: { matches: pre.categories, reasons: ["pre-filter"] } } : {}) });
+  }
+
+  private userMayPay(key: string, perHour: number): boolean {
+    const now = Date.now();
+    const list = (this.paidByUser.get(key) ?? []).filter((t) => now - t < 3_600_000);
+    this.paidByUser.set(key, list);
+    if (this.paidByUser.size > 20_000) {
+      for (const [k, v] of this.paidByUser) if (!v.length || now - v[v.length - 1]! >= 3_600_000) this.paidByUser.delete(k);
+    }
+    return list.length < perHour;
+  }
+
+  private noteUserPaid(key: string) {
+    const list = this.paidByUser.get(key) ?? [];
+    list.push(Date.now());
+    this.paidByUser.set(key, list);
   }
 
   private finish(r: Omit<RunResult, "dryRun">): RunResult {

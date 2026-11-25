@@ -1,12 +1,12 @@
 {
   "programIds": {
-    "onair_core": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
-    "onair_proof": "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
-    "onair_calls": "F8AUp67e8rzSjYr2zfTxzMJaxLQkwHjTvgYiuhceePRo",
-    "onair_markets": "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg",
-    "onair_perps": "52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH",
-    "onair_coins": "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
-    "quorum_vaults": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+    "onair_core": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
+    "onair_proof": "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
+    "onair_calls": "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk",
+    "onair_markets": "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho",
+    "onair_perps": "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC",
+    "onair_coins": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
+    "quorum_vaults": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
   },
   "tx": {
     "blockTime": 1795513649,
@@ -36,14 +36,14 @@
         "writable": []
       },
       "logMessages": [
-        "Program EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ invoke [1]",
+        "Program TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q invoke [1]",
         "Program log: Instruction: PostAiVerdict",
         "Program 11111111111111111111111111111111 invoke [2]",
         "Program 11111111111111111111111111111111 success",
         "Program data: xNSfdKhj6/b0POQaEAI2YIdfXa2qdTDuFWe02by3L97bPFSlbEKQEgIBgCUA",
         "Program data: FiVfgemUkjH0POQaEAI2YIdfXa2qdTDuFWe02by3L97bPFSlbEKQEgMCAQADkFjG8sDLSSxTOwpNFO93zA94q8zO1Sh9hKGiARz7gQAAAAAAAAAAMV0FawAAAAA3XQVrAAAAAA9NjDP/yDeA6lSjovY08bER0uX0HSsVD0EnOSBo6uc80ZOqCgPhOAEIEHWc+6FnHCzDDToCbrHuIEUG0BSmfIA=",
-        "Program EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ consumed 25570 of 200000 compute units",
-        "Program EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ success"
+        "Program TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q consumed 25570 of 200000 compute units",
+        "Program TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q success"
       ],
       "postBalances": [
         99997809560,
@@ -76,7 +76,7 @@
           "HY3uppNa8aF3gN52RCmQPj5tPkFjMQeoQM4Wtgjj53vF",
           "11111111111111111111111111111111",
           "22jhYVhr8ZnDe6Aam4onYBTL2sPGAgkLWUwnqHddHd9V",
-          "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+          "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
           "TryTpP7ogRvc9Ks5tDzpLeNPTfaE5menZ5bXJif1zUE"
         ],
         "addressTableLookups": [],

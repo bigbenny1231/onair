@@ -79,6 +79,8 @@ export interface AttestArgs {
   creator?: string;
   /** Appended (wave 2): sha256(name || 0 || symbol || 0 || uri) as 64 hex (onair_coins meta_hash). */
   metaHash?: string;
+  /** P3-07: sha256(metadata sha256 | image sha256) as 64 hex (onair_coins content_hash); register_coin must repeat it. */
+  contentHash?: string;
 }
 export interface VerdictArgs {
   subject: string;
@@ -108,6 +110,20 @@ export interface PanelArgs {
  * Hashes are 32-byte values written as 64 hex characters.
  */
 export interface ChainAdapter {
+  /**
+   * False only for adapters that never write to a chain (LoggingChainAdapter). Anything else is
+   * treated as real, so gateway dry-run output is refused by it.
+   */
+  readonly writesChain?: boolean;
+  /**
+   * Why a vault move cannot become a proposal on this chain, or null when it can. The agent checks
+   * it before it pays for a review, so a move that can never execute costs nothing.
+   */
+  /** The frame root committed on chain for a subject (onair_proof FrameRoot), 64 hex, or null when none is committed yet. */
+  committedFrameRoot?(subject: string): Promise<string | null>;
+  /** FrameRoot.frame_count for a subject (how many frames the root covers), or null when none is committed. */
+  committedFrameCount?(subject: string): Promise<number | null>;
+  unsupportedMove?(vault: VaultKind, move: VaultMoveWire): string | null;
   seedCall(args: SeedArgs, intent: SignedIntent): Promise<TxResult>;
   proposeMove(args: ProposeArgs, intent: SignedIntent): Promise<TxResult & { proposalId: string }>;
   approveMove(args: ApproveArgs, intent: SignedIntent): Promise<TxResult>;

@@ -133,6 +133,15 @@ export function Footer() {
 }
 
 /** global nav hotkeys (g then key) */
+/** Solana mode: a toast when a stream this wallet follows goes live (indexer push). Nothing runs in the demo. */
+export function useFollowPings() {
+  const toast = useUI((s) => s.toast);
+  useEffect(() => {
+    if (!api.streams.subscribeLive) return;
+    return api.streams.subscribeLive((id) => { void api.streams.get(id).then((s) => toast({ title: `${s?.title ?? "A stream you follow"} is live`, body: "Tap Live to jump in", tone: "tally" }), () => undefined); });
+  }, [toast]);
+}
+
 export function useGlobalHotkeys() {
   const nav = useNavigate();
   const { setPalette, open } = useUI();

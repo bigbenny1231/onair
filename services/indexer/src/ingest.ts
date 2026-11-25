@@ -115,7 +115,9 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       for (const a of res.value) {
         await this.putRawAccount(name, a.pubkey, Uint8Array.from(Buffer.from(a.account.data[0], "base64")), BigInt(a.account.lamports), slot);
       }
-      this.log("accounts synced", { program: name, count: res.value.length });
+      // Accounts closed while we were away never produce a notification: drop what the snapshot no longer has.
+      const gone = await this.o.db.deleteMissingAccounts(name, res.value.map((a) => a.pubkey), slot);
+      this.log("accounts synced", { program: name, count: res.value.length, removed: gone });
     }
   }
 
@@ -166,13 +168,16 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     }
   }
 
-  /** Fetches and stores one transaction (once, however many programs or paths report it). */
+  /** Fetches and stores one transaction (once, however many programs or paths report it); failures are logged. */
   ingest(signature: string): Promise<void> {
+    return this.ingestOrThrow(signature).catch((e) => this.log("ingest failed", { signature, error: String(e) }));
+  }
+
+  /** Like `ingest`, but a transaction that could not be fetched or stored rejects (backfill must not skip it). */
+  ingestOrThrow(signature: string): Promise<void> {
     const cur = this.inflight.get(signature);
     if (cur) return cur;
-    const p = this.ingestNow(signature)
-      .catch((e) => this.log("ingest failed", { signature, error: String(e) }))
-      .finally(() => this.inflight.delete(signature));
+    const p = this.ingestNow(signature).finally(() => this.inflight.delete(signature));
     this.inflight.set(signature, p);
     return p;
   }
@@ -201,27 +206,58 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     for (const e of d.events) this.emit("event", { ...e, signature, slot: d.slot, block_time: d.blockTime, status });
   }
 
-  /** Ingests every signature since the program's cursor (oldest first), then moves the cursor. */
+  /** Consecutive backfill failures per signature; one that never becomes fetchable is skipped (logged) after this many. */
+  private readonly failures = new Map<string, number>();
+  static readonly MAX_SIGNATURE_FAILURES = 5;
+
+  /**
+   * Ingests every signature since the program's cursor (oldest first), moving the cursor as it goes. The cursor
+   * stops before a signature whose transaction could not be stored (it is retried on the next backfill, and skipped
+   * with a log line only after MAX_SIGNATURE_FAILURES tries), and with a cursor the whole gap is paged (never
+   * truncated). The page cap `backfillLimit` only bounds the first sync, when there is no cursor yet.
+   */
   async backfill(program: OnairProgram): Promise<number> {
     const id = this.o.client.ids[program];
     const cursor = await this.o.db.cursor(program);
     const limit = this.o.backfillLimit ?? 20_000;
     const sigs: { signature: string; slot: number }[] = [];
     let before: string | undefined;
+    let truncated = false;
     for (;;) {
       const page = await this.o.client.rpc
         .getSignaturesForAddress(address(id), { limit: 1000, commitment: "confirmed", ...(before ? { before: before as Signature } : {}), ...(cursor ? { until: cursor.signature as Signature } : {}) })
         .send();
       for (const s of page) if (!s.err) sigs.push({ signature: s.signature, slot: Number(s.slot) });
-      if (page.length < 1000 || sigs.length >= limit) break;
+      if (page.length < 1000) break;
+      if (!cursor && sigs.length >= limit) {
+        truncated = true;
+        break;
+      }
       before = page[page.length - 1]!.signature;
     }
+    if (truncated) this.log("first sync reached backfillLimit: older history is skipped", { program, limit });
     sigs.reverse();
-    for (const s of sigs) await this.ingest(s.signature);
-    const newest = sigs[sigs.length - 1];
-    if (newest) await this.o.db.setCursor(program, newest.signature, newest.slot);
-    if (sigs.length) this.log("backfilled", { program, count: sigs.length });
-    return sigs.length;
+    let done = 0;
+    let lastOk: { signature: string; slot: number } | null = null;
+    for (const s of sigs) {
+      try {
+        await this.ingestOrThrow(s.signature);
+        this.failures.delete(s.signature);
+      } catch (e) {
+        const n = (this.failures.get(s.signature) ?? 0) + 1;
+        this.failures.set(s.signature, n);
+        this.log("backfill: transaction not ingested", { program, signature: s.signature, attempt: n, error: String(e) });
+        if (n < Ingestor.MAX_SIGNATURE_FAILURES) break;
+        this.log("backfill: giving up on a transaction after repeated failures", { program, signature: s.signature });
+        this.failures.delete(s.signature);
+      }
+      lastOk = s;
+      done++;
+      if (done % 500 === 0) await this.o.db.setCursor(program, s.signature, s.slot);
+    }
+    if (lastOk && done % 500 !== 0) await this.o.db.setCursor(program, lastOk.signature, lastOk.slot);
+    if (done) this.log("backfilled", { program, count: done, of: sigs.length });
+    return done;
   }
 
   /* ---------------- finality and reorgs ---------------- */

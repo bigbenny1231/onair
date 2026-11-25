@@ -162,14 +162,19 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     env.warp(12);
     ok(env.lock(&call));
     env.warp(30);
-    // Grade M: both models agree with high confidence -> PROVISIONAL at once
+    // Grade M: both models agree with high confidence -> PROVISIONAL at once. P1-15: the fast path only applies up to
+    // ai_fast_max_pot, so this scenario (a 1,200-point pot) lifts the cap; the over-cap routing is tested in zr_p1.
+    let mut pcfg: onair_proof::ProofConfig = env.get(&ch::stack::h::p::proof_config());
+    pcfg.ai_fast_max_pot = [u64::MAX; 2];
+    env.put(&ch::stack::h::p::proof_config(), &onair_proof::ID, &pcfg);
     ch::stack::h::ok(env.stack.ai_verdict(&mut env.svm, &auth, &call, 0, outcome::YES, true, 9_500));
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.grade, v.status, v.outcome), (grade::MOMENT, status::PROVISIONAL, outcome::YES));
     ok(env.settle(&call));
     let call_s = env.call(&call);
     assert_eq!((call_s.phase, call_s.outcome), (phase::SETTLED, YES));
-    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 0, "exposure released");
+    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 1_200 * UNIT, "exposure held while the verdict is disputable (RT-A-2)");
+    ch::assert_err(env.release_exposure(&call), E::VerdictNotReady);
     let pot = call_s.yes_pool + call_s.no_pool;
     assert_eq!(env.get::<onair_proof::Verdict>(&env.vpda(&call)).pot, pot);
     for u in [&a, &b, &c_, &d] {
@@ -193,6 +198,8 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     ch::stack::h::ok(env.stack.rule_dispute(&mut env.svm, &call, &auth, 0, &dtoken));
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert_eq!((v.status, v.outcome, v.original_outcome), (status::OVERTURNED, outcome::NO, outcome::YES));
+    ok(env.release_exposure(&call));
+    assert_eq!(env.get::<onair_core::Creator>(&creator_pda).exposure[0], 0, "exposure released once the ruling is in");
     let disp: onair_proof::Dispute = env.get(&ch::stack::h::p::dispute(&env.vpda(&call)));
     let slash = pot.max(dbond).min(bond0);
     assert_eq!((disp.slashed, disp.reward), (slash, dbond.min(slash)));
@@ -565,7 +572,7 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     let k = env.create_market(9_501, 1_800, 5000);
     env.deposit(&k, 1_000 * UNIT);
     let al: quorum_vaults::Allowance = env.get_anchor(&env.oracle.allowance(&onair_markets::ID));
-    assert_eq!(al.outstanding, 1_000 * UNIT, "liquidity is a real Oracle draw");
+    assert_eq!(al.outstanding, 1_000 * UNIT + ph::FIRST_DEPOSIT, "liquidity is a real Oracle draw");
     let (t, c) = env.user(1_000 * UNIT);
     let (y, n) = env.trader_accounts(&t.pubkey(), &k);
     let ix = env.swap_ix(&k, &t.pubkey(), c, y, n, true, 200 * UNIT);
@@ -593,7 +600,7 @@ fn e_market_resolved_from_real_review_panel_verdict() {
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let ev = ph::events::<onair_markets::LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 1_000 * UNIT);
+    assert_eq!(ev.principal, 1_000 * UNIT + ph::FIRST_DEPOSIT);
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
     let al: quorum_vaults::Allowance = env.get_anchor(&env.oracle.allowance(&onair_markets::ID));

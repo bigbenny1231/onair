@@ -20,6 +20,7 @@ pub struct ScreeningAttested {
     pub meta_hash: [u8; 32],
     pub rationale_hash: [u8; 32],
     pub expires_at: i64,
+    pub content_hash: [u8; 32],
 }
 
 #[event]
@@ -33,6 +34,7 @@ pub struct CoinRegistered {
     pub pool: Pubkey,
     pub holder_fund: Pubkey,
     pub meta_hash: [u8; 32],
+    pub content_hash: [u8; 32],
 }
 
 #[event]
@@ -117,7 +119,8 @@ pub struct MilestoneReleased {
 #[event]
 pub struct FundFailed {
     pub fund: Pubkey,
-    /// 0 = goal missed by the deadline, 1 = holders voted a milestone down.
+    /// 0 = goal missed by the deadline, 1 = holders voted a milestone down and the grace ran out, 2 = stalled,
+    /// 3 = a second failed milestone vote.
     pub reason: u8,
     pub refund_base: u64,
 }
@@ -147,4 +150,101 @@ pub struct HolderFundSpent {
     pub destination: Pubkey,
     pub amount: u64,
     pub total_out: u64,
+}
+
+#[event]
+pub struct HolderBaseSpent {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+}
+
+/// A holder cancelled a passed spend vote inside its timelock (P3-01).
+#[event]
+pub struct VoteVetoed {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub vetoer_amount: u64,
+}
+
+/// A vetoer staked tokens against a passed spend vote (NF-2); `cancelled` when the stake tipped the veto.
+#[event]
+pub struct VetoStaked {
+    pub coin: Pubkey,
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub amount: u64,
+    pub total_staked: u64,
+    pub cancelled: bool,
+}
+
+#[event]
+pub struct VetoReleased {
+    pub vote: Pubkey,
+    pub vetoer: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct DammVaultBound {
+    pub coin: Pubkey,
+    pub vault: Pubkey,
+}
+
+#[event]
+pub struct HolderBaseSynced {
+    pub coin: Pubkey,
+    pub amount: u64,
+    pub total_in: u64,
+}
+
+/// A spend to a new payee went through and the payee is now approved for this coin (P3-01).
+#[event]
+pub struct PayeeApproved {
+    pub coin: Pubkey,
+    pub owner: Pubkey,
+    pub vote: Pubkey,
+}
+
+/// A backer voted on the fund's next milestone (P3-01).
+#[event]
+pub struct MilestoneBackerVote {
+    pub fund: Pubkey,
+    pub backer: Pubkey,
+    pub milestone: u8,
+    pub approve: bool,
+    pub weight: u64,
+    pub backer_yes: u64,
+    pub backer_no: u64,
+}
+
+/// A last-window vote flipped a money vote's outcome and pushed its end out (P3-08).
+#[event]
+pub struct VoteExtended {
+    pub vote: Pubkey,
+    pub ends_at: i64,
+    pub extensions: u8,
+}
+
+/// The partner pool-creation fee (lamports) was claimed from the DBC pool (P3-02).
+#[event]
+pub struct PoolCreationFeeClaimed {
+    pub coin: Pubkey,
+    pub pool: Pubkey,
+    pub receiver: Pubkey,
+    pub amount: u64,
+    /// 1 = into the holder fund (wrapped SOL), 0 = to the coin creator (Play: no SOL fund).
+    pub to_holder_fund: bool,
+}
+
+/// Fees the fee-claimer's DAMM v2 position earned were claimed into holder_base / holder_fund (P3-02).
+#[event]
+pub struct PositionFeesClaimed {
+    pub coin: Pubkey,
+    pub pool: Pubkey,
+    pub position: Pubkey,
+    pub base_amount: u64,
+    pub quote_amount: u64,
 }

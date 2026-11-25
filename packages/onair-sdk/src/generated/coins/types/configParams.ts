@@ -16,6 +16,8 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
@@ -39,6 +41,7 @@ export type ConfigParams = {
   minVoteSecs: bigint;
   maxVoteSecs: bigint;
   maxScreeningTtl: bigint;
+  blockingRiskMask: number;
 };
 
 export type ConfigParamsArgs = {
@@ -53,6 +56,7 @@ export type ConfigParamsArgs = {
   minVoteSecs: number | bigint;
   maxVoteSecs: number | bigint;
   maxScreeningTtl: number | bigint;
+  blockingRiskMask: number;
 };
 
 export function getConfigParamsEncoder(): FixedSizeEncoder<ConfigParamsArgs> {
@@ -68,6 +72,7 @@ export function getConfigParamsEncoder(): FixedSizeEncoder<ConfigParamsArgs> {
     ["minVoteSecs", getI64Encoder()],
     ["maxVoteSecs", getI64Encoder()],
     ["maxScreeningTtl", getI64Encoder()],
+    ["blockingRiskMask", getU32Encoder()],
   ]);
 }
 
@@ -84,6 +89,7 @@ export function getConfigParamsDecoder(): FixedSizeDecoder<ConfigParams> {
     ["minVoteSecs", getI64Decoder()],
     ["maxVoteSecs", getI64Decoder()],
     ["maxScreeningTtl", getI64Decoder()],
+    ["blockingRiskMask", getU32Decoder()],
   ]);
 }
 

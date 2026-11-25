@@ -85,7 +85,7 @@ export const oracle: Strategy = (s, ctx, p) => {
         moves.push({
           action: "deposit_liquidity",
           amount,
-          params: { market: m.marketId },
+          params: { market: m.marketId, ...(m.destination ? { destination: m.destination } : {}), ...(m.creator ? { creator: m.creator } : {}) },
           effect: "adds_risk",
           reasonCodes: amount < want ? ["depth_below_target", "creator_bond_short"] : ["depth_below_target"],
           metrics: { depth: m.depth.toString(), targetDepth: op.targetDepth.toString(), secondsToEnd: m.secondsToEnd, ...(m.bondRoom !== undefined ? { bondRoom: m.bondRoom.toString() } : {}) },
@@ -110,14 +110,14 @@ export const tempo: Strategy = (s, ctx, p) => {
   if (utilBps > tp.targetUtilBps + tp.bandBps) {
     const top = perps.reduce((a, b) => (b.reserved > a.reserved ? b : a));
     const newCap = top.cap > tp.capStep ? top.cap - tp.capStep : 0n;
-    return [{ action: "lower_reserve_cap", amount: top.cap - newCap, params: { market: top.market, cap: newCap.toString() }, effect: "reduces_risk", reasonCodes: ["reserve_utilisation_high"], metrics: { utilBps } }];
+    return [{ action: "lower_reserve_cap", amount: top.cap - newCap, params: { market: top.market, cap: newCap.toString(), previousCap: top.cap.toString() }, effect: "reduces_risk", reasonCodes: ["reserve_utilisation_high"], metrics: { utilBps } }];
   }
   if (utilBps < tp.targetUtilBps - tp.bandBps) {
     // Raise the cap where demand presses hardest (open interest closest to its cap).
     const pressure = (x: (typeof perps)[number]) => (x.cap > 0n ? Number((x.openInterest * 10_000n) / x.cap) : 0);
     const top = perps.reduce((a, b) => (pressure(b) > pressure(a) ? b : a));
     if (pressure(top) < 8000) return [];
-    return [{ action: "raise_reserve_cap", amount: tp.capStep, params: { market: top.market, cap: (top.cap + tp.capStep).toString() }, effect: "adds_risk", reasonCodes: ["reserve_utilisation_low", "cap_pressure"], metrics: { utilBps, pressureBps: pressure(top) } }];
+    return [{ action: "raise_reserve_cap", amount: tp.capStep, params: { market: top.market, cap: (top.cap + tp.capStep).toString(), previousCap: top.cap.toString() }, effect: "adds_risk", reasonCodes: ["reserve_utilisation_low", "cap_pressure"], metrics: { utilBps, pressureBps: pressure(top) } }];
   }
   return [];
 };
@@ -133,7 +133,7 @@ export const herald: Strategy = (_s, ctx, p) => {
     moves.push({
       action: "release_milestone",
       amount,
-      params: { coin: m.coin, milestone: m.milestoneId, requested: m.requested.toString() },
+      params: { coin: m.coin, milestone: m.milestoneId, requested: m.requested.toString(), ...(m.destination ? { destination: m.destination } : {}) },
       effect: "adds_risk",
       reasonCodes: amount < m.requested ? ["holder_vote_passed", "capped_at_policy"] : ["holder_vote_passed"],
       metrics: {},

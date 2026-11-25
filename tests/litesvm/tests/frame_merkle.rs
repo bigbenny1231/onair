@@ -6,7 +6,8 @@
 //!     implementation of the onair_proof frame rule, and checks every TS inclusion proof;
 //!  2. sends the TS-encoded commit_frames instruction (bytes and account metas exactly as the
 //!     worker's hand codec built them) to onair_proof.so in LiteSVM and reads the FrameRoot back;
-//!  3. checks a second root for the same subject is refused (FrameRoot is init-once).
+//!  3. checks a second root for a subject with no readable window is refused (FrameRoot keeps its first root; a Call
+//!     subject's root can be replaced inside its window, see tests/zr_p1.rs).
 //! Build first: scripts/chain/docker.sh './scripts/chain/build.sh onair_core onair_proof'
 #[path = "../src/core_proof_helpers.rs"]
 mod h;
@@ -163,7 +164,10 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     )
     .unwrap();
 
+    // P1-12: commit_frames takes the subject's verdict PDA (frozen once a verdict exists) before the system program; the worker's
+    // hand codec lists it, and this test checks the vector names the very PDA the program derives.
     let metas: Vec<AccountMeta> = c["accounts"].as_array().unwrap().iter().map(role).collect();
+    assert_eq!(metas[4].pubkey, p::verdict(&creator_key, &subject), "the TS codec's verdict account is the program's PDA");
     let ix = Instruction { program_id: PROOF_ID, accounts: metas.clone(), data: hex(c["data"].as_str().unwrap()) };
     let m = ok(send(&mut svm, &[ix], &payer, &[&feed]));
     println!("commit_frames (TS-encoded) CU: {}", m.compute_units_consumed);
@@ -176,14 +180,17 @@ fn ts_encoded_commit_frames_lands_on_onair_proof() {
     assert_eq!(fr.frame_count as u64, args["frameCount"].as_u64().unwrap());
     assert_eq!(fr.first_ts, args["firstTs"].as_i64().unwrap());
     assert_eq!(fr.last_ts, args["lastTs"].as_i64().unwrap());
-    // The TS decoder reads the same layout: 8 + 32 + 32 + 32 + 4 + 8 + 8 + 8 + 1 = 133 bytes.
-    assert_eq!(svm.get_account(&p::frames(&p::creator(&authority.pubkey()), &subject)).unwrap().data.len(), 133);
+    // The TS decoder reads the same layout: 8 + 32 + 32 + 32 + 4 + 8 + 8 + 8 + 1 = 133 bytes, then the u16 `revision`
+    // (P1-12) the decoder ignores: 135 bytes.
+    assert_eq!(svm.get_account(&p::frames(&p::creator(&authority.pubkey()), &subject)).unwrap().data.len(), 135);
+    assert_eq!(fr.revision, 1);
 
     // Root of the 21-frame vector tree is what was committed.
     let t21 = v["trees"].as_array().unwrap().iter().find(|t| t["frameCount"] == 21).unwrap();
     assert_eq!(t21["root"], args["root"]);
 
-    // A different root for the same subject is refused; so is the same one again.
+    // A different root for the same subject is refused (a subject whose window is unknown keeps its first root);
+    // so is the same one again.
     let conflict = Instruction { program_id: PROOF_ID, accounts: metas.clone(), data: hex(c["conflictData"].as_str().unwrap()) };
     expect_fail(send(&mut svm, &[conflict], &payer, &[&feed]));
     let again = Instruction { program_id: PROOF_ID, accounts: metas, data: hex(c["data"].as_str().unwrap()) };

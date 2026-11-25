@@ -14,6 +14,7 @@ import {
   address,
   addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
+  compressTransactionMessageUsingAddressLookupTables,
   createKeyPairSignerFromBytes,
   createSolanaRpc,
   createTransactionMessage,
@@ -43,6 +44,8 @@ export const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5D
 export const TOKEN_2022_PROGRAM = address("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 export const ASSOCIATED_TOKEN_PROGRAM = address("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 export const ED25519_PROGRAM = address("Ed25519SigVerify111111111111111111111111111");
+export const BPF_LOADER_UPGRADEABLE = address("BPFLoaderUpgradeab1e11111111111111111111111");
+export const ADDRESS_LOOKUP_TABLE_PROGRAM = address("AddressLookupTab1e1111111111111111111111111");
 export const COMPUTE_BUDGET_PROGRAM = address("ComputeBudget111111111111111111111111111111");
 export const INSTRUCTIONS_SYSVAR = address("Sysvar1nstructions1111111111111111111111111");
 export const NATIVE_MINT = address("So11111111111111111111111111111111111111112");
@@ -90,7 +93,9 @@ export class ChainError extends Error {
   readonly logs: string[];
   /** The program refused: retrying the same transaction cannot help. */
   readonly permanent: boolean;
-  constructor(message: string, o: { program?: string; code?: number; errorName?: string; logs?: string[]; permanent?: boolean } = {}) {
+  /** Set when the blockhash expired before this transaction confirmed (it may still have landed: check before retrying). */
+  readonly expiredSignature?: string;
+  constructor(message: string, o: { program?: string; code?: number; errorName?: string; logs?: string[]; permanent?: boolean; expiredSignature?: string } = {}) {
     super(message);
     this.name = "ChainError";
     this.program = o.program;
@@ -98,6 +103,7 @@ export class ChainError extends Error {
     this.errorName = o.errorName;
     this.logs = o.logs ?? [];
     this.permanent = o.permanent ?? o.code !== undefined;
+    this.expiredSignature = o.expiredSignature;
   }
 }
 
@@ -107,8 +113,17 @@ export interface SendOptions {
   /** Extra signers not named in any account meta. */
   signers?: TransactionSigner[];
   computeUnits?: number;
+  /** Address lookup tables to compress the message with ({ table: its addresses }); see ensureLookupTable. */
+  lookupTables?: Record<string, readonly string[]>;
   /** micro-lamports per CU */
   priorityFee?: number;
+  /**
+   * Re-send the SAME signed transaction (same blockhash, so it can land at most once) every this many ms until it
+   * confirms or its blockhash expires (P5-02). 0 / unset: send once.
+   */
+  rebroadcastMs?: number;
+  /** After the blockhash expired without the transaction landing: build, sign and send ONE fresh-blockhash retry. */
+  freshRetry?: boolean;
   /** Fetch the confirmed transaction and decode its events (one more RPC round trip). */
   events?: boolean;
 }
@@ -195,6 +210,11 @@ export class OnairClient {
   }
 
   /** Associated token account of (owner, mint) under a token program. */
+  /** The amount in a token account (raw units), 0n when it does not exist. */
+  async tokenBalance(account: string): Promise<bigint> {
+    try { return BigInt((await this.rpc.getTokenAccountBalance(address(account), { commitment: this.commitment }).send()).value.amount); } catch { return 0n; }
+  }
+
   async ata(owner: string, mint: string, tokenProgram: string = TOKEN_PROGRAM): Promise<Address> {
     return this.pda(ASSOCIATED_TOKEN_PROGRAM, [pubkeyBytes(owner), pubkeyBytes(tokenProgram), pubkeyBytes(mint)]);
   }
@@ -226,6 +246,18 @@ export class OnairClient {
       frames: (creator: string, subject: string) => this.pda("onair_proof", ["frames", pubkeyBytes(creator), pubkeyBytes(subject)]),
       commit: (creator: string, subject: string, kind: number) => this.pda("onair_proof", ["commit", pubkeyBytes(creator), pubkeyBytes(subject), u8(kind)]),
       resolver: (wallet: string) => this.pda("onair_proof", ["resolver", pubkeyBytes(wallet)]),
+      /** P1-01: the Real-mode resolver pool (wSOL stake) is a second registry / stake vault, with its own resolver PDAs. */
+      registryReal: () => this.pda("onair_proof", ["resolvers_real"]),
+      stakeVaultReal: () => this.pda("onair_proof", ["stake_vault_real"]),
+      resolverReal: (wallet: string) => this.pda("onair_proof", ["resolver_real", pubkeyBytes(wallet)]),
+      /** The registry / resolver / stake vault of `mode`'s pool (0 Play PTS, 1 Real wSOL). */
+      registryOf: (mode: number) => this.pda("onair_proof", [mode === 1 ? "resolvers_real" : "resolvers"]),
+      resolverOf: (mode: number, wallet: string) => this.pda("onair_proof", [mode === 1 ? "resolver_real" : "resolver", pubkeyBytes(wallet)]),
+      stakeVaultOf: (mode: number) => this.pda("onair_proof", [mode === 1 ? "stake_vault_real" : "stake_vault"]),
+      /** P1-09: the dispute floor lives in FLOOR_SHARDS shards; a subject writes shard `subject[0] % 16`. */
+      floor: (index: number) => this.pda("onair_proof", ["floor", u8(index)]),
+      floorFor: (subject: string) => this.pda("onair_proof", ["floor", u8(pubkeyBytes(subject)[0]! % FLOOR_SHARDS)]),
+      floors: () => Promise.all(Array.from({ length: FLOOR_SHARDS }, (_, i) => this.pda("onair_proof", ["floor", u8(i)]))),
       panel: (verdict: string, kind: number) => this.pda("onair_proof", ["panel", pubkeyBytes(verdict), u8(kind)]),
       dispute: (verdict: string) => this.pda("onair_proof", ["dispute", pubkeyBytes(verdict)]),
       /** DrawSnapshot: registry weights frozen when a panel slot is committed; closed by draw_panel or a lapse. */
@@ -282,6 +314,13 @@ export class OnairClient {
     throw new Error(`cannot tell who owns subject ${subject}`);
   }
 
+  /** ProofConfig.cluster_tag: the 32 bytes every settle message is bound to (zero until the admin sets one). */
+  async clusterTag(): Promise<Uint8Array> {
+    const cfg = await this.account<{ cluster_tag: ArrayLike<number> }>("onair_proof", await this.pdas.proof.config(), "ProofConfig");
+    if (!cfg) throw new Error("proof config does not exist");
+    return Uint8Array.from(cfg.cluster_tag);
+  }
+
   /** Verdict PDA of a subject (call or market link). */
   async verdictAddress(subject: string, creator?: string): Promise<string> {
     return this.pdas.proof.verdict(creator ?? (await this.subjectCreator(subject)), subject);
@@ -324,6 +363,19 @@ export class OnairClient {
     } else {
       Object.assign(out, { sentinel_vault: null, sentinel_allowance: null, sentinel_treasury: null, escrow: null, grantee_auth: null, token_program: null });
     }
+    // P1-04 / N2: a house call with players that voids for no reveal slashes the operator's stake inside settle_call / void_forward (core bond vault ->
+    // dispute pool), so a house stream always carries those accounts and the legacy Token program (without them the void fails MissingCoreAccounts).
+    // A creator stream takes none of them.
+    if (stream.is_house) {
+      Object.assign(out, {
+        core_vault_auth: await this.pdas.core.vaultAuth(),
+        bond_vault: await this.pdas.core.bondVault(mode),
+        dispute_pool: await this.pdas.core.disputePool(mode),
+        token_program: TOKEN_PROGRAM,
+      });
+    } else {
+      Object.assign(out, { core_vault_auth: null, bond_vault: null, dispute_pool: null });
+    }
     return out;
   }
 
@@ -333,6 +385,16 @@ export class OnairClient {
     const { value } = await this.rpc.getAccountInfo(address(addr), { encoding: "base64", commitment }).send();
     if (!value) return null;
     return { data: Uint8Array.from(Buffer.from(value.data[0], "base64")), owner: value.owner, lamports: BigInt(value.lamports) };
+  }
+
+  /**
+   * True when `addr` holds an account owned by `program`. A pre-funded System-owned address (anyone can send lamports
+   * to a PDA's address) is NOT an account of the program: account() throws on it, existsOwned() says false so callers
+   * treat it as absent and let the program's `init` convert it.
+   */
+  async existsOwned(program: OnairProgram, addr: string): Promise<boolean> {
+    const raw = await this.fetchRaw(addr);
+    return !!raw && raw.owner === this.ids[program] && raw.data.length > 0;
   }
 
   /** Decoded account, or null when it does not exist. `name` checks the type. */
@@ -364,10 +426,75 @@ export class OnairClient {
     return out;
   }
 
+  /**
+   * Addresses of every account of one type (optionally filtered), with no account data: a getProgramAccounts with a zero-length
+   * dataSlice, so a scan costs 32 bytes per account instead of the whole account. Used by the keeper's incremental closeouts.
+   */
+  async addresses(program: OnairProgram, name: string, filters: { offset: number; bytes: string }[] = []): Promise<string[]> {
+    const disc = base58Encode(this.codec(program).accountDiscriminator(name));
+    const res = await this.rpc
+      .getProgramAccounts(this.ids[program], {
+        encoding: "base64",
+        commitment: this.commitment,
+        dataSlice: { offset: 0, length: 0 },
+        filters: [{ memcmp: { offset: 0n, bytes: disc, encoding: "base58" } }, ...filters.map((f) => ({ memcmp: { offset: BigInt(f.offset), bytes: f.bytes, encoding: "base58" as const } }))] as never,
+      } as never)
+      .send();
+    return (res as unknown as { pubkey: string }[]).map((r) => r.pubkey).sort();
+  }
+
   async now(): Promise<number> {
-    const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
-    const t = await this.rpc.getBlockTime(slot).send();
-    return Number(t ?? BigInt(Math.floor(Date.now() / 1000)));
+    // A skipped slot, a pruned block or a node without block-time answers with an RPC error: retry once on the next
+    // slot, then fall back to the local clock instead of failing the caller (keeper passes, settlers).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const slot = await this.rpc.getSlot({ commitment: this.commitment }).send();
+        const t = await this.rpc.getBlockTime(slot).send();
+        if (t != null) return Number(t);
+      } catch {
+        /* retry */
+      }
+    }
+    return Math.floor(Date.now() / 1000);
+  }
+
+  /**
+   * Creates an address lookup table holding `addresses` (paid and owned by `authority`) and waits until it is usable.
+   * A funded market open (create_market + the Oracle deposit_liquidity in one transaction) needs it: the pair is over
+   * 1232 bytes without. Returns the map for SendOptions.lookupTables.
+   */
+  async ensureLookupTable(authority: TransactionSigner, addresses: readonly string[]): Promise<Record<string, string[]>> {
+    const recent = await this.rpc.getSlot({ commitment: "finalized" }).send();
+    const slotBytes = u64le(recent);
+    const [table, bump] = await getProgramDerivedAddress({ programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, seeds: [base58Decode(authority.address), slotBytes] });
+    const metas = (): { address: Address; role: AccountRole; signer?: TransactionSigner }[] => [
+      { address: table, role: AccountRole.WRITABLE },
+      { address: authority.address as Address, role: AccountRole.READONLY_SIGNER, signer: authority },
+      { address: authority.address as Address, role: AccountRole.WRITABLE_SIGNER, signer: authority },
+      { address: SYSTEM_PROGRAM, role: AccountRole.READONLY },
+    ];
+    const create = { programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, accounts: metas(), data: concat(u32le(0), slotBytes, u8(bump)) } as Instruction;
+    const extends_: Instruction[] = [];
+    for (let i = 0; i < addresses.length; i += 20) {
+      const chunk = addresses.slice(i, i + 20);
+      extends_.push({ programAddress: ADDRESS_LOOKUP_TABLE_PROGRAM, accounts: metas(), data: concat(u32le(2), u64le(BigInt(chunk.length)), ...chunk.map((a) => base58Decode(a))) } as Instruction);
+    }
+    await this.send([create, ...extends_.slice(0, 1)], { payer: authority });
+    for (const e of extends_.slice(1)) await this.send([e], { payer: authority });
+    const start = (await this.rpc.getSlot({ commitment: this.commitment }).send()) + 1n;
+    for (let i = 0; i < 100 && (await this.rpc.getSlot({ commitment: this.commitment }).send()) < start; i++) await new Promise((r) => setTimeout(r, 200));
+    return { [table]: [...addresses] };
+  }
+
+  /** Every non-signer account the instructions touch except top-level invoked programs: what a lookup table should hold. */
+  static lookupAddressesFor(ixs: readonly Instruction[]): string[] {
+    const invoked = new Set(ixs.map((i) => i.programAddress as string));
+    const out = new Set<string>();
+    for (const ix of ixs) for (const a of (ix.accounts ?? []) as readonly { address: string; role: AccountRole; signer?: unknown }[]) {
+      if (a.role === AccountRole.READONLY_SIGNER || a.role === AccountRole.WRITABLE_SIGNER || a.signer) continue;
+      if (!invoked.has(a.address)) out.add(a.address);
+    }
+    return [...out];
   }
 
   /* ---------------- instructions ---------------- */
@@ -393,6 +520,11 @@ export class OnairClient {
       } else resolved.set(k, address(v));
     }
     for (const a of flat) if (!resolved.has(a.name) && a.address) resolved.set(a.name, address(a.address));
+    // Init gates read the upgrade authority from the program's ProgramData (PDA [program id] under the upgradeable loader).
+    if (flat.some((a) => a.name === "program_data") && !resolved.has("program_data")) {
+      const [pd] = await getProgramDerivedAddress({ programAddress: BPF_LOADER_UPGRADEABLE, seeds: [base58Decode(this.ids[program])] });
+      resolved.set("program_data", pd);
+    }
     // PDAs can depend on other accounts: resolve in passes until nothing changes.
     for (let pass = 0; pass < flat.length; pass++) {
       let progress = false;
@@ -484,7 +616,40 @@ export class OnairClient {
       for (const ix of ixs) for (const m of (ix.accounts ?? []) as readonly { signer?: TransactionSigner }[]) if (!payer && m.signer) payer = m.signer;
     }
     if (!payer) throw new Error("no fee payer");
+    const feePayer = payer;
     const extra = o.signers ?? [];
+    let signature: string;
+    let slot: number;
+    try {
+      ({ signature, slot } = await this.sendAttempt(all, feePayer, extra, o));
+    } catch (e) {
+      // P5-02: the blockhash expired without the transaction landing. Look once more (it may have landed in the
+      // last blocks), then retry exactly once on a fresh blockhash.
+      if (!(o.freshRetry && e instanceof ChainError && !e.permanent && e.expiredSignature)) throw e;
+      const look = async () => (await this.rpc.getSignatureStatuses([e.expiredSignature as never], { searchTransactionHistory: true }).send()).value[0];
+      let st = await look();
+      // A signature still only "processed" at expiry may yet land (or be dropped with its fork): wait for it to settle one way or the
+      // other before building a second transaction, so one logical send cannot be two landed ones.
+      for (let i = 0; st && !st.err && st.confirmationStatus === "processed" && i < 20; i++) {
+        await new Promise((r) => setTimeout(r, this.pollMs));
+        st = await look();
+      }
+      if (st && !st.err && st.confirmationStatus === "processed") throw new ChainError(`transaction ${e.expiredSignature} is still processed after its blockhash expired; not re-sending yet`, { permanent: false });
+      if (st && !st.err && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+        signature = e.expiredSignature;
+        slot = Number(st.slot);
+      } else {
+        ({ signature, slot } = await this.sendAttempt(all, feePayer, extra, { ...o, freshRetry: false }));
+      }
+    }
+    let events: LogEvent[] = [];
+    let logs: string[] = [];
+    if (o.events) ({ events, logs } = await this.transactionEvents(signature));
+    return { signature, slot, events, logs };
+  }
+
+  /** One build, sign, send and confirm round on the latest blockhash (re-sent with that blockhash while rebroadcastMs is set). */
+  private async sendAttempt(all: Instruction[], payer: TransactionSigner, extra: TransactionSigner[], o: SendOptions): Promise<{ signature: string; slot: number }> {
     const { value: blockhash } = await this.rpc.getLatestBlockhash({ commitment: this.commitment }).send();
     const message = pipe(
       createTransactionMessage({ version: 0 }),
@@ -492,22 +657,25 @@ export class OnairClient {
       (m) => setTransactionMessageLifetimeUsingBlockhash(blockhash, m),
       (m) => appendTransactionMessageInstructions(all, m),
     );
-    const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, message) : message);
+    const compressed = o.lookupTables ? compressTransactionMessageUsingAddressLookupTables(message, o.lookupTables as Record<Address, Address[]>) : message;
+    const tx = await signTransactionMessageWithSigners(extra.length ? addSignersToTransactionMessage(extra, compressed) : compressed);
     const signature = getSignatureFromTransaction(tx);
+    const wire = getBase64EncodedWireTransaction(tx);
     try {
-      await this.rpc.sendTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", preflightCommitment: this.commitment }).send();
+      await this.rpc.sendTransaction(wire, { encoding: "base64", preflightCommitment: this.commitment }).send();
     } catch (err) {
       throw this.toChainError(err);
     }
-    const slot = await this.confirm(signature, blockhash.lastValidBlockHeight);
-    let events: LogEvent[] = [];
-    let logs: string[] = [];
-    if (o.events) ({ events, logs } = await this.transactionEvents(signature));
-    return { signature, slot, events, logs };
+    const resend = o.rebroadcastMs && o.rebroadcastMs > 0
+      ? { everyMs: o.rebroadcastMs, send: () => this.rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: true }).send().then(() => undefined) }
+      : undefined;
+    const slot = await this.confirm(signature, blockhash.lastValidBlockHeight, resend);
+    return { signature, slot };
   }
 
   /** Waits for `confirmed` (or the client's commitment); throws ChainError if the transaction failed. */
-  async confirm(signature: string, lastValidBlockHeight: bigint): Promise<number> {
+  async confirm(signature: string, lastValidBlockHeight: bigint, rebroadcast?: { everyMs: number; send: () => Promise<void> }): Promise<number> {
+    let lastSent = Date.now();
     for (;;) {
       const { value } = await this.rpc.getSignatureStatuses([signature as never]).send();
       const st = value[0];
@@ -517,7 +685,11 @@ export class OnairClient {
       }
       if (st && (st.confirmationStatus === "finalized" || (st.confirmationStatus === "confirmed" && this.commitment !== "finalized"))) return Number(st.slot);
       const height = await this.rpc.getBlockHeight({ commitment: this.commitment }).send();
-      if (height > lastValidBlockHeight) throw new ChainError(`blockhash expired before ${signature} confirmed`, { permanent: false });
+      if (height > lastValidBlockHeight) throw new ChainError(`blockhash expired before ${signature} confirmed`, { permanent: false, expiredSignature: signature });
+      if (rebroadcast && Date.now() - lastSent >= rebroadcast.everyMs) {
+        lastSent = Date.now();
+        await rebroadcast.send().catch(() => undefined); // a node that already has it, or a transient RPC error: keep polling
+      }
       await new Promise((r) => setTimeout(r, this.pollMs));
     }
   }
@@ -633,10 +805,19 @@ export const SETTLE_DOMAIN = utf8("ONAIR_SETTLE_V1\0");
 export const WINDOW_DOMAIN = utf8("ONAIR_WINDOW_V1\0");
 export const COMMIT_Q_DOMAIN = utf8("ONAIR_COMMIT_Q1\0");
 
-/** settle_feed's signed message, 123 bytes. */
-export function settleMessage(proofProgram: string, grade: number, mode: number, subject: string, outcome: number, evidenceRoot: Uint8Array, drandRound: bigint | number): Uint8Array {
+/** onair_proof params::FLOOR_SHARDS. */
+export const FLOOR_SHARDS = 16;
+/** Length of settle_feed's signed message since P1-14: 123 bytes of fields + the 32-byte cluster tag. */
+export const SETTLE_MSG_LEN = 155;
+
+/**
+ * settle_feed's signed message, 155 bytes. `clusterTag` is ProofConfig.cluster_tag (32 bytes, read it with
+ * OnairClient.clusterTag()); a message signed for another tag is refused on chain. Omitted = the zero tag (the default).
+ */
+export function settleMessage(proofProgram: string, grade: number, mode: number, subject: string, outcome: number, evidenceRoot: Uint8Array, drandRound: bigint | number, clusterTag: Uint8Array = new Uint8Array(32)): Uint8Array {
   if (evidenceRoot.length !== 32) throw new Error("evidence root must be 32 bytes");
-  return concat(SETTLE_DOMAIN, pubkeyBytes(proofProgram), u8(grade), u8(mode), pubkeyBytes(subject), u8(outcome), evidenceRoot, u64le(drandRound));
+  if (clusterTag.length !== 32) throw new Error("cluster tag must be 32 bytes");
+  return concat(SETTLE_DOMAIN, pubkeyBytes(proofProgram), u8(grade), u8(mode), pubkeyBytes(subject), u8(outcome), evidenceRoot, u64le(drandRound), clusterTag);
 }
 
 export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;

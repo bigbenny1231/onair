@@ -20,7 +20,7 @@ export type { Config as CoreConfig, Creator, Profile } from "./generated/core/ac
 export type { Verdict, Dispute, Panel, Resolver, ResolverRegistry, ProofConfig, Commitment, DrawSnapshot } from "./generated/proof/accounts";
 export type { MarketLink } from "./generated/markets/accounts";
 export type { PerpMarket, PerpPosition } from "./generated/perps/accounts";
-export type { Coin, CoinsConfig, Screening } from "./generated/coins/accounts";
+export type { Coin, CoinsConfig, Screening, Vote, VoteLock, CreatorFund, Contribution } from "./generated/coins/accounts";
 export type { Vault, Allowance } from "./generated/vaults/accounts";
 export type { Market as PmMarket } from "./generated/pmAmm/accounts";
 export type { VirtualPool, PoolConfig } from "./generated/dbc/accounts";
@@ -89,6 +89,11 @@ export function reader(rpc: RpcT) {
     coin: (a: Address) => one(rpc, a, O.getCoinDecoder()),
     coinsConfig: (a: Address) => one(rpc, a, O.getCoinsConfigDecoder()),
     screening: (a: Address) => one(rpc, a, O.getScreeningDecoder()),
+    vote: (a: Address) => one(rpc, a, O.getVoteDecoder()),
+    voteLock: (a: Address) => one(rpc, a, O.getVoteLockDecoder()),
+    vetoStake: (a: Address) => one(rpc, a, O.getVetoStakeDecoder()),
+    fund: (a: Address) => one(rpc, a, O.getCreatorFundDecoder()),
+    contribution: (a: Address) => one(rpc, a, O.getContributionDecoder()),
     commitment: (a: Address) => one(rpc, a, P.getCommitmentDecoder()),
     vault: (a: Address) => one(rpc, a, V.getVaultDecoder()),
     allowance: (a: Address) => one(rpc, a, V.getAllowanceDecoder()),
@@ -128,9 +133,19 @@ export function lister(rpc: RpcT) {
     /** PerpPosition: market @8, owner @40. */
     perpPositionsOf: (owner: Address) => list(rpc, ids().perps, R.PERP_POSITION_DISCRIMINATOR, R.getPerpPositionDecoder(), [byAddress(40, owner)]),
     coins: () => list(rpc, ids().coins, O.COIN_DISCRIMINATOR, O.getCoinDecoder()),
+    /** CreatorFund: coin @8 (the creator funds of one Show Coin; viewer challenges are single-milestone funds). */
+    fundsOf: (coin: Address) => list(rpc, ids().coins, O.CREATOR_FUND_DISCRIMINATOR, O.getCreatorFundDecoder(), [byAddress(8, coin)]),
+    /** Vote: coin @8 (holder votes of one Show Coin). */
+    votesOf: (coin: Address) => list(rpc, ids().coins, O.VOTE_DISCRIMINATOR, O.getVoteDecoder(), [byAddress(8, coin)]),
+    /** Contribution: fund @8, backer @40 (what one wallet put into funds). */
+    contributionsOf: (backer: Address) => list(rpc, ids().coins, O.CONTRIBUTION_DISCRIMINATOR, O.getContributionDecoder(), [byAddress(40, backer)]),
     vaults: () => list(rpc, ids().vaults, V.VAULT_DISCRIMINATOR, V.getVaultDecoder()),
+    /** WithdrawRequest: vault @8, owner @40 (queued vault exits of one owner; 0 shares = cancelled). */
+    withdrawRequestsOf: (owner: Address) => list(rpc, ids().vaults, V.WITHDRAW_REQUEST_DISCRIMINATOR, V.getWithdrawRequestDecoder(), [byAddress(40, owner)]),
     resolvers: () => list(rpc, ids().proof, P.RESOLVER_DISCRIMINATOR, P.getResolverDecoder()),
     disputes: () => list(rpc, ids().proof, P.DISPUTE_DISCRIMINATOR, P.getDisputeDecoder()),
+    /** Commitment: subject @8, creator @40 (what one creator committed: a show pack's root sits under its pack subject). */
+    commitmentsOf: (creator: Address) => list(rpc, ids().proof, P.COMMITMENT_DISCRIMINATOR, P.getCommitmentDecoder(), [byAddress(40, creator)]),
     verdictsBy: (creator: Address) => list(rpc, ids().proof, P.VERDICT_DISCRIMINATOR, P.getVerdictDecoder()).then((xs) => xs.filter((x) => x.data.creator === creator)),
   };
 }

@@ -1,5 +1,5 @@
 {
-  "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+  "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   "metadata": {
     "name": "quorum_vaults",
     "version": "0.1.0",
@@ -174,6 +174,107 @@
               }
             ]
           }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancel_withdraw",
+      "docs": [
+        "The owner takes back a request that has not been served: the escrowed shares return to the owner's",
+        "share account at once. The request stays in the queue as an empty (0 share) slot that the next",
+        "crank closes and skips, so queue order never breaks. Works while paused."
+      ],
+      "discriminator": [
+        112,
+        53,
+        226,
+        58,
+        158,
+        30,
+        37,
+        168
+      ],
+      "accounts": [
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "share_mint",
+          "relations": [
+            "vault"
+          ]
+        },
+        {
+          "name": "share_account",
+          "writable": true
+        },
+        {
+          "name": "escrow",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              }
+            ]
+          }
+        },
+        {
+          "name": "request",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  105,
+                  116,
+                  104,
+                  100,
+                  114,
+                  97,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "vault"
+              },
+              {
+                "kind": "account",
+                "path": "request.seq",
+                "account": "WithdrawRequest"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
         }
       ],
       "args": []
@@ -476,6 +577,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program; init is gated on its upgrade authority so nobody can front-run the deployer."
+          ],
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
+        },
+        {
+          "name": "program_data"
         }
       ],
       "args": []
@@ -1043,7 +1154,7 @@
     {
       "name": "return_funds",
       "docs": [
-        "A signer returns deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.",
+        "A signer hands deployed funds (plus any gain) to the treasury, closing `basis` of deployed cost.",
         "nav_adjust absorbs the realized difference; the NAV change must stay within one agent's mark limit."
       ],
       "discriminator": [
@@ -1115,6 +1226,7 @@
       "accounts": [
         {
           "name": "vault",
+          "writable": true,
           "relations": [
             "proposal"
           ]
@@ -1551,6 +1663,32 @@
       ]
     },
     {
+      "name": "WithdrawCancelled",
+      "discriminator": [
+        162,
+        153,
+        181,
+        47,
+        154,
+        132,
+        183,
+        117
+      ]
+    },
+    {
+      "name": "WithdrawPartiallyProcessed",
+      "discriminator": [
+        4,
+        68,
+        159,
+        98,
+        48,
+        203,
+        73,
+        54
+      ]
+    },
+    {
       "name": "WithdrawProcessed",
       "discriminator": [
         234,
@@ -1740,6 +1878,26 @@
       "code": 6029,
       "name": "OutOfOrder",
       "msg": "Withdrawals must be processed in queue order"
+    },
+    {
+      "code": 6030,
+      "name": "NavJustMarked",
+      "msg": "NAV was marked in this second; try again after it"
+    },
+    {
+      "code": 6031,
+      "name": "MarkTooSoon",
+      "msg": "Too soon after the last NAV mark"
+    },
+    {
+      "code": 6032,
+      "name": "NotUpgradeAuthority",
+      "msg": "Not the program's upgrade authority"
+    },
+    {
+      "code": 6033,
+      "name": "RequestTooSmall",
+      "msg": "Withdrawal request is below the minimum size (0.01% of shares, or your whole balance)"
     }
   ],
   "types": [
@@ -1802,6 +1960,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -1838,6 +2003,10 @@
           {
             "name": "proposal",
             "type": "u64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "type": "u16"
           }
         ]
       }
@@ -2626,6 +2795,46 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
+            "type": "i64"
           }
         ]
       }
@@ -2664,6 +2873,69 @@
             "type": {
               "vec": "pubkey"
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "WithdrawCancelled",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "seq",
+            "type": "u64"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WithdrawPartiallyProcessed",
+      "docs": [
+        "NF-5: the head request was only partly paid (the utilisation gate left room for part of it); the rest stays queued."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "seq",
+            "type": "u64"
+          },
+          {
+            "name": "shares",
+            "type": "u64"
+          },
+          {
+            "name": "assets",
+            "type": "u64"
+          },
+          {
+            "name": "remaining_shares",
+            "type": "u64"
+          },
+          {
+            "name": "nav_after",
+            "type": "u64"
           }
         ]
       }
@@ -2732,6 +3004,14 @@
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "assets_cap",
+            "docs": [
+              "What the shares were worth when requested: the payout is min(this, their worth at processing), so a NAV",
+              "raised after the request cannot be cashed out by it (RT-B-1)."
+            ],
+            "type": "u64"
           }
         ]
       }

@@ -37,11 +37,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findProofCallerPda,
-  findProofConfigPda,
-  findRegistryPda,
-} from "../pdas";
+import { findProofCallerPda, findProofConfigPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const SETTLE_SEAT_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -62,7 +58,7 @@ export type SettleSeatInstruction<
   TAccountCoreConfig extends string | AccountMeta<string> = string,
   TAccountProofCaller extends string | AccountMeta<string> = string,
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -135,7 +131,7 @@ export type SettleSeatAsyncInput<
 > = {
   proofConfig?: TAccountProofConfig;
   panel: TAccountPanel;
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
   resolver: TAccountResolver;
   profile: TAccountProfile;
   coreConfig?: TAccountCoreConfig;
@@ -263,13 +259,10 @@ export async function getSettleSeatInstructionAsync<
   if (!accounts.proofConfig.value) {
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
   }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
-  }
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -280,7 +273,7 @@ export async function getSettleSeatInstructionAsync<
   }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
 
   return Object.freeze({
@@ -470,7 +463,7 @@ export function getSettleSeatInstruction<
   // Resolve default values.
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
 
   return Object.freeze({

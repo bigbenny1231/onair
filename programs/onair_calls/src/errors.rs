@@ -92,4 +92,49 @@ pub enum CallsError {
     WindowRequired,
     #[msg("Real-mode calls need the onair_proof resolver registry with enough staked resolvers")]
     TooFewResolvers,
+    // ---- appended (audit fixes) ----
+    #[msg("Ride stake is below the minimum")]
+    RideStakeTooSmall,
+    #[msg("Account cannot be closed yet: value or a dispute claim is still pending")]
+    CloseNotReady,
+    #[msg("Rent receiver does not match the account that paid the rent")]
+    BadRentReceiver,
+    #[msg("Not the program's upgrade authority")]
+    NotUpgradeAuthority,
+    // ---- appended (zero-residual round) ----
+    #[msg("The house creator needs a posted bond to back its calls")]
+    HouseBondRequired,
+    #[msg("This house stream voided too many calls without revealing; it reopens after the cooloff")]
+    HouseVoidRate,
+    #[msg("The Real resolver pool stakes less than the per-call pot cap")]
+    RealStakeTooLow,
+    #[msg("The call's pool would exceed the Real per-call pot cap")]
+    PotCapExceeded,
+    #[msg("The riders of the busting call have not all claimed or closed yet")]
+    RideClaimsOpen,
+    #[msg("A dispute payout or penalty has not been swept to the pool remainder yet")]
+    RemainderPending,
+    #[msg("Not a house no-reveal void, or the penalty already ran")]
+    NoPenalty,
+    #[msg("Not the pinned ER validator")]
+    BadValidator,
+    #[msg("The call is not stale on the ER yet")]
+    NotStale,
+    #[msg("Stream label is too long")]
+    LabelTooLong,
+    // ---- appended (round 2) ----
+    #[msg("The dispute remainder of this call was already swept; late claims are closed")]
+    RemainderSwept,
+    #[msg("An overturned verdict's Dispute account is required to sweep the remainder")]
+    DisputeRequired,
+    #[msg("The players of this house call reached its stake limit")]
+    HouseCallCap,
+    #[msg("This wallet reached its stake limit on this call")]
+    WalletCap,
+    #[msg("The rest of the house bond's headroom is kept for the next seed")]
+    HouseHeadroom,
+    #[msg("The stream's feed key cannot bet on its own stream")]
+    FeedKeyBarred,
+    #[msg("Parameter out of range")]
+    BadParams,
 }

@@ -69,11 +69,15 @@ export interface StrategyContext {
      * liquidity at the 80% cap). Deposits are capped at it; undefined = not checked.
      */
     bondRoom?: bigint;
+    /** The market's stage token account: where an Oracle deposit is transferred to (MarketLink.stage). Without it the chain adapter refuses the deposit. */
+    destination?: string;
+    /** The market creator's wallet (for the core bond check). */
+    creator?: string;
   }[];
   /** Tempo: perp markets backed by the vault. */
   perps?: { market: string; reserved: bigint; cap: bigint; openInterest: bigint }[];
   /** Herald: holder-voted milestones and accrued LP fees per coin. */
-  milestones?: { coin: string; milestoneId: string; approvedByVote: boolean; requested: bigint; released: boolean }[];
+  milestones?: { coin: string; milestoneId: string; approvedByVote: boolean; requested: bigint; released: boolean; /** Receiving token account for the release. */ destination?: string }[];
   feeSweeps?: { coin: string; accrued: bigint }[];
 }
 

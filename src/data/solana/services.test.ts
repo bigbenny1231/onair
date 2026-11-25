@@ -49,6 +49,10 @@ function fakePort() {
     perpPosition: async (a) => { const p = st.positions.get(a); return p && { address: a, market: "P", side: "LONG", leverage: 4, collateral: 0n, notional: 0n, entry: p.entry, koYes: p.koYes, reserve: p.reserve, openFee: 0n, openedAt: T0 }; },
     market: async (link) => ({ link, mode: "play", reserveYes: 1_000_000_000n, reserveNo: 1_000_000_000n, resolved: false, outcome: st.marketOutcome, status: st.marketStatus, endTs: T0, voidAt: st.marketStatus === 2 ? T0 + 100 : 0 }),
     tokenBalance: async () => 0n,
+    appBalances: async () => ({ play: 0n, real: 0n }), coinPool: async () => undefined, feedKey: async () => undefined,
+    withdraw: vi.fn(async () => ({ ...tx(), amount: 0n })), endSession: async () => undefined, canSignSilently: () => true,
+    proofConfig: async () => undefined, profile: async () => undefined, claimDisputePayout: vi.fn(async () => tx()), claimRideDisputePayout: vi.fn(async () => tx()),
+    vaultShares: async () => 0n, vaultRequests: async () => [], vaultRequestWithdraw: vi.fn(async () => tx()), vaultCancelWithdraw: vi.fn(async () => tx()),
     verdict: async (s) => { const v = st.verdicts.get(s); return v && { subject: s, grade: v.grade, status: v.status, outcome: v.outcome, evidenceRoot: "00".repeat(32), drandRound: 0, settledAt: T0, disputeEndsAt: T0 + 600, confidenceBps: 9740, modelsAgree: true, pot: 0n, mode: "play" }; },
     frameRoot: async (s) => { const f = st.frames.get(s); return f && { subject: s, root: f.root, frameCount: f.frameCount, firstTs: T0, lastTs: T0 + 30, committedAt: T0 + 32 }; },
     creator: async () => undefined,
@@ -88,7 +92,10 @@ function setup(over: { now?: number; fetch?: Parameters<typeof createSolanaServi
   let clock = (over.now ?? T0 + 2) * 1000;
   const mode = { m: "play" as Mode, subs: new Set<() => void>() };
   const api = createSolanaServices({
-    port, indexer: over.indexer ?? new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch, now: () => clock, pollMs: 60_000,
+    port, indexer: over.indexer ?? new Indexer(undefined), catalog: Promise.resolve(catalog), base: mock, proofUrl: "http://worker", fetch: over.fetch,
+    // house channels take calls only while their live feed flows (P6-22): the fixture's feed is up
+    feed: { live: () => true, questions: new Map(), subscribe: () => () => undefined, subscribeCoaches: () => () => undefined, coaches: () => [] } as never,
+    now: () => clock, pollMs: 60_000,
     mode: { get: () => mode.m, subscribe: (cb) => { mode.subs.add(cb); return () => mode.subs.delete(cb); } },
   });
   return { port, api, setClock: (s: number) => { clock = s * 1000; } };

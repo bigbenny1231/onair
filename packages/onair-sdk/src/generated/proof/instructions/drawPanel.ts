@@ -42,12 +42,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
-import {
-  findDisputePda,
-  findProofConfigPda,
-  findRegistryPda,
-  findSnapshotPda,
-} from "../pdas";
+import { findDisputePda, findProofConfigPda, findSnapshotPda } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
 export const DRAW_PANEL_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -169,7 +164,7 @@ export type DrawPanelAsyncInput<
   proofConfig?: TAccountProofConfig;
   verdict: TAccountVerdict;
   creator: TAccountCreator;
-  registry?: TAccountRegistry;
+  registry: TAccountRegistry;
   dispute?: TAccountDispute;
   panel: TAccountPanel;
   systemProgram?: TAccountSystemProgram;
@@ -330,9 +325,6 @@ export async function getDrawPanelInstructionAsync<
   // Resolve default values.
   if (!accounts.proofConfig.value) {
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
-  }
-  if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
   }
   if (!accounts.dispute.value) {
     accounts.dispute.value = await findDisputePda(

@@ -78,3 +78,29 @@ pub struct CallDisputePaid {
     pub call: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64,
     pub outcome: u8, pub original_outcome: u8,
 }
+#[event]
+pub struct RideDisputePaid { pub call: Pubkey, pub ride: Pubkey, pub owner: Pubkey, pub entitled: u64, pub amount: u64 }
+#[event]
+pub struct AccountClosed { pub account: Pubkey, pub kind: u8, pub rent_to: Pubkey, pub dust: u64 }
+#[event]
+pub struct HouseVoidPenalized { pub call: Pubkey, pub requested: u64, pub slashed: u64, pub players_stake: u64, pub seed_bonus: u64 }
+#[event]
+pub struct VoidPenaltyClaimed { pub call: Pubkey, pub owner: Pubkey, pub amount: u64, pub ride: bool }
+#[event]
+pub struct SeedDisputePaid { pub call: Pubkey, pub entitled: u64, pub amount: u64, pub outcome: u8, pub original_outcome: u8 }
+#[event]
+pub struct RemainderSwept { pub call: Pubkey, pub amount: u64, pub kind: u8 }
+#[event]
+pub struct HouseVoidRecorded { pub stream: Pubkey, pub voided: bool, pub void_bits: u32 }
+#[event]
+pub struct ExtraConfigSet { pub real_pot_cap: u64, pub er_validator: Pubkey }
+#[event]
+pub struct HouseParamsSet {
+    pub house_call_cap_bps: u16,
+    pub house_wallet_cap_bps: u16,
+    pub house_reserve_bps: u16,
+    pub real_wallet_cap_bps: u16,
+    pub reveal_grace_secs: i64,
+}
+#[event]
+pub struct StaleCallUndelegated { pub call: Pubkey, pub delegated_at: i64, pub at: i64 }

@@ -2,8 +2,9 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coins, copy, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
+import { api, coins, copy, useApiList, creatorExamples, fmt, fromUnit, GRADUATION_M, money, pxPer1K, streams, toUnit } from "@/data";
 import type { Side } from "@/data/types";
+import type { LaunchTemplate } from "@/data/services/contracts";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { CurveChart } from "@/components/charts/CurveChart";
 import { HoldButton } from "@/components/ui/HoldButton";
@@ -15,6 +16,9 @@ import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
 import { CreatorMark } from "@/components/marks";
 import { Coin } from "@/components/marks/bound";
+// The one source of Bridge question text (plain module, no imports): what is shown here is exactly what the Bridge pins and what is hashed on chain.
+import { paramNeedsAny } from "@/lib/questionParams";
+import { canonicalQuestionText, QUESTION_TEMPLATES, questionTemplate } from "../../packages/onair-sdk/src/questions";
 
 const S = streams.find((s) => s.id === "night-run")!;
 const C = api.streams.creator(S.creatorId)!;
@@ -165,6 +169,7 @@ function GoLive() {
   const st = useStudio();
   const toast = useUI((s) => s.toast);
   const [busy, setBusy] = useState<"idle" | "pending" | "done">("idle");
+  const [screen, setScreen] = useState(false);
   const sample = st.source !== "chain";
   const ing = st.ingest;
   const hashing = sample || ing?.proof === "running";
@@ -183,7 +188,7 @@ function GoLive() {
         <div className="mt-6">
           {st.streamKey
             ? <HoldButton tone="no" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.endLive(); toast({ title: "You're off air", body: "Open calls finish, then markets pause", tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy("idle"); }}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
-            : <HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.goLive(); } catch (e) { setBusy("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton>}
+            : <>{st.source === "chain" && <div className="mb-3"><Segmented size="sm" value={screen ? "both" : "camera"} onChange={(v) => setScreen(v === "both")} options={[{ v: "camera", l: "Camera only" }, { v: "both", l: "Camera and screen" }]} /><p className="mt-2 text-[12.5px] leading-relaxed text-fg-3">Without screen share only your camera is used. The frames of your calls are public and are deleted about 30 hours after each call ends.</p></div>}<HoldButton tone="tally" state={busy} onConfirm={async () => { setBusy("pending"); try { await api.studio.goLive({ allowScreenShare: screen }); } catch (e) { setBusy("idle"); toast({ title: (e as Error).message, tone: "no" }); return; } setBusy("done"); toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" }); setTimeout(() => setBusy("idle"), 1200); }}><Icon name="live" size={18} />Hold to go live</HoldButton></>}
         </div>
       </div>
       <div>
@@ -337,8 +342,37 @@ function Launch() {
   const [dur, setDur] = useState<"30s" | "5m" | "Segment" | "Stream">("30s");
   const [exp, setExp] = useState(1.5);
   const [live, setLive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // A call judged by the creator's own Bridge: the text is the template's canonical sentence (what the chain hashes and the Bridge pins), never free text.
+  const [judge, setJudge] = useState<"own" | "bridge">("own");
+  const [tpl, setTpl] = useState(QUESTION_TEMPLATES[0]!.id);
+  const [params, setParams] = useState<Record<string, string>>({});
   const toast = useUI((s) => s.toast);
   const bond = bondFit(useStudio(), exp);
+  const bridged = t === "call" && judge === "bridge" && !!api.shows.openBridgeCall;
+  const bridgeText = bridged ? canonicalQuestionText(tpl, params) : null;
+  const shown = bridgeText ?? q;
+  const spec = questionTemplate(tpl)!;
+  const putOnAir = async () => {
+    if (bridged) {
+      setBusy(true);
+      try { const r = await api.shows.openBridgeCall!({ template: tpl, params }); setLive(true); toast({ title: "Call is on air", body: `Your Bridge judges: ${r.question}`, tone: "tally" }); setTimeout(() => setLive(false), 3500); }
+      catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+      setBusy(false);
+      return;
+    }
+    if (api.shows.launch) {
+      // On chain every template really opens something (a call, a funded market, a perp, a show question, a challenge fund or a holder vote); a failure is shown, never a success toast.
+      setBusy(true);
+      try {
+        const r = await api.shows.launch({ template: t as LaunchTemplate, question: q, dur, exposure: exp, mode: useUI.getState().mode });
+        setLive(true); toast({ title: r.title, body: r.body, tone: "tally" }); setTimeout(() => setLive(false), 3500);
+      } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+      setBusy(false);
+      return;
+    }
+    setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500);
+  };
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
       <div className="surface rounded-[24px] p-5 md:p-6">
@@ -351,27 +385,46 @@ function Launch() {
           ))}
         </div>
         <Micro className="mt-7">2 · Write the question</Micro>
-        <input value={q} onChange={(e) => setQ(e.target.value)} aria-label="Question" className="mt-3 h-14 w-full rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />
-        <p className="mt-2 text-[12px] text-fg-3">{t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
+        {t === "call" && api.shows.openBridgeCall && <Segmented className="mt-3" value={judge} onChange={setJudge} options={[{ v: "own", l: "Free question" }, { v: "bridge", l: "Judged by my Bridge" }]} />}
+        {bridged && (
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <select value={tpl} onChange={(e) => { setTpl(e.target.value); setParams({}); }} aria-label="Bridge question" className={cn(inputCls, "sm:col-span-2")}>
+              {QUESTION_TEMPLATES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            </select>
+            {Object.entries(spec.params).map(([k, vals]) => {
+              // A param left out can read differently from its first value (a capture of ANY piece vs of a pawn): then the picker starts on "any",
+              // so what it shows is exactly what the shown (and hashed) sentence says.
+              const anyDiffers = paramNeedsAny(tpl, params, k, vals);
+              return (
+                <select key={k} value={params[k] ?? (anyDiffers ? "" : vals[0])} onChange={(e) => setParams((p) => { const { [k]: _o, ...r } = p; return e.target.value === "" ? r : { ...r, [k]: e.target.value }; })} aria-label={k} className={inputCls}>
+                  {anyDiffers && <option value="">{k}: any</option>}
+                  {vals.map((v) => <option key={v} value={v}>{k}: {v}</option>)}
+                </select>
+              );
+            })}
+          </div>
+        )}
+        <input value={shown} readOnly={bridged} onChange={(e) => setQ(e.target.value)} aria-label="Question" className="mt-3 h-14 w-full rounded-[14px] bg-white/[.04] px-4 text-[16px] font-medium outline-none ring-1 ring-line-1 focus:ring-white/25" />
+        <p className="mt-2 text-[12px] text-fg-3">{bridged ? "This exact sentence goes on chain; your Bridge settles the call from your game's signed events." : t === "show" ? "Game show answers are sealed in a pack before air. Write the pack in Show pack." : "Make it a clear yes or no that a camera can see. The AI checks this before it goes live."}</p>
         <Micro className="mt-7">3 · Settings</Micro>
         <Segmented className="mt-3" value={dur} onChange={setDur} options={[{ v: "30s", l: "30s" }, { v: "5m", l: "5 min" }, { v: "Segment", l: "Segment" }, { v: "Stream", l: "Stream" }]} />
         <div className="mt-4 flex flex-wrap gap-2"><Chip><Icon name="proof" size={12} />Resolved by two vision models + panel</Chip><Chip tone="warn">You can influence this — counts against your bond</Chip></div>
         <div className="mt-5 flex items-center justify-between text-[13px]"><span className="text-fg-3">Max exposure</span><span className="num font-semibold">{exp.toFixed(1)} SOL</span></div>
         <input aria-label="Max exposure" type="range" min={0.5} max={9.5} step={0.5} value={exp} onChange={(e) => setExp(+e.target.value)} className="rng mt-1" style={{ ["--p" as string]: `${((exp - 0.5) / 9) * 100}%`, ["--fill" as string]: "#ff4f1a" }} />
         {bond.short && <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>{bond.message} <Link to="/studio/bond" className="font-semibold text-fg-1 underline-offset-4 hover:underline">Top up bond</Link></span></div>}
-        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : "idle"} disabled={bond.short} onConfirm={() => { setLive(true); toast({ title: "Market is on air", body: "Opened with liquidity from Quorum Sentinel", tone: "tally" }); setTimeout(() => setLive(false), 3500); }}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
+        <div className="mt-6"><HoldButton tone="tally" state={live ? "done" : busy ? "pending" : "idle"} disabled={bond.short || busy} onConfirm={putOnAir}><Icon name="live" size={18} />Hold to put it on air</HoldButton></div>
       </div>
       <div>
         <Micro>What viewers will see</Micro>
         <div className="surface mt-3 overflow-hidden rounded-[24px]">
           <div className="vid-shade relative aspect-video"><StreamVideo src={S.video} poster={S.poster} />
             <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-[8px] bg-black/55 px-2 py-1 backdrop-blur-md"><Lamp size={8} /><span className="text-[10px] font-bold tracking-[.16em]">ON AIR</span></div>
-            <AnimatePresence mode="wait"><motion.div key={q + dur} initial={{ clipPath: "inset(0 100% 0 0 round 10px)" }} animate={{ clipPath: "inset(0 0% 0 0 round 10px)" }} transition={{ duration: 0.6, ease: ease.broadcast }} className="absolute bottom-3 left-3 right-3 flex overflow-hidden rounded-[10px]">
+            <AnimatePresence mode="wait"><motion.div key={shown + dur} initial={{ clipPath: "inset(0 100% 0 0 round 10px)" }} animate={{ clipPath: "inset(0 0% 0 0 round 10px)" }} transition={{ duration: 0.6, ease: ease.broadcast }} className="absolute bottom-3 left-3 right-3 flex overflow-hidden rounded-[10px]">
               <div className="flex flex-col justify-center bg-tally px-2.5 text-white"><span className="text-[8.5px] font-bold tracking-[.18em]">LIVE CALL</span><span className="num text-[17px] font-bold">{dur === "30s" ? "0:12" : dur === "5m" ? "5:00" : "LIVE"}</span></div>
-              <div className="flex-1 bg-black/70 px-3 py-2 text-[13px] font-semibold leading-snug text-white backdrop-blur-xl">{q || "Your question"}</div>
+              <div className="flex-1 bg-black/70 px-3 py-2 text-[13px] font-semibold leading-snug text-white backdrop-blur-xl">{shown || "Your question"}</div>
             </motion.div></AnimatePresence>
           </div>
-          <div className="p-4"><div className="text-[16px] font-semibold">{q || "Your question"}</div><div className="mt-3 flex h-1.5 gap-1"><span className="flex-1 rounded-full bg-yes" /><span className="flex-1 rounded-full bg-no" /></div><div className="mt-3 grid grid-cols-2 gap-2"><span className="num grid h-10 place-items-center rounded-[11px] bg-yes text-[14px] font-semibold text-ink-0">Yes 50¢</span><span className="num grid h-10 place-items-center rounded-[11px] bg-no text-[14px] font-semibold text-white">No 50¢</span></div></div>
+          <div className="p-4"><div className="text-[16px] font-semibold">{shown || "Your question"}</div><div className="mt-3 flex h-1.5 gap-1"><span className="flex-1 rounded-full bg-yes" /><span className="flex-1 rounded-full bg-no" /></div><div className="mt-3 grid grid-cols-2 gap-2"><span className="num grid h-10 place-items-center rounded-[11px] bg-yes text-[14px] font-semibold text-ink-0">Yes 50¢</span><span className="num grid h-10 place-items-center rounded-[11px] bg-no text-[14px] font-semibold text-white">No 50¢</span></div></div>
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-[12px] text-fg-3"><Icon name="spark" size={13} />Calls open for 12 s, lock, then the next 30 seconds decide it. Quorum Sentinel seeds both sides.</p>
       </div>
@@ -381,9 +434,25 @@ function Launch() {
 
 /* ---------------- Show Coin ---------------- */
 function CoinStudio() {
-  const c = coins.find((x) => x.sym === C.coin) ?? coins[0];
-  const mode = useUI((s) => s.mode);
+  const mode = useUI((s) => s.mode); const toast = useUI((s) => s.toast);
   const st = useStudio();
+  const chain = st.source === "chain";
+  // Solana mode: the creator's own coin, read from the chain (its pool, holders, perks); never the sample coin.
+  const { items: list } = useApiList(`studio-coin:${mode}:${st.coinSym ?? ""}`, () => api.coins.list(), coins);
+  const c = chain ? list.find((x) => x.sym === st.coinSym) : (coins.find((x) => x.sym === C.coin) ?? coins[0]);
+  const [busy, setBusy] = useState(false);
+  const collect = async (kind: "creation" | "surplus" | "migration", done: string) => {
+    if (busy || !api.coins.claimFees || !c) return;
+    setBusy(true);
+    try { await api.coins.claimFees({ sym: c.sym, kind, mode }); toast({ title: done, tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  };
+  if (!c) return (
+    <div className="grid place-items-center rounded-[24px] border border-dashed border-line-2 py-16 text-center">
+      <Icon name="spark" size={28} className="text-fg-4" /><p className="mt-3 text-[15px] font-semibold">{chain && st.registered ? "No Show Coin yet" : "Connect and go live first"}</p>
+      <p className="mt-1 max-w-sm text-[13px] text-fg-3">{chain ? "Launch your Show Coin to see its curve, holders and fees here." : "Nothing to show yet."}</p>
+    </div>
+  );
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
       <div className="surface rounded-[24px] p-5 md:p-6">
@@ -395,6 +464,10 @@ function CoinStudio() {
         <h2 className="text-h3">Holder levels</h2><p className="mt-1 text-[13px] text-fg-3">Holders unlock these automatically.</p>
         <div className="mt-4 space-y-2">{c.perks.map((p) => <div key={p.name} className="flex items-center gap-3 rounded-[14px] border border-line-1 p-3"><span className="num w-14 text-[12px] text-fg-3">{p.hold >= 1e6 ? `${p.hold / 1e6}M` : p.hold >= 1000 ? `${p.hold / 1000}K` : p.hold}</span><span className="flex-1 text-[13.5px] font-semibold"><span className="mr-2 text-[10.5px] font-bold uppercase tracking-[.1em]" style={{ color: c.hue }}>{p.tier}</span>{p.name}</span><Button size="sm" variant="ghost">Edit</Button></div>)}</div>
         <Button variant="secondary" className="mt-3 w-full"><Icon name="plus" size={15} />Add a perk</Button>
+        {chain && api.coins.claimFees && <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void collect("creation", "Pool-creation fee collected")}>Collect pool-creation fee</Button>
+          {c.supply >= c.maxSupply && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void collect("surplus", "Pool surplus collected").then(() => collect("migration", "Migration fee collected"))}>Collect migration fees</Button>}
+        </div>}
       </div>
     </div>
   );
@@ -489,9 +562,13 @@ function ShowPackScreen() {
             <div className="text-[15px] font-semibold">{pack.title}</div>
             <div className="num mt-2 break-all rounded-[12px] bg-black/30 p-3 text-[11.5px] text-fg-2">root {pack.root}</div>
             <div className="num mt-2 space-y-1 text-[11.5px] text-fg-3">{pack.questions.map((q, i) => <div key={i} className="truncate">#{i + 1} {q.hash?.slice(0, 24)}…</div>)}</div>
+            {pack.backup?.state === "failed" && <p className="mt-3 text-[12.5px] text-fg-3">Backup not saved ({pack.backup.reason ?? "the indexer did not take it"}). Your answers are safe on this device, sealed, but not on another one.{api.shows.backupPack && <Button variant="ghost" size="sm" className="ml-1" onClick={async () => { try { const b = await api.shows.backupPack!(); toast({ title: b?.state === "saved" ? "Backup saved" : "Backup still not saved", body: b?.reason, tone: b?.state === "saved" ? "yes" : "no" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Try again</Button>}</p>}
             <Button variant="primary" className="mt-4 w-full" onClick={() => nav("/studio/host")}><Icon name="tv" size={15} />Open the host console</Button>
           </div>
-        ) : <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>}
+        ) : <>
+          <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>
+          {api.shows.recoverPack && <Button variant="secondary" className="mt-3 w-full" onClick={async () => { try { const r = await api.shows.recoverPack!(); const bad = api.shows.recoverIssues?.() ?? []; toast(r ? { title: "Pack recovered", body: bad.length ? `Your answers are back. ${bad.length} older backup${bad.length === 1 ? " was" : "s were"} not opened` : "Your answers are back", tone: "yes" } : bad.length ? { title: `${bad.length} backup${bad.length === 1 ? "" : "s"} found but not opened`, body: bad[0]!.reason, tone: "no" } : { title: "No backup found", body: "Nothing was committed from this wallet", tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Recover pack</Button>}
+        </>}
       </div>
     </div>
   );
@@ -499,8 +576,8 @@ function ShowPackScreen() {
 
 /* ---------------- Host console ---------------- */
 const useHostCalls = () => {
-  const [v, setV] = useState(() => ({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: api.shows.disputes?.() ?? [] }));
-  useEffect(() => api.shows.subscribe(() => setV({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: [...(api.shows.disputes?.() ?? [])] })), []);
+  const [v, setV] = useState(() => ({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: api.shows.disputes?.() ?? [], fees: api.shows.frameFees?.() }));
+  useEffect(() => api.shows.subscribe(() => setV({ calls: { ...(api.shows.calls?.() ?? {}) }, disputes: [...(api.shows.disputes?.() ?? [])], fees: api.shows.frameFees?.() })), []);
   return v;
 };
 function HostConsole() {
@@ -518,10 +595,12 @@ function HostConsole() {
     </div>
   );
   const disputes = live.disputes;
+  const fees = live.fees;
   return (
     <div className="space-y-6">
     <div className="surface rounded-[24px] p-5 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-h3">Host console</h2><p className="mt-1 text-[13px] text-fg-3">{pack.title} · open a question as a 30-second call, then reveal. The program re-hashes the answer before it pays.</p></div><Chip tone="yes"><Icon name="lock" size={12} />Pack sealed</Chip></div>
+      {fees && <p className="mt-3 text-[12.5px] text-fg-3">Frame proofs for {fees.unfunded} call{fees.unfunded === 1 ? " is" : "s are"} waiting. Only creators with a bond of {(fees.minBondLamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL or more have the proof fee covered; yours is {(fees.perCallLamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 4 })} SOL a call, paid from your wallet.<Button variant="ghost" size="sm" className="ml-1" onClick={async () => { try { const r = await api.shows.payFrameFees!(); toast({ title: "Frame fees paid", body: `${r.calls} calls prepaid`, tone: "yes" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Pay for 20 calls</Button></p>}
       <div className="mt-5 divide-y divide-line-1">
         {pack.questions.map((q, i) => {
           const h = live.calls[i];

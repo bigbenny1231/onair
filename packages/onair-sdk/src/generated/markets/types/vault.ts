@@ -75,6 +75,17 @@ export type Vault = {
   escrowBump: number;
   totalGain: bigint;
   totalLoss: bigint;
+  /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
+  soloAnchorAdjust: bigint;
+  soloAnchorAt: bigint;
+  /** Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds. */
+  exitDiscount: bigint;
+  /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
+  navAnchor: bigint;
+  navAnchorAt: bigint;
+  /** nav_adjust when the current quorum-mark window started, and when it started. */
+  quorumAnchorAdjust: bigint;
+  quorumAnchorAt: bigint;
 };
 
 export type VaultArgs = {
@@ -118,6 +129,17 @@ export type VaultArgs = {
   escrowBump: number;
   totalGain: number | bigint;
   totalLoss: number | bigint;
+  /** nav_adjust when the current solo-drift window started, and when it started (RT-B-1). */
+  soloAnchorAdjust: number | bigint;
+  soloAnchorAt: number | bigint;
+  /** Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds. */
+  exitDiscount: number | bigint;
+  /** NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this). */
+  navAnchor: number | bigint;
+  navAnchorAt: number | bigint;
+  /** nav_adjust when the current quorum-mark window started, and when it started. */
+  quorumAnchorAdjust: number | bigint;
+  quorumAnchorAt: number | bigint;
 };
 
 export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
@@ -153,6 +175,13 @@ export function getVaultEncoder(): FixedSizeEncoder<VaultArgs> {
     ["escrowBump", getU8Encoder()],
     ["totalGain", getU64Encoder()],
     ["totalLoss", getU64Encoder()],
+    ["soloAnchorAdjust", getI64Encoder()],
+    ["soloAnchorAt", getI64Encoder()],
+    ["exitDiscount", getU64Encoder()],
+    ["navAnchor", getU64Encoder()],
+    ["navAnchorAt", getI64Encoder()],
+    ["quorumAnchorAdjust", getI64Encoder()],
+    ["quorumAnchorAt", getI64Encoder()],
   ]);
 }
 
@@ -189,6 +218,13 @@ export function getVaultDecoder(): FixedSizeDecoder<Vault> {
     ["escrowBump", getU8Decoder()],
     ["totalGain", getU64Decoder()],
     ["totalLoss", getU64Decoder()],
+    ["soloAnchorAdjust", getI64Decoder()],
+    ["soloAnchorAt", getI64Decoder()],
+    ["exitDiscount", getU64Decoder()],
+    ["navAnchor", getU64Decoder()],
+    ["navAnchorAt", getI64Decoder()],
+    ["quorumAnchorAdjust", getI64Decoder()],
+    ["quorumAnchorAt", getI64Decoder()],
   ]);
 }
 

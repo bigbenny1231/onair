@@ -68,6 +68,8 @@ export type Screening = {
   /** Set once register_coin consumed it. */
   used: boolean;
   bump: number;
+  /** sha256(metadataSha256 || imageSha256) the screening agent verified; clients compare fetched bytes with it. */
+  contentHash: ReadonlyUint8Array;
 };
 
 export type ScreeningArgs = {
@@ -82,6 +84,8 @@ export type ScreeningArgs = {
   /** Set once register_coin consumed it. */
   used: boolean;
   bump: number;
+  /** sha256(metadataSha256 || imageSha256) the screening agent verified; clients compare fetched bytes with it. */
+  contentHash: ReadonlyUint8Array;
 };
 
 /** Gets the encoder for {@link ScreeningArgs} account data. */
@@ -99,6 +103,7 @@ export function getScreeningEncoder(): FixedSizeEncoder<ScreeningArgs> {
       ["expiresAt", getI64Encoder()],
       ["used", getBooleanEncoder()],
       ["bump", getU8Encoder()],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: SCREENING_DISCRIMINATOR }),
   );
@@ -118,6 +123,7 @@ export function getScreeningDecoder(): FixedSizeDecoder<Screening> {
     ["expiresAt", getI64Decoder()],
     ["used", getBooleanDecoder()],
     ["bump", getU8Decoder()],
+    ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
@@ -196,5 +202,5 @@ export async function fetchAllMaybeScreening(
 }
 
 export function getScreeningSize(): number {
-  return 159;
+  return 191;
 }

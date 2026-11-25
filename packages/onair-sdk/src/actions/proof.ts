@@ -28,7 +28,7 @@ export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSig
   const verdictAddr = await pda.proof.verdict(i.creator ?? (await subjectCreator(read, i.subject)), i.subject);
   const v = await read.verdict(verdictAddr);
   if (!v) throw new Error("no verdict for this subject yet");
-  if (i.preflight !== false && (await drawableResolvers(read, { creator: v.creator, disputer: i.disputer.address })) < MIN_PANEL) {
+  if (i.preflight !== false && (await drawableResolvers(read, { creator: v.creator, disputer: i.disputer.address, mode: v.mode as 0 | 1 })) < MIN_PANEL) {
     throw new OnairTxError(friendlyError("NotEnoughResolvers")!, [], "NotEnoughResolvers");
   }
   const mode = v.mode as ModeCode;
@@ -38,7 +38,9 @@ export async function openDisputeIxs(read: Reader, i: { disputer: TransactionSig
     disputer: i.disputer, proofConfig: await pda.proof.config(), verdict: verdictAddr, excluded: await pda.core.excluded(i.disputer.address),
     dispute: await pda.proof.dispute(verdictAddr), coreConfig: await pda.core.config(), creator: v.creator, proofCaller: await pda.proof.callerAuth(),
     from, escrow: await pda.proof.escrow(mode), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, subject: v.subject,
-    registry: await pda.proof.registry(), snapshot: await pda.proof.snapshot(verdictAddr), claimedOutcome: i.claimedOutcome,
+    registry: await pda.proof.registryOf(mode), snapshot: await pda.proof.snapshot(verdictAddr), disputerLock: await pda.proof.disputerLock(i.disputer.address),
+    // P1-10: a Real-mode dispute names the disputer's Profile, which must hold an eligibility pass (NotEligible otherwise)
+    disputerProfile: mode === 1 ? await pda.core.profile(i.disputer.address) : undefined, claimedOutcome: i.claimedOutcome,
   }, prog())];
 }
 
@@ -51,11 +53,100 @@ export async function stakeResolverIx(wallet: TransactionSigner): Promise<Instru
   }, prog());
 }
 
-export async function unstakeResolverIx(wallet: TransactionSigner): Promise<Instruction> {
-  return ix.getUnstakeResolverInstruction({
-    wallet, proofConfig: await pda.proof.config(), resolver: await pda.proof.resolver(wallet.address), registry: await pda.proof.registry(),
-    to: await pda.ata(wallet.address, await pda.core.ptsMint()), stakeVault: await pda.proof.stakeVault(), proofAuth: await pda.proof.auth(), tokenProgram: TOKEN_PROGRAM,
+/** P1-01: stake wSOL (ProofConfig.realResolverStake, 0.5 SOL by default) into the Real resolver pool, which hears Real-mode disputes. */
+export async function stakeResolverRealIx(wallet: TransactionSigner): Promise<Instruction> {
+  return ix.getStakeResolverRealInstruction({
+    wallet, proofConfig: await pda.proof.config(), profile: await pda.core.profile(wallet.address), excluded: await pda.core.excluded(wallet.address),
+    resolver: await pda.proof.resolverReal(wallet.address), registry: await pda.proof.registryReal(), from: await pda.ata(wallet.address, await modeMint(1)),
+    stakeVault: await pda.proof.stakeVaultReal(), tokenProgram: TOKEN_PROGRAM,
   }, prog());
+}
+
+/** Admin, once: creates the Real resolver registry and its wSOL stake vault (P1-01). */
+export async function initRealPoolIx(admin: TransactionSigner): Promise<Instruction> {
+  return ix.getInitRealPoolInstruction({
+    admin, proofConfig: await pda.proof.config(), mint: await modeMint(1), proofAuth: await pda.proof.auth(), registry: await pda.proof.registryReal(),
+    stakeVault: await pda.proof.stakeVaultReal(), tokenProgram: TOKEN_PROGRAM,
+  }, prog());
+}
+
+/**
+ * Admin: the appended proof parameters (Real stake, panel notice window, AI fast-path pot caps per mode, cluster tag). R3-8: a live cluster tag is
+ * never replaced; pass 32 zero bytes to keep it (any other value than the live one is refused with ClusterTagLive).
+ */
+export async function updateExtraParamsIx(i: { admin: TransactionSigner; realResolverStake: bigint; noticeSecs: bigint; aiFastMaxPot: [bigint, bigint]; clusterTag: Uint8Array }): Promise<Instruction> {
+  if (i.clusterTag.length !== 32) throw new Error("cluster tag must be 32 bytes");
+  return ix.getUpdateExtraParamsInstruction({
+    admin: i.admin, proofConfig: await pda.proof.config(), coreConfig: await pda.core.config(),
+    realResolverStake: i.realResolverStake, noticeSecs: i.noticeSecs, aiFastMaxPot: i.aiFastMaxPot, clusterTag: i.clusterTag,
+  }, prog());
+}
+
+/**
+ * Admin (R3-9): how long after a market's end a non-VOID MarketLink verdict may still be written, in seconds (0 = the 3 h default; at least
+ * 1 h, at most EXIT_DELAY - dispute window - 15 min). A resolver outage shorter than this only delays the verdict; a longer one voids the market.
+ */
+export async function setMarketVerdictSecsIx(i: { admin: TransactionSigner; secs: bigint }): Promise<Instruction> {
+  return ix.getSetMarketVerdictSecsInstruction({ admin: i.admin, proofConfig: await pda.proof.config(), coreConfig: await pda.core.config(), secs: i.secs }, prog());
+}
+
+/** P1-07: take back an announced exit (the resolver stays staked and drawable; a new announcement starts a new delay). */
+export async function cancelUnstakeResolverIx(wallet: TransactionSigner, mode: ModeCode = 0): Promise<Instruction> {
+  return ix.getCancelUnstakeResolverInstruction({ wallet, resolver: await pda.proof.resolverOf(mode, wallet.address) }, prog());
+}
+
+/**
+ * Announce an exit (RT-A-4). The stake can be taken back with unstakeResolverIx EXIT_DELAY_SECS (6 h) later; the resolver
+ * stays drawable meanwhile. While a verdict is disputable the registry floor can hold an exit for at most 24 h more (RT-A-3).
+ */
+export async function requestUnstakeResolverIx(wallet: TransactionSigner, mode: ModeCode = 0): Promise<Instruction> {
+  return ix.getRequestUnstakeResolverInstruction({ wallet, resolver: await pda.proof.resolverOf(mode, wallet.address) }, prog());
+}
+
+/** The disputer pulls a bond / reward the ruling parked in the escrow because their token account could not take it (RT-A-1). */
+export async function claimDisputeRefundIx(read: Reader, i: { verdict: Address; disputer: TransactionSigner; to?: Address }): Promise<Instruction> {
+  const disputeAddr = await pda.proof.dispute(i.verdict);
+  const d = await read.dispute(disputeAddr);
+  if (!d) throw new Error("no dispute on this verdict");
+  const mode = d.mode as ModeCode;
+  return ix.getClaimDisputeRefundInstruction({
+    disputer: i.disputer, proofConfig: await pda.proof.config(), dispute: disputeAddr, escrow: await pda.proof.escrow(mode), proofAuth: await pda.proof.auth(),
+    to: i.to ?? (await pda.ata(i.disputer.address, await modeMint(mode))), tokenProgram: TOKEN_PROGRAM,
+  }, prog());
+}
+
+/** The stake goes back in the pool's own token (PTS for Play, wSOL for Real). All 16 dispute-floor shards ride along (P1-09, BadFloorShards otherwise). */
+export async function unstakeResolverIx(wallet: TransactionSigner, mode: ModeCode = 0): Promise<Instruction> {
+  const base = ix.getUnstakeResolverInstruction({
+    wallet, proofConfig: await pda.proof.config(), resolver: await pda.proof.resolverOf(mode, wallet.address), registry: await pda.proof.registryOf(mode),
+    to: await pda.ata(wallet.address, mode === 1 ? await modeMint(1) : await pda.core.ptsMint()), stakeVault: await pda.proof.stakeVaultOf(mode), proofAuth: await pda.proof.auth(), tokenProgram: TOKEN_PROGRAM,
+  }, prog());
+  return withRemaining(base, await pda.proof.floors());
+}
+
+// ------------------------------------------------------------------ closing settled accounts (P1-11), permissionless
+
+/** Closes a FINAL / OVERTURNED verdict 30 days after it settled (its Dispute closed first); the rent goes to whoever paid it. */
+export async function closeVerdictIx(read: Reader, verdict: Address): Promise<Instruction> {
+  const v = await read.verdict(verdict);
+  if (!v) throw new Error("verdict not found");
+  return ix.getCloseVerdictInstruction({ verdict, rentReceiver: v.rentPayer, subject: v.subject, dispute: await pda.proof.dispute(verdict) }, prog());
+}
+
+/** Closes a tallied panel whose seats are all settled, 30 days after it closed; the rent goes back to whoever drew it. */
+export async function closePanelIx(read: Reader, i: { verdict: Address; kind: number }): Promise<Instruction> {
+  const panel = await pda.proof.panel(i.verdict, i.kind);
+  const p = await read.panel(panel);
+  if (!p) throw new Error("panel not found");
+  return ix.getClosePanelInstruction({ panel, rentReceiver: p.rentPayer, verdict: i.verdict }, prog());
+}
+
+/** Closes a ruled or lapsed dispute 120 days after the ruling (the disputer must have pulled any parked refund); the rent goes to the disputer. */
+export async function closeDisputeIx(read: Reader, verdict: Address): Promise<Instruction> {
+  const dispute = await pda.proof.dispute(verdict);
+  const d = await read.dispute(dispute);
+  if (!d) throw new Error("dispute not found");
+  return ix.getCloseDisputeInstruction({ dispute, disputer: d.disputer }, prog());
 }
 
 /** A drawn panel member votes `choice` (outcome code) on the review or dispute panel of a subject's verdict. */
@@ -107,7 +198,7 @@ export async function revealIx(i: { payer: TransactionSigner; signer: Transactio
   const extra = await verdictSubjectAccounts(i.read, i.subject, i.stream);
   return withRemaining(ix.getRevealInstruction({
     payer: i.payer, signer: i.signer, proofConfig: await pda.proof.config(), creator, commitment: await pda.proof.commit(creator, i.subject, COMMIT_KIND.QUESTION),
-    verdict: await pda.proof.verdict(creator, i.subject), subject: i.subject, mode: i.mode, questionHash: i.questionHash, answer: i.answer, salt: i.salt,
+    verdict: await pda.proof.verdict(creator, i.subject), floorShard: await pda.proof.floorFor(i.subject), subject: i.subject, mode: i.mode, questionHash: i.questionHash, answer: i.answer, salt: i.salt,
   }, prog()), extra);
 }
 
@@ -117,7 +208,8 @@ export async function drawDisputePanelIx(read: Reader, i: { payer: TransactionSi
 }
 
 /** Permissionless: rule on a dispute once its panel closed (all voted or past closes_at). */
-export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Instruction> {
+/** `payer` cranks and pays the disputer's associated token account rent if it was closed (the program recreates it). */
+export async function ruleDisputeIx(read: Reader, verdict: Address, payer: TransactionSigner): Promise<Instruction> {
   const disputeAddr = await pda.proof.dispute(verdict);
   const [v, d] = await Promise.all([read.verdict(verdict), read.dispute(disputeAddr)]);
   if (!v || !d) throw new Error("dispute not found");
@@ -125,10 +217,27 @@ export async function ruleDisputeIx(read: Reader, verdict: Address): Promise<Ins
   return ix.getRuleDisputeInstruction({
     proofConfig: await pda.proof.config(), verdict, dispute: disputeAddr, panel: await pda.proof.panel(verdict, PANEL_KIND.DISPUTE), coreConfig: await pda.core.config(), creator: v.creator,
     proofCaller: await pda.proof.callerAuth(), proofAuth: await pda.proof.auth(), coreVaultAuth: await pda.core.vaultAuth(), bondVault: await pda.core.bondVault(mode), disputePool: await pda.core.disputePool(mode),
-    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM,
+    escrow: await pda.proof.escrow(mode), disputerToken: await pda.ata(d.disputer, await modeMint(mode)), mint: await modeMint(mode), disputer: d.disputer, payer, coreProgram: pda.programIds().core, tokenProgram: TOKEN_PROGRAM, disputerLock: await pda.proof.disputerLock(d.disputer),
   }, prog());
 }
 
 /** Lapse cranks (permissionless; LAPSE_SECS after the panel became necessary with none drawn). */
 export { lapseReviewIx, lapseDisputeIx } from "../settle";
 import { drawPanelIx } from "../settle";
+
+// ------------------------------------------------------------------ frame roots (P1-12)
+
+/**
+ * commit_frames by the feed key. The first commit for a subject needs nothing more; a later commit REPLACES the root (the clip may
+ * still be uploading) until the subject's window ended + 120 s or a verdict exists (FramesFrozen), and then needs the subject
+ * (and a call's Stream) as trailing accounts to read the window: pass `read` or `stream` (`null` for a subject that is no call).
+ */
+export async function commitFramesIx(i: { payer: TransactionSigner; feed: TransactionSigner; creatorAuthority: Address; subject: Address; root: Uint8Array; frameCount: number; firstTs: bigint; lastTs: bigint; read?: Pick<Reader, "raw">; stream?: Address | null }): Promise<Instruction> {
+  const creator = await pda.core.creator(i.creatorAuthority);
+  const base = ix.getCommitFramesInstruction({
+    payer: i.payer, feed: i.feed, creator, frames: await pda.proof.frames(creator, i.subject), verdict: await pda.proof.verdict(creator, i.subject),
+    subject: i.subject, root: i.root, frameCount: i.frameCount, firstTs: i.firstTs, lastTs: i.lastTs,
+  }, prog());
+  const extra = i.read || i.stream !== undefined ? await verdictSubjectAccounts(i.read, i.subject, i.stream) : [];
+  return withRemaining(base, extra);
+}

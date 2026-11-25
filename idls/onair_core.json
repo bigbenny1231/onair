@@ -1,5 +1,5 @@
 {
-  "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+  "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   "metadata": {
     "name": "onair_core",
     "version": "0.1.0",
@@ -677,6 +677,16 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "program",
+          "docs": [
+            "This program; its ProgramData names the upgrade authority, the only wallet that may initialize."
+          ],
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        },
+        {
+          "name": "program_data"
         }
       ],
       "args": [
@@ -969,6 +979,61 @@
       ]
     },
     {
+      "name": "record_forfeit",
+      "docs": [
+        "onair_proof (an upheld dispute's bond moved from its escrow into the dispute pool) or onair_calls (a call's",
+        "unclaimed dispute remainder, P1-11): nothing owes it to anyone, so the admin may sweep it (`sweep_dispute_pool`)."
+      ],
+      "discriminator": [
+        66,
+        101,
+        97,
+        92,
+        84,
+        242,
+        82,
+        255
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "caller_auth",
+          "docs": [
+            "onair_proof's CALLER_AUTH PDA."
+          ],
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "register_creator",
       "docs": [
         "A creator registers with a feed key (the key that signs Grade F events and checkpoints)."
@@ -1027,6 +1092,34 @@
               {
                 "kind": "account",
                 "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "feed_key_claim",
+          "docs": [
+            "One creator per feed key: a second registration with the same key fails here (RT-C-8)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "feed_key"
               }
             ]
           }
@@ -1152,6 +1245,31 @@
                   100,
                   101,
                   100
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "feed_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "feed_key_claim",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
                 ]
               },
               {
@@ -1444,6 +1562,7 @@
       "accounts": [
         {
           "name": "authority",
+          "writable": true,
           "signer": true,
           "relations": [
             "creator"
@@ -1496,6 +1615,67 @@
               }
             ]
           }
+        },
+        {
+          "name": "new_feed_key_claim",
+          "docs": [
+            "Claims the new key for this creator; fails when another creator already holds it (RT-C-8)."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "new_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "old_feed_key_claim",
+          "docs": [
+            "before claims existed."
+          ],
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  101,
+                  101,
+                  100,
+                  95,
+                  107,
+                  101,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator.feed_key",
+                "account": "Creator"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": [
@@ -1597,6 +1777,189 @@
       ]
     },
     {
+      "name": "slash_house_bond",
+      "docs": [
+        "Only onair_calls' CALLER_AUTH PDA, and only against the HOUSE creator's bond (P1-04): a house call whose",
+        "operator never revealed voids at no cost to the operator, so the void is priced by moving a slice of the house",
+        "bond into the dispute pool, where that call's players claim it. Same effect as `slash_bond`."
+      ],
+      "discriminator": [
+        65,
+        88,
+        181,
+        223,
+        103,
+        107,
+        235,
+        58
+      ],
+      "accounts": [
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "caller_auth",
+          "docs": [
+            "onair_proof's CALLER_AUTH PDA."
+          ],
+          "signer": true
+        },
+        {
+          "name": "vault_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "bond_vault",
+          "writable": true
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "sweep_dispute_pool",
+      "docs": [
+        "Admin: sweep forfeited dispute bonds out of the dispute pool to `to` (the treasury). Bounded by",
+        "`config.dispute_forfeited[mode]`, which only counts upheld-dispute bonds, so the slashed bond a dispute",
+        "still owes (the disputer's reward and the wronged side's budget) can never be taken."
+      ],
+      "discriminator": [
+        156,
+        114,
+        47,
+        133,
+        127,
+        244,
+        190,
+        135
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "config",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault_auth",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "dispute_pool",
+          "writable": true
+        },
+        {
+          "name": "to",
+          "docs": [
+            "The treasury token account that receives the swept funds (same mint as the pool)."
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "mode",
+          "type": "u8"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "update_config",
       "docs": [
         "Admin: change the cap, the withdrawal cooldown or the pause flag."
@@ -1634,6 +1997,12 @@
               }
             ]
           }
+        },
+        {
+          "name": "proof_config",
+          "docs": [
+            "read raw when it exists (empty before onair_proof is initialized)."
+          ]
         }
       ],
       "args": [
@@ -1879,6 +2248,19 @@
       ]
     },
     {
+      "name": "FeedKeyClaim",
+      "discriminator": [
+        199,
+        117,
+        67,
+        5,
+        69,
+        220,
+        154,
+        179
+      ]
+    },
+    {
       "name": "Profile",
       "discriminator": [
         184,
@@ -1972,6 +2354,19 @@
       ]
     },
     {
+      "name": "DisputeForfeited",
+      "discriminator": [
+        121,
+        21,
+        221,
+        233,
+        247,
+        216,
+        34,
+        58
+      ]
+    },
+    {
       "name": "DisputeHoldChanged",
       "discriminator": [
         209,
@@ -1995,6 +2390,19 @@
         233,
         71,
         254
+      ]
+    },
+    {
+      "name": "DisputePoolSwept",
+      "discriminator": [
+        51,
+        174,
+        172,
+        104,
+        55,
+        208,
+        95,
+        245
       ]
     },
     {
@@ -2238,6 +2646,26 @@
       "code": 6021,
       "name": "BadMint",
       "msg": "Wrong mint"
+    },
+    {
+      "code": 6022,
+      "name": "WrongProgramId",
+      "msg": "calls_program / proof_program must be the real onair_calls / onair_proof ids"
+    },
+    {
+      "code": 6023,
+      "name": "CooldownBelowDisputeWindow",
+      "msg": "Bond cooldown must be at least onair_proof's dispute window"
+    },
+    {
+      "code": 6024,
+      "name": "SweepExceedsFree",
+      "msg": "Sweep is larger than the forfeited dispute bonds the pool holds"
+    },
+    {
+      "code": 6025,
+      "name": "HouseOnly",
+      "msg": "House creator only"
     }
   ],
   "types": [
@@ -2398,6 +2826,20 @@
           {
             "name": "vault_auth_bump",
             "type": "u8"
+          },
+          {
+            "name": "dispute_forfeited",
+            "docs": [
+              "Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with",
+              "`record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may",
+              "take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
           }
         ]
       }
@@ -2545,6 +2987,26 @@
       }
     },
     {
+      "name": "DisputeForfeited",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "forfeited",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
       "name": "DisputeHoldChanged",
       "type": {
         "kind": "struct",
@@ -2580,6 +3042,30 @@
           {
             "name": "caller",
             "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputePoolSwept",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mode",
+            "type": "u8"
+          },
+          {
+            "name": "to",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "forfeited",
+            "type": "u64"
           }
         ]
       }
@@ -2662,6 +3148,27 @@
           {
             "name": "cap",
             "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FeedKeyClaim",
+      "docs": [
+        "Claims a creator feed key for exactly one Creator: the relay maps a signing key to its creator and refuses an",
+        "ambiguous key, so a second registration of the same public key must not exist (RT-C-8). Created by",
+        "register_creator / register_house_creator / set_feed_key, closed when the key is rotated away."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "creator",
+            "type": "pubkey"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }

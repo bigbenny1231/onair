@@ -65,6 +65,9 @@ export type InitializeInstruction<
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
+  TAccountProgram extends string | AccountMeta<string> =
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
+  TAccountProgramData extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -89,6 +92,12 @@ export type InitializeInstruction<
       TAccountSystemProgram extends string
         ? ReadonlyAccount<TAccountSystemProgram>
         : TAccountSystemProgram,
+      TAccountProgram extends string
+        ? ReadonlyAccount<TAccountProgram>
+        : TAccountProgram,
+      TAccountProgramData extends string
+        ? ReadonlyAccount<TAccountProgramData>
+        : TAccountProgramData,
       ...TRemainingAccounts,
     ]
   >;
@@ -146,6 +155,8 @@ export type InitializeAsyncInput<
     InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   config?: TAccountConfig;
@@ -153,6 +164,9 @@ export type InitializeAsyncInput<
   ptsMint?: TAccountPtsMint;
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
+  /** This program; its ProgramData names the upgrade authority, the only wallet that may initialize. */
+  program?: TAccountProgram;
+  programData: TAccountProgramData;
   callsProgram: InitializeInstructionDataArgs["callsProgram"];
   proofProgram: InitializeInstructionDataArgs["proofProgram"];
   exposureCapBps: InitializeInstructionDataArgs["exposureCapBps"];
@@ -165,6 +179,8 @@ export async function getInitializeInstructionAsync<
   TAccountPtsMint extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
   input: InitializeAsyncInput<
@@ -173,7 +189,9 @@ export async function getInitializeInstructionAsync<
     TAccountMintAuth,
     TAccountPtsMint,
     TAccountTokenProgram,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountProgram,
+    TAccountProgramData
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -204,6 +222,14 @@ export async function getInitializeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >
 > {
@@ -239,6 +265,16 @@ export async function getInitializeInstructionAsync<
     },
     systemProgram: {
       value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    program: {
+      value: input.program ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    programData: {
+      value: input.programData ?? null,
       isSigner: false,
       isWritable: false,
     },
@@ -269,6 +305,10 @@ export async function getInitializeInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.program.value) {
+    accounts.program.value =
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -278,6 +318,8 @@ export async function getInitializeInstructionAsync<
       getAccountMeta("ptsMint", accounts.ptsMint),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("program", accounts.program),
+      getAccountMeta("programData", accounts.programData),
     ],
     data: getInitializeInstructionDataEncoder().encode(
       args as InitializeInstructionDataArgs,
@@ -308,6 +350,14 @@ export async function getInitializeInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >);
 }
@@ -321,6 +371,8 @@ export type InitializeInput<
     InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   config: TAccountConfig;
@@ -328,6 +380,9 @@ export type InitializeInput<
   ptsMint: TAccountPtsMint;
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
+  /** This program; its ProgramData names the upgrade authority, the only wallet that may initialize. */
+  program?: TAccountProgram;
+  programData: TAccountProgramData;
   callsProgram: InitializeInstructionDataArgs["callsProgram"];
   proofProgram: InitializeInstructionDataArgs["proofProgram"];
   exposureCapBps: InitializeInstructionDataArgs["exposureCapBps"];
@@ -340,6 +395,8 @@ export function getInitializeInstruction<
   TAccountPtsMint extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
+  TAccountProgram extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_CORE_PROGRAM_ADDRESS,
 >(
   input: InitializeInput<
@@ -348,7 +405,9 @@ export function getInitializeInstruction<
     TAccountMintAuth,
     TAccountPtsMint,
     TAccountTokenProgram,
-    TAccountSystemProgram
+    TAccountSystemProgram,
+    TAccountProgram,
+    TAccountProgramData
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -378,6 +437,14 @@ export function getInitializeInstruction<
   ResolvedInstructionAccountMeta<
     TAccountSystemProgram,
     InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProgram,
+    InstructionAccountInputAddress<TAccountProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProgramData,
+    InstructionAccountInputAddress<TAccountProgramData>
   >
 > {
   // Program address.
@@ -415,6 +482,16 @@ export function getInitializeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    program: {
+      value: input.program ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    programData: {
+      value: input.programData ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -433,6 +510,10 @@ export function getInitializeInstruction<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.program.value) {
+    accounts.program.value =
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
+  }
 
   return Object.freeze({
     accounts: [
@@ -442,6 +523,8 @@ export function getInitializeInstruction<
       getAccountMeta("ptsMint", accounts.ptsMint),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
+      getAccountMeta("program", accounts.program),
+      getAccountMeta("programData", accounts.programData),
     ],
     data: getInitializeInstructionDataEncoder().encode(
       args as InitializeInstructionDataArgs,
@@ -472,6 +555,14 @@ export function getInitializeInstruction<
     ResolvedInstructionAccountMeta<
       TAccountSystemProgram,
       InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgram,
+      InstructionAccountInputAddress<TAccountProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
     >
   >);
 }
@@ -488,6 +579,9 @@ export type ParsedInitializeInstruction<
     ptsMint: TAccountMetas[3];
     tokenProgram: TAccountMetas[4];
     systemProgram: TAccountMetas[5];
+    /** This program; its ProgramData names the upgrade authority, the only wallet that may initialize. */
+    program: TAccountMetas[6];
+    programData: TAccountMetas[7];
   };
   data: InitializeInstructionData;
 };
@@ -500,12 +594,12 @@ export function parseInitializeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedInitializeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 6) {
+  if (instruction.accounts.length < 8) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 6,
+        expectedAccountMetas: 8,
       },
     );
   }
@@ -524,6 +618,8 @@ export function parseInitializeInstruction<
       ptsMint: getNextAccount(),
       tokenProgram: getNextAccount(),
       systemProgram: getNextAccount(),
+      program: getNextAccount(),
+      programData: getNextAccount(),
     },
     data: getInitializeInstructionDataDecoder().decode(instruction.data),
   };

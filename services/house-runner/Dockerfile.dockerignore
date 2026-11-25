@@ -1,0 +1,9 @@
+# Only what the house runner image needs from the repository root.
+*
+!packages/house-sim/package.json
+!packages/house-sim/package-lock.json
+!packages/house-sim/src/**
+!packages/house-sim/node/**
+!services/house-runner/package.json
+!services/house-runner/package-lock.json
+!services/house-runner/src/**

@@ -100,6 +100,8 @@ export class ChessSim {
   private rng: Prng;
   private board: Chess;
   events: ChessEvent[] = [];
+  /** P4-11: decides who plays the next game from the wall time and the committed headline schedule (not part of the state hash). */
+  private pairing: ((p: { tick: number; gameNo: number; prev: [PlayerCfg, PlayerCfg] }) => [PlayerCfg, PlayerCfg] | null) | null = null;
 
   private constructor(state: ChessState) {
     this.state = state;
@@ -145,7 +147,11 @@ export class ChessSim {
     this.state.rng = this.rng.state();
   }
 
-  /** Players for the next game; the runner swaps in the headline pairing at 8 PM ET. */
+  setPairing(fn: ChessSim["pairing"]): void {
+    this.pairing = fn;
+  }
+
+  /** Players for the next game (legacy / tests); the headline schedule goes through setPairing(). */
   setNextPlayers(players: [PlayerCfg, PlayerCfg] | null): void {
     this.state.next = players;
   }
@@ -185,9 +191,9 @@ export class ChessSim {
   private async newGame(engine: UciClient): Promise<void> {
     const s = this.state;
     const prev = s.players;
-    s.players = s.next ?? [prev[1], prev[0]];
-    s.next = null;
     s.gameNo += 1;
+    s.players = s.next ?? this.pairing?.({ tick: s.tick, gameNo: s.gameNo, prev }) ?? [prev[1], prev[0]];
+    s.next = null;
     s.moves = [];
     s.result = "";
     s.illegal = [0, 0];

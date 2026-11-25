@@ -92,6 +92,9 @@ export class HouseFeed {
   readonly questions = new Map<string, string>();
   readonly verdicts = new Emitter<VerdictSeen>();
   readonly byCall = new Map<string, VerdictSeen>();
+  /** The live window's trust label per channel, from the feed's phase events (P4-07). */
+  private readonly trusts = new Map<string, string>();
+  trust(channel: string): string | undefined { return this.trusts.get(channel); }
   hello?: { drandChain?: { hash: string; publicKey: string; genesis: number; period: number }; feedKey?: string; [k: string]: unknown };
 
   constructor(readonly url: string, private readonly Impl: WS = WebSocket, private readonly now: () => number = Date.now) {}
@@ -152,6 +155,8 @@ export class HouseFeed {
         return;
       }
       case "phase":
+        // P4-07: the window's trust label rides on its phase events (open / watch): "gateway-attested" or "operator-trusted"
+        if (typeof e.trust === "string" && e.channel) this.trusts.set(String(e.channel), e.trust);
         if (e.phase === "open") {
           this.learn((e.question as { text?: string } | undefined)?.text);
           if (e.channel === "botball" && !snapshot) { this.cards.set("botball", []); this.em(this.coachEm, "botball").emit([]); }
@@ -183,6 +188,7 @@ export class HouseFeed {
         return;
       }
       case "verdict": {
+        if (typeof e.trust === "string" && e.channel) this.trusts.set(String(e.channel), e.trust);
         this.learn((e.question as { text?: string } | undefined)?.text);
         const v: VerdictSeen = { channel: e.channel, windowId: Number(e.windowId), call: typeof e.call === "string" ? e.call : undefined, outcome: String(e.outcome), at: Number(e.at ?? this.now()) };
         if (v.call) this.byCall.set(v.call, v);
@@ -209,15 +215,33 @@ export class HouseFeed {
 
 export interface ChatSigner { wallet(): string | undefined; connect(): Promise<string>; signMessage?(msg: Uint8Array): Promise<Uint8Array> }
 export const CHAT_AUTH_TAG = "ONAIR/CHAT/AUTH/v1";
-export const chatAuthMessage = (wallet: string, nonceHex: string) => `${CHAT_AUTH_TAG}\nwallet: ${wallet}\nnonce: ${nonceHex}`;
+/**
+ * The sign-in text (docs/build/SIGNED_MESSAGES.md section 8): four lines, the last naming the relay the browser dialled, so a signature a look-alike relay
+ * collects signs in nowhere (RT-E-10). `origin` is exactly `new URL(VITE_RELAY_URL).origin` (see relayOrigin).
+ */
+export const chatAuthMessage = (wallet: string, nonceHex: string, origin: string) => `${CHAT_AUTH_TAG}\nwallet: ${wallet}\nnonce: ${nonceHex}\nrelay: ${origin}`;
+/** The WebSocket origin of a relay URL (http becomes ws, https wss; path, query and trailing slash dropped); "" when unusable. Mirrors the relay's normalizeRelayOrigin. */
+export function relayOrigin(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    const scheme = u.protocol === "https:" || u.protocol === "wss:" ? "wss:" : u.protocol === "http:" || u.protocol === "ws:" ? "ws:" : "";
+    return scheme ? `${scheme}//${u.host}` : "";
+  } catch { return ""; }
+}
+/** The relay's per-socket sign-in challenge: 32 random bytes in hex. Anything else is not signed (a wallet popup would show the relay's own words). */
+export const validChatNonce = (n: unknown): n is string => typeof n === "string" && /^[0-9a-f]{64}$/.test(n);
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
-interface RelayLine { type: string; room?: string; id?: string; wallet?: string; who?: string; text?: string; side?: string; amount?: number; mode?: Mode; badges?: { holder?: boolean } | null; message?: string; code?: string; nonce?: string }
+/** A name from the relay is shown as a chat name, never as the app: "Onair" is reserved for the system lines made here. */
+const relayWho = (w: unknown): string => { const n = String(w ?? "").slice(0, 40); return /^\s*onair\s*$/i.test(n) ? "relay" : n; };
+interface RelayLine { type: string; room?: string; id?: string; wallet?: string; who?: string; text?: string; side?: string; amount?: number; mode?: Mode; badges?: { holder?: boolean } | null; message?: string; code?: string; nonce?: string; origin?: string }
 
 export class ChatClient {
   private ws?: WebSocket;
   private open = false;
   private nonce = "";
+  /** The relay's announced origin (hello); only trusted for the check that it is the one this client dialled. */
+  private announced = "";
   private authed?: string;
   private rooms = new Map<string, Emitter<ChatMsg>>();
   private queue: string[] = [];
@@ -253,19 +277,23 @@ export class ChatClient {
     try { m = JSON.parse(raw); } catch { return; }
     switch (m.type) {
       case "hello":
-        this.nonce = m.nonce ?? ""; this.open = true; this.backoff = 500;
+        this.nonce = validChatNonce(m.nonce) ? m.nonce : ""; this.announced = typeof m.origin === "string" ? m.origin : ""; this.open = true; this.backoff = 500;
         for (const r of this.rooms.keys()) this.ws!.send(JSON.stringify({ type: "join", room: r }));
         for (const s of this.queue.splice(0)) this.ws!.send(s);
         return;
-      case "authed": this.authed = m.wallet; this.nonce = m.nonce ?? ""; return;
+      case "authed": this.authed = m.wallet; this.nonce = validChatNonce(m.nonce) ? m.nonce : ""; return;
       case "msg": {
         const mine = !!m.wallet && m.wallet === this.signer.wallet();
-        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : String(m.who ?? ""), text: String(m.text ?? ""), kind: "msg", holder: !!m.badges?.holder });
+        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : relayWho(m.who), text: String(m.text ?? "").slice(0, 500), kind: "msg", holder: !!m.badges?.holder });
         return;
       }
       case "call": {
+        // A call line is the relay's word, not the chain's (RT-E-13): it shows only as plain chat text, never as call activity (the green
+        // YES / NO chip with an amount). Call activity comes from the indexer's CallPlaced events (services.ts), which the chain wrote.
+        const text = String(m.text ?? "").slice(0, 500);
+        if (!text) return;
         const mine = !!m.wallet && m.wallet === this.signer.wallet();
-        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : String(m.who ?? ""), text: "", kind: "call", side: m.side === "YES" ? "YES" : "NO", amount: Number(m.amount ?? 0), mode: m.mode });
+        this.rooms.get(m.room ?? "")?.emit({ id: String(m.id), who: mine ? "you" : relayWho(m.who), text, kind: "msg" });
         return;
       }
       case "system": this.system(m.room, String(m.text ?? "")); return;
@@ -295,7 +323,12 @@ export class ChatClient {
       if (this.authed !== wallet) {
         if (!this.signer.signMessage) { this.system(room, "This wallet cannot sign messages, so it cannot chat here"); return; }
         if (!this.open) await new Promise<void>((r, j) => { this.ensure(); const t0 = Date.now(); const w = setInterval(() => { if (this.open) { clearInterval(w); r(); } else if (Date.now() - t0 > 8000) { clearInterval(w); j(new Error("Chat is not reachable")); } }, 50); });
-        const sig = await this.signer.signMessage(new TextEncoder().encode(chatAuthMessage(wallet, this.nonce)));
+        if (!validChatNonce(this.nonce)) { this.system(room, "The chat server sent a sign-in challenge that does not look right, so nothing was signed"); return; }
+        // The signature names the relay this page dialled; a server that announces another origin is not that relay, so nothing is signed for it.
+        const origin = relayOrigin(this.url);
+        if (!origin) { this.system(room, "The chat address is not usable, so nothing was signed"); return; }
+        if (this.announced && this.announced !== origin) { this.system(room, "This chat server is not the one this page is set up for, so nothing was signed"); return; }
+        const sig = await this.signer.signMessage(new TextEncoder().encode(chatAuthMessage(wallet, this.nonce, origin)));
         this.raw({ type: "auth", wallet, sig: hex(sig) });
       }
       this.raw({ type: "msg", room, text, id: `c${++this.seq}` });

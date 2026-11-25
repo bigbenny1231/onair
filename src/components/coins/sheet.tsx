@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, useWallet } from "@/data";
+import { api, coinPx, coinPxFmt, coins, compact, fmt, money, pxPer1K, realModeLine, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -68,11 +68,11 @@ export function CoinBuy({ sym, focus, onBought, className }: { sym: string; focu
         {!newly.length && lvlAfter.next && <p className="mt-3 border-t border-line-1 pt-3 text-[12px] text-fg-3">Adds to your balance. {compact(Math.max(0, lvlAfter.next.hold - after))} more for {lvlAfter.next.tier}.</p>}
       </div>
 
-      <div className="mt-4"><HoldButton tone="primary" state={st} disabled={short || roundAmt <= 0}
-        onConfirm={async () => { setSt("pending"); await api.coins.buy({ sym, sol, mode }); setSt("done"); toast({ title: newly.length ? `You're a $${sym} ${lvlAfter.cur?.tier}` : `Bought ${compact(Math.round(q.tokens))} $${sym}`, body: newly.length ? `Unlocked: ${newly.map((p) => p.name.toLowerCase()).join(", ")}` : "Perks follow your balance", tone: "yes" }); onBought?.(lvlAfter.idx); setTimeout(() => setSt("idle"), 1600); }}>
+      <div className="mt-4"><HoldButton tone="primary" state={st} disabled={short || roundAmt <= 0 || q.tokens <= 0}
+        onConfirm={async () => { setSt("pending"); try { await api.coins.buy({ sym, sol, mode }); setSt("done"); toast({ title: newly.length ? `You're a $${sym} ${lvlAfter.cur?.tier}` : `Bought ${compact(Math.round(q.tokens))} $${sym}`, body: newly.length ? `Unlocked: ${newly.map((p) => p.name.toLowerCase()).join(", ")}` : "Perks follow your balance", tone: "yes" }); onBought?.(lvlAfter.idx); setTimeout(() => setSt("idle"), 1600); } catch (e) { setSt("idle"); toast({ title: "Couldn't buy", body: (e as Error).message, tone: "no" }); } }}>
         {short ? `Not enough ${mode === "play" ? "points" : "SOL"}` : `Hold to buy · ${money(roundAmt, mode)}`}
       </HoldButton></div>
-      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : "Real mode · devnet test SOL, no value"} · 1% creator fee · sell anytime</p>
+      <p className="mt-2.5 text-center text-[11.5px] text-fg-3">{mode === "play" ? "Play mode · free points, no cash value" : realModeLine} · 1% creator fee · sell anytime</p>
     </div>
   );
 }

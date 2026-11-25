@@ -12,12 +12,24 @@ export interface GatewayResult<T> {
   capped: boolean;
   costUsd: number;
   requestId: string | null;
+  /** The gateway answered with canned dry-run stub output: never act on it with a real chain adapter. */
+  dryRun?: boolean;
   error?: string;
 }
 
 export interface AiGateway {
   run<T>(job: string, input: unknown, opts?: { deadlineMs?: number; requestId?: string }): Promise<GatewayResult<T>>;
+  /** GET /v1/limits: the verdict frame bounds (min, max and the creator Grade M default). Undefined when the gateway cannot say. */
+  limits?(): Promise<VerdictFrameLimits | undefined>;
+  /** POST /v1/question_screen: the deterministic grader-phrase and injection screen (no model, free). Undefined when unreachable. */
+  questionScreen?(question: string, context?: string): Promise<QuestionScreenResult | undefined>;
 }
+
+export interface VerdictFrameLimits { min: number; max: number; defaultCreatorGradeM: number }
+export interface QuestionScreenResult { pass: boolean; reasons: string[]; matches?: unknown[] }
+
+/** The limits used when the gateway cannot be asked: the values of ai-gateway's VERDICT_FRAMES. */
+export const DEFAULT_FRAME_LIMITS: VerdictFrameLimits = { min: 2, max: 8, defaultCreatorGradeM: 6 };
 
 export class HttpGatewayClient implements AiGateway {
   constructor(
@@ -27,6 +39,37 @@ export class HttpGatewayClient implements AiGateway {
     private readonly slackMs = 2000,
     private readonly defaultTimeoutMs = 60_000,
   ) {}
+
+  private async getJson(path: string, init?: RequestInit): Promise<any | undefined> {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const res = await fetch(`${this.baseUrl.replace(/\/$/, "")}${path}`, {
+        ...init,
+        headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
+        signal: ctl.signal,
+      });
+      if (!res.ok) return undefined;
+      return await res.json();
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async limits(): Promise<VerdictFrameLimits | undefined> {
+    const b = await this.getJson("/v1/limits");
+    const v = b?.verdictFrames;
+    if (!v || ![v.min, v.max, v.defaultCreatorGradeM].every((n) => Number.isInteger(n)) || v.min < 1 || v.max < v.min) return undefined;
+    return { min: v.min, max: v.max, defaultCreatorGradeM: Math.min(Math.max(v.defaultCreatorGradeM, v.min), v.max) };
+  }
+
+  async questionScreen(question: string, context?: string): Promise<QuestionScreenResult | undefined> {
+    const b = await this.getJson("/v1/question_screen", { method: "POST", body: JSON.stringify({ question, context }) });
+    if (!b || typeof b.pass !== "boolean") return undefined;
+    return { pass: b.pass, reasons: Array.isArray(b.reasons) ? b.reasons.map(String) : [], matches: b.matches };
+  }
 
   async run<T>(job: string, input: unknown, opts: { deadlineMs?: number; requestId?: string } = {}): Promise<GatewayResult<T>> {
     const ctl = new AbortController();
@@ -47,6 +90,7 @@ export class HttpGatewayClient implements AiGateway {
         capped: Boolean(body.capped),
         costUsd: Number(body.costUsd ?? 0),
         requestId: body.requestId ?? null,
+        dryRun: Boolean(body.dryRun),
       };
     } catch (err) {
       return unavailable(err instanceof Error ? err.message : String(err));
@@ -58,4 +102,12 @@ export class HttpGatewayClient implements AiGateway {
 
 export function unavailable<T>(error: string): GatewayResult<T> {
   return { status: "unavailable", output: null, model: null, capped: false, costUsd: 0, requestId: null, error };
+}
+
+/**
+ * True when any of these results is dry-run stub output and the adapter writes to a real chain.
+ * Callers then treat the answer as unavailable (hold, or send the call to the staked panel).
+ */
+export function dryRunForRealChain(chain: { writesChain?: boolean }, ...results: GatewayResult<unknown>[]): boolean {
+  return chain.writesChain !== false && results.some((r) => r.dryRun === true);
 }

@@ -7,7 +7,7 @@ use anchor_lang::prelude::*;
 use anchor_lang::system_program;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 
-declare_id!("B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg");
+declare_id!("HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho");
 
 // Generated from idls/pm_amm_cpi.json, the subset of the upstream IDL we call (see
 // scripts/chain/trim_pm_amm_idl.py); idls/pm_amm.json is the full upstream IDL.
@@ -57,6 +57,42 @@ pub mod status {
 
 /// pm-AMM minimum duration is "end_ts > now + 300".
 pub const MIN_DURATION_SECS: i64 = 300;
+/// Audit r2 / P2-04: floor for the Oracle's first deposit: one whole PTS (6 decimals) in Play, 0.01 SOL in Real, so a
+/// market is never funded with dust (its depth, and the perp's oi_cap derived from it, would be set by the next LP).
+/// `MIN_SEED` is the Play floor; use `min_seed(mode)`.
+pub const MIN_SEED: u64 = 1_000_000;
+pub const MIN_SEED_REAL: u64 = 10_000_000;
+/// P2-09 / P2-04: the most Oracle liquidity a market can take when its funder is the creator rather than the Onair admin
+/// (the admin path is not capped here): 10,000 PTS in Play, 5 SOL in Real. Cumulative per market (`lp_deposited`).
+pub const MAX_CREATOR_SEED: u64 = 10_000_000_000;
+pub const MAX_CREATOR_SEED_REAL: u64 = 5_000_000_000;
+/// P2-08: a creator's seed price off 50% costs the Oracle about `d^2 * 70%` of the seed (d = |p - 0.5| * 2, measured
+/// on the real pm-AMM: 0.7% of the seed at the 55% edge); the creator pays that up front, so the in-band skew is no
+/// longer a transfer from the Oracle. In 1e-4 units of d^2.
+pub const SKEW_FEE_K_BPS: u128 = 7_000;
+
+/// NF-1 (P2-09 follow-up): a creator-funded market takes at most this many creator deposits (the first one is the seed)
+/// and only within `CREATOR_TOPUP_WINDOW_SECS` of creation, so a creator cannot hold a market open and top it up late.
+/// Every creator deposit also needs the pool price inside the seed band and pays the skew fee at that price. The admin
+/// path is unchanged.
+pub const MAX_CREATOR_DEPOSITS: u8 = 3;
+pub const CREATOR_TOPUP_WINDOW_SECS: i64 = 900;
+
+pub fn min_seed(mode: u8) -> u64 {
+    if mode == onair_core::constants::MODE_REAL { MIN_SEED_REAL } else { MIN_SEED }
+}
+pub fn max_creator_seed(mode: u8) -> u64 {
+    if mode == onair_core::constants::MODE_REAL { MAX_CREATOR_SEED_REAL } else { MAX_CREATOR_SEED }
+}
+/// P2-08: what the creator pays on the first Oracle deposit for a seed at `price_bps`: seed * (2|p - 0.5|)^2 * 70%.
+pub fn skew_fee(seed: u64, price_bps: u16) -> u64 {
+    let d = (price_bps as i64 - 5_000).unsigned_abs() as u128 * 2;
+    ((seed as u128) * d * d * SKEW_FEE_K_BPS / 1_000_000_000_000u128) as u64
+}
+/// RT-B-5: the seed price of a creator's market is bounded around 50% (the Oracle puts its liquidity in at that
+/// price, so a creator-chosen 1% would let an accomplice take the Oracle's liquidity). House creators set any price.
+pub const CREATOR_SEED_PRICE_MIN_BPS: u16 = 4_500;
+pub const CREATOR_SEED_PRICE_MAX_BPS: u16 = 5_500;
 /// Wave 1g: a void market refunds YES and NO at 0.5 each for at least this long after it voided (and ended)
 /// before its liquidity can be collected.
 pub const VOID_REFUND_SECS: i64 = 7 * 24 * 3600;
@@ -104,6 +140,20 @@ pub struct MarketLink {
     // ---- appended (wave 1g) ----
     /// When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at).
     pub void_at: i64,
+    // ---- appended (zero-residual round) ----
+    /// P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it).
+    pub seed_price_bps: u16,
+    /// P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'
+    /// refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it.
+    pub void_yes: u64,
+    pub void_no: u64,
+    // ---- appended (P2/P3 round 2) ----
+    /// NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most
+    /// `MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation.
+    pub creator_deposits: u8,
+    // ---- appended (R4, NF-E) ----
+    /// The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp.
+    pub is_house: bool,
 }
 
 impl MarketLink {
@@ -213,6 +263,45 @@ pub enum MarketsError {
     NotStale,
     #[msg("a verdict exists for this market; it resolves through resolve")]
     VerdictInFlight,
+    #[msg("create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market")]
+    FundingMissing,
+    #[msg("the void refund window has closed; the liquidity is collected from now")]
+    RefundWindowClosed,
+    #[msg("A creator's market must open at a seed price of 45% to 55% (house markets may set any price)")]
+    SeedPriceOutOfBand,
+    #[msg("a creator-funded market takes at most MAX_CREATOR_SEED of Oracle liquidity")]
+    SeedOverCap,
+    #[msg("this seed price needs the funder's collateral token account to pay the skew fee")]
+    SkewFeeMissing,
+    #[msg("only the market creator or the Onair admin may fund a market")]
+    NotFunder,
+    #[msg("a creator may top a market up only while the pool price is inside the 45% to 55% band")]
+    PoolPriceOutOfBand,
+    #[msg("a creator makes at most MAX_CREATOR_DEPOSITS deposits into a market")]
+    TooManyCreatorDeposits,
+    #[msg("a creator may top a market up only in the first minutes after it opens")]
+    TopupWindowClosed,
+}
+
+/// Audit PMP-1: pm-AMM lets anyone bootstrap and trade a pool the moment it exists, so a market must be funded
+/// by the Oracle in the very transaction that creates it: the next top-level instruction is this program's
+/// `deposit_liquidity` for this link, and this instruction itself runs at the top level.
+fn require_funded_next(ix_sysvar: &AccountInfo, link: &Pubkey, mode: u8) -> Result<()> {
+    use anchor_lang::compat::solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
+    let idx = load_current_index_checked(ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))? as usize;
+    let me = load_instruction_at_checked(idx, ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))?;
+    require_keys_eq!(me.program_id, crate::ID, MarketsError::FundingMissing);
+    let next = load_instruction_at_checked(idx + 1, ix_sysvar).map_err(|_| error!(MarketsError::FundingMissing))?;
+    let disc = <crate::instruction::DepositLiquidity as anchor_lang::Discriminator>::DISCRIMINATOR;
+    let amount = next.data.get(8..16).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(u64::from_le_bytes).unwrap_or(0);
+    require!(
+        next.program_id == crate::ID
+            && next.data.get(..8) == Some(disc)
+            && amount >= min_seed(mode)
+            && next.accounts.get(2).map(|a| a.pubkey) == Some(*link),
+        MarketsError::FundingMissing
+    );
+    Ok(())
 }
 
 /// onair_core Creator PDA of a creator wallet: the key a market's verdict is written under.
@@ -280,8 +369,9 @@ struct PmCpi<'info> {
 }
 
 impl<'info> PmCpi<'info> {
-    /// Withdraw the authority's whole LP position (if any) into lp_yes / lp_no.
-    fn withdraw_lp(&self, signer: &[&[&[u8]]]) -> Result<()> {
+    /// Withdraw the authority's whole LP position (if any) into lp_yes / lp_no. Returns the (YES, NO) it paid out
+    /// (measured as the balance change, so tokens already sitting in lp_yes / lp_no are not counted).
+    fn withdraw_lp(&self, signer: &[&[&[u8]]]) -> Result<(u64, u64)> {
         let shares = if self.lp_position.data_len() > 0 {
             let data = self.lp_position.try_borrow_data()?;
             let mut slice: &[u8] = &data;
@@ -290,8 +380,9 @@ impl<'info> PmCpi<'info> {
             0
         };
         if shares == 0 {
-            return Ok(());
+            return Ok((0, 0));
         }
+        let (y0, n0) = (token_amount(&self.lp_yes)?, token_amount(&self.lp_no)?);
         pm_amm::cpi::withdraw_liquidity(
             CpiContext::new_with_signer(
                 self.program.key(),
@@ -309,7 +400,8 @@ impl<'info> PmCpi<'info> {
                 signer,
             ),
             shares,
-        )
+        )?;
+        Ok((token_amount(&self.lp_yes)?.saturating_sub(y0), token_amount(&self.lp_no)?.saturating_sub(n0)))
     }
 
     /// Redeem `pairs` YES+NO from lp_yes / lp_no into the stage at 1 each.
@@ -460,6 +552,12 @@ pub mod onair_markets {
             );
         }
         require!(kind <= kind::SEASON, MarketsError::BadKind);
+        if !ctx.accounts.core_creator.is_house {
+            require!(
+                (CREATOR_SEED_PRICE_MIN_BPS..=CREATOR_SEED_PRICE_MAX_BPS).contains(&initial_price_bps),
+                MarketsError::SeedPriceOutOfBand
+            );
+        }
         require_keys_eq!(ctx.accounts.collateral_mint.key(), mode_mint(&ctx.accounts.core_config, mode)?, MarketsError::WrongMint);
         let (expected, _) = Pubkey::find_program_address(&[seeds::PM_MARKET, &market_id.to_le_bytes()], &pm_amm::ID);
         require_keys_eq!(ctx.accounts.pm_market.key(), expected, MarketsError::WrongPmMarket);
@@ -520,6 +618,9 @@ pub mod onair_markets {
         link.created_at = now;
         link.auth_bump = auth_bump;
         link.bump = ctx.bumps.link;
+        link.seed_price_bps = initial_price_bps;
+        link.is_house = ctx.accounts.core_creator.is_house;
+        require_funded_next(&ctx.accounts.instructions, &link.key(), mode)?;
         emit!(MarketCreated {
             link: link.key(),
             pm_market: pm_key,
@@ -539,9 +640,68 @@ pub mod onair_markets {
     /// into the market's stage account, then deposit as the market authority. The LP position
     /// belongs to the authority and comes back to the vault through `collect_liquidity`. Wave 1g: the amount
     /// is added to the market creator's onair_core exposure (so the creator needs a bond covering it).
+    /// P2-09: the funder (`admin` account, kept under that name for the IDL) is the market's creator or the Onair
+    /// admin, so a creator launches and funds a market alone. A creator-funded market is bounded three ways: the
+    /// allowance's `max_per_draw` (the draw below), `max_creator_seed` per market, and the creator's bond exposure.
+    /// P2-08: on the first deposit of a non-house creator's market the funder also pays the seed-skew fee
+    /// (`skew_fee`) from `payer_token` into the market's stage; collect_liquidity hands it to the Oracle vault.
     pub fn deposit_liquidity(ctx: Context<DepositLiquidity>, amount: u64) -> Result<()> {
         require!(amount > 0, MarketsError::ZeroAmount);
         require!(ctx.accounts.link.status == status::OPEN, MarketsError::NotOpen);
+        let funder = ctx.accounts.admin.key();
+        if funder != ctx.accounts.core_config.admin {
+            let link = &ctx.accounts.link;
+            require!(
+                link.lp_deposited.checked_add(amount).ok_or(MarketsError::Overflow)? <= max_creator_seed(link.mode),
+                MarketsError::SeedOverCap
+            );
+        }
+        let is_admin = funder == ctx.accounts.core_config.admin;
+        let is_house = ctx.accounts.core_creator.is_house;
+        // NF-1: a non-admin (creator) funder is held to the seed rules on EVERY deposit, not only the first: a bounded
+        // number of deposits inside a short window, the live pool price inside the seed band, and the skew fee on each
+        // deposit at the live price. pm-AMM scales a top-up to the current price, so without this a creator could push
+        // the pool away from 50% with an accomplice and then add large unpriced liquidity.
+        let mut price_bps = ctx.accounts.link.seed_price_bps;
+        if !is_admin {
+            let now = Clock::get()?.unix_timestamp;
+            let link = &ctx.accounts.link;
+            require!(link.creator_deposits < MAX_CREATOR_DEPOSITS, MarketsError::TooManyCreatorDeposits);
+            if link.lp_deposited > 0 {
+                require!(
+                    now <= link.created_at.checked_add(CREATOR_TOPUP_WINDOW_SECS).ok_or(MarketsError::Overflow)?,
+                    MarketsError::TopupWindowClosed
+                );
+                if !is_house {
+                    let pmk = &ctx.accounts.pm_market;
+                    let secs_left = pmk.end_ts.checked_sub(now).filter(|s| *s > 0).ok_or(MarketsError::PoolPriceOutOfBand)? as u64;
+                    let ppm = onair_math::perps::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, secs_left)
+                        .ok_or(MarketsError::PoolPriceOutOfBand)?;
+                    price_bps = (ppm / 100) as u16;
+                    require!(
+                        (CREATOR_SEED_PRICE_MIN_BPS..=CREATOR_SEED_PRICE_MAX_BPS).contains(&price_bps),
+                        MarketsError::PoolPriceOutOfBand
+                    );
+                }
+            }
+        }
+        if !is_house && (ctx.accounts.link.lp_deposited == 0 || !is_admin) {
+            let fee = skew_fee(amount, price_bps);
+            if fee > 0 {
+                let from = ctx.accounts.payer_token.as_ref().ok_or(MarketsError::SkewFeeMissing)?;
+                token::transfer(
+                    CpiContext::new(
+                        ctx.accounts.token_program.key(),
+                        Transfer {
+                            from: from.to_account_info(),
+                            to: ctx.accounts.stage.to_account_info(),
+                            authority: ctx.accounts.admin.to_account_info(),
+                        },
+                    ),
+                    fee,
+                )?;
+            }
+        }
         let grantee_bump = ctx.bumps.grantee_auth;
         let gsigner: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[grantee_bump]]];
         quorum_vaults::cpi::draw(
@@ -599,6 +759,9 @@ pub mod onair_markets {
         )?;
         let link = &mut ctx.accounts.link;
         link.lp_deposited = link.lp_deposited.checked_add(amount).ok_or(MarketsError::Overflow)?;
+        if !is_admin {
+            link.creator_deposits = link.creator_deposits.saturating_add(1);
+        }
         emit!(LiquidityDeposited { link: link.key(), amount, total: link.lp_deposited });
         Ok(())
     }
@@ -730,7 +893,13 @@ pub mod onair_markets {
             let now = Clock::get()?.unix_timestamp;
             require!(now >= a.link.end_ts, MarketsError::VoidBeforeEnd);
             require!(now >= a.link.refund_ends_at().ok_or(MarketsError::Overflow)?, MarketsError::RefundWindowOpen);
-            pm.withdraw_lp(signer)?;
+            let (lp_yes_out, lp_no_out) = pm.withdraw_lp(signer)?;
+            // P2-06: the void winner is decided by what the escrow received on purpose (the Oracle's LP tokens and
+            // the holders' refunds, counted in refund_void), so a token donated into lp_yes / lp_no cannot tilt it.
+            let link = &mut ctx.accounts.link;
+            link.void_yes = link.void_yes.checked_add(lp_yes_out).ok_or(MarketsError::Overflow)?;
+            link.void_no = link.void_no.checked_add(lp_no_out).ok_or(MarketsError::Overflow)?;
+            let (counted_yes, counted_no) = (link.void_yes, link.void_no);
             let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
             pm.redeem_pairs(signer, y.min(n))?;
             let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
@@ -739,7 +908,11 @@ pub mod onair_markets {
             // 0.5) is then worth at least 0.5, so refunds can never be paid out of the Oracle's stake, whichever
             // tokens a holder chose to refund. Late holders of the other side get 0 (they skipped the window).
             // With no excess (all paired), the side with more supply out, which leaves the least in pm-AMM.
-            let yes_wins = if y != n { y > n } else { mint_supply(&pm.yes_mint)? >= mint_supply(&pm.no_mint)? };
+            let yes_wins = if counted_yes != counted_no {
+                counted_yes > counted_no
+            } else {
+                mint_supply(&pm.yes_mint)? >= mint_supply(&pm.no_mint)?
+            };
             let side = if yes_wins { pm_amm::types::Side::Yes } else { pm_amm::types::Side::No };
             pm.resolve(signer, side)?;
             if y > 0 || n > 0 {
@@ -822,55 +995,86 @@ pub mod onair_markets {
     /// of trading (pm-AMM refuses swaps after end_ts) until the liquidity is collected, at least
     /// `VOID_REFUND_SECS` after the void. Permissionless for the holder's own tokens.
     pub fn refund_void(ctx: Context<RefundVoid>, yes: u64, no: u64) -> Result<()> {
-        let a = &ctx.accounts;
-        require!(a.link.status == status::VOID, MarketsError::NotResolved);
-        require!(Clock::get()?.unix_timestamp >= a.link.end_ts, MarketsError::VoidBeforeEnd);
-        let total = yes.checked_add(no).ok_or(MarketsError::Overflow)?;
-        require!(total > 0, MarketsError::ZeroAmount);
-        check_pm_keys(&a.pm_market, &a.yes_mint.key(), &a.no_mint.key(), &a.pm_vault.key())?;
-        let pm_key = a.pm_market.key();
-        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[a.link.auth_bump]]];
-        let pm = PmCpi {
-            program: a.pm_amm_program.to_account_info(),
-            authority: a.authority.to_account_info(),
-            market: a.pm_market.to_account_info(),
-            collateral_mint: a.collateral_mint.to_account_info(),
-            yes_mint: a.yes_mint.to_account_info(),
-            no_mint: a.no_mint.to_account_info(),
-            vault: a.pm_vault.to_account_info(),
-            lp_position: a.lp_position.to_account_info(),
-            lp_yes: a.lp_yes.to_account_info(),
-            lp_no: a.lp_no.to_account_info(),
-            stage: a.stage.to_account_info(),
-            token_program: a.token_program.to_account_info(),
-        };
-        pm.withdraw_lp(signer)?;
-        let tp = a.token_program.key();
-        let holder = a.holder.to_account_info();
-        for (amount, from, to) in [(yes, &a.holder_yes, &pm.lp_yes), (no, &a.holder_no, &pm.lp_no)] {
-            if amount == 0 {
-                continue;
+        let (lp_yes_out, lp_no_out, payout) = {
+            let a = &ctx.accounts;
+            require!(a.link.status == status::VOID, MarketsError::NotResolved);
+            let now = Clock::get()?.unix_timestamp;
+            require!(now >= a.link.end_ts, MarketsError::VoidBeforeEnd);
+            // Audit PMP-5: refunds and the collection never overlap (refund_void runs only before `refund_ends_at`,
+            // collect_liquidity only from it), so nobody can change the escrow's composition, which decides the void
+            // winner, in the collect transaction.
+            require!(now < a.link.refund_ends_at().ok_or(MarketsError::Overflow)?, MarketsError::RefundWindowClosed);
+            let total = yes.checked_add(no).ok_or(MarketsError::Overflow)?;
+            require!(total > 0, MarketsError::ZeroAmount);
+            check_pm_keys(&a.pm_market, &a.yes_mint.key(), &a.no_mint.key(), &a.pm_vault.key())?;
+            let pm_key = a.pm_market.key();
+            let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[a.link.auth_bump]]];
+            let pm = PmCpi {
+                program: a.pm_amm_program.to_account_info(),
+                authority: a.authority.to_account_info(),
+                market: a.pm_market.to_account_info(),
+                collateral_mint: a.collateral_mint.to_account_info(),
+                yes_mint: a.yes_mint.to_account_info(),
+                no_mint: a.no_mint.to_account_info(),
+                vault: a.pm_vault.to_account_info(),
+                lp_position: a.lp_position.to_account_info(),
+                lp_yes: a.lp_yes.to_account_info(),
+                lp_no: a.lp_no.to_account_info(),
+                stage: a.stage.to_account_info(),
+                token_program: a.token_program.to_account_info(),
+            };
+            let (lp_yes_out, lp_no_out) = pm.withdraw_lp(signer)?;
+            let tp = a.token_program.key();
+            let holder = a.holder.to_account_info();
+            for (amount, from, to) in [(yes, &a.holder_yes, &pm.lp_yes), (no, &a.holder_no, &pm.lp_no)] {
+                if amount == 0 {
+                    continue;
+                }
+                let from = from.as_ref().ok_or(MarketsError::WrongTokenAccount)?;
+                token::transfer(
+                    CpiContext::new(tp, Transfer { from: from.to_account_info(), to: to.clone(), authority: holder.clone() }),
+                    amount,
+                )?;
             }
-            let from = from.as_ref().ok_or(MarketsError::WrongTokenAccount)?;
-            token::transfer(
-                CpiContext::new(tp, Transfer { from: from.to_account_info(), to: to.clone(), authority: holder.clone() }),
-                amount,
+            let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
+            pm.redeem_pairs(signer, y.min(n))?;
+            let payout = total / 2;
+            require!(token_amount(&pm.stage)? >= payout, MarketsError::RefundNotReady);
+            auth_transfer(
+                &a.token_program,
+                pm.stage.clone(),
+                a.holder_collateral.to_account_info(),
+                pm.authority.clone(),
+                signer,
+                payout,
             )?;
-        }
-        let (y, n) = (token_amount(&pm.lp_yes)?, token_amount(&pm.lp_no)?);
-        pm.redeem_pairs(signer, y.min(n))?;
-        let payout = total / 2;
-        require!(token_amount(&pm.stage)? >= payout, MarketsError::RefundNotReady);
-        auth_transfer(
-            &a.token_program,
-            pm.stage.clone(),
-            a.holder_collateral.to_account_info(),
-            pm.authority.clone(),
-            signer,
-            payout,
-        )?;
-        emit!(VoidRefunded { link: a.link.key(), holder: a.holder.key(), yes, no, payout });
+            (lp_yes_out, lp_no_out, payout)
+        };
+        // P2-06: count what the escrow received on purpose (the Oracle's LP tokens and this refund), never donations
+        let link = &mut ctx.accounts.link;
+        link.void_yes = link.void_yes.checked_add(lp_yes_out).and_then(|v| v.checked_add(yes)).ok_or(MarketsError::Overflow)?;
+        link.void_no = link.void_no.checked_add(lp_no_out).and_then(|v| v.checked_add(no)).ok_or(MarketsError::Overflow)?;
+        emit!(VoidRefunded { link: link.key(), holder: ctx.accounts.holder.key(), yes, no, payout });
         Ok(())
+    }
+
+    /// Audit PMP-8: after the liquidity is collected, whatever the market authority PDA still holds above its
+    /// rent-exempt minimum (the unspent Metaplex allowance) goes back to the market creator who paid it.
+    /// Permissionless.
+    pub fn sweep_authority(ctx: Context<SweepAuthority>) -> Result<()> {
+        let floor = Rent::get()?.minimum_balance(0);
+        let excess = ctx.accounts.authority.lamports().saturating_sub(floor);
+        require!(excess > 0, MarketsError::NothingToRoute);
+        let pm_key = ctx.accounts.link.pm_market;
+        let signer: &[&[&[u8]]] = &[&[seeds::AUTH, pm_key.as_ref(), &[ctx.accounts.link.auth_bump]]];
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.system_program.key(),
+                system_program::Transfer { from: ctx.accounts.authority.to_account_info(), to: ctx.accounts.creator.to_account_info() },
+                signer,
+            ),
+            excess,
+        )
     }
 
     /// Wave 1g: an open market with no verdict at all `MARKET_STALE_SECS` after its end voids, so its
@@ -939,11 +1143,15 @@ pub struct CreateMarket<'info> {
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
     pub rent: Sysvar<'info, Rent>,
+    /// CHECK: the instructions sysvar (audit PMP-1: create_market must be followed by the Oracle deposit).
+    #[account(address = anchor_lang::compat::solana_instructions_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
 pub struct DepositLiquidity<'info> {
-    #[account(mut, address = core_config.admin @ MarketsError::NotAdmin)]
+    /// P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility).
+    #[account(mut, constraint = admin.key() == link.creator || admin.key() == core_config.admin @ MarketsError::NotFunder)]
     pub admin: Signer<'info>,
     #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
     pub core_config: Box<Account<'info, CoreConfig>>,
@@ -985,6 +1193,9 @@ pub struct DepositLiquidity<'info> {
     #[account(seeds = [seeds::CALLER_AUTH], bump)]
     pub caller_auth: UncheckedAccount<'info>,
     pub onair_core_program: Program<'info, onair_core::program::OnairCore>,
+    /// P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0).
+    #[account(mut, token::mint = link.mint, token::authority = admin)]
+    pub payer_token: Option<Box<Account<'info, TokenAccount>>>,
 }
 
 #[derive(Accounts)]
@@ -1103,7 +1314,7 @@ pub struct CollectLiquidity<'info> {
 pub struct RefundVoid<'info> {
     #[account(mut)]
     pub holder: Signer<'info>,
-    #[account(has_one = pm_market, has_one = authority, has_one = stage)]
+    #[account(mut, has_one = pm_market, has_one = authority, has_one = stage)]
     pub link: Box<Account<'info, MarketLink>>,
     /// CHECK: market authority PDA, matched to link.authority.
     #[account(mut)]
@@ -1144,6 +1355,19 @@ pub struct RefundVoid<'info> {
     pub pm_amm_program: Program<'info, PmAmm>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct SweepAuthority<'info> {
+    #[account(has_one = authority, constraint = link.status == status::COLLECTED @ MarketsError::NotResolved)]
+    pub link: Box<Account<'info, MarketLink>>,
+    /// CHECK: market authority PDA, matched to link.authority.
+    #[account(mut)]
+    pub authority: SystemAccount<'info>,
+    /// CHECK: the market creator's wallet, matched to the link.
+    #[account(mut, address = link.creator @ MarketsError::WrongTokenAccount)]
+    pub creator: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

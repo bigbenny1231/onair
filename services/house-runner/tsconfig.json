@@ -15,5 +15,7 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  // this test drives the real services/ai-gateway Attestor (a sibling package with its own compiler options); vitest runs it, tsc does not check it
+  "exclude": ["test/fin2-attest-cache.test.ts"]
 }

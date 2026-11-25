@@ -36,3 +36,15 @@ export function oiRoom(m: { oiCap: bigint; oiLong: bigint; oiShort: bigint }, ye
   };
   return { long: side("LONG", m.oiLong), short: side("SHORT", m.oiShort) };
 }
+
+/**
+ * fin-chain: whether `wallet` may list a perp on this market from the app (the program's create_market creator path): it is the market's
+ * creator, it funded the market itself (`creatorDeposits > 0`; admin-funded and house markets are listed by Onair) and the market is open.
+ * Gives the reason it may not, or undefined.
+ */
+export function creatorPerpListable(link: { creator: string; creatorDeposits: number; lpDeposited: bigint; status: number }, wallet: string): "not-creator" | "not-creator-funded" | "not-open" | undefined {
+  if (link.creator !== wallet) return "not-creator";
+  if (link.creatorDeposits === 0 || link.lpDeposited === 0n) return "not-creator-funded";
+  if (link.status !== 0) return "not-open";
+  return undefined;
+}

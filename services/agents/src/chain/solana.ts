@@ -24,6 +24,7 @@ import { DEFAULT_PUBKEY, fromHex, pubkeyBytes } from "./idl-codec.ts";
 import { ChainError, OUTCOME, OnairClient, VERDICT_STATUS, signerFromEd25519, type ProgramIds } from "./onair-client.ts";
 import { bondShortMessage, OnairIx } from "./onair-ix.ts";
 import type { AgentKey } from "../keys.js";
+import type { MintStatus } from "../studio.js";
 import {
   MODE_CODE,
   VAULT_KIND_CODE,
@@ -43,6 +44,12 @@ import {
 const ACTION = { TRANSFER: 0, UNPAUSE: 1, MARK_NAV: 2, SET_ALLOWANCE: 3 } as const;
 const PANEL_REVIEW = 0;
 const GRADE_M = 3;
+
+/** The Oracle vault's withdraw_liquidity move: executed as the permissionless collect_liquidity crank of the named market link. */
+function isCollect(vault: VaultKind, move: VaultMoveWire): boolean {
+  const m = move.params?.market;
+  return vault === "oracle" && move.action === "withdraw_liquidity" && typeof m === "string" && m.length >= 32;
+}
 
 export class UnsupportedMove extends Error {
   constructor(message: string) {
@@ -92,7 +99,7 @@ export function moveToProposal(
   vault: VaultKind,
   move: VaultMoveWire,
   ids: { onair_calls: string; onair_perps: string },
-  allowance: { max_per_draw: bigint; max_outstanding: bigint } | null,
+  allowance: { max_per_draw: bigint; max_outstanding: bigint; outstanding?: bigint } | null,
 ): ProposalArgs {
   const amount = u64(move.amount, "amount");
   switch (move.action) {
@@ -104,10 +111,16 @@ export function moveToProposal(
     }
     case "raise_reserve_cap":
     case "lower_reserve_cap": {
-      // The allowance is per grantee program, so a market's cap moves the Tempo allowance as a whole.
+      // set_allowance overwrites ONE allowance per grantee program (all Tempo markets share it), so a
+      // market's cap must move the program-wide allowance by the change in that market's cap, never replace it.
+      // `amount` is the size of the step (cap change). Without an existing allowance the cap is the whole allowance.
       const cap = u64(move.params.cap, "params.cap");
-      const perDraw = allowance ? (allowance.max_per_draw < cap ? allowance.max_per_draw : cap) : cap;
-      return { actionKind: ACTION.SET_ALLOWANCE, amount: perDraw, target: ids.onair_perps, param: cap, adjust: 0n };
+      if (!allowance) return { actionKind: ACTION.SET_ALLOWANCE, amount: cap, target: ids.onair_perps, param: cap, adjust: 0n };
+      const raise = move.action === "raise_reserve_cap";
+      let total = raise ? allowance.max_outstanding + amount : allowance.max_outstanding > amount ? allowance.max_outstanding - amount : 0n;
+      // Never below what is already drawn against it.
+      if (allowance.outstanding !== undefined && total < allowance.outstanding) total = allowance.outstanding;
+      return { actionKind: ACTION.SET_ALLOWANCE, amount: allowance.max_per_draw, target: ids.onair_perps, param: total, adjust: 0n };
     }
     case "deposit_liquidity":
     case "release_milestone": {
@@ -158,11 +171,59 @@ export class SolanaChainAdapter implements ChainAdapter {
     return { bonded, excluded: !!x && x.owner === this.client.ids.onair_core };
   }
 
+  /**
+   * What the chain says about a mint someone asks the screener to attest: a token mint already at that address, a registered
+   * Coin, or the current Screening attestation (creator, expiry, used). A fresh register_coin mint has none of the three.
+   */
+  async mintStatus(mint: string): Promise<MintStatus> {
+    const [scrAddr, coinAddr] = await Promise.all([
+      this.client.pda("onair_coins", ["screening", pubkeyBytes(mint)]),
+      this.client.pda("onair_coins", ["coin", pubkeyBytes(mint)]),
+    ]);
+    const [raw, hasScr, hasCoin] = await Promise.all([
+      this.client.fetchRaw(mint),
+      this.client.existsOwned("onair_coins", scrAddr),
+      this.client.existsOwned("onair_coins", coinAddr),
+    ]);
+    const coin = hasCoin ? await this.client.account<{ creator: unknown }>("onair_coins", coinAddr, "Coin") : null;
+    const scr = hasScr ? await this.client.account<{ creator: unknown; expires_at: unknown; used: unknown }>("onair_coins", scrAddr, "Screening") : null;
+    return {
+      exists: !!raw && raw.owner !== "11111111111111111111111111111111",
+      coinCreator: coin ? String(coin.creator) : null,
+      screening: scr ? { creator: String(scr.creator), expiresAtS: Number(scr.expires_at), used: Boolean(scr.used) } : null,
+    };
+  }
+
   /** The kit signer for the key that signed the intent (it also pays the fee). */
   private signer(intent: SignedIntent) {
     const k = this.keys.get(intent.signer);
     if (!k) throw new Error(`no agent key ${intent.signer} loaded`);
     return signerFromEd25519(k.address, (m) => k.sign(m));
+  }
+
+  async committedFrameRoot(subject: string): Promise<string | null> {
+    const creator = await this.client.subjectCreator(subject);
+    const acc = await this.client.account<{ root: Uint8Array | number[] }>("onair_proof", await this.client.pdas.proof.frames(creator, subject), "FrameRoot");
+    return acc ? Buffer.from(acc.root as Uint8Array).toString("hex") : null;
+  }
+
+  async committedFrameCount(subject: string): Promise<number | null> {
+    const creator = await this.client.subjectCreator(subject);
+    const acc = await this.client.account<{ frame_count?: number | bigint; frameCount?: number | bigint }>("onair_proof", await this.client.pdas.proof.frames(creator, subject), "FrameRoot");
+    const n = acc ? (acc.frame_count ?? acc.frameCount) : undefined;
+    return n === undefined ? null : Number(n);
+  }
+
+  /** Same mapping the proposal uses, without the chain: tells the agent a move can never execute before it is reviewed. */
+  unsupportedMove(vault: VaultKind, move: VaultMoveWire): string | null {
+    if (isCollect(vault, move)) return null;
+    try {
+      moveToProposal(vault, move, this.client.ids, { max_per_draw: 0n, max_outstanding: 0n });
+      return null;
+    } catch (e) {
+      if (e instanceof UnsupportedMove) return e.message;
+      throw e;
+    }
   }
 
   async seedCall(args: SeedArgs, _intent: SignedIntent): Promise<TxResult> {
@@ -247,6 +308,8 @@ export class SolanaChainAdapter implements ChainAdapter {
       approved: args.passed,
       riskFlags: 0,
       metaHash: args.metaHash ? hash32(args.metaHash, "metaHash") : new Uint8Array(32),
+      // a passing attestation needs a non-zero content hash (ContentMismatch otherwise at register); nothing fetched = nothing bound
+      contentHash: args.contentHash ? hash32(args.contentHash, "contentHash") : undefined,
       rationaleHash: hash32(args.resultHash, "resultHash"),
       ttlSecs: this.ttl,
     });
@@ -256,10 +319,18 @@ export class SolanaChainAdapter implements ChainAdapter {
 
   async proposeMove(args: ProposeArgs, intent: SignedIntent): Promise<TxResult & { proposalId: string }> {
     const signer = this.signer(intent);
+    if (isCollect(args.vault, args.move)) {
+      // The Oracle's "withdrawal" is the permissionless collect_liquidity crank: the market's liquidity goes back to the Oracle vault in one
+      // transaction, so there is no proposal to approve (approveMove answers the same transaction).
+      const link = String(args.move.params.market);
+      const ix = await this.ixs.collectLiquidity({ cranker: signer, link });
+      const r = await this.client.send([ix], { payer: signer });
+      return { signature: r.signature, slot: Number(r.slot), proposalId: `collect:${r.signature}` };
+    }
     const vault = await this.client.pdas.vaults.vault(VAULT_KIND_CODE[args.vault], MODE_CODE[args.mode]);
     const grantee = args.move.action === "set_seed_size" ? this.client.ids.onair_calls : /reserve_cap$/.test(args.move.action) ? this.client.ids.onair_perps : null;
     const allowance = grantee
-      ? await this.client.account<{ max_per_draw: bigint; max_outstanding: bigint }>("quorum_vaults", await this.client.pdas.vaults.allowance(vault, grantee), "Allowance")
+      ? await this.client.account<{ max_per_draw: bigint; max_outstanding: bigint; outstanding: bigint }>("quorum_vaults", await this.client.pdas.vaults.allowance(vault, grantee), "Allowance")
       : null;
     const p = moveToProposal(args.vault, args.move, this.client.ids, allowance);
     // Wave 1g: liquidity counts against the market creator's core bond (125% of it at the 80% cap). Check before
@@ -277,6 +348,7 @@ export class SolanaChainAdapter implements ChainAdapter {
   }
 
   async approveMove(args: ApproveArgs, intent: SignedIntent): Promise<TxResult> {
+    if (args.proposalId.startsWith("collect:")) return { signature: args.proposalId.slice("collect:".length), slot: 0 };
     const signer = this.signer(intent);
     const vault = await this.client.pdas.vaults.vault(VAULT_KIND_CODE[args.vault], MODE_CODE[args.mode]);
     const ix = await this.ixs.approve({ signer, vault, id: BigInt(args.proposalId) });

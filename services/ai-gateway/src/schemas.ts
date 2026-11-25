@@ -39,6 +39,12 @@ const RISK_FLAGS_COIN = [
 ];
 const RISK_FLAGS_QUESTION = ["ambiguous", "unresolvable", "subjective", "harmful", "insider_info", "too_long_window", "other"];
 
+/**
+ * P4-09: frames per verdict call. Creator-authored Grade M calls (a moment on a stream the creator picked) get more evidence than the 2 to 4 of
+ * the first version: up to 8, 6 by default. The per-call cost cap (budgets.perCallMaxUsd) still bounds every call.
+ */
+export const VERDICT_FRAMES = { min: 2, max: 8, defaultCreatorGradeM: 6 } as const;
+
 const verdictOut = obj({
   outcome: { type: "string", enum: ["yes", "no", "unclear"] },
   confidence: { type: "number", minimum: 0, maximum: 1 },
@@ -49,7 +55,7 @@ const verdictIn = obj(
   {
     subject: str(64),
     question: str(300),
-    frames: { type: "array", items: image, minItems: 2, maxItems: 4 },
+    frames: { type: "array", items: image, minItems: VERDICT_FRAMES.min, maxItems: VERDICT_FRAMES.max },
     context: str(500),
   },
   ["subject", "question", "frames"],
@@ -126,6 +132,10 @@ export const SCHEMAS: Record<JobName, JobSchemas> = {
         description: str(1000),
         creator: str(64),
         links: strArr(5, 200),
+        /** What the coin will register with: the metadata URI, the JSON fetched from it (as text) and its image. */
+        uri: str(200),
+        metadata: str(4000),
+        image: image,
         deterministic: freeObj,
       },
       ["mint", "name", "symbol", "creator"],
@@ -142,10 +152,11 @@ export const SCHEMAS: Record<JobName, JobSchemas> = {
         gameId: str(64),
         fen: { type: "string", minLength: 10, maxLength: 100 },
         side: { type: "string", enum: ["white", "black"] },
-        legalMoves: { type: "array", items: str(8), minItems: 1, maxItems: 256 },
-        history: strArr(600, 8),
+        legalMoves: { type: "array", items: str(8), minItems: 0, maxItems: 256 },
+        history: strArr(1000, 8),
       },
-      ["gameId", "fen", "side", "legalMoves"],
+      // legalMoves, side and gameId are ignored: the gateway derives them from the FEN and the move list (P4-01).
+      ["fen"],
     ),
     output: obj({ move: str(8), comment: str(80) }),
   },
@@ -228,8 +239,9 @@ export function toWireSchema(schema: Schema): Schema {
 export function semanticCheck(job: JobName, input: any, output: any): string | null {
   if (job === "coach_pick" && !input.cards.includes(output.card)) return `card ${output.card} is not one of the offered cards`;
   if (job === "headline_chess" && !input.legalMoves.includes(output.move)) return `move ${output.move} is not legal`;
-  if (job === "vault_review" && output.approve && output.riskFlags.includes("exceeds_policy")) {
-    return "approval contradicts an exceeds_policy flag";
+  // An approval may not carry any risk flag: a reviewer that names a concern has not cleared the move.
+  if (job === "vault_review" && output.approve && output.riskFlags.length > 0) {
+    return `approval contradicts risk flags: ${output.riskFlags.join(",")}`;
   }
   return null;
 }

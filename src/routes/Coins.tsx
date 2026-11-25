@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Icon } from "@/components/icons";
@@ -9,6 +9,7 @@ import { CurveChart } from "@/components/charts/CurveChart";
 import { Bar, Button, Chip, Micro, Segmented, Stat } from "@/components/ui";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { Page, PageHead } from "@/components/layout/Shell";
+import { NotFound } from "@/components/layout/NotFound";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -41,8 +42,12 @@ export default function Coins() {
 }
 
 export function CoinDetail() {
-  const { sym = "NOVA" } = useParams();
-  const c = coins.find((x) => x.sym === sym) ?? coins[0];
+  const { sym } = useParams();
+  const c = coins.find((x) => x.sym === sym);
+  return c ? <CoinView c={c} /> : <NotFound what="Show Coin" back="/coins" label="Show Coins" />;
+}
+
+function CoinView({ c }: { c: Coin }) {
   const v = useShowCoin(c.sym)!;
   const { cr, held, lvl, mode } = v;
   const s = v.stream;
@@ -93,6 +98,8 @@ export function CoinDetail() {
         </div>
       </div>
 
+      <ScreeningBanner sym={c.sym} />
+
       {/* 2 — what you get + how to buy */}
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <section className="surface rounded-[24px] p-5 md:p-6">
@@ -127,7 +134,7 @@ export function CoinDetail() {
       <div className="mt-4 grid grid-cols-1 gap-6 md:mt-6 lg:grid-cols-2">
         <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "votes" && "hidden md:block")}>
           <h2 className="flex items-center gap-2 text-h3"><Icon name="vote" size={17} className="text-play" />Holder votes</h2><p className="mt-1 text-[13px] text-fg-3">Voters and up decide. Passing votes can spawn new markets on stream.</p>
-          <div className="mt-4 space-y-5">{c.votes.map((v) => <VoteRow key={v.id} v={v} />)}</div>
+          <div className="mt-4 space-y-5">{c.votes.map((v) => <VoteRow key={v.id} v={v} sym={c.sym} />)}</div>
         </section>
         <div className="space-y-6 max-md:space-y-0">
           {c.fund && <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "fund" && "hidden md:block")}>
@@ -136,6 +143,7 @@ export function CoinDetail() {
             <div className="num mt-3 text-[30px] font-semibold tracking-[-0.03em]">{money(mode === "play" ? c.fund.raised * 100 : c.fund.raised, mode)} <span className="text-[14px] text-fg-3">of {money(mode === "play" ? c.fund.goal * 100 : c.fund.goal, mode)}</span></div>
             <Bar value={(c.fund.raised / c.fund.goal) * 100} color="#23e5a1" className="mt-3 h-2" />
             <p className="mt-2 text-[12.5px] text-fg-3">{fmt(c.fund.backers)} backers · held in on-chain escrow, released when holders approve each milestone.</p>
+            {c.fund.chain && <FundActions sym={c.sym} fund={c.fund} />}
           </section>}
           <section className={cn("surface rounded-[24px] p-5 md:p-6", sec !== "holders" && "hidden md:block")}>
             <h2 className="text-h3">Top holders</h2>
@@ -147,19 +155,81 @@ export function CoinDetail() {
   );
 }
 
-function VoteRow({ v }: { v: Coin["votes"][number] }) {
-  const [mine, setMine] = useState<number | null>(null);
+function VoteRow({ v, sym }: { v: Coin["votes"][number]; sym: string }) {
+  const [mine, setMine] = useState<number | null>(v.chain?.mine?.option ?? null);
+  const [busy, setBusy] = useState(false);
   const toast = useUI((s) => s.toast);
-  const split = mine === null ? v.split : mine === 0 ? Math.min(99, v.split + 1) : Math.max(1, v.split - 1);
+  const mode = useUI((s) => s.mode);
+  // On chain the split is the real tally (locked tokens); the sample nudge only applies to the demo
+  const split = v.chain || mine === null ? v.split : mine === 0 ? Math.min(99, v.split + 1) : Math.max(1, v.split - 1);
+  const chain = v.chain;
+  const cast = async (i: 0 | 1, o: string) => {
+    if (!chain) { setMine(i); toast({ title: `Voted "${o}"`, body: "Weighted by your holdings", tone: "neutral" }); return; }
+    if (busy || !api.coins.castVote) return;
+    setBusy(true);
+    try { const r = await api.coins.castVote({ sym, voteId: v.id, option: i, mode }); setMine(i); toast({ title: `Voted "${o}"`, body: `${fmt(r.locked)} $${sym} locked until the vote ends`, tone: "neutral" }); }
+    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  };
+  const act = async (f: () => Promise<unknown>, done: string) => { if (busy) return; setBusy(true); try { await f(); toast({ title: done, tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(false); };
+  const settle = async () => {
+    if (busy || !api.coins.settleVote) return;
+    setBusy(true);
+    try { await api.coins.settleVote({ sym, voteId: v.id, mode }); toast({ title: chain?.open ? "Vote settled" : "Tokens unlocked", tone: "neutral" }); }
+    catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
+    setBusy(false);
+  };
   return (
     <div>
-      <div className="flex items-start justify-between gap-3"><div className="text-[14.5px] font-semibold">{v.q}</div><span className="shrink-0 text-[12px] text-fg-3">{v.endsIn} left</span></div>
+      <div className="flex items-start justify-between gap-3"><div className="text-[14.5px] font-semibold">{v.q}</div><span className="shrink-0 text-[12px] text-fg-3">{chain && !chain.open ? v.endsIn : `${v.endsIn} left`}</span></div>
       <div className="mt-2 flex h-2 gap-1"><motion.span className="rounded-full bg-fg-1" animate={{ flexGrow: split }} style={{ flexBasis: 0 }} transition={spring.smooth} /><motion.span className="rounded-full bg-white/15" animate={{ flexGrow: 100 - split }} style={{ flexBasis: 0 }} transition={spring.smooth} /></div>
       <div className="num mt-1 flex justify-between text-[11.5px] text-fg-3"><span>{v.options[0]} {split}%</span><span>{100 - split}% {v.options[1]}</span></div>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        {v.options.map((o, i) => <Button key={o} size="sm" variant={mine === i ? "primary" : "secondary"} onClick={() => { setMine(i); toast({ title: `Voted "${o}"`, body: "Weighted by your holdings", tone: "neutral" }); }}>{mine === i && <Icon name="check" size={13} />}{o}</Button>)}
+        {(!chain || chain.open) && v.options.map((o, i) => <Button key={o} size="sm" variant={mine === i ? "primary" : "secondary"} disabled={busy || (!!chain && mine !== null && mine !== i)} onClick={() => void cast(i as 0 | 1, o)}>{mine === i && <Icon name="check" size={13} />}{o}</Button>)}
+        {chain && (chain.canExecute || chain.mine?.canUnlock) && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void settle()}>{chain.open ? "Settle vote" : "Unlock tokens"}</Button>}
+        {chain?.spend?.canPay && api.coins.payoutSpend && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.payoutSpend!({ sym, voteId: v.id, mode }), "Paid out")}>Pay out</Button>}
+        {chain?.spend?.canVeto && api.coins.vetoVote && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(() => api.coins.vetoVote!({ sym, voteId: v.id, mode }), "Veto staked")}>{chain.spend.vetoStaked ? "Add to veto" : "Veto"}</Button>}
+        {chain?.spend?.vetoStaked && api.coins.releaseVeto && <Button size="sm" variant="secondary" disabled={busy || !chain.spend.canReleaseVeto} onClick={() => void act(() => api.coins.releaseVeto!({ sym, voteId: v.id, mode }), "Veto stake returned")}>{chain.spend.canReleaseVeto ? "Release veto stake" : "Veto stake locked"}</Button>}
+        {chain?.spend?.canVeto && chain.spend.timelockEndsAt ? <span className="text-[12px] text-fg-3">veto window ends in {Math.max(1, Math.ceil((chain.spend.timelockEndsAt - Date.now()) / 3_600_000))} h</span> : null}
+        {chain?.spend?.canVeto && chain.spend.vetoWhileOpen ? <span className="text-[12px] text-fg-3">{chain.spend.vetoDoubles === false ? "a veto now counts once (last 5 minutes)" : "a veto now counts double"}</span> : null}
         {v.spawnsMarket && <Chip className="h-6"><Icon name="spark" size={11} />Spawns a market</Chip>}
       </div>
     </div>
+  );
+}
+
+/** On chain: back the fund, or take a failed fund's share back (same button style as the vote row). */
+function FundActions({ sym, fund }: { sym: string; fund: NonNullable<Coin["fund"]> }) {
+  const mode = useUI((st) => st.mode); const toast = useUI((st) => st.toast);
+  const [busy, setBusy] = useState(false);
+  const ch = fund.chain!;
+  const amount = mode === "play" ? 100 : 0.1;
+  const run = async (f: () => Promise<unknown>, done: string) => { if (busy) return; setBusy(true); try { await f(); toast({ title: done, tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } setBusy(false); };
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      {ch.canBack && api.coins.backFund && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.backFund!({ sym, fundId: ch.id, amount, mode }), `Backed with ${money(amount, mode)}`)}>Back it · {money(amount, mode)}</Button>}
+      {ch.canProposeRelease && api.coins.proposeRelease && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.proposeRelease!({ sym, fundId: ch.id, mode }), "Release vote opened")}>Propose release</Button>}
+      {ch.release?.open && <span className="text-[12px] text-fg-3">release vote open</span>}
+      {ch.release && !ch.release.open && api.coins.releaseMilestone && <Button size="sm" variant="secondary" disabled={busy || !ch.release.canRelease} title={ch.release.releaseNote} onClick={() => void run(() => api.coins.releaseMilestone!({ sym, fundId: ch.id, mode }), "Milestone settled")}>Release milestone</Button>}
+      {ch.canBackerVote && api.coins.backerVote && (["yes", "no"] as const).map((c) => <Button key={c} size="sm" variant={ch.backerVoted === c ? "primary" : "secondary"} disabled={busy} onClick={() => void run(() => api.coins.backerVote!({ sym, fundId: ch.id, approve: c === "yes", mode }), c === "yes" ? "Release approved" : "Release rejected")}>{ch.backerVoted === c && <Icon name="check" size={13} />}{c === "yes" ? "Approve release" : "Reject release"}</Button>)}
+      {ch.canRefund && api.coins.refundFund && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void run(() => api.coins.refundFund!({ sym, fundId: ch.id, mode }), "Refunded")}>Take my share back</Button>}
+      {ch.mine ? <span className="num text-[12px] text-fg-3">you backed {money(mode === "play" ? ch.mine * 100 : ch.mine, mode)}</span> : null}
+    </div>
+  );
+}
+
+/** On chain: the agents refetch the screened metadata when the coin page opens; if the host serves other bytes now, say so (the screening no longer describes the coin). */
+function ScreeningBanner({ sym }: { sym: string }) {
+  const mode = useUI((s) => s.mode);
+  const [status, setStatus] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    setStatus(undefined);
+    void api.coins.screening?.(sym, mode).then((r) => live && setStatus(r?.status), () => undefined);
+    return () => { live = false; };
+  }, [sym, mode]);
+  if (status !== "changed") return null;
+  return (
+    <div role="alert" className="mt-4 flex items-start gap-2.5 rounded-[14px] bg-warn/10 p-3.5 text-[13px] leading-relaxed text-fg-2 ring-1 ring-warn/25"><Icon name="proof" size={15} className="mt-0.5 shrink-0 text-warn" /><span>This coin's metadata changed after it was screened. What you see here is not what the screener judged, so buying is paused until it is screened again.</span></div>
   );
 }

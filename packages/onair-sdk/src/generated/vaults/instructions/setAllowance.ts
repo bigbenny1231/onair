@@ -68,7 +68,7 @@ export type SetAllowanceInstruction<
   InstructionWithAccounts<
     [
       TAccountVault extends string
-        ? ReadonlyAccount<TAccountVault>
+        ? WritableAccount<TAccountVault>
         : TAccountVault,
       TAccountSigner extends string
         ? WritableSignerAccount<TAccountSigner> &
@@ -197,7 +197,7 @@ export async function getSetAllowanceInstructionAsync<
 
   // Original accounts.
   const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: false },
+    vault: { value: input.vault ?? null, isSigner: false, isWritable: true },
     signer: { value: input.signer ?? null, isSigner: true, isWritable: true },
     proposal: {
       value: input.proposal ?? null,
@@ -364,7 +364,7 @@ export function getSetAllowanceInstruction<
 
   // Original accounts.
   const originalAccounts = {
-    vault: { value: input.vault ?? null, isSigner: false, isWritable: false },
+    vault: { value: input.vault ?? null, isSigner: false, isWritable: true },
     signer: { value: input.signer ?? null, isSigner: true, isWritable: true },
     proposal: {
       value: input.proposal ?? null,

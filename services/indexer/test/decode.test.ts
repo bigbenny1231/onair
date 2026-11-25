@@ -68,7 +68,7 @@ describe("transaction decoding (recorded)", () => {
   it("parses the Ed25519 precompile layout it builds", () => {
     const pk = new Uint8Array(32).fill(7);
     const sig = new Uint8Array(64).fill(9);
-    const msg = settleMessage("EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ", 2, 0, "11111111111111111111111111111111", 1, new Uint8Array(32), 5n);
+    const msg = settleMessage("TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", 2, 0, "11111111111111111111111111111111", 1, new Uint8Array(32), 5n);
     const ix = ed25519Instruction(pk, sig, msg);
     const p = parseEd25519(ix.data as Uint8Array)!;
     expect([...p.publicKey]).toEqual([...pk]);
@@ -78,7 +78,7 @@ describe("transaction decoding (recorded)", () => {
   });
 
   it("decodes the wave 1d proof additions: VerdictLapsed events and DrawSnapshot accounts", () => {
-    const id = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+    const id = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
     const codec = new IdlCodec({ ...IDLS.onair_proof, address: id });
     const disc = (s: string) => createHash("sha256").update(s).digest().subarray(0, 8);
     const verdict = "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM";

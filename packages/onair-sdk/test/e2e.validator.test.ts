@@ -19,10 +19,10 @@
 import { generateKeyPairSigner, type Address, type KeyPairSigner } from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Onair, actions, admin, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
+import { Onair, actions, admin, endSessionIxs, math, pda, parseEvents, findEvent, planSession, toBase, txComputeUnits, CALL_PHASE, OUTCOME, VAULT_KIND, SIDE, NATIVE_MINT, OnairTxError, VERDICT_STATUS, PANEL_KIND, DISPUTE_STATUS, GRADE, MIN_PANEL, REAL_MIN_RESOLVERS, assertSubjectReady, drawableResolvers, realOpenReady, subjectReadyAt, bondFor, bondShortMessage, creatorBondCheck, latestCut, cutCheck, oiRoom } from "../src/index";
 import { wrapSolIxs, ensureAtaIx } from "../src/mode";
-import { funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
-import { stakeResolvers } from "./resolvers";
+import { fundAdmin, funded, RPC, startValidator, stopValidator, until, waitHealthy } from "./validator";
+import { stakeResolvers, stakeResolversReal } from "./resolvers";
 
 const ENABLED = process.env.ONAIR_SDK_E2E === "1";
 const PTS = (n: number) => toBase("play", n);
@@ -57,7 +57,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     startValidator();
     await waitHealthy();
     o = new Onair({ rpcUrl: RPC, pollMs: 250 });
-    [adminK, keeper] = await Promise.all([funded(500), funded(10)]);
+    [adminK, keeper] = await Promise.all([fundAdmin(500), funded(10)]);
     verdictKey = await funded(5); // pays the DrawSnapshot of a PENDING Grade M verdict
     const recipients = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
     for (const batch of await admin.bootstrapIxs({ admin: adminK, verdictKey: verdictKey.address, keeper: keeper.address, feeRecipients: recipients.map((r) => r.address) as [Address, Address, Address] })) await send(batch, adminK);
@@ -253,20 +253,24 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const real = await admin.createStreamIx({ authority: creator, id: 2n, mode: 1 });
     await send([real.ix], creator);
     realStream = real.stream;
-    expect(await realOpenReady(o.read)).toEqual({ ok: false, staked: 0, needed: REAL_MIN_RESOLVERS });
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: false, staked: 0, needed: REAL_MIN_RESOLVERS });
     const early = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real before resolvers?") });
-    expect(early.ix.accounts!.at(-1)!.address).toBe(await pda.proof.registry());
+    expect(early.ix.accounts!.at(-1)!.address).toBe(await pda.proof.registryReal());
     const refused = await o.send([early.ix], creator).catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "TooFewResolvers", message: expect.stringMatching(/at least 6 resolvers/) });
 
-    await stakeResolvers(o, adminK, REAL_MIN_RESOLVERS);
-    expect(await realOpenReady(o.read)).toEqual({ ok: true, staked: REAL_MIN_RESOLVERS, needed: REAL_MIN_RESOLVERS });
+    // six resolvers satisfy the count, but the pool's wSOL stake has to cover the 5 SOL per-call pot cap too: ten at 0.5 SOL do
+    await stakeResolversReal(o, adminK, REAL_MIN_RESOLVERS);
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: false, staked: REAL_MIN_RESOLVERS });
+    await stakeResolversReal(o, adminK, 4);
+    await stakeResolvers(o, adminK, REAL_MIN_RESOLVERS); // the Play pool hears the Play call disputed below
+    expect(await realOpenReady(o.read)).toMatchObject({ ok: true, staked: 10, needed: REAL_MIN_RESOLVERS });
     const opened = await admin.openCallIx(o.read, { signer: creator, stream: realStream, questionHash: await sha32("Real with resolvers?") });
     await send([opened.ix], creator);
     expect((await o.read.call(opened.call))!.phase).toBe(CALL_PHASE.OPEN);
     // Play opens never carry the registry.
     const play = await admin.openCallIx(o.read, { signer: creator, stream, questionHash: await sha32("Play?") });
-    const registry = await pda.proof.registry();
+    const registry = await pda.proof.registryReal();
     expect(play.ix.accounts!.some((a) => a.address === registry)).toBe(false);
 
     // Dispute on the settled Grade F call (pot recorded by settle_call): bond 10% of the 300 pt pot.
@@ -280,9 +284,9 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const ds = (await o.read.snapshot(await pda.proof.snapshot(fv)))!;
     expect(ds.payer).toBe(disputer.address);
     expect(ds.barred).toContain(disputer.address);
-    expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS);
+    expect(ds.entries.filter((e) => e.weight > 0n)).toHaveLength(REAL_MIN_RESOLVERS); // the Play call is heard by the Play pool
     expect((await o.read.dispute(await pda.proof.dispute(fv)))!.status).toBe(DISPUTE_STATUS.OPEN);
-    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
+    await expect(o.send([await actions.proof.lapseDisputeIx(o.read, { verdict: fv, payer: keeper })], keeper)).rejects.toMatchObject({ code: "LapseTooEarly" });
     await until(async () => (await o.rpc.getSlot({ commitment: "confirmed" }).send()) > dv.panelSlot, 30_000, 300);
     await send([await admin.drawPanelIx(o.read, { payer: keeper, verdict: fv, kind: PANEL_KIND.DISPUTE })], keeper);
     const panel = (await o.read.panel(await pda.proof.panel(fv, PANEL_KIND.DISPUTE)))!;
@@ -309,21 +313,22 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     const marketId = 7001n;
     const keys = await admin.marketKeys(marketId);
     const end = BigInt(await o.now()) + 3600n;
-    await send([await admin.createMarketIx({ creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 })], creator, 600_000);
+    const mkArgs = { creator, marketId, endTs: end, name: "Blue wins set 3", initialPriceBps: 5000, kind: 0, mode, stream, segment: 3 } as const;
+    // audit fix: a market opens together with its Oracle funding (the deposit is the very next instruction); alone it is refused
+    await expect(o.send([await admin.createMarketIx(mkArgs)], creator, { computeUnits: 600_000 })).rejects.toMatchObject({ code: "FundingMissing" });
     // wave 1g: liquidity counts against the creator's core bond (80% cap), so it needs a bond of 125% first
-    const dep = await admin.depositLiquidityIx({ admin: adminK, marketId, mode, amount: SOL(10), creator: creator.address });
     const short = await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) });
     expect(short).toMatchObject({ ok: false, need: SOL(12.5) });
     expect(bondShortMessage(short)).toMatch(/12\.5 SOL/);
-    await expect(o.send([dep], adminK, { computeUnits: 600_000 })).rejects.toBeInstanceOf(OnairTxError);
+    await expect(admin.openFundedMarket(o.client, { ...mkArgs, admin: adminK, amount: SOL(10) })).rejects.toBeInstanceOf(OnairTxError);
     await send(await actions.core.postBondIxs(creator, "real", bondFor(SOL(10))), creator);
     expect((await creatorBondCheck(o.read, { creator: creator.address, mode, amount: SOL(10) })).ok).toBe(true);
-    await send([dep], adminK, 600_000);
+    record(await admin.openFundedMarket(o.client, { ...mkArgs, admin: adminK, amount: SOL(10) }));
     expect((await o.read.creator(await pda.core.creator(creator.address)))!.exposure[mode]).toBe(SOL(10));
-    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const perp = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: latestCut(await o.now(), end), keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     // wave 1h: the cut sits at least max(300 s, a quarter of the time left) before the end; later is BadCut
     expect(cutCheck({ now: await o.now(), endTs: end, cutTs: end - 30n }).ok).toBe(false);
-    const late = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
+    const late = await admin.createPerpMarketIx({ admin: adminK, marketLink: keys.link, pmMarket: keys.pmMarket, marketAuthority: keys.authority, mode, sym: "BOTS-SWEEP", kind: 0, cutTs: end - 30n, keeper: keeper.address, isHouse: false, borrowBpsHour: 2 });
     await expect(o.send([late.ix], adminK)).rejects.toMatchObject({ code: "BadCut" });
     await send([perp.ix], adminK);
     const pm0 = (await o.read.perpMarket(perp.perpMarket))!;
@@ -374,7 +379,7 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     await new Promise((r) => setTimeout(r, 1500));
     const tokBefore = await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT));
     // the buy moved the spot; close is refused MarkLagging until pokes bring the anchor within a step
-    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position })], trader, 600_000));
+    const ct = await lagRetry(async () => send([await actions.trade.pokeMarkIx(o.read, perp.perpMarket), ...(await actions.trade.closePerpIx(o.read, { owner: trader, position: open.position }))], trader, 600_000));
     const closed = findEvent<{ payout?: bigint; pnl?: bigint }>(ct.events, "PositionClosed")!;
     expect(closed).toBeTruthy();
     const got = (await o.client.tokenBalance(await pda.ata(trader.address, NATIVE_MINT))) - tokBefore;
@@ -394,4 +399,26 @@ describe.skipIf(!ENABLED)("onair-sdk on solana-test-validator", () => {
     expect(await o.client.lamports(trader.address)).toBeGreaterThan(lam);
     void parseEvents;
   }, 240_000);
+
+  it("ending a funded session empties the key (a 5000 lamport remainder on a rent-exempt system account fails the whole transaction)", async () => {
+    const owner = await funded(2);
+    const { plan, ixs } = await planSession({ owner, nowSecs: await o.now(), ttlSecs: 600, spendCap: PTS(10), feeLamports: 80_000_000n });
+    await send(ixs, owner);
+    const left = await o.client.lamports(plan.signer.address);
+    expect(left).toBe(80_000_000n);
+    // the old sweep: leftover - 5000 leaves 5000 lamports on the key, below rent exemption: the runtime refuses, nothing lands
+    const { getTransferSolInstruction } = await import("@solana-program/system");
+    await expect(send([await actions.calls.revokeSessionIx({ owner, sessionSigner: plan.signer.address }), getTransferSolInstruction({ source: plan.signer, destination: owner.address, amount: left - 5000n })], owner)).rejects.toBeTruthy();
+    expect(await o.read.session(await pda.calls.session(owner.address, plan.signer.address))).not.toBeNull(); // atomic: the token is still there
+    // the fix: sweep the whole balance
+    await send(await endSessionIxs({ owner, session: plan.signer, leftoverLamports: left }), owner);
+    expect(await o.client.lamports(plan.signer.address)).toBe(0n);
+    expect(await o.read.session(await pda.calls.session(owner.address, plan.signer.address))).toBeNull();
+    // sweep-only (the token is already gone) for a key that still holds lamports
+    const again = await planSession({ owner, nowSecs: await o.now(), ttlSecs: 600, spendCap: PTS(10), feeLamports: 5_000_000n });
+    await send(again.ixs, owner);
+    await send([await actions.calls.revokeSessionIx({ owner, sessionSigner: again.plan.signer.address })], owner);
+    await send(await endSessionIxs({ owner, session: again.plan.signer, leftoverLamports: 5_000_000n, revoke: false }), owner);
+    expect(await o.client.lamports(again.plan.signer.address)).toBe(0n);
+  }, 120_000);
 });

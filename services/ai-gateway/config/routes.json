@@ -1,6 +1,17 @@
 {
   "version": 1,
   "monthlyCapUsd": 30,
+  "budgets": {
+    "groups": {
+      "protected": { "jobs": ["vault_review", "verdict_moment", "verdict_moment_second", "verdict_feed_check"], "maxShare": 1 },
+      "chat": { "jobs": ["chat_moderation"], "maxShare": 0.03 },
+      "screening": { "jobs": ["question_check", "coin_screening"], "maxShare": 0.12 },
+      "content": { "jobs": ["host_lines", "coach_pick", "headline_chess"], "maxShare": 0.3 }
+    },
+    "perUserPaidPerHour": { "chat_moderation": 12 },
+    "perCallerPaidPerHour": { "chat_moderation": 400 },
+    "perCallMaxUsd": { "verdict_moment": 0.25, "verdict_moment_second": 0.25, "verdict_feed_check": 0.05 }
+  },
   "judgingWeek": { "start": "2026-12-01T00:00:00Z", "end": "2026-12-08T00:00:00Z" },
   "models": {
     "haiku-5-5": {
@@ -46,7 +57,7 @@
     "chat_moderation": {
       "steps": [
         { "model": "qwen3guard-0.6b", "timeoutMs": 20000, "maxTokens": 64 },
-        { "model": "haiku-5-5", "thinking": "off", "effort": "low", "maxTokens": 200 }
+        { "model": "haiku-5-5", "thinking": "off", "effort": "low", "maxTokens": 200, "onlyAfterEscalation": true }
       ],
       "deadlineMs": 30000,
       "onCap": "hold",

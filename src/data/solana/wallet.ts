@@ -95,7 +95,25 @@ export class WalletManager {
     return out.signature;
   }
 
-  disconnect() { this.std = undefined; this.signer = undefined; this.kind = undefined; this.name = undefined; this.session = undefined; this.emit(); }
+  /** Set by the port: revokes the session key and sweeps its lamports back to the owner while the wallet is still connected (P6-19). */
+  beforeDisconnect?: () => Promise<void>;
+  /**
+   * Drop the wallet. A live session key is revoked first (the owner's signature is still available then); if that cannot be done the
+   * stored hint stays, so the next connect sweeps the key (recoverSession) and the disconnect still happens.
+   */
+  async disconnect(): Promise<void> {
+    const s = this.session;
+    if (s && this.beforeDisconnect) await this.beforeDisconnect().catch(() => undefined);
+    this.std = undefined; this.signer = undefined; this.kind = undefined; this.name = undefined; this.session = undefined; this.emit(); }
+
+  /** True when this wallet can sign an arbitrary message (burners always can; Wallet Standard wallets through solana:signMessage). */
+  get canSignMessage(): boolean {
+    const s = this.signer as (TransactionSigner & { keyPair?: CryptoKeyPair }) | undefined;
+    if (!s) return false;
+    if (s.keyPair) return true;
+    const f = this.std && (this.std.wallet.features as Record<string, unknown>)["solana:signMessage"];
+    return !!f;
+  }
 
   /** Sessions only make sense for an extension wallet (a burner already signs locally). */
   get wantsSession() { return this.cfg.sessionKeys && this.kind === "standard"; }

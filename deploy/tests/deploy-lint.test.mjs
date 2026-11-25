@@ -1,0 +1,275 @@
+// Lint tests of the deploy files that need no Docker (run: node --test deploy/tests/*.test.mjs). Round 2 of the zero-residual fixes:
+// P5-05 (Caddy defaults and IPv6 keys), P5-03 (settler data dir), P5-11 (devnet-authority guards), P4-01 deploy wiring (attestation key).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const read = (p) => readFileSync(join(ROOT, p), "utf8");
+const caddy = read("deploy/Caddyfile");
+const compose = read("deploy/docker-compose.yml");
+const envExample = read("deploy/.env.example");
+
+// What the services themselves allow per address (services/indexer read gate 3000/min). Caddy must not be tighter than the app.
+const APP_CAPS = { RL_API_EVENTS: 3000, RL_PROOF_EVENTS: 3000, RL_LIVE_EVENTS: 1200, RL_RELAY_EVENTS: 600 };
+
+test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised to the app's own caps)", () => {
+  for (const [name, min] of Object.entries(APP_CAPS)) {
+    const c = new RegExp(`\\{\\$${name}:(\\d+)\\}`).exec(caddy);
+    const d = new RegExp(`${name}: \\$\\{${name}:-(\\d+)\\}`).exec(compose);
+    const e = new RegExp(`^${name}=(\\d+)$`, "m").exec(envExample);
+    assert.ok(c && d && e, `${name} is defined in the Caddyfile, compose and .env.example`);
+    assert.ok(Number(c[1]) >= min, `${name} default ${c[1]} in the Caddyfile is below ${min}`);
+    assert.equal(c[1], d[1], `${name}: Caddyfile and compose defaults differ`);
+    assert.equal(c[1], e[1], `${name}: Caddyfile and .env.example differ`);
+  }
+  // the wallet-signed, cheap-to-farm routes stay tight
+  assert.match(caddy, /\{\$RL_PROOF_STUDIO_EVENTS:30\}/);
+  assert.match(caddy, /\{\$RL_STUDIO_EVENTS:20\}/);
+});
+
+test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
+  const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
+  assert.equal(keys.length, 9);
+  assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
+  assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
+});
+
+// The map's regexes, read from the Caddyfile so this test cannot drift from it. Same semantics as Go's regexp expansion ($1 = group 1).
+function rlKey(addr) {
+  // IPv4-mapped IPv6 clients are the IPv4 client (never the shared v6c/ bucket)
+  const dotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(addr);
+  if (dotted && caddy.includes('~^::ffff:(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})$ "$1"')) return dotted[1];
+  const hexm = /^::ffff:([0-9a-f]{1,4}:[0-9a-f]{1,4})$/.exec(addr);
+  if (hexm && caddy.includes('"v4m/$1"')) return `v4m/${hexm[1]}`;
+  const lines = [...caddy.matchAll(/^\t\t~(\S+) "(v6c?\/)\$1"$/gm)];
+  assert.equal(lines.length, 2, "two IPv6 map lines");
+  for (const m of lines) {
+    const hit = new RegExp(m[1]).exec(addr);
+    if (hit) return m[2] + hit[1];
+  }
+  return addr;
+}
+
+test("P5-05 IPv6 clients are keyed by their /64; IPv4 by the address", () => {
+  // two addresses in one /64 (one subscriber's prefix) share a key; another /64 does not
+  assert.equal(rlKey("2001:db8:abcd:12::1"), rlKey("2001:db8:abcd:12:ffff:1:2:3"));
+  assert.equal(rlKey("2001:db8:abcd:12:aaaa:bbbb:cccc:dddd"), "v6/2001:db8:abcd:12");
+  assert.notEqual(rlKey("2001:db8:abcd:12::1"), rlKey("2001:db8:abcd:13::1"));
+  // compressed network part
+  assert.equal(rlKey("2001:db8::1"), rlKey("2001:db8::2:1"));
+  assert.equal(rlKey("2001:db8::1"), "v6c/2001:db8");
+  assert.equal(rlKey("203.0.113.9"), "203.0.113.9");
+  assert.notEqual(rlKey("203.0.113.9"), rlKey("203.0.113.10"));
+});
+
+test("P5-03 the indexer image creates and chowns /data (the settler's volume) before it drops to the node user", () => {
+  const df = read("services/indexer/Dockerfile");
+  const mk = df.indexOf("mkdir -p /data && chown node:node /data");
+  const user = df.indexOf("USER node");
+  assert.ok(mk > 0 && user > mk, "mkdir /data + chown node:node must come before USER node");
+  assert.match(compose, /SETTLER_DATA_DIR: \/data/);
+  assert.match(compose, /settler_data:\/data/);
+});
+
+test("P5-11 devnet-authority runs only on build/onair-v1, validates the input before it is written, and the three chain workflows exclude each other without dropping a queued run", () => {
+  const wf = read(".github/workflows/devnet-authority.yml");
+  assert.match(wf, /if: github\.ref == 'refs\/heads\/build\/onair-v1'/);
+  assert.ok(!wf.includes('echo "NEW=$NEW"'), "the raw input is never echoed into GITHUB_ENV");
+  assert.ok(wf.includes("printf 'NEW=%s\\n' \"$NEW\" >> \"$GITHUB_ENV\""));
+  const check = wf.indexOf("=~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$");
+  const write = wf.indexOf('>> "$GITHUB_ENV"');
+  assert.ok(check > 0 && check < write, "the base58 check precedes the GITHUB_ENV write");
+  // One shared group keeps ONE pending run: a newer queued request of another kind cancelled an older one. Own groups plus a wait step instead.
+  const groups = new Set();
+  for (const f of ["devnet-authority", "devnet-deploy", "devnet-bootstrap"]) {
+    const w = read(`.github/workflows/${f}.yml`);
+    const g = /concurrency:\n  group: (\S+)\n  cancel-in-progress: false/.exec(w);
+    assert.ok(g, `${f} has a concurrency group that never cancels a running job`);
+    groups.add(g[1]);
+    assert.match(w, new RegExp(`scripts/ci/wait-devnet-chain\\.sh ${f}\\.yml`), `${f} waits for the other chain workflows`);
+    assert.match(w, /actions: read/);
+  }
+  assert.equal(groups.size, 3, "each chain workflow has its own group, so a queued request of one kind is never replaced by another kind's");
+  const wait = read("scripts/ci/wait-devnet-chain.sh");
+  for (const w of ["devnet-deploy.yml", "devnet-bootstrap.yml", "devnet-authority.yml"]) assert.ok(wait.includes(w));
+});
+
+test("P5-11 the input check rejects a newline-injected value and accepts a real address (the snippet itself is run)", () => {
+  const wf = read(".github/workflows/devnet-authority.yml");
+  const marker = '>> "$GITHUB_ENV"';
+  const start = wf.indexOf('          set -euo pipefail\n          [ -n "$NEW" ]');
+  const end = wf.indexOf(marker) + marker.length;
+  assert.ok(start > 0 && end > start);
+  const snippet = wf.slice(start, end).split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  const envFile = join(mkdtempSync(join(tmpdir(), "ghenv-")), "env");
+  const run = (value) => {
+    writeFileSync(envFile, "");
+    try {
+      const out = execFileSync("bash", ["-c", snippet], { cwd: ROOT, env: { ...process.env, NEW: value, GITHUB_ENV: envFile }, stdio: ["ignore", "pipe", "pipe"] });
+      return { ok: true, out: readFileSync(envFile, "utf8") + String(out) };
+    } catch (e) {
+      return { ok: false, out: readFileSync(envFile, "utf8") + String(e.stdout ?? "") + String(e.stderr ?? "") };
+    }
+  };
+  const good = "11111111111111111111111111111112";
+  const ok = run(good);
+  assert.ok(ok.ok, ok.out);
+  assert.equal(ok.out, `NEW=${good}\n`);
+  for (const bad of [good + "\nBASH_ENV=/tmp/evil", good + "\nNODE_OPTIONS=--require=/x", "not an address", "0OIl" + good, "", good + good, "$(id)" + good]) {
+    const r = run(bad);
+    assert.equal(r.ok, false, `accepted ${JSON.stringify(bad)}`);
+    assert.ok(!/BASH_ENV|NODE_OPTIONS/.test(r.out.replace(/::error::[^\n]*/g, "")), "nothing of a rejected value is written to the environment file");
+  }
+});
+
+test("P4-01 deploy wiring: the attestation key is a file in a read-only mount only the gateway gets, never an env value; one replica", () => {
+  const gw = compose.slice(compose.indexOf("  ai-gateway:"), compose.indexOf("  agents:"));
+  assert.match(gw, /GATEWAY_ATTEST_KEY_FILE: \$\{GATEWAY_ATTEST_KEY_FILE:-\}/);
+  assert.match(gw, /\.\/keys\/gateway:\/run\/secrets\/gateway:ro/);
+  assert.match(gw, /replicas: 1/);
+  const owners = [...compose.matchAll(/^  ([a-z-]+):\n(?:(?!^  [a-z-]+:\n)[\s\S])*?\.\/keys\/(?:gateway|signer):/gm)].map((m) => m[1]);
+  assert.deepEqual(owners.sort(), ["ai-gateway", "attest-signer"], "only the gateway and the optional signer mount a key directory");
+  const signer = compose.slice(compose.indexOf("  attest-signer:"), compose.indexOf("  agents:", compose.indexOf("  attest-signer:")));
+  assert.ok(!/ANTHROPIC|GEMINI/.test(signer.replace(/#.*$/gm, "")), "the signer holds no API keys");
+  assert.match(signer, /networks: \[internal, llm\]/, "the signer has no route to the internet");
+  assert.match(signer, /profiles: \[signer\]/);
+  assert.ok(!/ATTEST_KEY(?!_FILE)[A-Z_]*: *[0-9a-f]{16,}/.test(compose), "no key material in compose");
+  assert.match(compose, /HEADLINE_REAL_STREAMS: \$\{HEADLINE_REAL_STREAMS:-off\}/);
+  assert.match(read("deploy/.gitignore"), /keys\/gateway\/\*/);
+});
+
+test("P5-17 Ollama: restarts are bounded until pinned, and the manifest pins are wired", () => {
+  assert.match(compose, /restart: \$\{OLLAMA_RESTART:-on-failure:3\}/);
+  for (const v of ["OLLAMA_GUARD_MANIFEST", "OLLAMA_HOST_MANIFEST", "OLLAMA_HEADLINE_MANIFEST"]) assert.ok(compose.includes(`${v}: \${${v}:-}`), `${v} in compose`);
+  assert.match(read("deploy/ollama/pins.env"), /OLLAMA_HOST_MANIFEST=/);
+});
+
+test("IPv4-mapped IPv6 clients are keyed as IPv4, not pooled in the v6c/ bucket (every IPv4 client would share one budget)", () => {
+  assert.equal(rlKey("::ffff:203.0.113.7"), "203.0.113.7");
+  assert.notEqual(rlKey("::ffff:203.0.113.7"), rlKey("::ffff:203.0.113.8"));
+  assert.equal(rlKey("::ffff:cb00:7107"), "v4m/cb00:7107");
+  assert.notEqual(rlKey("::ffff:cb00:7107"), rlKey("::ffff:cb00:7108"));
+  assert.ok(!rlKey("::ffff:203.0.113.7").startsWith("v6c/"));
+});
+
+// ---- routing: every route the web app calls on a service must be answered by a Caddy handle, and the internal ones must not be ----
+// A small evaluator of the Caddyfile's named matchers (path, path_regexp, method, query) and its top-level handle blocks, in order (Caddy
+// tries `handle` blocks in the order written and runs the first match).
+function parseCaddy(text) {
+  const site = text.slice(text.indexOf("{$ONAIR_DOMAIN} {"));
+  const matchers = new Map();
+  for (const m of site.matchAll(/^\t@(\w+)(?: (path .+))?(?: \{\n([\s\S]*?)\n\t\})?$/gm)) {
+    const body = (m[2] ? m[2] + "\n" : "") + (m[3] ?? "");
+    const spec = { paths: [], re: [], methods: [], query: [] };
+    for (const line of body.split("\n").map((l) => l.trim())) {
+      const [k, ...rest] = line.split(/\s+/);
+      if (k === "path") spec.paths.push(...rest);
+      else if (k === "path_regexp") spec.re.push(new RegExp(rest.slice(1).join(" ")));
+      else if (k === "method") spec.methods.push(...rest);
+      else if (k === "query") spec.query.push(...rest);
+    }
+    matchers.set(m[1], spec);
+  }
+  const handles = [];
+  for (const m of site.matchAll(/^\t(handle|handle_path) (@\w+|\/\S+) \{\n([\s\S]*?)\n\t\}$/gm)) {
+    const proxy = /reverse_proxy (\S+)/.exec(m[3]);
+    const respond = /respond "([^"]*)" (\d+)/.exec(m[3]);
+    handles.push({ kind: m[1], on: m[2], upstream: proxy ? proxy[1] : null, status: respond ? Number(respond[2]) : null });
+  }
+  handles.push({ kind: "handle", on: "*", upstream: null, status: 404 });
+  return { matchers, handles };
+}
+const globMatch = (pattern, path) => (pattern.endsWith("*") ? path.startsWith(pattern.slice(0, -1)) : pattern === path);
+function route(method, fullPath) {
+  const { matchers, handles } = parseCaddy(caddy);
+  const [path, qs = ""] = fullPath.split("?");
+  const query = new URLSearchParams(qs);
+  for (const h of handles) {
+    let hit;
+    if (h.on === "*") hit = true;
+    else if (h.on.startsWith("@")) {
+      const m = matchers.get(h.on.slice(1));
+      assert.ok(m, `matcher ${h.on} is defined`);
+      hit = (m.paths.length === 0 && m.re.length === 0 ? true : m.paths.some((p) => globMatch(p, path)) || m.re.some((r) => r.test(path)))
+        && (m.methods.length === 0 || m.methods.includes(method))
+        && m.query.every((q) => { const [k, v] = q.split("="); return v === "*" ? query.has(k) : query.get(k) === v; });
+    } else hit = h.kind === "handle_path" ? globMatch(h.on, path) : h.on === path;
+    if (hit) return { upstream: h.upstream, status: h.status };
+  }
+  throw new Error("unreachable");
+}
+const HASH = "ab".repeat(32);
+const MINT = "7F6dnUcRuyM2TwR8myT1dYypFXpPSxqwKNSFNkxyNESd";
+
+// Every service route the web app calls, by upstream. (method, path) -> the compose service that must answer it.
+const WEB_ROUTES = [
+  ["POST", "/studio/screen-coin", "agents:8788"],
+  ["POST", "/studio/text", "agents:8788"],
+  ["OPTIONS", "/studio/text", "agents:8788"],
+  ["GET", `/text/${HASH}`, "agents:8788"],
+  ["GET", `/studio/screening/${MINT}?recheck=1`, "agents:8788"],
+  ["GET", "/api/v1/streams", "indexer:8080"],
+  ["POST", "/api/v1/follows", "indexer:8080"],
+  ["DELETE", "/api/v1/follows", "indexer:8080"],
+  ["GET", "/api/v1/follows/me", "indexer:8080"],
+  ["POST", "/api/v1/follows/session", "indexer:8080"],
+  ["POST", "/api/v1/questions", "indexer:8080"],
+  ["GET", "/api/v1/events?name=VerdictSettled", "indexer:8080"],
+  ["GET", "/relay/house/bundle/" + MINT, "relay:8795"],
+  ["GET", "/live/status", "house-runner:8090"],
+  ["GET", `/proof/calls/${MINT}/frames`, "proof-worker:8791"],
+  ["GET", `/proof/frames/${HASH}`, "proof-worker:8791"],
+  ["POST", "/proof/studio/streams", "proof-worker:8791"],
+  ["POST", "/proof/studio/calls", "proof-worker:8791"],
+  ["POST", "/proof/studio/streams/stop", "proof-worker:8791"],
+];
+test("routing: every route the web app calls is proxied to the service that serves it", () => {
+  for (const [method, path, upstream] of WEB_ROUTES) {
+    const r = route(method, path);
+    assert.equal(r.upstream, upstream, `${method} ${path} -> ${r.upstream ?? r.status}`);
+  }
+});
+test("routing: internal routes and the agents' other routes are never reachable from outside", () => {
+  for (const [method, path] of [
+    ["POST", "/api/v1/admin/meta"], ["POST", "/api/v1/feed-values"], ["GET", "/api/v1/vault-state"], ["GET", "/api/v1/events?kind=feed_checks"], ["GET", "/relay/settlers"],
+    ["POST", "/events"], ["GET", "/log"], ["GET", "/signers"], ["GET", "/studio/text"], ["POST", `/text/${HASH}`], ["GET", "/text/short"], ["POST", `/studio/screening/${MINT}`],
+    ["POST", "/proof/streams"], ["POST", "/proof/calls"],
+  ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
+});
+test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {
+  const files = ["src/data/solana/studio.ts", "src/data/solana/services.ts", "src/data/solana/studioPort.ts"];
+  const seen = new Set();
+  for (const f of files) {
+    for (const m of read(f).matchAll(/\$\{[^}]*(?:agentsUrl|textUrl)[^}]*\}(\/[A-Za-z0-9_\-/]*)/g)) seen.add(m[1]);
+  }
+  assert.ok(seen.size >= 3, `found the agents paths (${[...seen].join(", ")})`);
+  for (const p of seen) {
+    const probe = p.endsWith("/") ? p + (p.startsWith("/text") ? HASH : MINT) : p;
+    const r = route(probe.startsWith("/studio/screening") || probe.startsWith("/text") ? "GET" : "POST", probe);
+    assert.equal(r.upstream, "agents:8788", `web calls ${p} on the agents but Caddy does not proxy it (${r.status})`);
+  }
+});
+
+test("the attestation key directory is mounted only in the container that signs (never in the API-key gateway when the signer is used)", () => {
+  const svc = (name) => { const i = compose.indexOf(`\n  ${name}:`); const rest = compose.slice(i + 1); const k = rest.search(/\n  [a-z][\w-]*:/m); return k < 0 ? rest : rest.slice(0, k + 1); };
+  const signer = svc("attest-signer");
+  const gateway = svc("ai-gateway");
+  const signerMount = /- (\.\/keys\/\w+):\/run\/secrets\/gateway:ro/.exec(signer);
+  const gatewayMount = /- (\.\/keys\/\w+):\/run\/secrets\/gateway:ro/.exec(gateway);
+  assert.ok(signerMount && gatewayMount, "both mount a key directory");
+  assert.notEqual(signerMount[1], gatewayMount[1], "the signer and the gateway must not share a key directory");
+  assert.match(signer, /ANTHROPIC_API_KEY/.test(signer) ? /^$/ : /GATEWAY_ATTEST_KEY_FILE: \/run\/secrets\/gateway\/attest\.key/);
+});
+
+test("fin-off2: the edge attaches no immutable Cache-Control to /text/<hash> (the agents service sets it on a 200 only, a 404 is never cached for a year)", () => {
+  const caddy = read("deploy/Caddyfile");
+  const block = /handle @textread \{[\s\S]*?\n\t\}/.exec(caddy);
+  assert.ok(block, "the @textread handle exists");
+  assert.doesNotMatch(block[0], /Cache-Control/i);
+  assert.match(read("services/agents/src/server.ts"), /public, max-age=31536000, immutable/);
+});

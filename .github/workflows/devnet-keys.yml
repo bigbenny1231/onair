@@ -16,8 +16,11 @@ concurrency: devnet-keys
 jobs:
   keygen:
     runs-on: ubuntu-24.04
+    environment: devnet
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Check preconditions
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
@@ -25,6 +28,8 @@ jobs:
           if [ -z "$PASS" ]; then echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; fi
           if [ "${#PASS}" -lt 12 ]; then echo "::error::DEVNET_KEY_PASSPHRASE is shorter than 12 characters"; exit 1; fi
           if [ -e devnet/keys.enc ]; then echo "::error::devnet/keys.enc already exists; refusing to replace keys"; exit 1; fi
+          # Deleting keys.enc from the tree must not be a way to mint new keys: check history too.
+          if [ -n "$(git log --all --format=%H -- devnet/keys.enc | head -1)" ]; then echo "::error::devnet/keys.enc existed in git history; refusing to replace keys"; exit 1; fi
       - name: Generate and encrypt keys
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
@@ -34,14 +39,14 @@ jobs:
           K="$RUNNER_TEMP/k"; mkdir -p "$K"
           names="deployer onair_core onair_calls onair_markets onair_perps onair_coins onair_proof quorum_vaults"
           for n in $names; do
-            docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor:v1.0.2 \
+            docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b \
               solana-keygen new --no-bip39-passphrase --silent --force -o "/k/$n.json" >/dev/null
           done
           {
             echo "{"
             first=1
             for n in $names; do
-              pk=$(docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor:v1.0.2 solana-keygen pubkey "/k/$n.json")
+              pk=$(docker run --rm -v "$K:/k" -u "$(id -u):$(id -g)" solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b solana-keygen pubkey "/k/$n.json")
               [ $first -eq 1 ] || echo ","
               printf '  "%s": "%s"' "$n" "$pk"; first=0
             done
@@ -54,6 +59,11 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -t >/dev/null
           shred -u "$RUNNER_TEMP/keys.tar" "$K"/*.json
           echo "Public addresses:"; cat devnet/pubkeys.json
+      - name: Shred keys
+        if: always()
+        run: |
+          [ -d "$RUNNER_TEMP/k" ] && find "$RUNNER_TEMP/k" -type f -exec shred -u {} + || true
+          [ -f "$RUNNER_TEMP/keys.tar" ] && shred -u "$RUNNER_TEMP/keys.tar" || true
       - name: Commit encrypted keys and public addresses
         run: |
           git config user.name "onair-devnet-bot"

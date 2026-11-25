@@ -22,7 +22,7 @@ pub const TOKEN: Pubkey = spl_token::ID;
 pub const TOKEN_2022: Pubkey = anchor_spl::token_2022::ID;
 pub const DBC_ID: Pubkey = solana_pubkey::pubkey!("dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN");
 pub const MOCK_GRANTEE_ID: Pubkey = solana_pubkey::pubkey!("ArSCzmPbctkn66HwdyMNdPKyoXyxviSU6xwpWB8dQvcN");
-pub const ONAIR_CORE_ID: Pubkey = solana_pubkey::pubkey!("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+pub const ONAIR_CORE_ID: Pubkey = solana_pubkey::pubkey!("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 
 pub fn so_path(name: &str) -> String {
     format!("{}/../../target/deploy/{}.so", env!("CARGO_MANIFEST_DIR"), name)
@@ -235,6 +235,23 @@ pub fn ix_with<A: ToAccountMetas, D: InstructionData>(
     let mut metas = accounts.to_account_metas(None);
     metas.extend(extra);
     Instruction { program_id, accounts: metas, data: data.data() }
+}
+
+pub const BPF_UPGRADEABLE: Pubkey = solana_pubkey::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// The ProgramData account of an upgradeable program.
+pub fn program_data_pda(program: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[program.as_ref()], &BPF_UPGRADEABLE).0
+}
+
+/// LiteSVM loads programs as upgradeable with no upgrade authority; init instructions are gated on the
+/// upgrade authority (audit PROGRAMS-CROSS-1), so tests set it to the key that will init.
+pub fn set_program_upgrade_authority(svm: &mut LiteSVM, program: &Pubkey, authority: &Pubkey) {
+    let pd = program_data_pda(program);
+    let mut a = svm.get_account(&pd).expect("program data account (program loaded upgradeable)");
+    a.data[12] = 1;
+    a.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, a).unwrap();
 }
 
 pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {

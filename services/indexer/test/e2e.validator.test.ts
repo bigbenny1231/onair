@@ -28,11 +28,13 @@ import { Db } from "../src/db.ts";
 import { airdrop, bootstrapLocalChain, claimDaily, depositPlay, PTS, type LocalChain } from "../src/dev/bootstrap.ts";
 import { Ingestor } from "../src/ingest.ts";
 import { Keeper } from "../src/keeper/keeper.ts";
-import { startPostgres, startValidator, until, type Pg, type Validator } from "./harness.ts";
+import { startPostgres, startValidator, TEST_ADMIN, until, type Pg, type Validator } from "./harness.ts";
 // The two services' adapters, exercised as they run in production.
-import { SolanaHouseChain } from "../../house-runner/src/solana-chain.ts";
-import { SolanaChainAdapter } from "../../agents/src/chain/solana.ts";
-import { AgentKey } from "../../agents/src/keys.ts";
+// P5-13: loaded inside the gated suite (dynamic import), so this file imports and skips cleanly when the other services'
+// dependencies are not installed or Docker is absent; type-only here so nothing is evaluated at import time.
+import type { SolanaHouseChain } from "../../house-runner/src/solana-chain.ts";
+type AgentsMods = { SolanaChainAdapter: typeof import("../../agents/src/chain/solana.ts").SolanaChainAdapter; AgentKey: typeof import("../../agents/src/keys.ts").AgentKey };
+const loadAgents = async (): Promise<AgentsMods> => ({ ...(await import("../../agents/src/chain/solana.ts")), ...(await import("../../agents/src/keys.ts")) });
 
 const E2E = process.env.INDEXER_E2E === "1";
 const FIXTURES = join(import.meta.dirname, "fixtures");
@@ -92,7 +94,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
     [val, pg] = await Promise.all([startValidator(18_900), startPostgres(15_433)]);
     client = new OnairClient({ rpcUrl: val.rpcUrl, commitment: "confirmed", pollMs: 200 });
     ixs = new OnairIx(client);
-    chain = await bootstrapLocalChain(client);
+    chain = await bootstrapLocalChain(client, { admin: TEST_ADMIN });
     // Short dispute window so the keeper's finalize can run inside the test.
     const cfg = (await client.account<Record<string, unknown>>("onair_proof", await client.pdas.proof.config(), "ProofConfig"))!;
     await client.send([
@@ -141,11 +143,11 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
 
   it("house adapter opens a window call and a creator call opens alongside it", async () => {
     const seed = await seedOf(chain.houseFeed);
-    house = new SolanaHouseChain({
+    house = new (await import("../../house-runner/src/solana-chain.ts")).SolanaHouseChain({
       rpcUrl: val.rpcUrl, keeper: chain.keeper, feed: feedSigner(seed, pubkeyBytes(chain.houseFeed.address)), houseAuthority: chain.house.address,
       streams: chain.houseStreams, pollMs: 200, log: () => undefined,
     });
-    await house.openCall({ channel: "botball", windowId: 1, questionId: 0, question: "Red scores in this window?", secretHash: "", openAtMs: Date.now(), lockAtMs: Date.now() + 12_000, openMsg: new Uint8Array(), openSig: new Uint8Array(), secret: houseSecret });
+    await house.openCall({ channel: "botball", windowId: 1, questionId: 0, question: "Red scores in this window?", secretHash: "", openAtMs: Date.now(), lockAtMs: Date.now() + 12_000, secret: houseSecret });
     // Creator call (Grade M via the AI verdict) opened by the stream authority.
     const s = await ixs.stream(chain.creatorStream);
     creatorCall = await client.pdas.calls.call(chain.creatorStream, s.next_call);
@@ -195,6 +197,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
 
   it("agents adapter posts an AI verdict signed by the verdict key", async () => {
     const seed = await seedOf(chain.verdictKey);
+    const { AgentKey, SolanaChainAdapter } = await loadAgents();
     const key = AgentKey.fromSolanaKeypair([...seed, ...pubkeyBytes(chain.verdictKey.address)]);
     const agents = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key] });
     const args = { subject: creatorCall, grade: "M" as const, outcome: "no" as const, evidenceRoot: toHex(sha(new Uint8Array([1, 2, 3]))), rationaleHash: toHex(sha(new Uint8Array([4]))), confidenceBps: 9600 };
@@ -332,6 +335,7 @@ describe.skipIf(!E2E)("e2e: adapters, keeper and indexer on a local validator", 
 
     // Review: the agents adapter records "no call" (PENDING grade M, snapshot paid by the verdict key) and tries to draw.
     const seed = await seedOf(chain.verdictKey);
+    const { AgentKey, SolanaChainAdapter } = await loadAgents();
     const key = AgentKey.fromSolanaKeypair([...seed, ...pubkeyBytes(chain.verdictKey.address)]);
     const agents = new SolanaChainAdapter({ rpcUrl: val.rpcUrl, keys: [key], panelWaitMs: 20_000, subjectWaitMs: 120_000 });
     const intent = { signer: key.address, message: "", signature: "" };

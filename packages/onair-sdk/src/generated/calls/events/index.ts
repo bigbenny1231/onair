@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./accountClosed";
 export * from "./batchCommitted";
 export * from "./callDisputePaid";
 export * from "./callExposureChanged";
@@ -18,21 +19,30 @@ export * from "./callSettled";
 export * from "./callVoided";
 export * from "./claimed";
 export * from "./creatorFeesClaimed";
+export * from "./extraConfigSet";
 export * from "./feesSwept";
+export * from "./houseParamsSet";
+export * from "./houseVoidPenalized";
+export * from "./houseVoidRecorded";
+export * from "./remainderSwept";
 export * from "./rideBusted";
 export * from "./rideCashedOut";
+export * from "./rideDisputePaid";
 export * from "./rideEnded";
 export * from "./rideJoined";
 export * from "./rideRungOpened";
 export * from "./rideRungVoided";
 export * from "./rideStarted";
 export * from "./rideStepped";
+export * from "./seedDisputePaid";
 export * from "./seedDrawn";
 export * from "./seedRepaid";
 export * from "./sessionCreated";
 export * from "./sessionRevoked";
+export * from "./staleCallUndelegated";
 export * from "./streamCreated";
 export * from "./streamUpdated";
 export * from "./treasuryCreated";
+export * from "./voidPenaltyClaimed";
 export * from "./walletDeposited";
 export * from "./withdrawn";

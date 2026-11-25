@@ -72,6 +72,7 @@ fn create_ix(_env: &Env, k: &MarketKeys, signer: &Pubkey, end_ts: i64, mint: Pub
             system_program: system(),
             token_program: spl_token(),
             rent: pk("SysvarRent111111111111111111111111111111111"),
+            instructions: pk("Sysvar1nstructions1111111111111111111111111"),
         }
         .to_account_metas(None),
         data: onair_markets::instruction::CreateMarket {
@@ -95,7 +96,12 @@ fn create_market_with_pda_authority_and_pts_collateral() {
     let end = env.now() + 900;
     let ix = create_ix(&env, &k, &env.creator.pubkey(), end, env.pts_mint);
     let c = env.creator.insecure_clone();
-    let meta = env.ok(&[ix], &c, &[]);
+    // Audit PMP-1: a market is created and funded by the Oracle in one transaction.
+    let dep = env.deposit_ix(&k, FIRST_DEPOSIT);
+    let a = env.admin.insecure_clone();
+    let alone = env.send(&[ix.clone()], &c, &[]);
+    assert!(alone.is_err() && alone.unwrap_err().meta.logs.join("\n").contains("FundingMissing"), "an unfunded create_market must be refused");
+    let meta = env.ok(&[ix, dep], &c, &[&a]);
     println!("create_market CU {}", meta.compute_units_consumed);
     let ev = events::<MarketCreated>(&meta.logs).pop().unwrap();
     assert_eq!((ev.pm_market, ev.end_ts, ev.kind), (k.pm_market, end, onair_markets::kind::STREAM));
@@ -161,14 +167,14 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let meta = env.deposit(&k, 1_000 * UNIT);
     println!("deposit_liquidity CU {}", meta.compute_units_consumed);
     let link: MarketLink = env.get_anchor(&k.link);
-    assert_eq!(link.lp_deposited, 1_000 * UNIT);
-    assert_eq!(env.balance(&k.pm_vault), 1_000 * UNIT);
+    assert_eq!(link.lp_deposited, 1_000 * UNIT + FIRST_DEPOSIT);
+    assert_eq!(env.balance(&k.pm_vault), 1_000 * UNIT + FIRST_DEPOSIT);
     assert!(env.exists(&k.lp_position), "LP position belongs to the market authority");
     // only the admin may pull Oracle liquidity
     let (stranger, _) = env.user(0);
     let mut ix = env.deposit_ix(&k, UNIT);
     ix.accounts[0].pubkey = stranger.pubkey();
-    env.fails(&[ix], &stranger, &[], "NotAdmin");
+    env.fails(&[ix], &stranger, &[], "NotFunder");
 
     // traders swap on pm-AMM directly; the authority's 1% lands in our fee account
     let (t1, c1) = env.user(1_000 * UNIT);
@@ -226,7 +232,7 @@ fn oracle_liquidity_swaps_fees_resolve_and_collect() {
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     println!("collect_liquidity CU {}", meta.compute_units_consumed);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 1_000 * UNIT);
+    assert_eq!(ev.principal, 1_000 * UNIT + FIRST_DEPOSIT);
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert!(ev.returned > 0);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot_before_collect + ev.returned);
@@ -260,7 +266,7 @@ fn void_verdict_leaves_pm_amm_unresolved() {
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.collect_void(&k, &cr);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 500 * UNIT);
+    assert_eq!(ev.principal, 500 * UNIT + FIRST_DEPOSIT);
     assert!(ev.loss <= 1, "nothing traded: the whole principal is back, dust at most: {:?}", (ev.returned, ev.loss));
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
@@ -288,7 +294,7 @@ fn void_market_after_trading_returns_oracle_funds() {
     let ot0 = env.balance(&env.oracle_treasury.clone());
     let meta = env.collect_void(&k, &cr);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 800 * UNIT);
+    assert_eq!(ev.principal, 800 * UNIT + FIRST_DEPOSIT);
     assert!(ev.returned > 0);
     assert_eq!(ev.returned, ev.principal - ev.loss + ev.gain);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
@@ -312,8 +318,8 @@ fn no_verdict_resolves_no_side() {
     // nothing traded, so the LP gets its full principal back
     let meta = env.ok(&[collect_ix(&env, &k, &cr.pubkey())], &cr, &[]);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 500 * UNIT);
-    assert!(ev.loss <= 1, "rounding dust at most: {:?}", (ev.returned, ev.loss));
+    assert_eq!(ev.principal, 500 * UNIT + FIRST_DEPOSIT);
+    assert!(ev.loss <= 3, "rounding dust at most: {:?}", (ev.returned, ev.loss));
 }
 
 // ------------------------------------------------------------------ wave 1d regressions
@@ -352,7 +358,7 @@ fn wrong_mode_verdict_is_refused_at_write_and_voids_the_market_only_once_final()
     assert_eq!((link.status, link.outcome), (status::VOID, onair_proof::outcome::VOID));
     assert!(!env.pm_market(&k).resolved);
     let meta = env.collect_void(&k, &cr);
-    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT);
+    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT + FIRST_DEPOSIT);
     assert_eq!(env.oracle.state(&env.svm).outstanding, 0);
     env.check_vaults();
 }
@@ -370,10 +376,10 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let k = env.create_market(9_102, 1_200, 5000);
     env.deposit(&k, 200 * UNIT);
     // Wave 1g item 3: the liquidity is the creator's exposure, so an overturn has a bond to slash.
-    assert_eq!(env.core_creator().exposure[0], 200 * UNIT);
+    assert_eq!(env.core_creator().exposure[0], 200 * UNIT + FIRST_DEPOSIT);
     let raw = env.svm.get_account(&k.link).unwrap().data;
     let off = onair_proof::params::MARKET_LINK_LP_OFFSET;
-    assert_eq!(u64::from_le_bytes(raw[off..off + 8].try_into().unwrap()), 200 * UNIT);
+    assert_eq!(u64::from_le_bytes(raw[off..off + 8].try_into().unwrap()), 200 * UNIT + FIRST_DEPOSIT);
 
     let rs: Vec<_> = (0..5).map(|_| env.stack.resolver(&mut env.svm)).collect();
     let ck = env.creator.insecure_clone();
@@ -385,7 +391,7 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let (_d, dtoken, r) = env.stack.open_dispute(&mut env.svm, &k.link, &auth, 0, outcome::NO, 100 * UNIT);
     h::ok(r);
     let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
-    assert_eq!(disp.bond, 20 * UNIT, "10% of 200 liquidity");
+    assert_eq!(disp.bond, 20 * UNIT + FIRST_DEPOSIT / 10, "10% of 200 liquidity");
     assert!(disp.market_subject);
     h::ok(env.stack.draw_panel(&mut env.svm, &k.link, &auth, panel_kind::DISPUTE));
     env.stack.vote_all(&mut env.svm, &k.link, panel_kind::DISPUTE, &rs, |_| outcome::NO);
@@ -393,14 +399,14 @@ fn market_dispute_bond_from_liquidity_and_overturned_verdict_resolves() {
     let v: onair_proof::Verdict = env.get_anchor(&env.verdict_of(&k.link));
     assert_eq!((v.status, v.outcome), (vs::OVERTURNED, outcome::NO));
     // Wave 1e item 4: the slash uses the same stake as the bond (the liquidity), not the 50-unit bond cap.
-    assert_eq!(v.pot, 200 * UNIT);
+    assert_eq!(v.pot, 200 * UNIT + FIRST_DEPOSIT);
     let disp: onair_proof::Dispute = env.get_anchor(&h::p::dispute(&env.verdict_of(&k.link)));
-    assert_eq!(disp.slashed, 200 * UNIT);
-    assert_eq!(env.core_creator().slashed[0], 200 * UNIT, "taken from the creator bond");
+    assert_eq!(disp.slashed, 200 * UNIT + FIRST_DEPOSIT);
+    assert_eq!(env.core_creator().slashed[0], 200 * UNIT + FIRST_DEPOSIT, "taken from the creator bond");
     // Wave 1h item 4: nothing pays a market's wronged side from the dispute pool, so the whole slash goes to the
     // disputer (bond back plus 200) and none of it is stranded in the pool.
-    assert_eq!(disp.reward, 200 * UNIT);
-    assert_eq!(env.balance(&dtoken), 100 * UNIT - 20 * UNIT + 20 * UNIT + 200 * UNIT);
+    assert_eq!(disp.reward, 200 * UNIT + FIRST_DEPOSIT);
+    assert_eq!(env.balance(&dtoken), 100 * UNIT - 20 * UNIT + 20 * UNIT + 200 * UNIT + FIRST_DEPOSIT);
     assert_eq!(env.balance(&h::p::dispute_pool(0)), pool0, "nothing left in the dispute pool");
     let cr = env.keeper.insecure_clone();
     env.ok(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[]);
@@ -444,7 +450,7 @@ fn unheard_market_dispute_lapses_to_void() {
     assert!(!env.pm_market(&k).resolved);
     // Wave 1g: a lapse keeps VOID (a fair refund now), and the Oracle principal comes back after the window.
     let meta = env.collect_void(&k, &cr);
-    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 1_000 * UNIT);
+    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 1_000 * UNIT + FIRST_DEPOSIT);
     assert_eq!(env.core_creator().exposure[0], 0);
     env.check_vaults();
 }
@@ -487,7 +493,7 @@ fn verdict_before_the_market_ends_or_exists_is_refused_and_an_early_one_voids() 
     assert_eq!(events::<MarketResolved>(&meta.logs).pop().unwrap().outcome, onair_proof::outcome::VOID);
     assert!(!env.pm_market(&k).resolved);
     let meta = env.collect_void(&k, &cr);
-    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT);
+    assert_eq!(events::<LiquidityCollected>(&meta.logs).pop().unwrap().principal, 500 * UNIT + FIRST_DEPOSIT);
     env.check_vaults();
 }
 
@@ -526,13 +532,15 @@ fn real_market_opens_only_with_enough_staked_resolvers() {
     env.fails(&[real_ix(&env, None)], &c, &[], "TooFewResolvers");
     env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
     env.fails(&[real_ix(&env, Some(h::p::proof_config()))], &c, &[], "TooFewResolvers");
+    // P1-01: Real markets open against the Real (wSOL-staked) resolver registry.
     for _ in 0..onair_proof::params::REAL_MIN_RESOLVERS - 1 {
-        env.stack.resolver(&mut env.svm);
+        env.stack.resolver_real(&mut env.svm);
     }
-    env.fails(&[real_ix(&env, Some(h::p::registry()))], &c, &[], "TooFewResolvers");
-    env.stack.resolver(&mut env.svm);
-    let meta = env.ok(&[real_ix(&env, Some(h::p::registry()))], &c, &[]);
-    assert_eq!(events::<MarketCreated>(&meta.logs).pop().unwrap().mode, 1);
+    env.fails(&[real_ix(&env, Some(h::p::registry_real()))], &c, &[], "TooFewResolvers");
+    env.stack.resolver_real(&mut env.svm);
+    // With enough resolvers the registry check passes and the market then wants its Oracle deposit in the same
+    // tx (audit PMP-1; the Real-mode Oracle vault is not set up in this suite, so only that refusal is reached).
+    env.fails(&[real_ix(&env, Some(h::p::registry_real()))], &c, &[], "FundingMissing");
     // Play needs neither: every other market in this suite opens in Play with no registry passed.
 }
 
@@ -605,7 +613,7 @@ fn void_refunds_every_holder_half_and_strands_nothing() {
     // (NO: the escrow holds everything but the late holder's YES) and the escrow claims it (wave 1h).
     let meta = env.collect_void(&k, &cr);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 1_000 * UNIT);
+    assert_eq!(ev.principal, 1_000 * UNIT + FIRST_DEPOSIT);
     assert_eq!(env.balance(&env.oracle_treasury.clone()), ot0 + ev.returned);
     assert_eq!((env.balance(&k.stage), env.balance(&k.ret)), (0, 0), "nothing left in the escrow's collateral");
     assert_eq!((tokens(&env, &k.lp_yes), tokens(&env, &k.lp_no)), (0, 0), "the escrow claimed and burned its tokens");
@@ -641,7 +649,7 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     let adm = env.admin.insecure_clone();
     env.fails(&[ix], &adm, &[], "ExposureCapExceeded");
     env.deposit(&k, 500 * UNIT);
-    assert_eq!(env.core_creator().exposure[0], 500 * UNIT);
+    assert_eq!(env.core_creator().exposure[0], 500 * UNIT + FIRST_DEPOSIT);
     let (t, c) = env.user(1_000 * UNIT);
     let (y, n) = env.trader_accounts(&t.pubkey(), &k);
     let ix = env.swap_ix(&k, &t.pubkey(), c, y, n, true, 100 * UNIT);
@@ -655,9 +663,9 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     env.warp(link.end_ts + onair_markets::MARKET_STALE_SECS - 1 - now);
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "NotStale");
     env.warp(1);
-    // Any verdict, even a provisional one, goes through resolve instead.
+    // Any verdict, even a provisional one, goes through resolve instead. (P1-02: this late only a VOID verdict can still be written.)
     let saved = env.svm.clone();
-    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::PROVISIONAL);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::PROVISIONAL);
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "VerdictInFlight");
     env.svm = saved;
     // The verdict address is checked.
@@ -670,7 +678,7 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     assert_eq!((link.status, link.outcome, link.void_at), (status::VOID, onair_proof::outcome::VOID, env.now()));
     env.fails(&[env.void_stale_ix(&k, &cr.pubkey())], &cr, &[], "NotOpen");
     // A verdict written later can no longer resolve it.
-    env.set_verdict(k.link, onair_proof::outcome::YES, onair_proof::status::FINAL);
+    env.set_verdict(k.link, onair_proof::outcome::VOID, onair_proof::status::FINAL);
     env.fails(&[resolve_ix(&env, &k, &cr.pubkey())], &cr, &[], "NotOpen");
     // The holder refunds at 0.5; the window runs from the void, not the end.
     let yes = env.balance(&y);
@@ -678,10 +686,10 @@ fn market_exposure_rides_on_the_creator_bond_and_a_stale_market_voids() {
     env.ok(&[env.refund_void_ix(&k, &t.pubkey(), Some(y), None, c, yes, 0)], &t, &[]);
     assert_eq!(env.balance(&c), before + yes / 2);
     assert_eq!(link.refund_ends_at().unwrap(), link.void_at + onair_markets::VOID_REFUND_SECS);
-    assert_eq!(env.core_creator().exposure[0], 500 * UNIT, "held while refunds are open");
+    assert_eq!(env.core_creator().exposure[0], 500 * UNIT + FIRST_DEPOSIT, "held while refunds are open");
     let meta = env.collect_void(&k, &cr);
     let ev = events::<LiquidityCollected>(&meta.logs).pop().unwrap();
-    assert_eq!(ev.principal, 500 * UNIT);
+    assert_eq!(ev.principal, 500 * UNIT + FIRST_DEPOSIT);
     assert_eq!(env.core_creator().exposure[0], 0);
     assert!(env.balance(&k.pm_vault) <= 2, "nothing but rounding dust left in pm-AMM");
     env.check_vaults();

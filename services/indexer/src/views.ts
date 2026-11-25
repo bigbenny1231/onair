@@ -4,6 +4,7 @@
  * Ids are on-chain addresses (stream, call, ride, market link, perp market, coin mint, vault).
  * Text the chain does not hold (titles, question text, coin pitch) comes from offchain_meta.
  */
+import { parseFeedEvent, verifyFeedSig } from "./feed-score.ts";
 import type { AccountRow, Db, EventRow, Json } from "./db.ts";
 
 export type Mode = "play" | "real";
@@ -102,6 +103,25 @@ export function payoutFor(stake: number, winning: number, losing: number, fee: n
 }
 
 /* ---------------- request-time views over the database ---------------- */
+
+/** offchain_meta kind that holds the creator's signed scoreboard per call (written by POST /v1/feed-values). */
+export const FEED_VALUE_KIND = "feed_value";
+
+/**
+ * The scoreboard a stored feed value claims, only when its signature verifies under `feedKey` (the key that signed the call's
+ * on-chain settle) and the event it comes from is not later than the settle (`settledAtS`, unix s, with 60 s of clock slack) and not earlier than the call's
+ * opening (`openedAtS`, 5 s of slack; 0 = unknown, no lower bound).
+ */
+export function verifiedFeed(v: Json | undefined, feedKey: string | undefined, settledAtS: number, openedAtS = 0): Json | null {
+  if (!v || !feedKey) return null;
+  const message = String(v.message ?? "");
+  const parsed = parseFeedEvent(message);
+  if (!parsed || !verifyFeedSig(feedKey, message, String(v.signature ?? ""))) return null;
+  if (settledAtS > 0 && parsed.atMs > (settledAtS + 60) * 1000) return null;
+  // and not from before the call was opened (the previous match's final): 5 s of clock slack between the Bridge's clock and the chain's
+  if (openedAtS > 0 && parsed.atMs < (openedAtS - 5) * 1000) return null;
+  return { home: parsed.home, away: parsed.away, label: parsed.label, game: parsed.game, kind: parsed.kind, seq: parsed.seq, atMs: parsed.atMs, abandoned: parsed.abandoned, message, signature: String(v.signature), feedKey };
+}
 
 export class Views {
   readonly db: Db;
@@ -222,6 +242,45 @@ export class Views {
       if (!modes.has(s)) modes.set(s, await this.streamMode(s));
       if (withHistory && !hist.has(s)) hist.set(s, await this.history(s));
       out.push(liveCall(r, modes.get(s)!, qs.get(String(r.data.question_hash)) || `Call #${r.data.index}`, hist.get(s) ?? [], nowMs));
+    }
+    return out;
+  }
+
+  /**
+   * Calls on a creator's own (non-house) streams that a Bridge may still judge: OPEN or LOCKED, with the on-chain
+   * subject, mode and watch window, plus the template and params when the operator published them with the question
+   * text (`POST /v1/admin/meta` kind "question": `{ text, template, params? }`). The relay forwards these to the
+   * connected Bridge as `call` frames (docs/build/BRIDGE_FEED.md). Windows ended more than 10 minutes ago are left out.
+   */
+  async bridgeCalls(creatorId: string, nowMs = Date.now()): Promise<Json[]> {
+    const streams = await this.db.accountsByName("Stream", "AND data->>'creator' = $2 AND NOT (data->>'is_house')::boolean", [creatorId]);
+    const out: Json[] = [];
+    for (const st of streams) {
+      const calls = await this.db.accountsByName("Call", "AND data->>'stream' = $2 AND (data->>'phase')::int IN (0, 1) ORDER BY (data->>'index')::bigint DESC LIMIT 20", [st.address]);
+      if (!calls.length) continue;
+      const hashes = calls.map((c) => String(c.data.question_hash));
+      const meta = await this.db.meta("question", hashes);
+      // The creator's own template/params, published per (stream, hash) (POST /v1/questions): another creator's call
+      // with the same hash on another stream cannot change them. Operator-published ones (admin meta, keyed by hash
+      // alone) are the fallback.
+      const own = await this.db.meta("qmeta", hashes.map((h) => `${st.address}:${h}`));
+      for (const c of calls) {
+        const watchEndsAt = ms(c.data.watch_ends_at);
+        if (watchEndsAt < nowMs - 600_000) continue;
+        const h = String(c.data.question_hash);
+        const m = { ...(meta.get(h) ?? {}), ...(own.get(`${st.address}:${h}`) ?? {}) } as Json;
+        out.push({
+          subject: c.address,
+          streamId: st.address,
+          mode: n(st.data.mode),
+          questionHash: String(c.data.question_hash),
+          ...(typeof m?.text === "string" ? { question: m.text } : {}),
+          ...(typeof m?.template === "string" ? { template: m.template } : {}),
+          ...(m?.params && typeof m.params === "object" ? { params: m.params } : {}),
+          watchAt: ms(c.data.watch_starts_at) || ms(c.data.lock_at),
+          watchEndsAt,
+        });
+      }
     }
     return out;
   }
@@ -460,6 +519,7 @@ export class Views {
     const [frames] = await this.db.accountsByName("FrameRoot", "AND data->>'subject' = $2", [callId]);
     const [win] = await this.db.accountsByName("Commitment", "AND data->>'subject' = $2 AND (data->>'kind')::int = 2", [callId]);
     const feed = await this.db.feedSig(callId);
+    const feedValue = feed ? verifiedFeed((await this.db.meta(FEED_VALUE_KIND, [callId])).get(callId), feed.feed_key, 0, n(call?.data.opened_at)) : null;
     const panels = v ? await this.db.accountsByName("Panel", "AND data->>'verdict' = $2", [v.address]) : [];
     const settled = (await this.db.events("name = 'VerdictSettled' AND data->>'verdict_subject' = $1", [callId], 1))[0];
     // lapse_review / lapse_dispute: no panel was drawn LAPSE_SECS after one became necessary.
@@ -489,13 +549,15 @@ export class Views {
     return {
       callId,
       question: q || (call ? `Call #${call.data.index}` : ""),
-      outcome: side(vd?.outcome) ?? "YES",
-      confidence: vd && n(vd.confidence_bps) ? n(vd.confidence_bps) / 10_000 : 1,
+      // No verdict yet (pending), or a VOID one: there is no side to show, so none is invented (OFF-INDEX-RELAY-6).
+      outcome: side(vd?.outcome) ?? null,
+      confidence: vd ? (n(vd.confidence_bps) ? n(vd.confidence_bps) / 10_000 : 1) : 0,
       grade,
       steps,
       frames: frames ? [String(frames.data.root)] : [],
       resolvers,
       ...(feed ? { feedSig: feed.feed_sig, feedKey: feed.feed_key } : {}),
+      ...(feedValue ? { feedScoreboard: feedValue } : {}),
       root: { kind: grade === "R" ? "checkpoint" : "frame", hash: String(vd?.evidence_root ?? frames?.data.root ?? "") },
       ...(drand ? { drandRound: drand } : {}),
       disputeEndsAt: ms(vd?.dispute_ends_at),
@@ -702,6 +764,128 @@ export class Views {
     }
     positions.sort((a, b) => n(b.at) - n(a.at));
     return { address: wallet, balance, positions, pnl30 };
+  }
+
+  /* ---- compact scan views for the agents (P5-09): raw u64 as decimal strings, no joins, one query each ---- */
+
+  /** Every stream address (cheap; used to answer an unknown stream without touching the database again). */
+  async streamIds(): Promise<string[]> {
+    return (await this.db.accountsByName("Stream")).map((r) => r.address);
+  }
+
+  /** What the vault agents decide from, instead of a getProgramAccounts scan of Vault accounts. */
+  async vaultState(): Promise<Json[]> {
+    return (await this.db.accountsByName("Vault")).map((r) => ({
+      address: r.address,
+      kind: n(r.data.kind),
+      mode: n(r.data.mode),
+      free: String(r.data.free ?? "0"),
+      reserved: String(r.data.reserved ?? "0"),
+      outstanding: String(r.data.outstanding ?? "0"),
+      paused: Boolean(r.data.paused),
+      totalLoss: String(r.data.total_loss ?? "0"),
+      totalGain: String(r.data.total_gain ?? "0"),
+      slot: r.slot,
+    }));
+  }
+
+  /** Tempo's inputs per PerpMarket: reserve, open interest, cap, settled. */
+  async perpsCompact(): Promise<Json[]> {
+    return (await this.db.accountsByName("PerpMarket")).map((r) => ({
+      market: r.address,
+      tempoVault: String(r.data.tempo_vault ?? ""),
+      reserved: String(r.data.total_reserved ?? "0"),
+      openInterest: (BigInt(String(r.data.oi_long ?? "0")) + BigInt(String(r.data.oi_short ?? "0"))).toString(),
+      cap: String(r.data.oi_cap ?? "0"),
+      settled: n(r.data.settle_kind) !== 0,
+      slot: r.slot,
+    }));
+  }
+
+  /** Oracle's inputs per MarketLink: the open ones and any with liquidity still lent out (lp_deposited > lp_returned). */
+  async marketsCompact(): Promise<Json[]> {
+    const out: Json[] = [];
+    for (const r of await this.db.accountsByName("MarketLink")) {
+      const d = r.data;
+      const lent = BigInt(String(d.lp_deposited ?? "0")) > BigInt(String(d.lp_returned ?? "0"));
+      if (n(d.status) !== 0 && !lent) continue;
+      out.push({
+        link: r.address,
+        mode: n(d.mode),
+        status: n(d.status),
+        endTs: n(d.end_ts),
+        lpDeposited: String(d.lp_deposited ?? "0"),
+        lpReturned: String(d.lp_returned ?? "0"),
+        stage: String(d.stage ?? ""),
+        creator: String(d.creator ?? ""),
+        slot: r.slot,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Grade F verdicts settled since `sinceSlot` (the FeedChecker's scoreboard cross-check requests), newest first. Each row carries
+   * `feed`: the creator's own signed scoreboard at verdict time (the latest score-bearing Bridge event the relay recorded for the
+   * call), parsed from the signed message and verified here under the key that signed the on-chain settle. `feed` is null when
+   * nothing was recorded (a chess call has no scoreboard), when the signature does not verify, or when the event is not from
+   * before the settle; the agents then skip the cross-check for that call.
+   */
+  async feedChecks(sinceSlot: number, limit: number): Promise<Json[]> {
+    const rows = await this.db.events("name = 'VerdictSettled' AND (data->>'grade')::int = 0 AND slot >= $1", [sinceSlot], limit);
+    const subjects = rows.map((e) => String(e.data.verdict_subject));
+    const recorded = typeof this.db.meta === "function" && subjects.length ? await this.db.meta(FEED_VALUE_KIND, subjects) : new Map<string, Json>();
+    const out: Json[] = [];
+    for (const e of rows) {
+      const subject = String(e.data.verdict_subject);
+      const sig = typeof this.db.feedSig === "function" ? await this.db.feedSig(subject) : null;
+      const openedAt = n((await this.db.account(subject))?.data.opened_at);
+      out.push({
+        subject,
+        outcome: n(e.data.outcome),
+        status: n(e.data.status),
+        mode: n(e.data.mode),
+        evidenceRoot: String(e.data.evidence_root ?? ""),
+        settledAt: n(e.data.settled_at),
+        disputeEndsAt: n(e.data.dispute_ends_at),
+        creator: String(e.data.creator),
+        signature: e.signature,
+        slot: e.slot,
+        feed: verifiedFeed(recorded.get(subject), sig?.feed_key, n(e.data.settled_at), openedAt),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Herald's milestone state: for each funded CreatorFund still RAISING (goal reached, deadline passed) its NEXT milestone,
+   * the share it would release, and whether an executed passing holder vote for it exists and is not yet consumed.
+   */
+  async milestones(nowMs = Date.now()): Promise<Json[]> {
+    const nowS = nowMs / 1000;
+    const out: Json[] = [];
+    for (const f of await this.db.accountsByName("CreatorFund", "AND (data->>'status')::int = 0")) {
+      const d = f.data;
+      const raised = BigInt(String(d.raised ?? "0"));
+      if (raised < BigInt(String(d.goal ?? "0")) || nowS < n(d.deadline)) continue;
+      const idx = n(d.next_milestone);
+      const count = n(d.milestone_count);
+      if (idx >= count) continue;
+      const bps = (d.milestones_bps as unknown[] | undefined) ?? [];
+      const requested = idx + 1 === count ? raised - BigInt(String(d.released ?? "0")) : (raised * BigInt(String(bps[idx] ?? "0"))) / 10_000n;
+      const votes = await this.db.accountsByName("Vote", "AND data->>'target' = $2", [f.address]);
+      const approved = votes.some((v) => n(v.data.action) === 4 && n(v.data.param) === idx && n(v.data.status) === 1 && !v.data.consumed);
+      out.push({ coin: String(d.coin), fund: f.address, milestoneId: String(idx), approvedByVote: approved, requested: requested.toString(), released: false, creator: String(d.creator), quoteMint: String(d.quote_mint) });
+    }
+    return out;
+  }
+
+  /** The DBC pool and holder fund of every coin: the pool's partner fees (what Herald may sweep) are read from the pool by `poolFees`. */
+  async coinPools(): Promise<Json[]> {
+    return (await this.db.accountsByName("Coin")).map((r) => ({
+      coin: r.address, baseMint: String(r.data.base_mint), mode: n(r.data.mode), pool: String(r.data.pool ?? ""), holderFund: String(r.data.holder_fund ?? ""),
+      holderFundIn: String(r.data.holder_fund_in ?? "0"), holderFundOut: String(r.data.holder_fund_out ?? "0"),
+    }));
   }
 
   /** Call pnl per wallet over a window, from settled calls (Play and Real ranked separately). */

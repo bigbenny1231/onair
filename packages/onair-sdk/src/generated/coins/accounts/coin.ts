@@ -7,6 +7,8 @@
  */
 
 import {
+  addDecoderSizePrefix,
+  addEncoderSizePrefix,
   assertAccountExists,
   assertAccountsExist,
   combineCodec,
@@ -25,20 +27,24 @@ import {
   getI64Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU32Decoder,
+  getU32Encoder,
   getU64Decoder,
   getU64Encoder,
   getU8Decoder,
   getU8Encoder,
+  getUtf8Decoder,
+  getUtf8Encoder,
   transformEncoder,
   type Account,
   type Address,
   type ClientWithRpc,
+  type Codec,
+  type Decoder,
   type EncodedAccount,
+  type Encoder,
   type FetchAccountConfig,
   type FetchAccountsConfig,
-  type FixedSizeCodec,
-  type FixedSizeDecoder,
-  type FixedSizeEncoder,
   type GetAccountInfoApi,
   type GetMultipleAccountsApi,
   type HasAddress,
@@ -76,6 +82,24 @@ export type Coin = {
   createdAt: bigint;
   bump: number;
   holderFundBump: number;
+  /** Holder-fund spend period (RT-B-4): when it started and what was paid out in it. */
+  spendPeriodStart: bigint;
+  spendPeriodOut: bigint;
+  /** Base-token inflow of holder_base (DBC base-side fees, DAMM position fees); HOLDER_BASE_SPEND is capped on it. */
+  holderBaseIn: bigint;
+  baseSpendPeriodStart: bigint;
+  baseSpendPeriodOut: bigint;
+  /** The content digest the screening attested, readable back from the coin. */
+  contentHash: ReadonlyUint8Array;
+  /** The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol. */
+  symbol: string;
+  /** Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8). */
+  holderBaseOut: bigint;
+  /**
+   * The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is
+   * pool liquidity, not circulating supply. Default = not bound.
+   */
+  dammBaseVault: Address;
 };
 
 export type CoinArgs = {
@@ -98,10 +122,28 @@ export type CoinArgs = {
   createdAt: number | bigint;
   bump: number;
   holderFundBump: number;
+  /** Holder-fund spend period (RT-B-4): when it started and what was paid out in it. */
+  spendPeriodStart: number | bigint;
+  spendPeriodOut: number | bigint;
+  /** Base-token inflow of holder_base (DBC base-side fees, DAMM position fees); HOLDER_BASE_SPEND is capped on it. */
+  holderBaseIn: number | bigint;
+  baseSpendPeriodStart: number | bigint;
+  baseSpendPeriodOut: number | bigint;
+  /** The content digest the screening attested, readable back from the coin. */
+  contentHash: ReadonlyUint8Array;
+  /** The coin's symbol (<= 10 bytes), so apps can bind a coin entry to its symbol. */
+  symbol: string;
+  /** Cumulative base tokens spent out of holder_base by HOLDER_BASE_SPEND (so unbooked balance is computable, NF-8). */
+  holderBaseOut: number | bigint;
+  /**
+   * The migrated DAMM pool's base-token vault, bound by the admin or keeper after graduation (NF-7): its balance is
+   * pool liquidity, not circulating supply. Default = not bound.
+   */
+  dammBaseVault: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link CoinArgs} account data. */
-export function getCoinEncoder(): FixedSizeEncoder<CoinArgs> {
+export function getCoinEncoder(): Encoder<CoinArgs> {
   return transformEncoder(
     getStructEncoder([
       ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
@@ -122,13 +164,22 @@ export function getCoinEncoder(): FixedSizeEncoder<CoinArgs> {
       ["createdAt", getI64Encoder()],
       ["bump", getU8Encoder()],
       ["holderFundBump", getU8Encoder()],
+      ["spendPeriodStart", getI64Encoder()],
+      ["spendPeriodOut", getU64Encoder()],
+      ["holderBaseIn", getU64Encoder()],
+      ["baseSpendPeriodStart", getI64Encoder()],
+      ["baseSpendPeriodOut", getU64Encoder()],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
+      ["symbol", addEncoderSizePrefix(getUtf8Encoder(), getU32Encoder())],
+      ["holderBaseOut", getU64Encoder()],
+      ["dammBaseVault", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: COIN_DISCRIMINATOR }),
   );
 }
 
 /** Gets the decoder for {@link Coin} account data. */
-export function getCoinDecoder(): FixedSizeDecoder<Coin> {
+export function getCoinDecoder(): Decoder<Coin> {
   return getStructDecoder([
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
     ["baseMint", getAddressDecoder()],
@@ -148,11 +199,20 @@ export function getCoinDecoder(): FixedSizeDecoder<Coin> {
     ["createdAt", getI64Decoder()],
     ["bump", getU8Decoder()],
     ["holderFundBump", getU8Decoder()],
+    ["spendPeriodStart", getI64Decoder()],
+    ["spendPeriodOut", getU64Decoder()],
+    ["holderBaseIn", getU64Decoder()],
+    ["baseSpendPeriodStart", getI64Decoder()],
+    ["baseSpendPeriodOut", getU64Decoder()],
+    ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
+    ["symbol", addDecoderSizePrefix(getUtf8Decoder(), getU32Decoder())],
+    ["holderBaseOut", getU64Decoder()],
+    ["dammBaseVault", getAddressDecoder()],
   ]);
 }
 
 /** Gets the codec for {@link Coin} account data. */
-export function getCoinCodec(): FixedSizeCodec<CoinArgs, Coin> {
+export function getCoinCodec(): Codec<CoinArgs, Coin> {
   return combineCodec(getCoinEncoder(), getCoinDecoder());
 }
 
@@ -223,8 +283,4 @@ export async function fetchAllMaybeCoin(
     config,
   );
   return maybeAccounts.map((maybeAccount) => decodeCoin(maybeAccount));
-}
-
-export function getCoinSize(): number {
-  return 347;
 }

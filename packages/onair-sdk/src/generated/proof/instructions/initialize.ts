@@ -44,10 +44,10 @@ import {
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
+  findInitializeRegistryPda,
+  findInitializeStakeVaultPda,
   findProofAuthPda,
   findProofConfigPda,
-  findRegistryPda,
-  findStakeVaultPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
@@ -304,7 +304,7 @@ export async function getInitializeInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -314,13 +314,17 @@ export async function getInitializeInstructionAsync<
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
   }
   if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
+    accounts.registry.value = await findInitializeRegistryPda({
+      programAddress,
+    });
   }
   if (!accounts.proofAuth.value) {
     accounts.proofAuth.value = await findProofAuthPda({ programAddress });
   }
   if (!accounts.stakeVault.value) {
-    accounts.stakeVault.value = await findStakeVaultPda({ programAddress });
+    accounts.stakeVault.value = await findInitializeStakeVaultPda({
+      programAddress,
+    });
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =

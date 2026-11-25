@@ -1,7 +1,7 @@
 /**
  * Every byte string the Bridge signs or hashes. Two families:
  *
- * 1. The on-chain settle message (123 bytes), byte for byte the layout of `messages::settle_message` in
+ * 1. The on-chain settle message (155 bytes), byte for byte the layout of `messages::settle_message` in
  *    programs/onair_proof/src/lib.rs and docs/build/SIGNED_MESSAGES.md section 1. `settle_feed` accepts it when an
  *    Ed25519 precompile instruction in the same transaction verifies it under the creator's `feed_key`.
  * 2. Bridge feed envelopes (session, event) that the relay checks before it trusts a feed event. They carry a
@@ -11,16 +11,17 @@
  * Signatures are Ed25519 (RFC 8032) over the raw message bytes.
  */
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { bytesToHex, canonicalJson, concatBytes, equalBytes, fromBase58, hexToBytes, Reader, sha256, Writer } from "./bytes.ts";
+import { bytesToHex, canonicalJson, concatBytes, equalBytes, fromBase58, hexToBytes, pubkeyBytes, Reader, sha256, Writer } from "./bytes.ts";
 
 /* ---------------- constants ---------------- */
 
 /** onair_proof program id (declare_id! in programs/onair_proof/src/lib.rs). Overridable per deployment. */
-export const PROOF_PROGRAM_ID = "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ";
+export const PROOF_PROGRAM_ID = "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q";
 export const ED25519_PROGRAM_ID = "Ed25519SigVerify111111111111111111111111111";
 
 export const SETTLE_DOMAIN = new Uint8Array([...new TextEncoder().encode("ONAIR_SETTLE_V1"), 0]);
-export const SETTLE_MSG_LEN = 123;
+/** 123 bytes of fields + the 32-byte ProofConfig.cluster_tag (P1-14). */
+export const SETTLE_MSG_LEN = 155;
 
 export const GRADE = { F: 0, C: 1, R: 2, M: 3 } as const;
 export const OUTCOME = { NONE: 0, YES: 1, NO: 2, VOID: 3 } as const;
@@ -75,6 +76,8 @@ export interface SettleFields {
   outcome: Outcome;
   evidenceRoot: Uint8Array; // 32
   drandRound: bigint; // 0 for Grade F
+  /** ProofConfig.cluster_tag the message is bound to (zero until the admin sets one); a message for another tag is refused on chain. */
+  clusterTag?: Uint8Array;
 }
 
 export function settleMessage(f: SettleFields): Uint8Array {
@@ -90,6 +93,7 @@ export function settleMessage(f: SettleFields): Uint8Array {
     .u8(f.outcome)
     .raw(f.evidenceRoot, 32)
     .u64(f.drandRound)
+    .raw(f.clusterTag ?? ZERO32, 32)
     .bytes();
   if (m.length !== SETTLE_MSG_LEN) throw new Error("settle message length");
   return m;
@@ -105,9 +109,10 @@ export function decodeSettleMessage(m: Uint8Array): SettleFields {
   const outcome = r.u8();
   const evidenceRoot = r.raw(32);
   const drandRound = r.u64();
+  const clusterTag = r.raw(32);
   r.done();
   if (![1, 2, 3].includes(outcome)) throw new Error("bad outcome");
-  return { programId, grade, mode, subject, outcome: outcome as Outcome, evidenceRoot, drandRound };
+  return { programId, grade, mode, subject, outcome: outcome as Outcome, evidenceRoot, drandRound, clusterTag };
 }
 
 /**
@@ -267,9 +272,14 @@ export interface SettleFrame {
   outcome: Outcome;
   evidenceRoot: string;
   leaves: number[]; // seqs of the event messages under evidenceRoot, in order
-  settleMsg: string; // the 123-byte on-chain message
+  settleMsg: string; // the 155-byte on-chain message
   settleSig: string;
   ed25519Ix: string; // ready-made precompile instruction data
+  /**
+   * The signed event messages (hex) of `leaves`, in the same order. Published with the settle so the relay
+   * can store and serve the evidence a disputer needs to rebuild `evidenceRoot` (OFF-PROOF-BRIDGE-4).
+   */
+  leafMessages?: string[];
 }
 export type BridgeFrame = SessionFrame | EventFrame | SettleFrame;
 
@@ -331,6 +341,9 @@ export class FeedChecker {
       if (e.atMs < this.lastAtMs) throw new Error(`event ${e.seq}: time went backwards`);
       if (Number(e.atMs) > nowMs + maxSkewMs) throw new Error(`event ${e.seq}: from the future`);
       if (BigInt(frame.seq) !== e.seq) throw new Error("event: frame seq differs from signed seq");
+      // write-once: a resumed session may never replace a message the relay already holds (evidence stays fixed)
+      const held = this.messages.get(Number(e.seq));
+      if (held && !equalBytes(held, msg)) throw new Error(`event ${e.seq}: differs from the message already held`);
       this.messages.set(Number(e.seq), msg);
       this.prevDigest = digest(msg);
       this.nextSeq = e.seq + 1n;
@@ -342,12 +355,20 @@ export class FeedChecker {
     const s = decodeSettleMessage(sm);
     if (!equalBytes(s.programId, this.programId)) throw new Error("settle: other deployment");
     if (s.grade !== GRADE.F || s.drandRound !== 0n) throw new Error("settle: the Bridge signs Grade F only");
+    // the unsigned frame fields must say what the signed message says (the relay dedups and forwards by them)
+    let frameSubject: Uint8Array;
+    try { frameSubject = pubkeyBytes(frame.subject); } catch { throw new Error("settle: bad subject"); }
+    if (!equalBytes(frameSubject, s.subject)) throw new Error("settle: frame subject differs from the signed message");
+    if (frame.mode !== s.mode || frame.outcome !== s.outcome) throw new Error("settle: frame mode/outcome differ from the signed message");
     const leaves = frame.leaves.map((q) => {
       const m = this.messages.get(q);
       if (!m) throw new Error(`settle: unknown leaf ${q}`);
       return m;
     });
     if (!equalBytes(evidenceRoot(leaves), s.evidenceRoot)) throw new Error("settle: evidence root mismatch");
+    if (frame.leafMessages) {
+      if (frame.leafMessages.length !== leaves.length || frame.leafMessages.some((h, i) => !equalBytes(hexToBytes(h), leaves[i]!))) throw new Error("settle: published leaf messages differ from the signed events");
+    }
     const rec = this.messages.get(frame.seq);
     if (!rec) throw new Error("settle: decision event not received");
     const p = JSON.parse(decodeEventMessage(rec).payload) as { settleMsg?: string };

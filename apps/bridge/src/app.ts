@@ -2,6 +2,10 @@
 import { join } from "node:path";
 import { bytesToHex, randomBytes } from "./bytes.ts";
 import { Bridge } from "./bridge.ts";
+import { sdkCallChain, type ChainProgramIds } from "./chain.ts";
+import { ClockGuard, rpcChainTime, type ChainTime } from "./clockguard.ts";
+import { acquireBridgeLock } from "./lock.ts";
+import { FileLedger } from "./ledger.ts";
 import type { BridgeConfig } from "./config.ts";
 import type { FeedKey } from "./keystore.ts";
 import { MemoryLog, type Log } from "./log.ts";
@@ -64,7 +68,33 @@ function earlierSessionFrame(key: FeedKey, programId: string): (sessionId: strin
   };
 }
 
-export async function startApp(o: { dir: string; config: BridgeConfig; secrets: AppSecrets; log: Log; source?: GameSource; uiPort?: number }): Promise<RunningApp> {
+/**
+ * The Grade F settle message is bound to the proof config's cluster tag, which the Bridge reads from chain (ONAIR_RPC_URL). With no RPC it would sign a zero tag, and once
+ * the admin sets a tag the settler refuses every settle of this Bridge: calls stay open and the only trace is a log line. So a Bridge that talks to a relay other than a
+ * local one must have an RPC; a loopback relay (a local test run) may go without. Returns why this configuration is refused, or null.
+ */
+export function clusterTagProblem(c: Pick<BridgeConfig, "relayUrl" | "rpcUrl">): string | null {
+  if (!c.relayUrl || c.rpcUrl) return null;
+  let host = "";
+  try { host = new URL(c.relayUrl).hostname.replace(/^\[|\]$/g, ""); } catch { return `relay URL ${c.relayUrl} is not a valid URL`; }
+  const local = host === "localhost" || host === "::1" || /^127\.\d+\.\d+\.\d+$/.test(host);
+  return local ? null : "ONAIR_RPC_URL (the cluster's RPC) is required with a relay that is not local: the Bridge reads the proof config's cluster tag from chain, and without it every settle it signs would be refused once a tag is set (calls would stay open)";
+}
+
+export async function startApp(o: { dir: string; config: BridgeConfig; secrets: AppSecrets; log: Log; source?: GameSource; uiPort?: number; /** tests */ chainTime?: ChainTime }): Promise<RunningApp> {
+  const tagProblem = clusterTagProblem(o.config);
+  if (tagProblem) throw new Error(tagProblem);
+  // One Bridge per data folder: the ledger and the outbox are not shared safely (P6-18).
+  const lock = acquireBridgeLock(o.dir);
+  try {
+    return await startLocked(o, lock);
+  } catch (e) {
+    lock.release();
+    throw e;
+  }
+}
+
+async function startLocked(o: Parameters<typeof startApp>[0], lock: { release(): void }): Promise<RunningApp> {
   const c = o.config;
   const logs = new MemoryLog(500, o.log);
   const log = logs.log;
@@ -87,7 +117,10 @@ export async function startApp(o: { dir: string; config: BridgeConfig; secrets: 
   const source = o.source ?? createSource(c, o.secrets);
   const mapper = createMapper(c.game, mapperOptions(c));
   const recorder = new SessionRecorder(sessionFile);
-  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId });
+  // RT-C-7 (P6-07): with an RPC configured, this machine's clock is held against the chain's (refuse above 2 s, warn above 1 s).
+  const chainTime = o.chainTime ?? (c.rpcUrl ? rpcChainTime(c.rpcUrl) : undefined);
+  const clockGuard = chainTime ? new ClockGuard({ chainTime, log }) : undefined;
+  const bridge = new Bridge({ key: o.secrets.key, game: c.game, source, mapper, transport, recorder, log, programId: c.programId, maxLagMs: c.maxLagMs, sessionId, ledger: new FileLedger(join(o.dir, "settled-subjects.jsonl")), chain: c.rpcUrl ? sdkCallChain(c.rpcUrl, { proof: c.programId, ...programIdsFromEnv() }) : undefined, trustRelayCalls: c.trustRelayCalls, clockGuard });
   let ui: LocalUi | null = null;
   if (c.ui) {
     ui = new LocalUi({ bridge, source, transport, feedKey: o.secrets.key.publicKeyBase58, keyBackend: o.secrets.backend, logs, sessionFile, saveLichessToken: o.secrets.saveLichessToken, allowTestCalls: !c.relayUrl });
@@ -110,6 +143,14 @@ export async function startApp(o: { dir: string; config: BridgeConfig; secrets: 
       }
       await transport.stop();
       await ui?.stop();
+      lock.release();
     },
   };
+}
+
+/** ONAIR_PROGRAM_IDS (JSON, same shape as the services: { onair_calls, onair_core, ... }) overrides the program ids the call reader checks. */
+function programIdsFromEnv(env: NodeJS.ProcessEnv = process.env): Partial<ChainProgramIds> {
+  if (!env.ONAIR_PROGRAM_IDS) return {};
+  const j = JSON.parse(env.ONAIR_PROGRAM_IDS) as Record<string, string>;
+  return { ...(j.onair_calls ? { calls: j.onair_calls } : {}), ...(j.onair_core ? { core: j.onair_core } : {}), ...(j.onair_proof ? { proof: j.onair_proof } : {}) };
 }

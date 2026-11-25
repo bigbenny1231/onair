@@ -18,6 +18,7 @@ import {
   getBytesEncoder,
   getI64Decoder,
   getI64Encoder,
+  getProgramDerivedAddress,
   getStructDecoder,
   getStructEncoder,
   getU16Decoder,
@@ -37,6 +38,7 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
+  type ReadonlyAccount,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
@@ -66,6 +68,7 @@ export type UpdateParamsInstruction<
   TProgram extends string = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountProofConfig extends string | AccountMeta<string> = string,
+  TAccountCoreConfig extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -78,6 +81,9 @@ export type UpdateParamsInstruction<
       TAccountProofConfig extends string
         ? WritableAccount<TAccountProofConfig>
         : TAccountProofConfig,
+      TAccountCoreConfig extends string
+        ? ReadonlyAccount<TAccountCoreConfig>
+        : TAccountCoreConfig,
       ...TRemainingAccounts,
     ]
   >;
@@ -137,9 +143,11 @@ export function getUpdateParamsInstructionDataCodec(): FixedSizeCodec<
 export type UpdateParamsAsyncInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   proofConfig?: TAccountProofConfig;
+  coreConfig?: TAccountCoreConfig;
   verdictKey: UpdateParamsInstructionDataArgs["verdictKey"];
   disputeUnit: UpdateParamsInstructionDataArgs["disputeUnit"];
   voteWindow: UpdateParamsInstructionDataArgs["voteWindow"];
@@ -150,9 +158,14 @@ export type UpdateParamsAsyncInput<
 export async function getUpdateParamsInstructionAsync<
   TAccountAdmin extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
-  input: UpdateParamsAsyncInput<TAccountAdmin, TAccountProofConfig>,
+  input: UpdateParamsAsyncInput<
+    TAccountAdmin,
+    TAccountProofConfig,
+    TAccountCoreConfig
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -166,6 +179,10 @@ export async function getUpdateParamsInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
     >
   >
 > {
@@ -187,6 +204,11 @@ export async function getUpdateParamsInstructionAsync<
       value: input.proofConfig ?? null,
       isSigner: false,
       isWritable: true,
+    },
+    coreConfig: {
+      value: input.coreConfig ?? null,
+      isSigner: false,
+      isWritable: false,
     },
   };
   const accounts = originalAccounts as Record<
@@ -201,11 +223,21 @@ export async function getUpdateParamsInstructionAsync<
   if (!accounts.proofConfig.value) {
     accounts.proofConfig.value = await findProofConfigPda({ programAddress });
   }
+  if (!accounts.coreConfig.value) {
+    accounts.coreConfig.value = await getProgramDerivedAddress({
+      programAddress:
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
+      seeds: [
+        getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
+      ],
+    });
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("coreConfig", accounts.coreConfig),
     ],
     data: getUpdateParamsInstructionDataEncoder().encode(
       args as UpdateParamsInstructionDataArgs,
@@ -220,6 +252,10 @@ export async function getUpdateParamsInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
     >
   >);
 }
@@ -227,9 +263,11 @@ export async function getUpdateParamsInstructionAsync<
 export type UpdateParamsInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput = InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   proofConfig: TAccountProofConfig;
+  coreConfig: TAccountCoreConfig;
   verdictKey: UpdateParamsInstructionDataArgs["verdictKey"];
   disputeUnit: UpdateParamsInstructionDataArgs["disputeUnit"];
   voteWindow: UpdateParamsInstructionDataArgs["voteWindow"];
@@ -240,9 +278,14 @@ export type UpdateParamsInput<
 export function getUpdateParamsInstruction<
   TAccountAdmin extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountCoreConfig extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
-  input: UpdateParamsInput<TAccountAdmin, TAccountProofConfig>,
+  input: UpdateParamsInput<
+    TAccountAdmin,
+    TAccountProofConfig,
+    TAccountCoreConfig
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   },
@@ -255,6 +298,10 @@ export function getUpdateParamsInstruction<
   ResolvedInstructionAccountMeta<
     TAccountProofConfig,
     InstructionAccountInputAddress<TAccountProofConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountCoreConfig,
+    InstructionAccountInputAddress<TAccountCoreConfig>
   >
 > {
   // Program address.
@@ -276,6 +323,11 @@ export function getUpdateParamsInstruction<
       isSigner: false,
       isWritable: true,
     },
+    coreConfig: {
+      value: input.coreConfig ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -289,6 +341,7 @@ export function getUpdateParamsInstruction<
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("coreConfig", accounts.coreConfig),
     ],
     data: getUpdateParamsInstructionDataEncoder().encode(
       args as UpdateParamsInstructionDataArgs,
@@ -303,6 +356,10 @@ export function getUpdateParamsInstruction<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountCoreConfig,
+      InstructionAccountInputAddress<TAccountCoreConfig>
     >
   >);
 }
@@ -315,6 +372,7 @@ export type ParsedUpdateParamsInstruction<
   accounts: {
     admin: TAccountMetas[0];
     proofConfig: TAccountMetas[1];
+    coreConfig: TAccountMetas[2];
   };
   data: UpdateParamsInstructionData;
 };
@@ -327,12 +385,12 @@ export function parseUpdateParamsInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedUpdateParamsInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 3) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 3,
       },
     );
   }
@@ -344,7 +402,11 @@ export function parseUpdateParamsInstruction<
   };
   return {
     programAddress: instruction.programAddress,
-    accounts: { admin: getNextAccount(), proofConfig: getNextAccount() },
+    accounts: {
+      admin: getNextAccount(),
+      proofConfig: getNextAccount(),
+      coreConfig: getNextAccount(),
+    },
     data: getUpdateParamsInstructionDataDecoder().decode(instruction.data),
   };
 }

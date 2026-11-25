@@ -62,6 +62,57 @@ pub const NATIVE_MINT: Pubkey = pubkey!("So1111111111111111111111111111111111111
 pub const MAX_SESSION_SECS: i64 = 7 * 24 * 3600;
 pub const MODE_PLAY: u8 = 0;
 pub const MODE_REAL: u8 = 1;
+/// Smallest ride stake in raw token units (1 point in play mode, 0.001 SOL in real mode): a dust
+/// rider block cannot be used to push the ride index past u64.
+pub const MIN_RIDE_STAKE: u64 = 1_000_000;
+/// How long after settling an account must wait before close when no FINAL verdict proves that no
+/// dispute payout can still be claimed (7 days, well past the dispute window and panel votes).
+pub const CLOSE_GRACE_SECS: i64 = 7 * 24 * 3600;
+/// P1-05: a busted ride's riders keep their overturn claim this long after the call settled (the call cannot close
+/// before every rider claimed or closed, unless this long passed).
+pub const RIDE_CLAIM_ESCAPE_SECS: i64 = 90 * 24 * 3600;
+/// P1-11: how long after settling a call's dispute remainder can still be swept (onair_proof closes the Dispute 120 days
+/// after the ruling, so the sweep window ends before it).
+pub const SWEEP_WINDOW_SECS: i64 = 100 * 24 * 3600;
+/// P1-04 / N2: a house call that reaches its reveal deadline unrevealed voids AND slashes this share (bps) of its players'
+/// stake from the house bond into the dispute pool (atomically, inside the void itself), claimable by that call's players
+/// on top of their refund. 100%: a house stake is bounded by the bond (exposure <= cap x bond), so the slash is collectible
+/// and withholding a reveal after seeing the outcome can never pay (the operator's crony gains at most what the operator's
+/// own bond loses). R3-3: on a call with a Sentinel seed the seed block (2 x seed_each) is slashed on top and goes to the
+/// Sentinel vault, so a crony group that holds the whole players' pool still loses by withholding (see `slash_house_withhold`).
+pub const HOUSE_VOID_PENALTY_BPS: u64 = 10_000;
+/// P1-04: among a house stream's last HOUSE_VOID_WINDOW resolved calls, this many no-reveal voids close the stream to new
+/// calls (`HouseVoidRate`) until HOUSE_VOID_COOLOFF_SECS pass since the last one.
+pub const HOUSE_VOID_WINDOW: u32 = 20;
+pub const HOUSE_VOID_CAP: u32 = 3;
+pub const HOUSE_VOID_COOLOFF_SECS: i64 = 3_600;
+/// P1-01: per-call pot ceiling in Real mode when CallsConfig.real_pot_cap is 0 (5 SOL). A Real call opens only while the
+/// Real resolver registry stakes at least this much wSOL.
+pub const REAL_POT_CAP_DEFAULT: u64 = 5_000_000_000;
+/// N8: how long after the watch window ends a house operator may still reveal before the call voids (and the bond is slashed)
+/// when `CallsConfig.reveal_grace_secs` is 0. Admin can set 120..=REVEAL_GRACE_MAX_SECS (`set_house_params`).
+pub const REVEAL_GRACE_DEFAULT_SECS: i64 = 120;
+pub const REVEAL_GRACE_MIN_SECS: i64 = 120;
+/// Must stay equal to onair_proof::params::REVEAL_GRACE_MAX_SECS (pinned by a test): the proof program bounds a Call verdict's
+/// latency with it.
+pub const REVEAL_GRACE_MAX_SECS: i64 = 600;
+/// N3: defaults of the house stake limits, as basis points of the house bond's exposure cap (bond x core exposure_cap_bps):
+/// the players of one house call may stake at most `HOUSE_CALL_CAP_BPS`, one wallet at most `HOUSE_WALLET_CAP_BPS` of it on
+/// one call, and the last `HOUSE_RESERVE_BPS` of the cap is kept for the next seed / rung (a bettor cannot fill it).
+pub const HOUSE_CALL_CAP_BPS: u16 = 2_500;
+pub const HOUSE_WALLET_CAP_BPS: u16 = 500;
+pub const HOUSE_RESERVE_BPS: u16 = 1_000;
+/// R3-7 (caps are sybil-fillable): the top `ENTRY_RESERVE_BPS` of a call's player cap (a house call's `house_call_cap`, a Real
+/// call's pot cap) is an entry reserve: a stake that would take the players' total into it is accepted only while the wallet's
+/// whole position on the call stays within `ENTRY_WALLET_BPS` of the cap. A hedged group that filled the open 80% with a few
+/// big wallets can no longer close the call: a fresh wallet can always still take part in the reserve, and the group needs
+/// 10 more wallets, each limited to 2%, to close it as well (each costs an identity pass in Real).
+pub const ENTRY_RESERVE_BPS: u64 = 2_000;
+pub const ENTRY_WALLET_BPS: u64 = 200;
+/// N4: default share (bps) of the Real per-call pot cap one wallet may stake on one call.
+pub const REAL_WALLET_CAP_BPS: u16 = 2_500;
+/// P1-13: how long a Call may stay delegated to the ER before anyone can pull it back (`undelegate_stale_call`).
+pub const ER_MAX_SECS: i64 = 6 * 3600;
 
 /// Program config. PDA [CONFIG].
 #[account]
@@ -74,6 +125,44 @@ pub struct CallsConfig {
     pub fee_recipients: [Pubkey; 3],
     pub paused: bool,
     pub bump: u8,
+    // ---- appended (zero-residual round) ----
+    /// P1-01: the largest total pool a Real-mode call may hold (0 = REAL_POT_CAP_DEFAULT).
+    pub real_pot_cap: u64,
+    /// P1-13: the ER validator every delegation is pinned to (default = none set, delegation refused).
+    pub er_validator: Pubkey,
+    // ---- appended (round 2: N3, N4, N8) ----
+    /// N3: per-call limit of a house call's players, bps of the house bond's exposure cap (0 = HOUSE_CALL_CAP_BPS).
+    pub house_call_cap_bps: u16,
+    /// N3: per-wallet limit on one house call, bps of the same cap (0 = HOUSE_WALLET_CAP_BPS).
+    pub house_wallet_cap_bps: u16,
+    /// N3: bps of the exposure cap players cannot fill, kept for the next seed / rung (0 = HOUSE_RESERVE_BPS).
+    pub house_reserve_bps: u16,
+    /// N4: per-wallet limit on one Real call, bps of the pot cap (0 = REAL_WALLET_CAP_BPS).
+    pub real_wallet_cap_bps: u16,
+    /// N8: seconds a house operator has to reveal after the watch window (0 = REVEAL_GRACE_DEFAULT_SECS).
+    pub reveal_grace_secs: i64,
+}
+
+impl CallsConfig {
+    pub fn pot_cap(&self) -> u64 {
+        if self.real_pot_cap == 0 { REAL_POT_CAP_DEFAULT } else { self.real_pot_cap }
+    }
+    pub fn house_call_cap_bps(&self) -> u64 {
+        if self.house_call_cap_bps == 0 { HOUSE_CALL_CAP_BPS as u64 } else { self.house_call_cap_bps as u64 }
+    }
+    pub fn house_wallet_cap_bps(&self) -> u64 {
+        if self.house_wallet_cap_bps == 0 { HOUSE_WALLET_CAP_BPS as u64 } else { self.house_wallet_cap_bps as u64 }
+    }
+    pub fn house_reserve_bps(&self) -> u64 {
+        if self.house_reserve_bps == 0 { HOUSE_RESERVE_BPS as u64 } else { self.house_reserve_bps as u64 }
+    }
+    pub fn real_wallet_cap(&self) -> u64 {
+        let bps = if self.real_wallet_cap_bps == 0 { REAL_WALLET_CAP_BPS as u64 } else { self.real_wallet_cap_bps as u64 };
+        (self.pot_cap() as u128 * bps as u128 / 10_000) as u64
+    }
+    pub fn reveal_grace(&self) -> i64 {
+        if self.reveal_grace_secs == 0 { REVEAL_GRACE_DEFAULT_SECS } else { self.reveal_grace_secs }
+    }
 }
 
 /// One per mode. PDA [TREASURY, [mode]]. Holds the escrow token account every Wallet balance,
@@ -128,6 +217,13 @@ pub struct Stream {
     /// CPIs without re-deriving them (a wrong account then fails the CPI signer check).
     pub caller_bump: u8,
     pub grantee_bump: u8,
+    // ---- appended (zero-residual round) ----
+    /// P1-16: sha256 of the stream's slug, set at create_stream (the web pins a catalog entry to its stream by it).
+    pub label_hash: [u8; 32],
+    /// P1-04: house streams: bit i = 1 when the i-th most recent resolved call voided for no reveal (low 20 bits).
+    pub void_bits: u32,
+    /// P1-04: when the last no-reveal void happened.
+    pub last_void_at: i64,
 }
 
 /// PDA [CALL, stream, index_le].
@@ -177,6 +273,37 @@ pub struct Call {
     // ---- appended (integration) ----
     /// Paid to wronged positions from the onair_core dispute pool after an overturn.
     pub dispute_paid: u64,
+    // ---- appended (audit fixes) ----
+    /// Positions created on this call and not closed yet (close_call needs 0).
+    pub open_positions: u32,
+    /// Who paid this account's rent (the runner that opened it); close_call refunds them.
+    pub rent_payer: Pubkey,
+    /// The ride index the riders' block was valued at when the rung opened (it does not move during
+    /// the rung). A rider's share of a busted block is shares x rider_index / 1e9.
+    pub rider_index: u64,
+    // ---- appended (zero-residual round) ----
+    /// P1-05: riders that held shares when this call busted its ride and have neither claimed their overturn
+    /// compensation nor closed their position yet. close_call waits for 0 (or RIDE_CLAIM_ESCAPE_SECS).
+    pub ride_claims_open: u32,
+    /// Why the call voided (void_reason::*), set by every void.
+    pub void_reason: u8,
+    /// P1-04: house no-reveal void: bond slashed into the dispute pool for this call's players (0 until
+    /// `penalize_house_void` ran), and how much of it was claimed so far.
+    pub void_penalty: u64,
+    pub void_penalty_paid: u64,
+    /// `penalize_house_void` ran (the penalty is final, even when it slashed 0).
+    pub void_penalty_set: bool,
+    /// The riders' block's share of the penalty was credited to the ride.
+    pub void_penalty_ride_paid: bool,
+    /// P1-03: the Sentinel took its seed compensation after an overturn.
+    pub seed_dispute_claimed: bool,
+    /// P1-11: the unclaimed dispute remainder was recorded as forfeited in onair_core.
+    pub remainder_swept: bool,
+    /// P1-13: when the call was delegated to the ER (0 = not delegated).
+    pub delegated_at: i64,
+    /// ZR5 (NF-D): the seed bonus an UNSEEDED house no-reveal void slashed and kept in the onair_core dispute pool (nobody is
+    /// owed it). `sweep_dispute_remainder` records it as forfeited so the admin can sweep it; never stranded.
+    pub retained_forfeit: u64,
 }
 
 impl Call {
@@ -203,6 +330,12 @@ pub struct Position {
     /// Set once the position took its share of the dispute pool after an overturn.
     pub dispute_claimed: bool,
     pub dispute_payout: u64,
+    // ---- appended (audit fixes) ----
+    /// Who paid this account's rent (the owner; a session key's rent is the owner's money); close_position refunds them.
+    pub rent_payer: Pubkey,
+    // ---- appended (zero-residual round) ----
+    /// P1-04: the position took its share of a house no-reveal void penalty.
+    pub void_penalty_claimed: bool,
 }
 
 /// A Ride on a stream. PDA [RIDE, stream, id_le]. Rungs are consecutive calls of the stream
@@ -226,6 +359,13 @@ pub struct RideRound {
     pub riders: u32,
     pub started_at: i64,
     pub bump: u8,
+    // ---- appended (audit fixes) ----
+    pub rent_payer: Pubkey,
+    /// The rung call that busted the ride (default = not busted). Riders' dispute claims point here.
+    pub bust_call: Pubkey,
+    // ---- appended (zero-residual round) ----
+    /// P1-05: riders whose position holds shares right now (the busting call counts them as open claims).
+    pub holders: u32,
 }
 
 /// PDA [RIDER, ride, owner].
@@ -241,6 +381,12 @@ pub struct RidePosition {
     pub cashed_out: bool,
     pub payout: u64,
     pub bump: u8,
+    // ---- appended (audit fixes) ----
+    pub rent_payer: Pubkey,
+    /// Shares held when the ride busted (kept after cash_out so a dispute overturn can still pay the block).
+    pub bust_shares: u64,
+    pub dispute_claimed: bool,
+    pub dispute_payout: u64,
 }
 
 /// A wallet's authorization for an ephemeral signer (MagicBlock session-keys style).

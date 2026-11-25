@@ -144,3 +144,26 @@ export function randomBytes(n: number): Uint8Array {
   globalThis.crypto.getRandomValues(out);
   return out;
 }
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+/** Base58 (Bitcoin alphabet) decode; null on an invalid character. Solana addresses are 32 decoded bytes. */
+export function base58Decode(s: string): Uint8Array | null {
+  let zeros = 0;
+  while (zeros < s.length && s[zeros] === "1") zeros++;
+  const out: number[] = [];
+  for (let i = zeros; i < s.length; i++) {
+    let carry = B58.indexOf(s[i]!);
+    if (carry < 0) return null;
+    for (let j = 0; j < out.length; j++) {
+      carry += out[j]! * 58;
+      out[j] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      out.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+  return Uint8Array.from([...new Array<number>(zeros).fill(0), ...out.reverse()]);
+}

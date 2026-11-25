@@ -63,6 +63,7 @@ export type SettleFeedInstruction<
   TProgram extends string = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
   TAccountPayer extends string | AccountMeta<string> = string,
   TAccountProofConfig extends string | AccountMeta<string> = string,
+  TAccountFloorShard extends string | AccountMeta<string> = string,
   TAccountCreator extends string | AccountMeta<string> = string,
   TAccountVerdict extends string | AccountMeta<string> = string,
   TAccountWindow extends string | AccountMeta<string> = string,
@@ -82,6 +83,9 @@ export type SettleFeedInstruction<
       TAccountProofConfig extends string
         ? ReadonlyAccount<TAccountProofConfig>
         : TAccountProofConfig,
+      TAccountFloorShard extends string
+        ? WritableAccount<TAccountFloorShard>
+        : TAccountFloorShard,
       TAccountCreator extends string
         ? ReadonlyAccount<TAccountCreator>
         : TAccountCreator,
@@ -160,6 +164,7 @@ export function getSettleFeedInstructionDataCodec(): FixedSizeCodec<
 export type SettleFeedAsyncInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountWindow extends InstructionAccountInput = InstructionAccountInput,
@@ -170,6 +175,8 @@ export type SettleFeedAsyncInput<
 > = {
   payer: TAccountPayer;
   proofConfig?: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   verdict?: TAccountVerdict;
   /** Grade R only: the revealed window commitment for this subject. */
@@ -187,6 +194,7 @@ export type SettleFeedAsyncInput<
 export async function getSettleFeedInstructionAsync<
   TAccountPayer extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountWindow extends InstructionAccountInput,
@@ -197,6 +205,7 @@ export async function getSettleFeedInstructionAsync<
   input: SettleFeedAsyncInput<
     TAccountPayer,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountVerdict,
     TAccountWindow,
@@ -216,6 +225,10 @@ export async function getSettleFeedInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -257,6 +270,11 @@ export async function getSettleFeedInstructionAsync<
       value: input.proofConfig ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -317,6 +335,7 @@ export async function getSettleFeedInstructionAsync<
     accounts: [
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("window", accounts.window),
@@ -336,6 +355,10 @@ export async function getSettleFeedInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -363,6 +386,7 @@ export async function getSettleFeedInstructionAsync<
 export type SettleFeedInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput = InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput = InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput = InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput = InstructionAccountInput,
   TAccountWindow extends InstructionAccountInput = InstructionAccountInput,
@@ -373,6 +397,8 @@ export type SettleFeedInput<
 > = {
   payer: TAccountPayer;
   proofConfig: TAccountProofConfig;
+  /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+  floorShard: TAccountFloorShard;
   creator: TAccountCreator;
   verdict: TAccountVerdict;
   /** Grade R only: the revealed window commitment for this subject. */
@@ -390,6 +416,7 @@ export type SettleFeedInput<
 export function getSettleFeedInstruction<
   TAccountPayer extends InstructionSignerInput,
   TAccountProofConfig extends InstructionAccountInput,
+  TAccountFloorShard extends InstructionAccountInput,
   TAccountCreator extends InstructionAccountInput,
   TAccountVerdict extends InstructionAccountInput,
   TAccountWindow extends InstructionAccountInput,
@@ -400,6 +427,7 @@ export function getSettleFeedInstruction<
   input: SettleFeedInput<
     TAccountPayer,
     TAccountProofConfig,
+    TAccountFloorShard,
     TAccountCreator,
     TAccountVerdict,
     TAccountWindow,
@@ -418,6 +446,10 @@ export function getSettleFeedInstruction<
   ResolvedInstructionAccountMeta<
     TAccountProofConfig,
     InstructionAccountInputAddress<TAccountProofConfig>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountFloorShard,
+    InstructionAccountInputAddress<TAccountFloorShard>
   >,
   ResolvedInstructionAccountMeta<
     TAccountCreator,
@@ -458,6 +490,11 @@ export function getSettleFeedInstruction<
       value: input.proofConfig ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    floorShard: {
+      value: input.floorShard ?? null,
+      isSigner: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -503,6 +540,7 @@ export function getSettleFeedInstruction<
     accounts: [
       getAccountMeta("payer", accounts.payer),
       getAccountMeta("proofConfig", accounts.proofConfig),
+      getAccountMeta("floorShard", accounts.floorShard),
       getAccountMeta("creator", accounts.creator),
       getAccountMeta("verdict", accounts.verdict),
       getAccountMeta("window", accounts.window),
@@ -522,6 +560,10 @@ export function getSettleFeedInstruction<
     ResolvedInstructionAccountMeta<
       TAccountProofConfig,
       InstructionAccountInputAddress<TAccountProofConfig>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountFloorShard,
+      InstructionAccountInputAddress<TAccountFloorShard>
     >,
     ResolvedInstructionAccountMeta<
       TAccountCreator,
@@ -554,12 +596,14 @@ export type ParsedSettleFeedInstruction<
   accounts: {
     payer: TAccountMetas[0];
     proofConfig: TAccountMetas[1];
-    creator: TAccountMetas[2];
-    verdict: TAccountMetas[3];
+    /** P1-09: this subject's dispute-floor shard (created by the first verdict that hits it). */
+    floorShard: TAccountMetas[2];
+    creator: TAccountMetas[3];
+    verdict: TAccountMetas[4];
     /** Grade R only: the revealed window commitment for this subject. */
-    window?: TAccountMetas[4] | undefined;
-    instructions: TAccountMetas[5];
-    systemProgram: TAccountMetas[6];
+    window?: TAccountMetas[5] | undefined;
+    instructions: TAccountMetas[6];
+    systemProgram: TAccountMetas[7];
   };
   data: SettleFeedInstructionData;
 };
@@ -572,12 +616,12 @@ export function parseSettleFeedInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedSettleFeedInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 7) {
+  if (instruction.accounts.length < 8) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 7,
+        expectedAccountMetas: 8,
       },
     );
   }
@@ -598,6 +642,7 @@ export function parseSettleFeedInstruction<
     accounts: {
       payer: getNextAccount(),
       proofConfig: getNextAccount(),
+      floorShard: getNextAccount(),
       creator: getNextAccount(),
       verdict: getNextAccount(),
       window: getNextOptionalAccount(),

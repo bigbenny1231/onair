@@ -19,6 +19,7 @@ import {
   SolanaError,
   transformEncoder,
   type AccountMeta,
+  type AccountSignerMeta,
   type Address,
   type FixedSizeCodec,
   type FixedSizeDecoder,
@@ -29,12 +30,14 @@ import {
   type ReadonlyAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
+  type WritableSignerAccount,
 } from "@solana/kit";
 import {
   getAccountMetaFactory,
   getAddressFromResolvedInstructionAccount,
   type InstructionAccountInput,
   type InstructionAccountInputAddress,
+  type InstructionSignerInput,
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
@@ -71,10 +74,18 @@ export type RuleDisputeInstruction<
   TAccountDisputePool extends string | AccountMeta<string> = string,
   TAccountEscrow extends string | AccountMeta<string> = string,
   TAccountDisputerToken extends string | AccountMeta<string> = string,
+  TAccountMint extends string | AccountMeta<string> = string,
+  TAccountDisputer extends string | AccountMeta<string> = string,
+  TAccountPayer extends string | AccountMeta<string> = string,
+  TAccountAssociatedTokenProgram extends string | AccountMeta<string> =
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  TAccountSystemProgram extends string | AccountMeta<string> =
+    "11111111111111111111111111111111",
   TAccountCoreProgram extends string | AccountMeta<string> =
-    "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+    "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountDisputerLock extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -93,7 +104,7 @@ export type RuleDisputeInstruction<
         ? WritableAccount<TAccountPanel>
         : TAccountPanel,
       TAccountCoreConfig extends string
-        ? ReadonlyAccount<TAccountCoreConfig>
+        ? WritableAccount<TAccountCoreConfig>
         : TAccountCoreConfig,
       TAccountCreator extends string
         ? WritableAccount<TAccountCreator>
@@ -119,12 +130,31 @@ export type RuleDisputeInstruction<
       TAccountDisputerToken extends string
         ? WritableAccount<TAccountDisputerToken>
         : TAccountDisputerToken,
+      TAccountMint extends string
+        ? ReadonlyAccount<TAccountMint>
+        : TAccountMint,
+      TAccountDisputer extends string
+        ? ReadonlyAccount<TAccountDisputer>
+        : TAccountDisputer,
+      TAccountPayer extends string
+        ? WritableSignerAccount<TAccountPayer> &
+            AccountSignerMeta<TAccountPayer>
+        : TAccountPayer,
+      TAccountAssociatedTokenProgram extends string
+        ? ReadonlyAccount<TAccountAssociatedTokenProgram>
+        : TAccountAssociatedTokenProgram,
+      TAccountSystemProgram extends string
+        ? ReadonlyAccount<TAccountSystemProgram>
+        : TAccountSystemProgram,
       TAccountCoreProgram extends string
         ? ReadonlyAccount<TAccountCoreProgram>
         : TAccountCoreProgram,
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountDisputerLock extends string
+        ? WritableAccount<TAccountDisputerLock>
+        : TAccountDisputerLock,
       ...TRemainingAccounts,
     ]
   >;
@@ -172,8 +202,17 @@ export type RuleDisputeAsyncInput<
   TAccountEscrow extends InstructionAccountInput = InstructionAccountInput,
   TAccountDisputerToken extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputer extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
+  TAccountAssociatedTokenProgram extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
   proofConfig?: TAccountProofConfig;
@@ -188,9 +227,22 @@ export type RuleDisputeAsyncInput<
   bondVault: TAccountBondVault;
   disputePool: TAccountDisputePool;
   escrow: TAccountEscrow;
+  /**
+   * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
+   * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+   * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+   * cannot be frozen by the disputer (RT-A-1).
+   */
   disputerToken: TAccountDisputerToken;
+  mint: TAccountMint;
+  disputer: TAccountDisputer;
+  /** Whoever cranks; pays the disputer's token account rent when it has to be created. */
+  payer: TAccountPayer;
+  associatedTokenProgram?: TAccountAssociatedTokenProgram;
+  systemProgram?: TAccountSystemProgram;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  disputerLock: TAccountDisputerLock;
 };
 
 export async function getRuleDisputeInstructionAsync<
@@ -207,8 +259,14 @@ export async function getRuleDisputeInstructionAsync<
   TAccountDisputePool extends InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput,
   TAccountDisputerToken extends InstructionAccountInput,
+  TAccountMint extends InstructionAccountInput,
+  TAccountDisputer extends InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput,
+  TAccountAssociatedTokenProgram extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: RuleDisputeAsyncInput<
@@ -225,8 +283,14 @@ export async function getRuleDisputeInstructionAsync<
     TAccountDisputePool,
     TAccountEscrow,
     TAccountDisputerToken,
+    TAccountMint,
+    TAccountDisputer,
+    TAccountPayer,
+    TAccountAssociatedTokenProgram,
+    TAccountSystemProgram,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -287,12 +351,36 @@ export async function getRuleDisputeInstructionAsync<
       InstructionAccountInputAddress<TAccountDisputerToken>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountMint,
+      InstructionAccountInputAddress<TAccountMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputer,
+      InstructionAccountInputAddress<TAccountDisputer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountAssociatedTokenProgram,
+      InstructionAccountInputAddress<TAccountAssociatedTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountCoreProgram,
       InstructionAccountInputAddress<TAccountCoreProgram>
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >
 > {
@@ -328,7 +416,7 @@ export async function getRuleDisputeInstructionAsync<
     coreConfig: {
       value: input.coreConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -366,6 +454,23 @@ export async function getRuleDisputeInstructionAsync<
       isSigner: false,
       isWritable: true,
     },
+    mint: { value: input.mint ?? null, isSigner: false, isWritable: false },
+    disputer: {
+      value: input.disputer ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
+    associatedTokenProgram: {
+      value: input.associatedTokenProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     coreProgram: {
       value: input.coreProgram ?? null,
       isSigner: false,
@@ -375,6 +480,11 @@ export async function getRuleDisputeInstructionAsync<
       value: input.tokenProgram ?? null,
       isSigner: false,
       isWritable: false,
+    },
+    disputerLock: {
+      value: input.disputerLock ?? null,
+      isSigner: false,
+      isWritable: true,
     },
   };
   const accounts = originalAccounts as Record<
@@ -400,7 +510,7 @@ export async function getRuleDisputeInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -415,7 +525,7 @@ export async function getRuleDisputeInstructionAsync<
   if (!accounts.coreVaultAuth.value) {
     accounts.coreVaultAuth.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([118, 97, 117, 108, 116, 95, 97, 117, 116, 104]),
@@ -423,9 +533,17 @@ export async function getRuleDisputeInstructionAsync<
       ],
     });
   }
+  if (!accounts.associatedTokenProgram.value) {
+    accounts.associatedTokenProgram.value =
+      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address<"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL">;
+  }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
@@ -447,8 +565,14 @@ export async function getRuleDisputeInstructionAsync<
       getAccountMeta("disputePool", accounts.disputePool),
       getAccountMeta("escrow", accounts.escrow),
       getAccountMeta("disputerToken", accounts.disputerToken),
+      getAccountMeta("mint", accounts.mint),
+      getAccountMeta("disputer", accounts.disputer),
+      getAccountMeta("payer", accounts.payer),
+      getAccountMeta("associatedTokenProgram", accounts.associatedTokenProgram),
+      getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getRuleDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -507,12 +631,36 @@ export async function getRuleDisputeInstructionAsync<
       InstructionAccountInputAddress<TAccountDisputerToken>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountMint,
+      InstructionAccountInputAddress<TAccountMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputer,
+      InstructionAccountInputAddress<TAccountDisputer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountAssociatedTokenProgram,
+      InstructionAccountInputAddress<TAccountAssociatedTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountCoreProgram,
       InstructionAccountInputAddress<TAccountCoreProgram>
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -533,8 +681,17 @@ export type RuleDisputeInput<
   TAccountEscrow extends InstructionAccountInput = InstructionAccountInput,
   TAccountDisputerToken extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountMint extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDisputer extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
+  TAccountAssociatedTokenProgram extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput = InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
+    InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput =
     InstructionAccountInput,
 > = {
   proofConfig: TAccountProofConfig;
@@ -549,9 +706,22 @@ export type RuleDisputeInput<
   bondVault: TAccountBondVault;
   disputePool: TAccountDisputePool;
   escrow: TAccountEscrow;
+  /**
+   * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
+   * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+   * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+   * cannot be frozen by the disputer (RT-A-1).
+   */
   disputerToken: TAccountDisputerToken;
+  mint: TAccountMint;
+  disputer: TAccountDisputer;
+  /** Whoever cranks; pays the disputer's token account rent when it has to be created. */
+  payer: TAccountPayer;
+  associatedTokenProgram?: TAccountAssociatedTokenProgram;
+  systemProgram?: TAccountSystemProgram;
   coreProgram?: TAccountCoreProgram;
   tokenProgram?: TAccountTokenProgram;
+  disputerLock: TAccountDisputerLock;
 };
 
 export function getRuleDisputeInstruction<
@@ -568,8 +738,14 @@ export function getRuleDisputeInstruction<
   TAccountDisputePool extends InstructionAccountInput,
   TAccountEscrow extends InstructionAccountInput,
   TAccountDisputerToken extends InstructionAccountInput,
+  TAccountMint extends InstructionAccountInput,
+  TAccountDisputer extends InstructionAccountInput,
+  TAccountPayer extends InstructionSignerInput,
+  TAccountAssociatedTokenProgram extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TAccountCoreProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountDisputerLock extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PROOF_PROGRAM_ADDRESS,
 >(
   input: RuleDisputeInput<
@@ -586,8 +762,14 @@ export function getRuleDisputeInstruction<
     TAccountDisputePool,
     TAccountEscrow,
     TAccountDisputerToken,
+    TAccountMint,
+    TAccountDisputer,
+    TAccountPayer,
+    TAccountAssociatedTokenProgram,
+    TAccountSystemProgram,
     TAccountCoreProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountDisputerLock
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -647,12 +829,36 @@ export function getRuleDisputeInstruction<
     InstructionAccountInputAddress<TAccountDisputerToken>
   >,
   ResolvedInstructionAccountMeta<
+    TAccountMint,
+    InstructionAccountInputAddress<TAccountMint>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputer,
+    InstructionAccountInputAddress<TAccountDisputer>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPayer,
+    InstructionAccountInputAddress<TAccountPayer>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountAssociatedTokenProgram,
+    InstructionAccountInputAddress<TAccountAssociatedTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
+  >,
+  ResolvedInstructionAccountMeta<
     TAccountCoreProgram,
     InstructionAccountInputAddress<TAccountCoreProgram>
   >,
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDisputerLock,
+    InstructionAccountInputAddress<TAccountDisputerLock>
   >
 > {
   // Program address.
@@ -687,7 +893,7 @@ export function getRuleDisputeInstruction<
     coreConfig: {
       value: input.coreConfig ?? null,
       isSigner: false,
-      isWritable: false,
+      isWritable: true,
     },
     creator: {
       value: input.creator ?? null,
@@ -725,6 +931,23 @@ export function getRuleDisputeInstruction<
       isSigner: false,
       isWritable: true,
     },
+    mint: { value: input.mint ?? null, isSigner: false, isWritable: false },
+    disputer: {
+      value: input.disputer ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
+    associatedTokenProgram: {
+      value: input.associatedTokenProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
     coreProgram: {
       value: input.coreProgram ?? null,
       isSigner: false,
@@ -735,6 +958,11 @@ export function getRuleDisputeInstruction<
       isSigner: false,
       isWritable: false,
     },
+    disputerLock: {
+      value: input.disputerLock ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -742,9 +970,17 @@ export function getRuleDisputeInstruction<
   >;
 
   // Resolve default values.
+  if (!accounts.associatedTokenProgram.value) {
+    accounts.associatedTokenProgram.value =
+      "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL" as Address<"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL">;
+  }
+  if (!accounts.systemProgram.value) {
+    accounts.systemProgram.value =
+      "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
   if (!accounts.coreProgram.value) {
     accounts.coreProgram.value =
-      "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+      "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =
@@ -766,8 +1002,14 @@ export function getRuleDisputeInstruction<
       getAccountMeta("disputePool", accounts.disputePool),
       getAccountMeta("escrow", accounts.escrow),
       getAccountMeta("disputerToken", accounts.disputerToken),
+      getAccountMeta("mint", accounts.mint),
+      getAccountMeta("disputer", accounts.disputer),
+      getAccountMeta("payer", accounts.payer),
+      getAccountMeta("associatedTokenProgram", accounts.associatedTokenProgram),
+      getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("coreProgram", accounts.coreProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("disputerLock", accounts.disputerLock),
     ],
     data: getRuleDisputeInstructionDataEncoder().encode({}),
     programAddress,
@@ -826,12 +1068,36 @@ export function getRuleDisputeInstruction<
       InstructionAccountInputAddress<TAccountDisputerToken>
     >,
     ResolvedInstructionAccountMeta<
+      TAccountMint,
+      InstructionAccountInputAddress<TAccountMint>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputer,
+      InstructionAccountInputAddress<TAccountDisputer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPayer,
+      InstructionAccountInputAddress<TAccountPayer>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountAssociatedTokenProgram,
+      InstructionAccountInputAddress<TAccountAssociatedTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >,
+    ResolvedInstructionAccountMeta<
       TAccountCoreProgram,
       InstructionAccountInputAddress<TAccountCoreProgram>
     >,
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDisputerLock,
+      InstructionAccountInputAddress<TAccountDisputerLock>
     >
   >);
 }
@@ -854,9 +1120,22 @@ export type ParsedRuleDisputeInstruction<
     bondVault: TAccountMetas[9];
     disputePool: TAccountMetas[10];
     escrow: TAccountMetas[11];
+    /**
+     * The disputer's associated token account for the mode's mint. Created here when it does not exist (paid by
+     * `payer`), so a disputer who closed their token accounts cannot freeze their own dispute (audit r2).
+     * created, when it is re-owned or frozen the money is parked for `claim_dispute_refund`, so the ruling
+     * cannot be frozen by the disputer (RT-A-1).
+     */
     disputerToken: TAccountMetas[12];
-    coreProgram: TAccountMetas[13];
-    tokenProgram: TAccountMetas[14];
+    mint: TAccountMetas[13];
+    disputer: TAccountMetas[14];
+    /** Whoever cranks; pays the disputer's token account rent when it has to be created. */
+    payer: TAccountMetas[15];
+    associatedTokenProgram: TAccountMetas[16];
+    systemProgram: TAccountMetas[17];
+    coreProgram: TAccountMetas[18];
+    tokenProgram: TAccountMetas[19];
+    disputerLock: TAccountMetas[20];
   };
   data: RuleDisputeInstructionData;
 };
@@ -869,12 +1148,12 @@ export function parseRuleDisputeInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedRuleDisputeInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 15) {
+  if (instruction.accounts.length < 21) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 15,
+        expectedAccountMetas: 21,
       },
     );
   }
@@ -900,8 +1179,14 @@ export function parseRuleDisputeInstruction<
       disputePool: getNextAccount(),
       escrow: getNextAccount(),
       disputerToken: getNextAccount(),
+      mint: getNextAccount(),
+      disputer: getNextAccount(),
+      payer: getNextAccount(),
+      associatedTokenProgram: getNextAccount(),
+      systemProgram: getNextAccount(),
       coreProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      disputerLock: getNextAccount(),
     },
     data: getRuleDisputeInstructionDataDecoder().decode(instruction.data),
   };

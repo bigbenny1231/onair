@@ -16,7 +16,7 @@ import { AccountRole, address, generateKeyPairSigner, type Address, type Instruc
 import { IdlCodec, type Idl } from "../chain/idl-codec.ts";
 import { ASSOCIATED_TOKEN_PROGRAM, base58Decode, NATIVE_MINT, OnairClient, SYSTEM_PROGRAM, TOKEN_PROGRAM, u64le } from "../chain/onair-client.ts";
 import type { LocalChain } from "./bootstrap.ts";
-import { latestCut } from "../chain/onair-ix.ts";
+import { DEFAULT_BLOCKING_MASK, latestCut, OnairIx } from "../chain/onair-ix.ts";
 import { airdrop, claimDaily, PTS } from "./local.ts";
 
 export const SEED_PROGRAMS = {
@@ -39,8 +39,11 @@ export const SEED = {
   question: "Blue wins the set",
   segment: 8,
   liquidity: 1_000n * PTS,
-  /** 125% of the liquidity (exposure may reach 80% of the bond). */
-  houseBond: 1_250n * PTS,
+  /**
+   * 5,000 PTS: exposure may reach 80% of it (4,000). The market's 1,000 PTS of liquidity takes a quarter of that, the Sentinel seeds of house calls and the
+   * players' stakes (per wallet 5%, per call 25% of the cap, a 10% reserve for the next seed) fit in the rest.
+   */
+  houseBond: 5_000n * PTS,
   deposits: { sentinel: 750n * PTS, oracle: 2_000n * PTS, tempo: 1_500n * PTS, herald: 750n * PTS } as Record<string, bigint>,
   perpSym: "BOTS-SWEEP",
   coin: { name: "Onair Studio 02", symbol: "BOTS", uri: "" },
@@ -59,12 +62,12 @@ const sym16 = (s: string) => { const b = new Uint8Array(16); b.set(new TextEncod
 const sha256 = (b: Uint8Array | string) => new Uint8Array(createHash("sha256").update(b).digest());
 
 /** SPL Token transfer (instruction 3). */
-function transferIx(source: string, dest: string, owner: TransactionSigner, amount: bigint): Instruction {
+export function transferIx(source: string, dest: string, owner: TransactionSigner, amount: bigint): Instruction {
   return { programAddress: TOKEN_PROGRAM, accounts: [{ address: address(source), role: AccountRole.WRITABLE }, { address: address(dest), role: AccountRole.WRITABLE }, { address: owner.address, role: AccountRole.READONLY_SIGNER, signer: owner }], data: Uint8Array.from([3, ...u64le(amount)]) } as Instruction;
 }
 
 /** Associated token account, created if missing (CreateIdempotent). */
-async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner: string, mint: string): Promise<{ ix: Instruction; ata: Address }> {
+export async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner: string, mint: string): Promise<{ ix: Instruction; ata: Address }> {
   const ata = await client.ata(owner, mint);
   const ix = {
     programAddress: ASSOCIATED_TOKEN_PROGRAM,
@@ -78,7 +81,7 @@ async function ensureAtaIx(client: OnairClient, payer: TransactionSigner, owner:
 }
 
 /** Meteora DBC create_config from scripts/chain/dbc-config.json (the Show Coin curve) for one mode. */
-function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<string, { migration_quote_threshold: number | string; sqrt_start_price: string; curve: { sqrt_price: string; liquidity: string }[] }> }, mode: "play" | "real") {
+export function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<string, { migration_quote_threshold: number | string; sqrt_start_price: string; curve: { sqrt_price: string; liquidity: string }[] }> }, mode: "play" | "real") {
   const p = file.pool as Record<string, number> & { migration_fee: { fee_percentage: number; creator_fee_percentage: number } };
   const m = file.modes[mode]!;
   const vesting = { vesting_percentage: 0, bps_per_period: 0, number_of_periods: 0, cliff_duration_from_migration_time: 0, frequency: 0 };
@@ -98,6 +101,27 @@ function dbcConfigParams(file: { pool: Record<string, unknown>; modes: Record<st
   };
 }
 
+/** Meteora DBC create_config for one mode (Play quoted in PTS, Real in wrapped SOL); `config` signs its own creation. */
+export async function createDbcConfig(client: OnairClient, o: {
+  dbc: IdlCodec; config: KeyPairSigner; quote: string; admin: TransactionSigner; feeClaimer: string; eventAuthority: string;
+  curveFile: Parameters<typeof dbcConfigParams>[0]; mode: "play" | "real"; computeUnits?: number;
+}): Promise<void> {
+  const { dbc, config, quote, admin, feeClaimer, eventAuthority, curveFile, mode } = o;
+  const def = dbc.instruction("create_config");
+  const given: Record<string, { address: Address; signer?: TransactionSigner }> = {
+    config: { address: config.address, signer: config }, fee_claimer: { address: address(feeClaimer) }, leftover_receiver: { address: admin.address }, quote_mint: { address: address(quote) },
+    payer: { address: admin.address, signer: admin }, system_program: { address: SYSTEM_PROGRAM }, event_authority: { address: address(eventAuthority) }, program: { address: SEED_PROGRAMS.dbc },
+  };
+  const accounts = def.accounts.map((a) => {
+    const g = given[a.name];
+    if (!g) throw new Error(`dbc.create_config: no account for ${a.name}`);
+    const acc = a as { signer?: boolean; writable?: boolean };
+    const role = acc.signer ? (acc.writable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER) : acc.writable ? AccountRole.WRITABLE : AccountRole.READONLY;
+    return g.signer ? { address: g.address, role, signer: g.signer } : { address: g.address, role };
+  });
+  await client.send([{ programAddress: SEED_PROGRAMS.dbc, accounts, data: dbc.encodeInstruction("create_config", { config_parameters: dbcConfigParams(curveFile, mode) }) } as Instruction], { payer: admin, computeUnits: o.computeUnits ?? 600_000 });
+}
+
 export async function seedViews(client: OnairClient, chain: LocalChain, o: { repoRoot: string; log?: (s: string) => void }): Promise<SeededViews> {
   const log = o.log ?? (() => {});
   const p = client.pdas;
@@ -106,8 +130,8 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const cu = { computeUnits: 600_000 };
 
   // ---- PTS: claim_daily is 1,000 a wallet a day, so throwaway funders claim and pass theirs on.
-  // The house wallet is on the excluded list (it may not claim), so two funders pass theirs to it.
-  const funders = await Promise.all(Array.from({ length: 6 }, () => generateKeyPairSigner()));
+  // The house wallet is on the excluded list (it may not claim), so five funders pass theirs to it (its 5,000 PTS bond).
+  const funders = await Promise.all(Array.from({ length: 9 }, () => generateKeyPairSigner()));
   for (const f of funders) await airdrop(client, f.address, 1_000_000_000n);
   const adminPts = await claimDaily(client, admin);
   const houseAta = await ensureAtaIx(client, admin, house.address, ptsMint);
@@ -115,7 +139,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const housePts = houseAta.ata;
   for (const [i, f] of funders.entries()) {
     const from = await claimDaily(client, f);
-    await client.send([transferIx(from, i < 2 ? housePts : adminPts, f, 1_000n * PTS)]);
+    await client.send([transferIx(from, i < 5 ? housePts : adminPts, f, 1_000n * PTS)]);
   }
   log("funded admin and house with PTS");
 
@@ -149,21 +173,30 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   const noMint = await client.pda(SEED_PROGRAMS.pmAmm, ["no_mint", bytes(pmMarket)]);
   const meta = (mint: string) => client.pda(SEED_PROGRAMS.tokenMetadata, ["metadata", bytes(SEED_PROGRAMS.tokenMetadata), bytes(mint)]);
   const pmVault = await client.pda(SEED_PROGRAMS.pmAmm, ["vault", bytes(pmMarket)]);
-  await client.send([await client.ix("onair_markets", "create_market", {
-    market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
-  }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata })], cu);
   const link = await client.pda("onair_markets", ["link", bytes(pmMarket)]);
   const oracle = vaults.oracle!;
-  await client.send([await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
-    admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,
-    stage: await client.pda("onair_markets", ["stage", bytes(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", bytes(oracle)]),
-  })], cu);
+  // Audit fix: create_market must be followed, as the NEXT top-level instruction of the same transaction, by the Oracle
+  // deposit_liquidity for the same link (FundingMissing otherwise), signed by the admin as well as the creator.
+  const fundedMarket = [
+    await client.ix("onair_markets", "create_market", {
+      market_id: SEED.marketId, end_ts: BigInt(endTs), name: SEED.question, initial_price_bps: 5000, kind: 0, mode: 0, stream: chain.houseStreams.botball, segment: SEED.segment,
+    }, { creator: house, pm_market: pmMarket, collateral_mint: ptsMint, yes_mint: yesMint, no_mint: noMint, pm_vault: pmVault, yes_metadata: await meta(yesMint), no_metadata: await meta(noMint), token_metadata_program: SEED_PROGRAMS.tokenMetadata }),
+    await client.ix("onair_markets", "deposit_liquidity", { amount: SEED.liquidity }, {
+      admin, link, authority: await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]), pm_market: pmMarket, collateral_mint: ptsMint, pm_vault: pmVault,
+      core_creator: chain.houseCreator, // not derivable yet: it is seeded by link.creator, and the link does not exist before this transaction
+      stage: await client.pda("onair_markets", ["stage", bytes(link)]), oracle_vault: oracle, oracle_treasury: await client.pda("quorum_vaults", ["treasury", bytes(oracle)]),
+    }),
+  ];
+  // The pair is over 1232 bytes as it stands (about 30 distinct accounts): compress it with a lookup table.
+  await client.send(fundedMarket, { payer: admin, computeUnits: 1_000_000, lookupTables: await client.ensureLookupTable(admin, OnairClient.lookupAddressesFor(fundedMarket)) });
   log(`market ${link} with ${SEED.liquidity / PTS} PTS of liquidity`);
 
   // ---- the BOTS-SWEEP perp on that market (wave 1h: cut at the latest the program allows), first mark sample.
   await client.send([await client.ix("onair_perps", "create_market", {
     args: { sym: sym16(SEED.perpSym), kind: 0, mode: 0, cut_ts: BigInt(latestCut(await client.now(), endTs)), keeper: keeper.address, is_house: true, borrow_bps_hour: 2 },
-  }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket })]);
+  }, { admin, market_link: link, mint: ptsMint, tempo_vault: vaults.tempo!, pm_market: pmMarket,
+    // RT-B-3: the perp's cap is sized from the Oracle's own LP position (owner = the market authority)
+    oracle_lp: await client.pda(SEED_PROGRAMS.pmAmm, ["lp", bytes(pmMarket), bytes(await client.pda("onair_markets", ["pm_auth", bytes(pmMarket)]))]) })]);
   const perp = await client.pda("onair_perps", ["perp", bytes(link)]);
   await client.send([await client.ix("onair_perps", "poke_mark", {}, { perp_market: perp, pm_market: pmMarket })], { payer: keeper });
   log(`perp ${SEED.perpSym} ${perp}`);
@@ -178,37 +211,26 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
   for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
     const config = await generateKeyPairSigner();
     dbcConfigs.push(config);
-    const def = dbc.instruction("create_config");
-    const given: Record<string, { address: Address; signer?: TransactionSigner }> = {
-      config: { address: config.address, signer: config }, fee_claimer: { address: feeClaimer }, leftover_receiver: { address: admin.address }, quote_mint: { address: quote },
-      payer: { address: admin.address, signer: admin }, system_program: { address: SYSTEM_PROGRAM }, event_authority: { address: eventAuthority }, program: { address: SEED_PROGRAMS.dbc },
-    };
-    const accounts = def.accounts.map((a) => {
-      const g = given[a.name];
-      if (!g) throw new Error(`dbc.create_config: no account for ${a.name}`);
-      const acc = a as { signer?: boolean; writable?: boolean };
-      const role = acc.signer ? (acc.writable ? AccountRole.WRITABLE_SIGNER : AccountRole.READONLY_SIGNER) : acc.writable ? AccountRole.WRITABLE : AccountRole.READONLY;
-      return g.signer ? { address: g.address, role, signer: g.signer } : { address: g.address, role };
-    });
-    await client.send([{ programAddress: SEED_PROGRAMS.dbc, accounts, data: dbc.encodeInstruction("create_config", { config_parameters: dbcConfigParams(curveFile, mode) }) } as Instruction], { payer: admin, ...cu });
+    await createDbcConfig(client, { dbc, config, quote, admin, feeClaimer, eventAuthority, curveFile, mode, computeUnits: cu.computeUnits });
   }
-  await client.send([await client.ix("onair_coins", "init_config", {
+  await client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
     params: {
       screening_key: keeper.address, keeper: keeper.address, dbc_config: dbcConfigs.map((c) => c.address), quote_mint: [ptsMint, NATIVE_MINT],
       ladder: [1_000_000_000n, 10_000_000_000n, 50_000_000_000n, 150_000_000_000n, 500_000_000_000n], voter_level: 2, proposer_level: 4,
-      min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n,
+      min_vote_quorum: 20_000n * 1_000_000n, min_vote_secs: 60n, max_vote_secs: 7n * 86_400n, max_screening_ttl: 86_400n, blocking_risk_mask: DEFAULT_BLOCKING_MASK,
     },
-  }, { admin })]);
+  }, { admin }), dbcConfigs.map((c) => c.address))]);
   const baseMint = await generateKeyPairSigner();
   const { name, symbol, uri } = SEED.coin;
   const metaHash = sha256(Buffer.concat([Buffer.from(name), Buffer.from([0]), Buffer.from(symbol), Buffer.from([0]), Buffer.from(uri)]));
+  const contentHash = sha256("local seed: house coin content");
   await client.send([await client.ix("onair_coins", "attest_screening", {
-    base_mint: baseMint.address, creator: house.address, approved: true, risk_flags: 0, meta_hash: [...metaHash], rationale_hash: [...sha256("local seed: house coin")], ttl_secs: 3600n,
+    base_mint: baseMint.address, creator: house.address, approved: true, risk_flags: 0, meta_hash: [...metaHash], rationale_hash: [...sha256("local seed: house coin")], ttl_secs: 3600n, content_hash: [...contentHash],
   }, { screener: keeper })]);
   const playConfig = dbcConfigs[0]!.address;
   const [hi, lo] = cmp(bytes(baseMint.address), bytes(ptsMint)) > 0 ? [baseMint.address, ptsMint] : [ptsMint, baseMint.address];
   const pool = await client.pda(SEED_PROGRAMS.dbc, ["pool", bytes(playConfig), bytes(hi), bytes(lo)]);
-  await client.send([await client.ix("onair_coins", "register_coin", { mode: 0, name, symbol, uri }, {
+  await client.send([await client.ix("onair_coins", "register_coin", { mode: 0, name, symbol, uri, content_hash: [...contentHash] }, {
     creator: house, base_mint: baseMint, quote_mint: ptsMint, dbc_config: playConfig, pool,
     base_vault: await client.pda(SEED_PROGRAMS.dbc, ["token_vault", bytes(baseMint.address), bytes(pool)]),
     quote_vault: await client.pda(SEED_PROGRAMS.dbc, ["token_vault", bytes(ptsMint), bytes(pool)]), quote_token_program: TOKEN_PROGRAM,
@@ -225,7 +247,7 @@ export async function seedViews(client: OnairClient, chain: LocalChain, o: { rep
 }
 
 /** SET_ALLOWANCE through the quorum: signer 0 proposes, signers 1..t-1 approve, signer 0 executes (the admin pays). */
-async function setAllowance(client: OnairClient, payer: TransactionSigner, vault: string, signers: KeyPairSigner[], threshold: number, grantee: string, cap: bigint): Promise<void> {
+export async function setAllowance(client: OnairClient, payer: TransactionSigner, vault: string, signers: KeyPairSigner[], threshold: number, grantee: string, cap: bigint): Promise<void> {
   const v = await client.account<{ next_proposal: bigint }>("quorum_vaults", vault, "Vault");
   if (!v) throw new Error(`vault ${vault} missing`);
   const proposal = await client.pda("quorum_vaults", ["proposal", bytes(vault), u64le(v.next_proposal)]);

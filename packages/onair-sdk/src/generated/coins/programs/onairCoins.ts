@@ -40,7 +40,9 @@ import {
   getCoinsConfigCodec,
   getContributionCodec,
   getCreatorFundCodec,
+  getPayeeApprovalCodec,
   getScreeningCodec,
+  getVetoStakeCodec,
   getVoteCodec,
   getVoteLockCodec,
   type Coin,
@@ -51,8 +53,12 @@ import {
   type ContributionArgs,
   type CreatorFund,
   type CreatorFundArgs,
+  type PayeeApproval,
+  type PayeeApprovalArgs,
   type Screening,
   type ScreeningArgs,
+  type VetoStake,
+  type VetoStakeArgs,
   type Vote,
   type VoteArgs,
   type VoteLock,
@@ -61,68 +67,112 @@ import {
 import {
   getAssertHolderLevelInstruction,
   getAttestScreeningInstructionAsync,
+  getBindDammVaultFromPoolInstructionAsync,
+  getBindDammVaultInstructionAsync,
   getCastVoteInstructionAsync,
+  getClaimMigrationFeeInstructionAsync,
+  getClaimPartnerPoolCreationFeeInstructionAsync,
+  getClaimPartnerSurplusInstructionAsync,
   getClaimPoolFeesInstructionAsync,
+  getClaimPositionFeeInstructionAsync,
   getContributeInstructionAsync,
   getCreateFundInstructionAsync,
   getCreateVoteInstructionAsync,
   getDepositHolderFeesInstruction,
   getExecuteVoteInstructionAsync,
   getFundSpendInstruction,
+  getHolderBaseSpendInstructionAsync,
   getInitConfigInstructionAsync,
   getRefundInstructionAsync,
   getRegisterCoinInstructionAsync,
   getReleaseMilestoneInstructionAsync,
+  getReleaseVetoInstructionAsync,
   getSetConfigInstructionAsync,
+  getSyncHolderBaseInstructionAsync,
   getUnlockInstructionAsync,
+  getVetoVoteInstructionAsync,
+  getVoteMilestoneInstructionAsync,
   parseAssertHolderLevelInstruction,
   parseAttestScreeningInstruction,
+  parseBindDammVaultFromPoolInstruction,
+  parseBindDammVaultInstruction,
   parseCastVoteInstruction,
+  parseClaimMigrationFeeInstruction,
+  parseClaimPartnerPoolCreationFeeInstruction,
+  parseClaimPartnerSurplusInstruction,
   parseClaimPoolFeesInstruction,
+  parseClaimPositionFeeInstruction,
   parseContributeInstruction,
   parseCreateFundInstruction,
   parseCreateVoteInstruction,
   parseDepositHolderFeesInstruction,
   parseExecuteVoteInstruction,
   parseFundSpendInstruction,
+  parseHolderBaseSpendInstruction,
   parseInitConfigInstruction,
   parseRefundInstruction,
   parseRegisterCoinInstruction,
   parseReleaseMilestoneInstruction,
+  parseReleaseVetoInstruction,
   parseSetConfigInstruction,
+  parseSyncHolderBaseInstruction,
   parseUnlockInstruction,
+  parseVetoVoteInstruction,
+  parseVoteMilestoneInstruction,
   type AssertHolderLevelInput,
   type AttestScreeningAsyncInput,
+  type BindDammVaultAsyncInput,
+  type BindDammVaultFromPoolAsyncInput,
   type CastVoteAsyncInput,
+  type ClaimMigrationFeeAsyncInput,
+  type ClaimPartnerPoolCreationFeeAsyncInput,
+  type ClaimPartnerSurplusAsyncInput,
   type ClaimPoolFeesAsyncInput,
+  type ClaimPositionFeeAsyncInput,
   type ContributeAsyncInput,
   type CreateFundAsyncInput,
   type CreateVoteAsyncInput,
   type DepositHolderFeesInput,
   type ExecuteVoteAsyncInput,
   type FundSpendInput,
+  type HolderBaseSpendAsyncInput,
   type InitConfigAsyncInput,
   type ParsedAssertHolderLevelInstruction,
   type ParsedAttestScreeningInstruction,
+  type ParsedBindDammVaultFromPoolInstruction,
+  type ParsedBindDammVaultInstruction,
   type ParsedCastVoteInstruction,
+  type ParsedClaimMigrationFeeInstruction,
+  type ParsedClaimPartnerPoolCreationFeeInstruction,
+  type ParsedClaimPartnerSurplusInstruction,
   type ParsedClaimPoolFeesInstruction,
+  type ParsedClaimPositionFeeInstruction,
   type ParsedContributeInstruction,
   type ParsedCreateFundInstruction,
   type ParsedCreateVoteInstruction,
   type ParsedDepositHolderFeesInstruction,
   type ParsedExecuteVoteInstruction,
   type ParsedFundSpendInstruction,
+  type ParsedHolderBaseSpendInstruction,
   type ParsedInitConfigInstruction,
   type ParsedRefundInstruction,
   type ParsedRegisterCoinInstruction,
   type ParsedReleaseMilestoneInstruction,
+  type ParsedReleaseVetoInstruction,
   type ParsedSetConfigInstruction,
+  type ParsedSyncHolderBaseInstruction,
   type ParsedUnlockInstruction,
+  type ParsedVetoVoteInstruction,
+  type ParsedVoteMilestoneInstruction,
   type RefundAsyncInput,
   type RegisterCoinAsyncInput,
   type ReleaseMilestoneAsyncInput,
+  type ReleaseVetoAsyncInput,
   type SetConfigAsyncInput,
+  type SyncHolderBaseAsyncInput,
   type UnlockAsyncInput,
+  type VetoVoteAsyncInput,
+  type VoteMilestoneAsyncInput,
 } from "../instructions";
 import {
   findCoinPda,
@@ -134,18 +184,21 @@ import {
   findHolderFundPda,
   findLockPda,
   findScreeningPda,
+  findStakePda,
   findVaultPda,
 } from "../pdas";
 
 export const ONAIR_COINS_PROGRAM_ADDRESS =
-  "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">;
+  "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW" as Address<"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW">;
 
 export enum OnairCoinsAccount {
   Coin,
   CoinsConfig,
   Contribution,
   CreatorFund,
+  PayeeApproval,
   Screening,
+  VetoStake,
   Vote,
   VoteLock,
 }
@@ -202,12 +255,34 @@ export function identifyOnairCoinsAccount(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([158, 55, 169, 45, 104, 232, 67, 154]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsAccount.PayeeApproval;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([18, 162, 71, 155, 201, 67, 119, 112]),
       ),
       0,
     )
   ) {
     return OnairCoinsAccount.Screening;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([152, 92, 139, 65, 167, 238, 10, 246]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsAccount.VetoStake;
   }
   if (
     containsBytes(
@@ -242,16 +317,27 @@ export enum OnairCoinsEvent {
   CoinVoteCast,
   CoinsConfigSet,
   Contributed,
+  DammVaultBound,
   FundCreated,
   FundFailed,
+  HolderBaseSpent,
+  HolderBaseSynced,
   HolderFundDeposited,
   HolderFundSpent,
+  MilestoneBackerVote,
   MilestoneReleased,
+  PayeeApproved,
+  PoolCreationFeeClaimed,
+  PositionFeesClaimed,
   Refunded,
   ScreeningAttested,
+  VetoReleased,
+  VetoStaked,
   VoteCreated,
   VoteExecuted,
+  VoteExtended,
   VoteUnlocked,
+  VoteVetoed,
 }
 
 export function identifyOnairCoinsEvent(
@@ -306,6 +392,17 @@ export function identifyOnairCoinsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([36, 101, 124, 75, 171, 167, 106, 59]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.DammVaultBound;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([31, 8, 73, 167, 79, 82, 191, 82]),
       ),
       0,
@@ -323,6 +420,28 @@ export function identifyOnairCoinsEvent(
     )
   ) {
     return OnairCoinsEvent.FundFailed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([128, 92, 90, 178, 106, 189, 171, 6]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.HolderBaseSpent;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([170, 8, 42, 190, 239, 144, 61, 220]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.HolderBaseSynced;
   }
   if (
     containsBytes(
@@ -350,12 +469,56 @@ export function identifyOnairCoinsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([238, 205, 237, 90, 92, 4, 58, 225]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.MilestoneBackerVote;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([49, 225, 91, 223, 34, 165, 109, 181]),
       ),
       0,
     )
   ) {
     return OnairCoinsEvent.MilestoneReleased;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([187, 115, 229, 187, 225, 195, 105, 228]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.PayeeApproved;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([144, 94, 74, 82, 28, 252, 231, 65]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.PoolCreationFeeClaimed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([148, 219, 78, 107, 145, 5, 239, 72]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.PositionFeesClaimed;
   }
   if (
     containsBytes(
@@ -383,6 +546,28 @@ export function identifyOnairCoinsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([220, 64, 63, 201, 163, 1, 11, 177]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.VetoReleased;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([56, 203, 7, 159, 2, 207, 251, 175]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.VetoStaked;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([165, 179, 106, 57, 24, 0, 227, 23]),
       ),
       0,
@@ -405,12 +590,34 @@ export function identifyOnairCoinsEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([95, 155, 247, 244, 214, 254, 197, 116]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.VoteExtended;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([7, 228, 84, 149, 55, 44, 201, 153]),
       ),
       0,
     )
   ) {
     return OnairCoinsEvent.VoteUnlocked;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([165, 153, 186, 198, 237, 218, 49, 77]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsEvent.VoteVetoed;
   }
   throw new Error(
     "The provided event could not be identified as a onairCoins event.",
@@ -420,20 +627,31 @@ export function identifyOnairCoinsEvent(
 export enum OnairCoinsInstruction {
   AssertHolderLevel,
   AttestScreening,
+  BindDammVault,
+  BindDammVaultFromPool,
   CastVote,
+  ClaimMigrationFee,
+  ClaimPartnerPoolCreationFee,
+  ClaimPartnerSurplus,
   ClaimPoolFees,
+  ClaimPositionFee,
   Contribute,
   CreateFund,
   CreateVote,
   DepositHolderFees,
   ExecuteVote,
   FundSpend,
+  HolderBaseSpend,
   InitConfig,
   Refund,
   RegisterCoin,
   ReleaseMilestone,
+  ReleaseVeto,
   SetConfig,
+  SyncHolderBase,
   Unlock,
+  VetoVote,
+  VoteMilestone,
 }
 
 export function identifyOnairCoinsInstruction(
@@ -466,6 +684,28 @@ export function identifyOnairCoinsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([142, 8, 51, 97, 201, 55, 206, 26]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.BindDammVault;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([109, 229, 48, 121, 213, 65, 108, 233]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.BindDammVaultFromPool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([20, 212, 15, 189, 69, 180, 69, 151]),
       ),
       0,
@@ -477,12 +717,56 @@ export function identifyOnairCoinsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([220, 135, 158, 108, 138, 185, 28, 37]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimMigrationFee;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([250, 238, 26, 4, 139, 10, 101, 248]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimPartnerPoolCreationFee;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([88, 48, 210, 241, 182, 188, 75, 118]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimPartnerSurplus;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([33, 187, 125, 186, 41, 247, 236, 89]),
       ),
       0,
     )
   ) {
     return OnairCoinsInstruction.ClaimPoolFees;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([180, 38, 154, 17, 133, 33, 162, 211]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ClaimPositionFee;
   }
   if (
     containsBytes(
@@ -554,6 +838,17 @@ export function identifyOnairCoinsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([200, 72, 158, 248, 82, 243, 196, 100]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.HolderBaseSpend;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([23, 235, 115, 232, 168, 96, 1, 231]),
       ),
       0,
@@ -598,12 +893,34 @@ export function identifyOnairCoinsInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([132, 210, 67, 229, 132, 129, 5, 151]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.ReleaseVeto;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([108, 158, 154, 175, 212, 98, 52, 66]),
       ),
       0,
     )
   ) {
     return OnairCoinsInstruction.SetConfig;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([198, 107, 244, 221, 77, 226, 230, 216]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.SyncHolderBase;
   }
   if (
     containsBytes(
@@ -616,6 +933,28 @@ export function identifyOnairCoinsInstruction(
   ) {
     return OnairCoinsInstruction.Unlock;
   }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([145, 58, 51, 240, 18, 120, 70, 21]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.VetoVote;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([43, 27, 71, 239, 231, 20, 102, 156]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoinsInstruction.VoteMilestone;
+  }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
     { instructionData: data, programName: "onairCoins" },
@@ -623,7 +962,7 @@ export function identifyOnairCoinsInstruction(
 }
 
 export type ParsedOnairCoinsInstruction<
-  TProgram extends string = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs",
+  TProgram extends string = "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW",
 > =
   | ({
       instructionType: OnairCoinsInstruction.AssertHolderLevel;
@@ -632,11 +971,29 @@ export type ParsedOnairCoinsInstruction<
       instructionType: OnairCoinsInstruction.AttestScreening;
     } & ParsedAttestScreeningInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.BindDammVault;
+    } & ParsedBindDammVaultInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.BindDammVaultFromPool;
+    } & ParsedBindDammVaultFromPoolInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.CastVote;
     } & ParsedCastVoteInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.ClaimMigrationFee;
+    } & ParsedClaimMigrationFeeInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.ClaimPartnerPoolCreationFee;
+    } & ParsedClaimPartnerPoolCreationFeeInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.ClaimPartnerSurplus;
+    } & ParsedClaimPartnerSurplusInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.ClaimPoolFees;
     } & ParsedClaimPoolFeesInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.ClaimPositionFee;
+    } & ParsedClaimPositionFeeInstruction<TProgram>)
   | ({
       instructionType: OnairCoinsInstruction.Contribute;
     } & ParsedContributeInstruction<TProgram>)
@@ -656,6 +1013,9 @@ export type ParsedOnairCoinsInstruction<
       instructionType: OnairCoinsInstruction.FundSpend;
     } & ParsedFundSpendInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.HolderBaseSpend;
+    } & ParsedHolderBaseSpendInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.InitConfig;
     } & ParsedInitConfigInstruction<TProgram>)
   | ({
@@ -668,11 +1028,23 @@ export type ParsedOnairCoinsInstruction<
       instructionType: OnairCoinsInstruction.ReleaseMilestone;
     } & ParsedReleaseMilestoneInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.ReleaseVeto;
+    } & ParsedReleaseVetoInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.SetConfig;
     } & ParsedSetConfigInstruction<TProgram>)
   | ({
+      instructionType: OnairCoinsInstruction.SyncHolderBase;
+    } & ParsedSyncHolderBaseInstruction<TProgram>)
+  | ({
       instructionType: OnairCoinsInstruction.Unlock;
-    } & ParsedUnlockInstruction<TProgram>);
+    } & ParsedUnlockInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.VetoVote;
+    } & ParsedVetoVoteInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoinsInstruction.VoteMilestone;
+    } & ParsedVoteMilestoneInstruction<TProgram>);
 
 export function parseOnairCoinsInstruction<TProgram extends string>(
   instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
@@ -693,6 +1065,20 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
         ...parseAttestScreeningInstruction(instruction),
       };
     }
+    case OnairCoinsInstruction.BindDammVault: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.BindDammVault,
+        ...parseBindDammVaultInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.BindDammVaultFromPool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.BindDammVaultFromPool,
+        ...parseBindDammVaultFromPoolInstruction(instruction),
+      };
+    }
     case OnairCoinsInstruction.CastVote: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -700,11 +1086,39 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
         ...parseCastVoteInstruction(instruction),
       };
     }
+    case OnairCoinsInstruction.ClaimMigrationFee: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimMigrationFee,
+        ...parseClaimMigrationFeeInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.ClaimPartnerPoolCreationFee: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimPartnerPoolCreationFee,
+        ...parseClaimPartnerPoolCreationFeeInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.ClaimPartnerSurplus: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimPartnerSurplus,
+        ...parseClaimPartnerSurplusInstruction(instruction),
+      };
+    }
     case OnairCoinsInstruction.ClaimPoolFees: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: OnairCoinsInstruction.ClaimPoolFees,
         ...parseClaimPoolFeesInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.ClaimPositionFee: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ClaimPositionFee,
+        ...parseClaimPositionFeeInstruction(instruction),
       };
     }
     case OnairCoinsInstruction.Contribute: {
@@ -749,6 +1163,13 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
         ...parseFundSpendInstruction(instruction),
       };
     }
+    case OnairCoinsInstruction.HolderBaseSpend: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.HolderBaseSpend,
+        ...parseHolderBaseSpendInstruction(instruction),
+      };
+    }
     case OnairCoinsInstruction.InitConfig: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -777,6 +1198,13 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
         ...parseReleaseMilestoneInstruction(instruction),
       };
     }
+    case OnairCoinsInstruction.ReleaseVeto: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.ReleaseVeto,
+        ...parseReleaseVetoInstruction(instruction),
+      };
+    }
     case OnairCoinsInstruction.SetConfig: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -784,11 +1212,32 @@ export function parseOnairCoinsInstruction<TProgram extends string>(
         ...parseSetConfigInstruction(instruction),
       };
     }
+    case OnairCoinsInstruction.SyncHolderBase: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.SyncHolderBase,
+        ...parseSyncHolderBaseInstruction(instruction),
+      };
+    }
     case OnairCoinsInstruction.Unlock: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: OnairCoinsInstruction.Unlock,
         ...parseUnlockInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.VetoVote: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.VetoVote,
+        ...parseVetoVoteInstruction(instruction),
+      };
+    }
+    case OnairCoinsInstruction.VoteMilestone: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoinsInstruction.VoteMilestone,
+        ...parseVoteMilestoneInstruction(instruction),
       };
     }
     default:
@@ -819,8 +1268,12 @@ export type OnairCoinsPluginAccounts = {
     SelfFetchFunctions<ContributionArgs, Contribution>;
   creatorFund: ReturnType<typeof getCreatorFundCodec> &
     SelfFetchFunctions<CreatorFundArgs, CreatorFund>;
+  payeeApproval: ReturnType<typeof getPayeeApprovalCodec> &
+    SelfFetchFunctions<PayeeApprovalArgs, PayeeApproval>;
   screening: ReturnType<typeof getScreeningCodec> &
     SelfFetchFunctions<ScreeningArgs, Screening>;
+  vetoStake: ReturnType<typeof getVetoStakeCodec> &
+    SelfFetchFunctions<VetoStakeArgs, VetoStake>;
   vote: ReturnType<typeof getVoteCodec> & SelfFetchFunctions<VoteArgs, Vote>;
   voteLock: ReturnType<typeof getVoteLockCodec> &
     SelfFetchFunctions<VoteLockArgs, VoteLock>;
@@ -837,15 +1290,45 @@ export type OnairCoinsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getAttestScreeningInstructionAsync> &
     SelfPlanAndSendFunctions;
+  bindDammVault: (
+    input: BindDammVaultAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getBindDammVaultInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  bindDammVaultFromPool: (
+    input: BindDammVaultFromPoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getBindDammVaultFromPoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
   castVote: (
     input: CastVoteAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getCastVoteInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimMigrationFee: (
+    input: ClaimMigrationFeeAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimMigrationFeeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimPartnerPoolCreationFee: (
+    input: ClaimPartnerPoolCreationFeeAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimPartnerPoolCreationFeeInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimPartnerSurplus: (
+    input: ClaimPartnerSurplusAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimPartnerSurplusInstructionAsync> &
+    SelfPlanAndSendFunctions;
   claimPoolFees: (
     input: MakeOptional<ClaimPoolFeesAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getClaimPoolFeesInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  claimPositionFee: (
+    input: MakeOptional<ClaimPositionFeeAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getClaimPositionFeeInstructionAsync> &
     SelfPlanAndSendFunctions;
   contribute: (
     input: ContributeAsyncInput,
@@ -873,9 +1356,14 @@ export type OnairCoinsPluginInstructions = {
   ) => ReturnType<typeof getExecuteVoteInstructionAsync> &
     SelfPlanAndSendFunctions;
   fundSpend: (
-    input: FundSpendInput,
+    input: MakeOptional<FundSpendInput, "payer">,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getFundSpendInstruction> & SelfPlanAndSendFunctions;
+  holderBaseSpend: (
+    input: MakeOptional<HolderBaseSpendAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getHolderBaseSpendInstructionAsync> &
+    SelfPlanAndSendFunctions;
   initConfig: (
     input: InitConfigAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -895,15 +1383,35 @@ export type OnairCoinsPluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getReleaseMilestoneInstructionAsync> &
     SelfPlanAndSendFunctions;
+  releaseVeto: (
+    input: ReleaseVetoAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getReleaseVetoInstructionAsync> &
+    SelfPlanAndSendFunctions;
   setConfig: (
     input: SetConfigAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSetConfigInstructionAsync> &
     SelfPlanAndSendFunctions;
+  syncHolderBase: (
+    input: SyncHolderBaseAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSyncHolderBaseInstructionAsync> &
+    SelfPlanAndSendFunctions;
   unlock: (
     input: UnlockAsyncInput,
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getUnlockInstructionAsync> & SelfPlanAndSendFunctions;
+  vetoVote: (
+    input: VetoVoteAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getVetoVoteInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  voteMilestone: (
+    input: VoteMilestoneAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getVoteMilestoneInstructionAsync> &
+    SelfPlanAndSendFunctions;
 };
 
 export type OnairCoinsPluginPdas = {
@@ -917,6 +1425,7 @@ export type OnairCoinsPluginPdas = {
   contribution: typeof findContributionPda;
   coin: typeof findCoinPda;
   holderFund: typeof findHolderFundPda;
+  stake: typeof findStakePda;
 };
 
 export type OnairCoinsPluginRequirements = ClientWithRpc<
@@ -939,7 +1448,9 @@ export function onairCoinsProgram(
           coinsConfig: addSelfFetchFunctions(client, getCoinsConfigCodec()),
           contribution: addSelfFetchFunctions(client, getContributionCodec()),
           creatorFund: addSelfFetchFunctions(client, getCreatorFundCodec()),
+          payeeApproval: addSelfFetchFunctions(client, getPayeeApprovalCodec()),
           screening: addSelfFetchFunctions(client, getScreeningCodec()),
+          vetoStake: addSelfFetchFunctions(client, getVetoStakeCodec()),
           vote: addSelfFetchFunctions(client, getVoteCodec()),
           voteLock: addSelfFetchFunctions(client, getVoteLockCodec()),
         },
@@ -960,6 +1471,22 @@ export function onairCoinsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          bindDammVault: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getBindDammVaultInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          bindDammVaultFromPool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getBindDammVaultFromPoolInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           castVote: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -968,10 +1495,45 @@ export function onairCoinsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          claimMigrationFee: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimMigrationFeeInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimPartnerPoolCreationFee: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimPartnerPoolCreationFeeInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          claimPartnerSurplus: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimPartnerSurplusInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           claimPoolFees: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
               getClaimPoolFeesInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
+            ),
+          claimPositionFee: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimPositionFeeInstructionAsync(
                 { ...input, payer: input.payer ?? client.payer },
                 {
                   programAddress:
@@ -1022,10 +1584,24 @@ export function onairCoinsProgram(
           fundSpend: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getFundSpendInstruction(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              }),
+              getFundSpendInstruction(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
+            ),
+          holderBaseSpend: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getHolderBaseSpendInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                },
+              ),
             ),
           initConfig: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1059,6 +1635,14 @@ export function onairCoinsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          releaseVeto: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getReleaseVetoInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           setConfig: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1067,10 +1651,34 @@ export function onairCoinsProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          syncHolderBase: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSyncHolderBaseInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           unlock: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
               getUnlockInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          vetoVote: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getVetoVoteInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          voteMilestone: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getVoteMilestoneInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1124,6 +1732,11 @@ export function onairCoinsProgram(
             }),
           holderFund: (seeds, pdaConfig) =>
             findHolderFundPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          stake: (seeds, pdaConfig) =>
+            findStakePda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

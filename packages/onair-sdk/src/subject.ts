@@ -81,16 +81,27 @@ export async function assertSubjectReady(read: Pick<Reader, "raw">, subject: Add
   if (at !== null && nowSecs < at) throw new OnairTxError(friendlyError("SubjectNotReady")!, [], "SubjectNotReady");
 }
 
-/** Resolvers in the onair_proof registry with weight > 0 (what the Real-mode open gate counts). */
-export async function stakedResolvers(read: Pick<Reader, "registry">): Promise<number> {
-  const reg = await read.registry(await pda.proof.registry());
+/** Resolvers in the mode's onair_proof registry with weight > 0 (what the open gate counts; Real opens count the wSOL pool, P1-01). */
+export async function stakedResolvers(read: Pick<Reader, "registry">, mode: 0 | 1 = 1): Promise<number> {
+  const reg = await read.registry(await pda.proof.registryOf(mode));
   return reg ? reg.entries.filter((e) => e.weight > 0n).length : 0;
 }
 
-/** Whether Real-mode open_call / create_market would pass the resolver gate (REAL_MIN_RESOLVERS staked resolvers). */
-export async function realOpenReady(read: Pick<Reader, "registry">): Promise<{ ok: boolean; staked: number; needed: number }> {
-  const staked = await stakedResolvers(read);
-  return { ok: staked >= REAL_MIN_RESOLVERS, staked, needed: REAL_MIN_RESOLVERS };
+/** onair_calls REAL_POT_CAP_DEFAULT: the per-call pot ceiling in Real mode while CallsConfig.real_pot_cap is 0 (5 SOL). */
+export const REAL_POT_CAP_DEFAULT = 5_000_000_000n;
+
+/**
+ * Whether Real-mode open_call / create_market would pass the resolver gate (P1-01): at least REAL_MIN_RESOLVERS staked in the Real
+ * pool AND that pool's wSOL stake covers the per-call pot cap (RealStakeTooLow otherwise), so a dispute on the largest pot is heard by
+ * a panel with that much at stake. `stake` and `stakeNeeded` are lamports of wSOL.
+ */
+export async function realOpenReady(read: Pick<Reader, "registry"> & Partial<Pick<Reader, "callsConfig">>): Promise<{ ok: boolean; staked: number; needed: number; stake: bigint; stakeNeeded: bigint }> {
+  const reg = await read.registry(await pda.proof.registryOf(1));
+  const staked = reg ? reg.entries.filter((e) => e.weight > 0n).length : 0;
+  const stake = reg?.totalStake ?? 0n;
+  const cfg = read.callsConfig ? await read.callsConfig(await pda.calls.config()).catch(() => null) : null;
+  const stakeNeeded = cfg && cfg.realPotCap > 0n ? cfg.realPotCap : REAL_POT_CAP_DEFAULT;
+  return { ok: staked >= REAL_MIN_RESOLVERS && stake >= stakeNeeded, staked, needed: REAL_MIN_RESOLVERS, stake, stakeNeeded };
 }
 
 /**
@@ -98,11 +109,11 @@ export async function realOpenReady(read: Pick<Reader, "registry">): Promise<{ o
  * creator's authority, its feed key and the disputer (the snapshot bars them). open_dispute refuses with fewer than
  * MIN_PANEL (NotEnoughResolvers, no bond taken).
  */
-export async function drawableResolvers(read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address }): Promise<number> {
-  const [reg, c] = await Promise.all([read.registry(await pda.proof.registry()), read.creator(i.creator)]);
+export async function drawableResolvers(read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address; /** the verdict's mode: a Real verdict is heard by the Real pool (default Play) */ mode?: 0 | 1 }): Promise<number> {
+  const [reg, c] = await Promise.all([read.registry(await pda.proof.registryOf(i.mode ?? 0)), read.creator(i.creator)]);
   if (!reg) return 0;
   const barred = new Set<string>([i.disputer, ...(c ? [c.authority, c.feedKey] : [])]);
   return reg.entries.filter((e) => e.weight > 0n && !barred.has(e.wallet)).length;
 }
 
-export const disputeHearable = async (read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address }) => (await drawableResolvers(read, i)) >= MIN_PANEL;
+export const disputeHearable = async (read: Pick<Reader, "registry" | "creator">, i: { creator: Address; disputer: Address; mode?: 0 | 1 }) => (await drawableResolvers(read, i)) >= MIN_PANEL;

@@ -81,11 +81,59 @@ export const ONAIR_COINS_ERROR__BAD_LOCK = 0x178e; // 6030
 export const ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT = 0x178f; // 6031
 /** BadDeadline: Deadline out of range */
 export const ONAIR_COINS_ERROR__BAD_DEADLINE = 0x1790; // 6032
+/** VoteTooEarly: Milestone vote opened before the fund closed or before the last release */
+export const ONAIR_COINS_ERROR__VOTE_TOO_EARLY = 0x1791; // 6033
+/** NotUpgradeAuthority: Not the program's upgrade authority */
+export const ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1792; // 6034
+/** VoteTooLate: A money vote cannot be pushed past its maximum length by a last-minute yes vote */
+export const ONAIR_COINS_ERROR__VOTE_TOO_LATE = 0x1793; // 6035
+/** SpendCap: The holder fund's spend limit for this period is used up */
+export const ONAIR_COINS_ERROR__SPEND_CAP = 0x1794; // 6036
+/** PayeeBar: A spend to the creator or the proposer needs a larger yes vote */
+export const ONAIR_COINS_ERROR__PAYEE_BAR = 0x1795; // 6037
+/** PayeeTimelock: A spend to a new payee waits for its timelock after the vote passed */
+export const ONAIR_COINS_ERROR__PAYEE_TIMELOCK = 0x1796; // 6038
+/** NotVetoable: Only an open or a passed, unspent spend vote inside its timelock can be vetoed */
+export const ONAIR_COINS_ERROR__NOT_VETOABLE = 0x1797; // 6039
+/** VetoTooSmall: The veto needs a holder of at least 1% of the circulating supply */
+export const ONAIR_COINS_ERROR__VETO_TOO_SMALL = 0x1798; // 6040
+/** PendingVote: This fund already has a milestone vote pending */
+export const ONAIR_COINS_ERROR__PENDING_VOTE = 0x1799; // 6041
+/** BackerApproval: Backers have not approved this milestone yet */
+export const ONAIR_COINS_ERROR__BACKER_APPROVAL = 0x179a; // 6042
+/** CreatorCannotBackerVote: The coin creator's own wallet cannot vote as a backer */
+export const ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE = 0x179b; // 6043
+/** RiskFlagged: Screening risk flags block this coin */
+export const ONAIR_COINS_ERROR__RISK_FLAGGED = 0x179c; // 6044
+/** ContentMismatch: Content digest differs from what was screened */
+export const ONAIR_COINS_ERROR__CONTENT_MISMATCH = 0x179d; // 6045
+/** BadDammAccount: The DAMM pool or position is not this coin's */
+export const ONAIR_COINS_ERROR__BAD_DAMM_ACCOUNT = 0x179e; // 6046
+/** CreatorCannotVeto: The coin creator's wallet cannot veto */
+export const ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO = 0x179f; // 6047
+/** DammVaultRequired: This coin's DAMM vault is bound: pass it */
+export const ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED = 0x17a0; // 6048
+/** VetoLocked: The veto stake is still locked */
+export const ONAIR_COINS_ERROR__VETO_LOCKED = 0x17a1; // 6049
+/** CreatorDelegated: A backer's token account may not be delegated to the coin creator */
+export const ONAIR_COINS_ERROR__CREATOR_DELEGATED = 0x17a2; // 6050
+/** NotAdminOrKeeper: Not the config admin or the keeper */
+export const ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER = 0x17a3; // 6051
+/** NothingToSync: Nothing unbooked to sync */
+export const ONAIR_COINS_ERROR__NOTHING_TO_SYNC = 0x17a4; // 6052
+/** NotDammMigration: The coin's DBC config does not migrate to a DAMM v2 pool this program knows */
+export const ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION = 0x17a5; // 6053
+/** DammPoolNotMigrated: The DAMM pool is not a pool DBC's migration created for this coin */
+export const ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED = 0x17a6; // 6054
+/** DammVaultBound: This coin's DAMM vault is already bound to another vault */
+export const ONAIR_COINS_ERROR__DAMM_VAULT_BOUND = 0x17a7; // 6055
 
 export type OnairCoinsError =
+  | typeof ONAIR_COINS_ERROR__BACKER_APPROVAL
   | typeof ONAIR_COINS_ERROR__BAD_ACTION
   | typeof ONAIR_COINS_ERROR__BAD_CONFIG
   | typeof ONAIR_COINS_ERROR__BAD_CREATOR
+  | typeof ONAIR_COINS_ERROR__BAD_DAMM_ACCOUNT
   | typeof ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT
   | typeof ONAIR_COINS_ERROR__BAD_DEADLINE
   | typeof ONAIR_COINS_ERROR__BAD_DURATION
@@ -97,32 +145,55 @@ export type OnairCoinsError =
   | typeof ONAIR_COINS_ERROR__BAD_OPTION
   | typeof ONAIR_COINS_ERROR__BAD_TOKEN_ACCOUNT
   | typeof ONAIR_COINS_ERROR__BAD_TOKEN_PROGRAM
+  | typeof ONAIR_COINS_ERROR__CONTENT_MISMATCH
+  | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE
+  | typeof ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO
+  | typeof ONAIR_COINS_ERROR__CREATOR_DELEGATED
+  | typeof ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED
+  | typeof ONAIR_COINS_ERROR__DAMM_VAULT_BOUND
+  | typeof ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED
   | typeof ONAIR_COINS_ERROR__FUND_CLOSED
   | typeof ONAIR_COINS_ERROR__FUND_NOT_FUNDED
   | typeof ONAIR_COINS_ERROR__LEVEL_TOO_LOW
   | typeof ONAIR_COINS_ERROR__LOCK_MISMATCH
   | typeof ONAIR_COINS_ERROR__MATH_OVERFLOW
   | typeof ONAIR_COINS_ERROR__MILESTONE_ORDER
+  | typeof ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER
+  | typeof ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION
+  | typeof ONAIR_COINS_ERROR__NOTHING_TO_SYNC
   | typeof ONAIR_COINS_ERROR__NOT_REFUNDABLE
+  | typeof ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY
+  | typeof ONAIR_COINS_ERROR__NOT_VETOABLE
+  | typeof ONAIR_COINS_ERROR__PAYEE_BAR
+  | typeof ONAIR_COINS_ERROR__PAYEE_TIMELOCK
+  | typeof ONAIR_COINS_ERROR__PENDING_VOTE
+  | typeof ONAIR_COINS_ERROR__RISK_FLAGGED
   | typeof ONAIR_COINS_ERROR__SCREENING_EXPIRED
   | typeof ONAIR_COINS_ERROR__SCREENING_MISMATCH
   | typeof ONAIR_COINS_ERROR__SCREENING_REJECTED
   | typeof ONAIR_COINS_ERROR__SCREENING_USED
+  | typeof ONAIR_COINS_ERROR__SPEND_CAP
   | typeof ONAIR_COINS_ERROR__STILL_LOCKED
   | typeof ONAIR_COINS_ERROR__UNAUTHORIZED
+  | typeof ONAIR_COINS_ERROR__VETO_LOCKED
+  | typeof ONAIR_COINS_ERROR__VETO_TOO_SMALL
   | typeof ONAIR_COINS_ERROR__VOTE_CLOSED
   | typeof ONAIR_COINS_ERROR__VOTE_CONSUMED
   | typeof ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED
   | typeof ONAIR_COINS_ERROR__VOTE_OPEN
+  | typeof ONAIR_COINS_ERROR__VOTE_TOO_EARLY
+  | typeof ONAIR_COINS_ERROR__VOTE_TOO_LATE
   | typeof ONAIR_COINS_ERROR__WRONG_VOTE
   | typeof ONAIR_COINS_ERROR__ZERO_AMOUNT;
 
 let onairCoinsErrorMessages: Record<OnairCoinsError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
   onairCoinsErrorMessages = {
+    [ONAIR_COINS_ERROR__BACKER_APPROVAL]: `Backers have not approved this milestone yet`,
     [ONAIR_COINS_ERROR__BAD_ACTION]: `Unknown vote action or bad action parameters`,
     [ONAIR_COINS_ERROR__BAD_CONFIG]: `Config values are out of range`,
     [ONAIR_COINS_ERROR__BAD_CREATOR]: `Creator profile does not match the signer`,
+    [ONAIR_COINS_ERROR__BAD_DAMM_ACCOUNT]: `The DAMM pool or position is not this coin's`,
     [ONAIR_COINS_ERROR__BAD_DBC_ACCOUNT]: `DBC account mismatch`,
     [ONAIR_COINS_ERROR__BAD_DEADLINE]: `Deadline out of range`,
     [ONAIR_COINS_ERROR__BAD_DURATION]: `Vote duration out of range`,
@@ -134,23 +205,44 @@ if (process.env["NODE_ENV"] !== "production") {
     [ONAIR_COINS_ERROR__BAD_OPTION]: `Option must be 0 or 1`,
     [ONAIR_COINS_ERROR__BAD_TOKEN_ACCOUNT]: `Token account owner or mint mismatch`,
     [ONAIR_COINS_ERROR__BAD_TOKEN_PROGRAM]: `Wrong token program`,
+    [ONAIR_COINS_ERROR__CONTENT_MISMATCH]: `Content digest differs from what was screened`,
+    [ONAIR_COINS_ERROR__CREATOR_CANNOT_BACKER_VOTE]: `The coin creator's own wallet cannot vote as a backer`,
+    [ONAIR_COINS_ERROR__CREATOR_CANNOT_VETO]: `The coin creator's wallet cannot veto`,
+    [ONAIR_COINS_ERROR__CREATOR_DELEGATED]: `A backer's token account may not be delegated to the coin creator`,
+    [ONAIR_COINS_ERROR__DAMM_POOL_NOT_MIGRATED]: `The DAMM pool is not a pool DBC's migration created for this coin`,
+    [ONAIR_COINS_ERROR__DAMM_VAULT_BOUND]: `This coin's DAMM vault is already bound to another vault`,
+    [ONAIR_COINS_ERROR__DAMM_VAULT_REQUIRED]: `This coin's DAMM vault is bound: pass it`,
     [ONAIR_COINS_ERROR__FUND_CLOSED]: `Fund is not raising`,
     [ONAIR_COINS_ERROR__FUND_NOT_FUNDED]: `Fund has not met its goal by the deadline`,
     [ONAIR_COINS_ERROR__LEVEL_TOO_LOW]: `Holder level too low`,
     [ONAIR_COINS_ERROR__LOCK_MISMATCH]: `Already voted for the other option`,
     [ONAIR_COINS_ERROR__MATH_OVERFLOW]: `Math overflow`,
     [ONAIR_COINS_ERROR__MILESTONE_ORDER]: `Milestone out of order`,
+    [ONAIR_COINS_ERROR__NOT_ADMIN_OR_KEEPER]: `Not the config admin or the keeper`,
+    [ONAIR_COINS_ERROR__NOT_DAMM_MIGRATION]: `The coin's DBC config does not migrate to a DAMM v2 pool this program knows`,
+    [ONAIR_COINS_ERROR__NOTHING_TO_SYNC]: `Nothing unbooked to sync`,
     [ONAIR_COINS_ERROR__NOT_REFUNDABLE]: `Fund is not refundable`,
+    [ONAIR_COINS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
+    [ONAIR_COINS_ERROR__NOT_VETOABLE]: `Only an open or a passed, unspent spend vote inside its timelock can be vetoed`,
+    [ONAIR_COINS_ERROR__PAYEE_BAR]: `A spend to the creator or the proposer needs a larger yes vote`,
+    [ONAIR_COINS_ERROR__PAYEE_TIMELOCK]: `A spend to a new payee waits for its timelock after the vote passed`,
+    [ONAIR_COINS_ERROR__PENDING_VOTE]: `This fund already has a milestone vote pending`,
+    [ONAIR_COINS_ERROR__RISK_FLAGGED]: `Screening risk flags block this coin`,
     [ONAIR_COINS_ERROR__SCREENING_EXPIRED]: `Screening attestation expired`,
     [ONAIR_COINS_ERROR__SCREENING_MISMATCH]: `Coin details or creator differ from what was screened`,
     [ONAIR_COINS_ERROR__SCREENING_REJECTED]: `Screening rejected this coin`,
     [ONAIR_COINS_ERROR__SCREENING_USED]: `Screening attestation already used`,
+    [ONAIR_COINS_ERROR__SPEND_CAP]: `The holder fund's spend limit for this period is used up`,
     [ONAIR_COINS_ERROR__STILL_LOCKED]: `Tokens are locked until the vote ends`,
     [ONAIR_COINS_ERROR__UNAUTHORIZED]: `Signer is not allowed to do this`,
+    [ONAIR_COINS_ERROR__VETO_LOCKED]: `The veto stake is still locked`,
+    [ONAIR_COINS_ERROR__VETO_TOO_SMALL]: `The veto needs a holder of at least 1% of the circulating supply`,
     [ONAIR_COINS_ERROR__VOTE_CLOSED]: `Vote is closed`,
     [ONAIR_COINS_ERROR__VOTE_CONSUMED]: `Vote already used`,
     [ONAIR_COINS_ERROR__VOTE_NOT_EXECUTED]: `Vote has not been executed`,
     [ONAIR_COINS_ERROR__VOTE_OPEN]: `Vote is still open`,
+    [ONAIR_COINS_ERROR__VOTE_TOO_EARLY]: `Milestone vote opened before the fund closed or before the last release`,
+    [ONAIR_COINS_ERROR__VOTE_TOO_LATE]: `A money vote cannot be pushed past its maximum length by a last-minute yes vote`,
     [ONAIR_COINS_ERROR__WRONG_VOTE]: `Vote is for another action, coin or target, or did not pass`,
     [ONAIR_COINS_ERROR__ZERO_AMOUNT]: `Amount must be above zero`,
   };

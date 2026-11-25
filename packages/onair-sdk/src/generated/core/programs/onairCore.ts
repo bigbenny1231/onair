@@ -38,6 +38,7 @@ import {
   getConfigCodec,
   getCreatorCodec,
   getExcludedCodec,
+  getFeedKeyClaimCodec,
   getProfileCodec,
   type Config,
   type ConfigArgs,
@@ -45,6 +46,8 @@ import {
   type CreatorArgs,
   type Excluded,
   type ExcludedArgs,
+  type FeedKeyClaim,
+  type FeedKeyClaimArgs,
   type Profile,
   type ProfileArgs,
 } from "../accounts";
@@ -58,6 +61,7 @@ import {
   getInitPassMintInstructionAsync,
   getIssuePassInstructionAsync,
   getPostBondInstructionAsync,
+  getRecordForfeitInstructionAsync,
   getRegisterCreatorInstructionAsync,
   getRegisterHouseCreatorInstructionAsync,
   getReleaseExposureInstructionAsync,
@@ -66,6 +70,8 @@ import {
   getSetExcludedInstructionAsync,
   getSetFeedKeyInstructionAsync,
   getSlashBondInstructionAsync,
+  getSlashHouseBondInstructionAsync,
+  getSweepDisputePoolInstructionAsync,
   getUpdateConfigInstructionAsync,
   getUpdateReputationInstructionAsync,
   getWithdrawBondInstructionAsync,
@@ -78,6 +84,7 @@ import {
   parseInitPassMintInstruction,
   parseIssuePassInstruction,
   parsePostBondInstruction,
+  parseRecordForfeitInstruction,
   parseRegisterCreatorInstruction,
   parseRegisterHouseCreatorInstruction,
   parseReleaseExposureInstruction,
@@ -86,6 +93,8 @@ import {
   parseSetExcludedInstruction,
   parseSetFeedKeyInstruction,
   parseSlashBondInstruction,
+  parseSlashHouseBondInstruction,
+  parseSweepDisputePoolInstruction,
   parseUpdateConfigInstruction,
   parseUpdateReputationInstruction,
   parseWithdrawBondInstruction,
@@ -106,6 +115,7 @@ import {
   type ParsedInitPassMintInstruction,
   type ParsedIssuePassInstruction,
   type ParsedPostBondInstruction,
+  type ParsedRecordForfeitInstruction,
   type ParsedRegisterCreatorInstruction,
   type ParsedRegisterHouseCreatorInstruction,
   type ParsedReleaseExposureInstruction,
@@ -114,10 +124,13 @@ import {
   type ParsedSetExcludedInstruction,
   type ParsedSetFeedKeyInstruction,
   type ParsedSlashBondInstruction,
+  type ParsedSlashHouseBondInstruction,
+  type ParsedSweepDisputePoolInstruction,
   type ParsedUpdateConfigInstruction,
   type ParsedUpdateReputationInstruction,
   type ParsedWithdrawBondInstruction,
   type PostBondAsyncInput,
+  type RecordForfeitAsyncInput,
   type RegisterCreatorAsyncInput,
   type RegisterHouseCreatorAsyncInput,
   type ReleaseExposureAsyncInput,
@@ -126,6 +139,8 @@ import {
   type SetExcludedAsyncInput,
   type SetFeedKeyAsyncInput,
   type SlashBondAsyncInput,
+  type SlashHouseBondAsyncInput,
+  type SweepDisputePoolAsyncInput,
   type UpdateConfigAsyncInput,
   type UpdateReputationAsyncInput,
   type WithdrawBondAsyncInput,
@@ -136,7 +151,9 @@ import {
   findCreatorPda,
   findExcludedPda,
   findFeedExcludedPda,
+  findFeedKeyClaimPda,
   findMintAuthPda,
+  findNewFeedKeyClaimPda,
   findNewKeyExcludedPda,
   findPassMintPda,
   findProfilePda,
@@ -146,12 +163,13 @@ import {
 } from "../pdas";
 
 export const ONAIR_CORE_PROGRAM_ADDRESS =
-  "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">;
+  "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">;
 
 export enum OnairCoreAccount {
   Config,
   Creator,
   Excluded,
+  FeedKeyClaim,
   Profile,
 }
 
@@ -196,6 +214,17 @@ export function identifyOnairCoreAccount(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([199, 117, 67, 5, 69, 220, 154, 179]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreAccount.FeedKeyClaim;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([184, 101, 165, 188, 95, 63, 127, 188]),
       ),
       0,
@@ -216,8 +245,10 @@ export enum OnairCoreEvent {
   ConfigUpdated,
   CreatorRegistered,
   DailyClaimed,
+  DisputeForfeited,
   DisputeHoldChanged,
   DisputePaid,
+  DisputePoolSwept,
   ExcludedCleared,
   ExcludedSet,
   ExposureChanged,
@@ -304,6 +335,17 @@ export function identifyOnairCoreEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([121, 21, 221, 233, 247, 216, 34, 58]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreEvent.DisputeForfeited;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([209, 141, 181, 252, 156, 13, 96, 57]),
       ),
       0,
@@ -321,6 +363,17 @@ export function identifyOnairCoreEvent(
     )
   ) {
     return OnairCoreEvent.DisputePaid;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([51, 174, 172, 104, 55, 208, 95, 245]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreEvent.DisputePoolSwept;
   }
   if (
     containsBytes(
@@ -447,6 +500,7 @@ export enum OnairCoreInstruction {
   Initialize,
   IssuePass,
   PostBond,
+  RecordForfeit,
   RegisterCreator,
   RegisterHouseCreator,
   ReleaseExposure,
@@ -455,6 +509,8 @@ export enum OnairCoreInstruction {
   SetExcluded,
   SetFeedKey,
   SlashBond,
+  SlashHouseBond,
+  SweepDisputePool,
   UpdateConfig,
   UpdateReputation,
   WithdrawBond,
@@ -567,6 +623,17 @@ export function identifyOnairCoreInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([66, 101, 97, 92, 84, 242, 82, 255]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.RecordForfeit;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([85, 3, 194, 210, 164, 140, 160, 195]),
       ),
       0,
@@ -655,6 +722,28 @@ export function identifyOnairCoreInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([65, 88, 181, 223, 103, 107, 235, 58]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.SlashHouseBond;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([156, 114, 47, 133, 127, 244, 190, 135]),
+      ),
+      0,
+    )
+  ) {
+    return OnairCoreInstruction.SweepDisputePool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([29, 158, 252, 191, 10, 83, 219, 99]),
       ),
       0,
@@ -691,7 +780,7 @@ export function identifyOnairCoreInstruction(
 }
 
 export type ParsedOnairCoreInstruction<
-  TProgram extends string = "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo",
+  TProgram extends string = "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79",
 > =
   | ({
       instructionType: OnairCoreInstruction.AddExposure;
@@ -721,6 +810,9 @@ export type ParsedOnairCoreInstruction<
       instructionType: OnairCoreInstruction.PostBond;
     } & ParsedPostBondInstruction<TProgram>)
   | ({
+      instructionType: OnairCoreInstruction.RecordForfeit;
+    } & ParsedRecordForfeitInstruction<TProgram>)
+  | ({
       instructionType: OnairCoreInstruction.RegisterCreator;
     } & ParsedRegisterCreatorInstruction<TProgram>)
   | ({
@@ -744,6 +836,12 @@ export type ParsedOnairCoreInstruction<
   | ({
       instructionType: OnairCoreInstruction.SlashBond;
     } & ParsedSlashBondInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoreInstruction.SlashHouseBond;
+    } & ParsedSlashHouseBondInstruction<TProgram>)
+  | ({
+      instructionType: OnairCoreInstruction.SweepDisputePool;
+    } & ParsedSweepDisputePoolInstruction<TProgram>)
   | ({
       instructionType: OnairCoreInstruction.UpdateConfig;
     } & ParsedUpdateConfigInstruction<TProgram>)
@@ -822,6 +920,13 @@ export function parseOnairCoreInstruction<TProgram extends string>(
         ...parsePostBondInstruction(instruction),
       };
     }
+    case OnairCoreInstruction.RecordForfeit: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.RecordForfeit,
+        ...parseRecordForfeitInstruction(instruction),
+      };
+    }
     case OnairCoreInstruction.RegisterCreator: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -878,6 +983,20 @@ export function parseOnairCoreInstruction<TProgram extends string>(
         ...parseSlashBondInstruction(instruction),
       };
     }
+    case OnairCoreInstruction.SlashHouseBond: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.SlashHouseBond,
+        ...parseSlashHouseBondInstruction(instruction),
+      };
+    }
+    case OnairCoreInstruction.SweepDisputePool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: OnairCoreInstruction.SweepDisputePool,
+        ...parseSweepDisputePoolInstruction(instruction),
+      };
+    }
     case OnairCoreInstruction.UpdateConfig: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -926,6 +1045,8 @@ export type OnairCorePluginAccounts = {
     SelfFetchFunctions<CreatorArgs, Creator>;
   excluded: ReturnType<typeof getExcludedCodec> &
     SelfFetchFunctions<ExcludedArgs, Excluded>;
+  feedKeyClaim: ReturnType<typeof getFeedKeyClaimCodec> &
+    SelfFetchFunctions<FeedKeyClaimArgs, FeedKeyClaim>;
   profile: ReturnType<typeof getProfileCodec> &
     SelfFetchFunctions<ProfileArgs, Profile>;
 };
@@ -976,6 +1097,11 @@ export type OnairCorePluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getPostBondInstructionAsync> &
     SelfPlanAndSendFunctions;
+  recordForfeit: (
+    input: RecordForfeitAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getRecordForfeitInstructionAsync> &
+    SelfPlanAndSendFunctions;
   registerCreator: (
     input: RegisterCreatorAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1016,6 +1142,16 @@ export type OnairCorePluginInstructions = {
     config?: { programAddress?: Address | HasAddress },
   ) => ReturnType<typeof getSlashBondInstructionAsync> &
     SelfPlanAndSendFunctions;
+  slashHouseBond: (
+    input: SlashHouseBondAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSlashHouseBondInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  sweepDisputePool: (
+    input: SweepDisputePoolAsyncInput,
+    config?: { programAddress?: Address | HasAddress },
+  ) => ReturnType<typeof getSweepDisputePoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
   updateConfig: (
     input: UpdateConfigAsyncInput,
     config?: { programAddress?: Address | HasAddress },
@@ -1042,10 +1178,12 @@ export type OnairCorePluginPdas = {
   passMint: typeof findPassMintPda;
   ptsMint: typeof findPtsMintPda;
   creator: typeof findCreatorPda;
+  feedKeyClaim: typeof findFeedKeyClaimPda;
   registerHouseCreatorCreator: typeof findRegisterHouseCreatorCreatorPda;
   authorityExcluded: typeof findAuthorityExcludedPda;
   feedExcluded: typeof findFeedExcludedPda;
   newKeyExcluded: typeof findNewKeyExcludedPda;
+  newFeedKeyClaim: typeof findNewFeedKeyClaimPda;
 };
 
 export type OnairCorePluginRequirements = ClientWithRpc<
@@ -1066,6 +1204,7 @@ export function onairCoreProgram(
           config: addSelfFetchFunctions(client, getConfigCodec()),
           creator: addSelfFetchFunctions(client, getCreatorCodec()),
           excluded: addSelfFetchFunctions(client, getExcludedCodec()),
+          feedKeyClaim: addSelfFetchFunctions(client, getFeedKeyClaimCodec()),
           profile: addSelfFetchFunctions(client, getProfileCodec()),
         },
         instructions: {
@@ -1141,6 +1280,14 @@ export function onairCoreProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
             ),
+          recordForfeit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRecordForfeitInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
           registerCreator: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1201,6 +1348,22 @@ export function onairCoreProgram(
             addSelfPlanAndSendFunctions(
               client,
               getSlashBondInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          slashHouseBond: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSlashHouseBondInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              }),
+            ),
+          sweepDisputePool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSweepDisputePoolInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               }),
@@ -1271,6 +1434,11 @@ export function onairCoreProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
+          feedKeyClaim: (seeds, pdaConfig) =>
+            findFeedKeyClaimPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
           registerHouseCreatorCreator: (seeds, pdaConfig) =>
             findRegisterHouseCreatorCreatorPda(seeds, {
               programAddress:
@@ -1288,6 +1456,11 @@ export function onairCoreProgram(
             }),
           newKeyExcluded: (seeds, pdaConfig) =>
             findNewKeyExcludedPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          newFeedKeyClaim: (seeds, pdaConfig) =>
+            findNewFeedKeyClaimPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

@@ -58,7 +58,7 @@ export type RecordCallPotInstruction<
   TAccountCoreConfig extends string | AccountMeta<string> = string,
   TAccountCallerAuth extends string | AccountMeta<string> = string,
   TAccountProofProgram extends string | AccountMeta<string> =
-    "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ",
+    "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -226,7 +226,7 @@ export async function getRecordCallPotInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -237,7 +237,7 @@ export async function getRecordCallPotInstructionAsync<
   }
   if (!accounts.proofProgram.value) {
     accounts.proofProgram.value =
-      "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">;
+      "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">;
   }
 
   return Object.freeze({
@@ -388,7 +388,7 @@ export function getRecordCallPotInstruction<
   // Resolve default values.
   if (!accounts.proofProgram.value) {
     accounts.proofProgram.value =
-      "EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ" as Address<"EaCa2Luz5atGdun6x7AawpwP7Z6zoMEDoYFfjKxywKJ">;
+      "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q" as Address<"TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q">;
   }
 
   return Object.freeze({

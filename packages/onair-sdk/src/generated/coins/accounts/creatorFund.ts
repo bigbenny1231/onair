@@ -81,6 +81,25 @@ export type CreatorFund = {
   refundBase: bigint;
   bump: number;
   vaultBump: number;
+  /**
+   * Deadline at creation, then the time of the last milestone release: the next milestone's vote must
+   * start at or after it, and the stall refund clock runs from it.
+   */
+  lastReleaseAt: bigint;
+  /**
+   * When the first failed milestone vote since the last release was settled (0 = none). The fund fails
+   * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
+   */
+  failMarkedAt: bigint;
+  /** The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none). */
+  pendingVote: Address;
+  /** Failed milestone votes since the last release; the second one fails the fund at once. */
+  failCount: number;
+  /** What the creator wallet itself put in (not counted toward backer approval). */
+  creatorRaised: bigint;
+  /** Backer weight (contribution amounts) for and against the next milestone. */
+  backerYes: bigint;
+  backerNo: bigint;
 };
 
 export type CreatorFundArgs = {
@@ -102,6 +121,25 @@ export type CreatorFundArgs = {
   refundBase: number | bigint;
   bump: number;
   vaultBump: number;
+  /**
+   * Deadline at creation, then the time of the last milestone release: the next milestone's vote must
+   * start at or after it, and the stall refund clock runs from it.
+   */
+  lastReleaseAt: number | bigint;
+  /**
+   * When the first failed milestone vote since the last release was settled (0 = none). The fund fails
+   * FAIL_GRACE_SECS later unless a passing vote releases the milestone first.
+   */
+  failMarkedAt: number | bigint;
+  /** The one open or unsettled RELEASE_MILESTONE vote of this fund (default = none). */
+  pendingVote: Address | HasAddress;
+  /** Failed milestone votes since the last release; the second one fails the fund at once. */
+  failCount: number;
+  /** What the creator wallet itself put in (not counted toward backer approval). */
+  creatorRaised: number | bigint;
+  /** Backer weight (contribution amounts) for and against the next milestone. */
+  backerYes: number | bigint;
+  backerNo: number | bigint;
 };
 
 /** Gets the encoder for {@link CreatorFundArgs} account data. */
@@ -126,6 +164,13 @@ export function getCreatorFundEncoder(): FixedSizeEncoder<CreatorFundArgs> {
       ["refundBase", getU64Encoder()],
       ["bump", getU8Encoder()],
       ["vaultBump", getU8Encoder()],
+      ["lastReleaseAt", getI64Encoder()],
+      ["failMarkedAt", getI64Encoder()],
+      ["pendingVote", getAddressEncoder()],
+      ["failCount", getU8Encoder()],
+      ["creatorRaised", getU64Encoder()],
+      ["backerYes", getU64Encoder()],
+      ["backerNo", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: CREATOR_FUND_DISCRIMINATOR }),
   );
@@ -152,6 +197,13 @@ export function getCreatorFundDecoder(): FixedSizeDecoder<CreatorFund> {
     ["refundBase", getU64Decoder()],
     ["bump", getU8Decoder()],
     ["vaultBump", getU8Decoder()],
+    ["lastReleaseAt", getI64Decoder()],
+    ["failMarkedAt", getI64Decoder()],
+    ["pendingVote", getAddressDecoder()],
+    ["failCount", getU8Decoder()],
+    ["creatorRaised", getU64Decoder()],
+    ["backerYes", getU64Decoder()],
+    ["backerNo", getU64Decoder()],
   ]);
 }
 
@@ -233,5 +285,5 @@ export async function fetchAllMaybeCreatorFund(
 }
 
 export function getCreatorFundSize(): number {
-  return 201;
+  return 274;
 }

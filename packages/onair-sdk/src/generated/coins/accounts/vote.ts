@@ -79,6 +79,22 @@ export type Vote = {
   consumed: boolean;
   bump: number;
   escrowBump: number;
+  /** Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest. */
+  quorumFloor: bigint;
+  /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
+  payeeFloor: bigint;
+  /** Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes. */
+  vetoFloor: bigint;
+  /** When execute_vote passed this vote (the timelock runs from it); 0 until then. */
+  passedAt: bigint;
+  /** How often a flipping last-window vote has already extended this money vote. */
+  extensions: number;
+  /** Tokens vetoers have staked against this spend vote (NF-2): everything, early and late. */
+  vetoStaked: bigint;
+  /** Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double. */
+  vetoEarly: bigint;
+  /** The vetoer whose stake was the latest one counted against this vote (what `VoteVetoed` reports for an early-veto cancel). */
+  lastVetoer: Address;
 };
 
 export type VoteArgs = {
@@ -100,6 +116,22 @@ export type VoteArgs = {
   consumed: boolean;
   bump: number;
   escrowBump: number;
+  /** Extra quorum floor (share of the mint supply) for money-moving votes; 0 for the rest. */
+  quorumFloor: number | bigint;
+  /** Yes tokens a spend to the creator or the proposer needs (share of supply at creation); 0 for non-money votes. */
+  payeeFloor: number | bigint;
+  /** Tokens a holder needs to veto a passed spend vote (1% of the circulating supply at creation); 0 for non-money votes. */
+  vetoFloor: number | bigint;
+  /** When execute_vote passed this vote (the timelock runs from it); 0 until then. */
+  passedAt: number | bigint;
+  /** How often a flipping last-window vote has already extended this money vote. */
+  extensions: number;
+  /** Tokens vetoers have staked against this spend vote (NF-2): everything, early and late. */
+  vetoStaked: number | bigint;
+  /** Of `veto_staked`, what was staked while the vote was still open (before anyone knew the result). Counts double. */
+  vetoEarly: number | bigint;
+  /** The vetoer whose stake was the latest one counted against this vote (what `VoteVetoed` reports for an early-veto cancel). */
+  lastVetoer: Address | HasAddress;
 };
 
 /** Gets the encoder for {@link VoteArgs} account data. */
@@ -123,6 +155,14 @@ export function getVoteEncoder(): FixedSizeEncoder<VoteArgs> {
       ["consumed", getBooleanEncoder()],
       ["bump", getU8Encoder()],
       ["escrowBump", getU8Encoder()],
+      ["quorumFloor", getU64Encoder()],
+      ["payeeFloor", getU64Encoder()],
+      ["vetoFloor", getU64Encoder()],
+      ["passedAt", getI64Encoder()],
+      ["extensions", getU8Encoder()],
+      ["vetoStaked", getU64Encoder()],
+      ["vetoEarly", getU64Encoder()],
+      ["lastVetoer", getAddressEncoder()],
     ]),
     (value) => ({ ...value, discriminator: VOTE_DISCRIMINATOR }),
   );
@@ -148,6 +188,14 @@ export function getVoteDecoder(): FixedSizeDecoder<Vote> {
     ["consumed", getBooleanDecoder()],
     ["bump", getU8Decoder()],
     ["escrowBump", getU8Decoder()],
+    ["quorumFloor", getU64Decoder()],
+    ["payeeFloor", getU64Decoder()],
+    ["vetoFloor", getU64Decoder()],
+    ["passedAt", getI64Decoder()],
+    ["extensions", getU8Decoder()],
+    ["vetoStaked", getU64Decoder()],
+    ["vetoEarly", getU64Decoder()],
+    ["lastVetoer", getAddressDecoder()],
   ]);
 }
 
@@ -226,5 +274,5 @@ export async function fetchAllMaybeVote(
 }
 
 export function getVoteSize(): number {
-  return 201;
+  return 282;
 }

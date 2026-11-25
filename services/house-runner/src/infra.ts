@@ -1,5 +1,6 @@
 /** Clock, feed key, beacon sources, chain adapter and disk stores for the house runner. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   BEACON_MIN_DELAY_MS,
@@ -115,6 +116,8 @@ export function loadFeedSigner(env: NodeJS.ProcessEnv, log: (m: string) => void)
     if (seed.length !== 32) throw new Error("HOUSE_FEED_KEY_FILE must hold a 32-byte hex Ed25519 seed");
     return { signer: signerFromSeed(seed), ephemeral: false };
   }
+  // A throwaway key can never be the house creator's registered feed key: with the Solana adapter that is a misconfiguration.
+  if (env.CHAIN_ADAPTER === "solana") throw new Error("CHAIN_ADAPTER=solana needs HOUSE_FEED_KEY_FILE (the house creator's feed key); an in-memory key would sign windows nobody can verify");
   log("No HOUSE_FEED_KEY_FILE: using an in-memory feed key for this process only (local runs).");
   return { signer: signerFromSeed(randomBytes(32)), ephemeral: true };
 }
@@ -212,8 +215,6 @@ export interface OpenCallArgs {
   secretHash: string;
   openAtMs: number;
   lockAtMs: number;
-  openMsg: Uint8Array;
-  openSig: Uint8Array;
   /**
    * The window secret (appended in wave 2). The Solana adapter needs it at open to seal the on-chain
    * window commitment sha256("ONAIR_WINDOW_V1\0" || call || secret). It stays in this process and is
@@ -241,12 +242,27 @@ export interface SettleArgs {
 export interface ChainAdapter {
   commitHouseConfig(args: { configRoot: string; parts: { key: string; value: string }[] }): Promise<void>;
   commitPack(args: { packId: string; root: string; count: number }): Promise<void>;
-  openCall(args: OpenCallArgs): Promise<void>;
+  /**
+   * P4-02: commits sha256(open message || bind checkpoint digest) right after open_call (onair_proof commit_questions, kind CONFIG_ROOT, subject =
+   * base58(hash), the same instruction as every other root commit; no program change). Rejects when it did not land: the window is then voided
+   * before it locks. An adapter without it plays windows without the chain-level anchor (verify() reports `openAnchor` for whoever checks).
+   */
+  commitOpenAnchor?(args: { channel: ChannelName; windowId: number; hash: string }): Promise<void>;
+  /** Resolves once the call exists on chain, with the chain's own lock time when it has one (the drand round comes from it). */
+  openCall(args: OpenCallArgs): Promise<void | { lockAtMs: number }>;
   lockCall(args: { channel: ChannelName; windowId: number; drandRound: number; lockAtMs: number }): Promise<void>;
   settle(args: SettleArgs): Promise<void>;
   voidCall(args: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
   /** The on-chain call opened for a window, once known (the feed carries it so viewers can find the bundle). */
   callFor?(channel: ChannelName, windowId: number): string | undefined;
+  /**
+   * The window's open did not complete as far as the runner knows (timeout, send error, no call recorded), but the
+   * transaction may still have landed. Looks on chain for the call it would have made and voids whatever it finds, so a
+   * stake never sits in an orphan call nobody settles. Idempotent; resolves once reconciled.
+   */
+  abandonOpen?(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
+  /** The mode of the channel's stream: Real-mode streams never open calls on LLM headline games. Unknown = treated as real. */
+  modeFor?(channel: ChannelName): "play" | "real" | undefined;
 }
 
 /** No-op adapter that logs every call as one JSON line (and to a file when given). */
@@ -278,7 +294,10 @@ export class LoggingChainAdapter implements ChainAdapter {
   commitPack(a: Parameters<ChainAdapter["commitPack"]>[0]) {
     return this.record("commitPack", a);
   }
-  openCall(a: OpenCallArgs) {
+  commitOpenAnchor(a: { channel: ChannelName; windowId: number; hash: string }) {
+    return this.record("commitOpenAnchor", a);
+  }
+  openCall(a: OpenCallArgs): Promise<void | { lockAtMs: number }> {
     const { secret: _sealed, ...rest } = a;
     return this.record("openCall", rest);
   }
@@ -290,6 +309,13 @@ export class LoggingChainAdapter implements ChainAdapter {
   }
   voidCall(a: Parameters<ChainAdapter["voidCall"]>[0]) {
     return this.record("voidCall", a);
+  }
+  abandonOpen(a: { channel: ChannelName; windowId: number; reason: string }) {
+    return this.record("abandonOpen", a);
+  }
+  /** Nothing is at stake on the logging adapter. */
+  modeFor(): "play" {
+    return "play";
   }
 }
 
@@ -325,6 +351,16 @@ export class DiskStore {
     return existsSync(p) ? readFileSync(p, "utf8") : null;
   }
 
+  async readBundleAsync(channel: ChannelName, windowId: number): Promise<string | null> {
+    const p = this.bundlePath(channel, windowId);
+    try {
+      return await readFile(p, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
+  }
+
   writeJson(rel: string, value: unknown): void {
     writeAtomic(join(this.dir, rel), JSON.stringify(value));
   }
@@ -333,6 +369,16 @@ export class DiskStore {
     const p = join(this.dir, rel);
     if (!existsSync(p)) return null;
     return JSON.parse(readFileSync(p, "utf8")) as T;
+  }
+
+  /** Names of the files in a directory under the store (no recursion), or [] when it does not exist. */
+  list(rel: string): string[] {
+    const p = join(this.dir, rel);
+    try {
+      return readdirSync(p);
+    } catch {
+      return [];
+    }
   }
 
   remove(rel: string): void {

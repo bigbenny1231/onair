@@ -45,6 +45,7 @@ pub mod p {
     pub fn dispute_pool(mode: u8) -> Pubkey { pda(&[b"dispute_pool", &[mode]], &CORE_ID) }
     pub fn creator(auth: &Pubkey) -> Pubkey { pda(&[b"creator", auth.as_ref()], &CORE_ID) }
     pub fn excluded(w: &Pubkey) -> Pubkey { pda(&[b"excluded", w.as_ref()], &CORE_ID) }
+    pub fn feed_key_claim(k: &Pubkey) -> Pubkey { pda(&[b"feed_key", k.as_ref()], &CORE_ID) }
     pub fn profile(w: &Pubkey) -> Pubkey { pda(&[b"profile", w.as_ref()], &CORE_ID) }
     pub fn calls_caller() -> Pubkey { pda(&[b"onair_caller"], &CALLS_ID) }
     pub fn proof_caller() -> Pubkey { pda(&[b"onair_caller"], &PROOF_ID) }
@@ -56,6 +57,17 @@ pub mod p {
     pub fn proof_auth() -> Pubkey { pda(&[b"proof_auth"], &PROOF_ID) }
     pub fn registry() -> Pubkey { pda(&[b"resolvers"], &PROOF_ID) }
     pub fn stake_vault() -> Pubkey { pda(&[b"stake_vault"], &PROOF_ID) }
+    /// P1-01: the Real-mode (wSOL) resolver pool.
+    pub fn registry_real() -> Pubkey { pda(&[b"resolvers_real"], &PROOF_ID) }
+    pub fn stake_vault_real() -> Pubkey { pda(&[b"stake_vault_real"], &PROOF_ID) }
+    pub fn registry_of(mode: u8) -> Pubkey { if mode == 1 { registry_real() } else { registry() } }
+    pub fn resolver_real(w: &Pubkey) -> Pubkey { pda(&[b"resolver_real", w.as_ref()], &PROOF_ID) }
+    pub fn resolver_of(mode: u8, w: &Pubkey) -> Pubkey { if mode == 1 { resolver_real(w) } else { resolver(w) } }
+    pub fn stake_vault_of(mode: u8) -> Pubkey { if mode == 1 { stake_vault_real() } else { stake_vault() } }
+    /// P1-09: dispute-floor shard `idx`, and the shard a subject writes.
+    pub fn floor(idx: u8) -> Pubkey { pda(&[b"floor", &[idx]], &PROOF_ID) }
+    pub fn floor_of(subject: &Pubkey) -> Pubkey { floor(onair_proof::floor_shard_index(subject)) }
+    pub fn all_floors() -> Vec<Pubkey> { (0..16u8).map(floor).collect() }
     pub fn escrow(mode: u8) -> Pubkey { pda(&[b"escrow", &[mode]], &PROOF_ID) }
     /// Verdict PDA: [verdict, creator (onair_core Creator PDA), subject].
     pub fn verdict(creator: &Pubkey, subject: &Pubkey) -> Pubkey { pda(&[b"verdict", creator.as_ref(), subject.as_ref()], &PROOF_ID) }
@@ -69,6 +81,7 @@ pub mod p {
     pub fn resolver(w: &Pubkey) -> Pubkey { pda(&[b"resolver", w.as_ref()], &PROOF_ID) }
     pub fn panel(verdict: &Pubkey, kind: u8) -> Pubkey { pda(&[b"panel", verdict.as_ref(), &[kind]], &PROOF_ID) }
     pub fn dispute(verdict: &Pubkey) -> Pubkey { pda(&[b"dispute", verdict.as_ref()], &PROOF_ID) }
+    pub fn disputer_lock(w: &Pubkey) -> Pubkey { pda(&[b"disputer", w.as_ref()], &PROOF_ID) }
     pub fn snapshot(verdict: &Pubkey) -> Pubkey { pda(&[b"snapshot", verdict.as_ref()], &PROOF_ID) }
 }
 
@@ -79,6 +92,44 @@ pub fn ix<A: ToAccountMetas, D: InstructionData>(program: Pubkey, accounts: A, d
 /// Same, with extra metas appended (remaining accounts) or an account re-flagged.
 pub fn ix_with(program: Pubkey, metas: Vec<AccountMeta>, data: Vec<u8>) -> Instruction {
     Instruction { program_id: program, accounts: metas, data }
+}
+
+pub const LOADER_V3_ID: Pubkey = anchor_lang::pubkey!("BPFLoaderUpgradeab1e11111111111111111111111");
+
+/// Deploys `so_path` as an upgradeable program (as on a real cluster) whose upgrade authority is `authority`
+/// (litesvm's own loader already writes the ProgramData; this sets its authority). Programs whose `initialize`
+/// is gated on the upgrade authority need this before the first call.
+pub fn deploy_upgradeable(svm: &mut LiteSVM, program_id: Pubkey, so_path: &str, authority: &Pubkey) {
+    svm.add_program_from_file(program_id, so_path).unwrap();
+    let pd = pda(&[program_id.as_ref()], &LOADER_V3_ID);
+    let mut acc = svm.get_account(&pd).expect("programdata");
+    acc.data[12] = 1; // Option::Some (tag 3 | slot u64 | option | key)
+    acc.data[13..45].copy_from_slice(authority.as_ref());
+    svm.set_account(pd, acc).unwrap();
+}
+
+/// onair_core ProgramData PDA.
+pub fn core_program_data() -> Pubkey {
+    pda(&[CORE_ID.as_ref()], &LOADER_V3_ID)
+}
+
+/// Re-deploys onair_core so `admin` is its upgrade authority (what `initialize` demands).
+pub fn make_core_admin(svm: &mut LiteSVM, admin: &Pubkey) {
+    deploy_upgradeable(svm, CORE_ID, &format!("{}/../../target/deploy/onair_core.so", env!("CARGO_MANIFEST_DIR")), admin);
+}
+
+/// The accounts of onair_core `initialize` for `admin`.
+pub fn core_init_accounts(admin: Pubkey) -> onair_core::accounts::Initialize {
+    onair_core::accounts::Initialize {
+        admin,
+        config: p::config(),
+        mint_auth: p::mint_auth(),
+        pts_mint: p::pts_mint(),
+        token_program: TOKEN_ID,
+        system_program: SYSTEM_ID,
+        program: CORE_ID,
+        program_data: core_program_data(),
+    }
 }
 
 pub fn new_svm() -> LiteSVM {
@@ -181,6 +232,20 @@ pub fn fetch<T: AccountDeserialize>(svm: &LiteSVM, addr: &Pubkey) -> T {
     T::try_deserialize(&mut a.data.as_slice()).unwrap()
 }
 
+/// N7: `initialize` derives a non-zero cluster tag. Fixtures that were signed over the all-zero tag (the Bridge vectors, proof.rs's
+/// hand-built messages) set the tag back to zero in the test chain; the tag itself is tested in tests/p1r2.rs.
+pub fn use_zero_cluster_tag(svm: &mut LiteSVM) {
+    use anchor_lang::AccountSerialize;
+    let addr = p::proof_config();
+    let mut cfg: onair_proof::ProofConfig = fetch(svm, &addr);
+    cfg.cluster_tag = [0u8; 32];
+    let mut data = Vec::new();
+    cfg.try_serialize(&mut data).unwrap();
+    let mut acc = svm.get_account(&addr).unwrap();
+    acc.data = data;
+    svm.set_account(addr, acc).unwrap();
+}
+
 pub fn exists(svm: &LiteSVM, addr: &Pubkey) -> bool {
     svm.get_account(addr).map(|a| a.lamports > 0).unwrap_or(false)
 }
@@ -197,6 +262,13 @@ fn put_account(svm: &mut LiteSVM, addr: Pubkey, data: Vec<u8>, owner: Pubkey, la
 /// Writes an initialized classic SPL token account with `amount` at a fresh address.
 pub fn token_account(svm: &mut LiteSVM, mint: &Pubkey, owner: &Pubkey, amount: u64) -> Pubkey {
     let addr = Keypair::new().pubkey();
+    set_token_account(svm, &addr, mint, owner, amount);
+    addr
+}
+
+/// A token account at the owner's associated address (what rule_dispute / lapse_dispute pay the disputer into).
+pub fn ata_account(svm: &mut LiteSVM, mint: &Pubkey, owner: &Pubkey, amount: u64) -> Pubkey {
+    let addr = p::ata(owner, mint, &TOKEN_ID);
     set_token_account(svm, &addr, mint, owner, amount);
     addr
 }
@@ -266,18 +338,12 @@ pub struct Core {
 pub fn core_initialize(svm: &mut LiteSVM) -> Core {
     use onair_core::{accounts as a, instruction as i};
     let admin = funded(svm);
+    make_core_admin(svm, &admin.pubkey());
     ok(send(
         svm,
         &[ix(
             CORE_ID,
-            a::Initialize {
-                admin: admin.pubkey(),
-                config: p::config(),
-                mint_auth: p::mint_auth(),
-                pts_mint: p::pts_mint(),
-                token_program: TOKEN_ID,
-                system_program: SYSTEM_ID,
-            },
+            core_init_accounts(admin.pubkey()),
             i::Initialize { calls_program: CALLS_ID, proof_program: PROOF_ID, exposure_cap_bps: 8000 },
         )],
         &admin,
@@ -342,6 +408,7 @@ pub fn register_creator(svm: &mut LiteSVM) -> (Keypair, Keypair) {
                 authority: auth.pubkey(),
                 config: p::config(),
                 creator: p::creator(&auth.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed.pubkey()),
                 system_program: SYSTEM_ID,
             },
             i::RegisterCreator { feed_key: feed.pubkey() },
@@ -367,6 +434,7 @@ pub fn register_house(svm: &mut LiteSVM, core: &Core) -> (Keypair, Keypair) {
                 creator: p::creator(&house.pubkey()),
                 authority_excluded: p::excluded(&house.pubkey()),
                 feed_excluded: p::excluded(&feed.pubkey()),
+                feed_key_claim: p::feed_key_claim(&feed.pubkey()),
                 system_program: SYSTEM_ID,
             },
             i::RegisterHouseCreator { feed_key: feed.pubkey() },
@@ -501,7 +569,8 @@ pub fn fake_slot_hash(slot: u64) -> [u8; 32] {
 pub fn subject_metas(svm: &LiteSVM, subject: &Pubkey) -> Vec<solana_instruction::AccountMeta> {
     let mut v = vec![solana_instruction::AccountMeta::new_readonly(*subject, false)];
     if let Some(a) = svm.get_account(subject) {
-        if a.owner == CALLS_ID && a.data.len() >= 40 {
+        // (a Call delegated to the ER belongs to the delegation program but is still read the same way)
+        if (a.owner == CALLS_ID || a.owner == onair_proof::DELEGATION_PROGRAM_ID) && a.data.len() >= 40 && a.data[..8] == onair_proof::account_discriminator(b"Call") {
             let stream = Pubkey::try_from(&a.data[8..40]).unwrap();
             v.push(solana_instruction::AccountMeta::new_readonly(stream, false));
         }
@@ -535,7 +604,7 @@ pub fn refresh_snapshot(svm: &mut LiteSVM, verdict: &Pubkey) {
         onair_proof::accounts::RecommitPanelSlot {
             verdict: *verdict,
             slot_hashes: p::SLOT_HASHES,
-            registry: p::registry(),
+            registry: p::registry_of(v.mode),
             snapshot: p::snapshot(verdict),
         },
         onair_proof::instruction::RecommitPanelSlot {},
@@ -558,4 +627,25 @@ pub fn ready_panel_slot(svm: &mut LiteSVM, verdict: &Pubkey) {
         svm.set_sysvar(&clock);
     }
     set_slot_hashes(svm, &[(v.panel_slot, fake_slot_hash(v.panel_slot)), (clock.slot, fake_slot_hash(clock.slot))]);
+}
+
+/// unstake_resolver takes the 16 dispute-floor shard PDAs (P1-09) as trailing accounts, so no shard can be left out.
+pub fn with_floors(mut i: Instruction) -> Instruction {
+    i.accounts.extend(p::all_floors().into_iter().map(|k| solana_instruction::AccountMeta::new_readonly(k, false)));
+    i
+}
+
+/// RT-A-4: a resolver announces its exit; the stake can be taken back `params::EXIT_DELAY_SECS` later.
+pub fn request_unstake_ix(w: &Pubkey) -> Instruction {
+    ix(
+        PROOF_ID,
+        onair_proof::accounts::RequestUnstakeResolver { wallet: *w, resolver: p::resolver(w) },
+        onair_proof::instruction::RequestUnstakeResolver {},
+    )
+}
+
+/// Announces the exit of `w` and lets the delay pass, ready for an `unstake_resolver`.
+pub fn announce_exit(svm: &mut LiteSVM, w: &Keypair) {
+    ok(send(svm, &[request_unstake_ix(&w.pubkey())], w, &[]));
+    warp(svm, onair_proof::params::EXIT_DELAY_SECS + 1);
 }

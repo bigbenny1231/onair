@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { compact, copy, money, multiplier, useWallet, yesShare } from "@/data";
+import { compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -16,24 +16,28 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const mode = useUI((s) => s.mode);
   const w = useWallet();
   const mine = call ? w.positions.find((p) => p.callId === call.id && p.kind === "call") : undefined;
-  const pick = (side: Side) => { if (call && call.status === "open" && !mine) open({ k: "call", streamId, callId: call.id, side }); };
-  useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys]);
+  // A house channel is decided by its live feed: with the feed offline there is nothing real to call on.
+  const feedUp = useHouseOnline(streams.find((x) => x.id === streamId)?.kind === "house" ? streamId : undefined);
+  const pick = (side: Side) => { if (call && call.status === "open" && !mine && feedUp) open({ k: "call", streamId, callId: call.id, side }); };
+  useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys, feedUp]);
   if (!call) return <div className="skeleton h-[260px] rounded-xl" />;
   const yes = yesShare(call);
+  const ptsOnly = !onChain || mode === "play"; // the demo always showed points
+  const pool = (v: number) => (ptsOnly ? `${compact(toUnit(v, "play"))} pts` : `${v.toFixed(2)} SOL`);
   const isOpen = call.status === "open";
   return (
     <div className={cn("surface relative overflow-hidden rounded-xl", dense ? "p-4" : "p-5 md:p-6")}>
       <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-tally/10 blur-3xl" />
       <div className="mb-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">{isOpen ? <Chip tone="tally"><span className="live-dot h-1.5 w-1.5 rounded-full bg-tally" />Live call</Chip> : <Chip>{call.status === "resolved" ? (call.voided ? "Void" : "Settled") : call.status === "closed" ? "Locked" : call.status === "watch" ? "Watching" : "Verifying"}</Chip>}<span className="num text-xs text-fg-3">{call.id}</span></div>
-        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">Verified by Proof of Moment</span><span className="sm:hidden">Proof</span></button>
+        <button onClick={() => open({ k: "proof", callId: call.id, streamId })} className="flex items-center gap-1.5 text-xs font-medium text-fg-3 transition hover:text-fg-1"><Icon name="proof" size={14} /><span className="hidden sm:inline">{onChain ? "Proof of Moment" : "Verified by Proof of Moment"}</span><span className="sm:hidden">Proof</span></button>
       </div>
       <div className="flex items-center gap-4 md:gap-5">
         <CountdownRing call={call} size={dense ? 60 : 76} />
         <h3 className={cn("min-w-0 flex-1 font-semibold tracking-[-0.02em] text-balance", dense ? "text-[18px] leading-tight" : "text-[21px] leading-[1.15] md:text-[24px]")}>{call.question}</h3>
       </div>
       <SplitBar yes={yes} thick className="mt-5" outcome={call.status === "resolved" ? call.outcome : undefined} />
-      <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span className="num">{compact(call.yesPool * 100)} pts</span><span>pool <Ticker value={Math.round((call.yesPool + call.noPool) * 100)} format={(v) => `${compact(v)} pts`} /></span><span className="num">{compact(call.noPool * 100)} pts</span></div>
+      <div className="mt-1.5 flex justify-between text-[11.5px] text-fg-3"><span className="num">{pool(call.yesPool)}</span><span>pool <Ticker value={+toUnit(call.yesPool + call.noPool, ptsOnly ? "play" : mode).toFixed(ptsOnly ? 0 : 3)} format={(v) => (ptsOnly ? `${compact(v)} pts` : `${v.toFixed(2)} SOL`)} /></span><span className="num">{pool(call.noPool)}</span></div>
 
       <AnimatePresence mode="wait" initial={false}>
         {mine ? (
@@ -47,6 +51,11 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
               <div className="text-[13px] text-fg-2">{mine.status === "pending" ? "Confirming…" : isOpen ? "Pays if right" : call.status === "resolved" ? (call.voided ? "Refunded" : call.outcome === mine.side ? "You called it" : "Settled") : call.status === "watch" ? "Watching · 30 s" : "Locked · verifying"}</div>
               <div className="num text-[17px] font-semibold">{money(mine.size * multiplier(call, mine.side as Side), mine.mode)}</div>
             </div>
+          </motion.div>
+        ) : isOpen && !feedUp ? (
+          <motion.div key="offline" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mt-5 rounded-[16px] border border-line-1 bg-white/[.025] px-4 py-3.5">
+            <div className="flex items-center gap-2 text-[13px] font-semibold"><Icon name="lock" size={15} className="text-fg-2" />House feed offline</div>
+            <p className="mt-1 text-[12.5px] text-fg-3">Calls on this channel are closed until the live feed is back.</p>
           </motion.div>
         ) : isOpen ? (
           <motion.div key="btns" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="mt-5 grid grid-cols-2 gap-2.5">
@@ -64,7 +73,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       <ResolveStamp call={call} mine={mine?.side as Side | undefined} />
       {!dense && <div className="mt-4 flex items-center justify-between">
         <div className="flex items-center gap-1" aria-label="Last 10 results"><AnimatePresence initial={false} mode="popLayout">{call.history.map((h, i) => <motion.span layout key={`${call.id}-${call.history.length - i}`} initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={spring.snappy} className={cn("grid h-5 w-5 place-items-center rounded-[5px] text-[9.5px] font-bold", h === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{h[0]}</motion.span>)}</AnimatePresence></div>
-        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at lock · ${mode === "play" ? "free points" : "devnet test SOL"}` : call.status === "watch" ? "Calls locked · the window decides" : "Next call in a few seconds"}</span>
+        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at lock · ${mode === "play" ? "free points" : realFunds}` : call.status === "watch" ? "Calls locked · the window decides" : "Next call in a few seconds"}</span>
       </div>}
     </div>
   );

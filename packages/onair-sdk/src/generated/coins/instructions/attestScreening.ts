@@ -99,6 +99,7 @@ export type AttestScreeningInstructionData = {
   metaHash: ReadonlyUint8Array;
   rationaleHash: ReadonlyUint8Array;
   ttlSecs: bigint;
+  contentHash: ReadonlyUint8Array;
 };
 
 export type AttestScreeningInstructionDataArgs = {
@@ -109,6 +110,7 @@ export type AttestScreeningInstructionDataArgs = {
   metaHash: ReadonlyUint8Array;
   rationaleHash: ReadonlyUint8Array;
   ttlSecs: number | bigint;
+  contentHash: ReadonlyUint8Array;
 };
 
 export function getAttestScreeningInstructionDataEncoder(): FixedSizeEncoder<AttestScreeningInstructionDataArgs> {
@@ -122,6 +124,7 @@ export function getAttestScreeningInstructionDataEncoder(): FixedSizeEncoder<Att
       ["metaHash", fixEncoderSize(getBytesEncoder(), 32)],
       ["rationaleHash", fixEncoderSize(getBytesEncoder(), 32)],
       ["ttlSecs", getI64Encoder()],
+      ["contentHash", fixEncoderSize(getBytesEncoder(), 32)],
     ]),
     (value) => ({ ...value, discriminator: ATTEST_SCREENING_DISCRIMINATOR }),
   );
@@ -137,6 +140,7 @@ export function getAttestScreeningInstructionDataDecoder(): FixedSizeDecoder<Att
     ["metaHash", fixDecoderSize(getBytesDecoder(), 32)],
     ["rationaleHash", fixDecoderSize(getBytesDecoder(), 32)],
     ["ttlSecs", getI64Decoder()],
+    ["contentHash", fixDecoderSize(getBytesDecoder(), 32)],
   ]);
 }
 
@@ -168,6 +172,7 @@ export type AttestScreeningAsyncInput<
   metaHash: AttestScreeningInstructionDataArgs["metaHash"];
   rationaleHash: AttestScreeningInstructionDataArgs["rationaleHash"];
   ttlSecs: AttestScreeningInstructionDataArgs["ttlSecs"];
+  contentHash: AttestScreeningInstructionDataArgs["contentHash"];
 };
 
 export async function getAttestScreeningInstructionAsync<
@@ -312,6 +317,7 @@ export type AttestScreeningInput<
   metaHash: AttestScreeningInstructionDataArgs["metaHash"];
   rationaleHash: AttestScreeningInstructionDataArgs["rationaleHash"];
   ttlSecs: AttestScreeningInstructionDataArgs["ttlSecs"];
+  contentHash: AttestScreeningInstructionDataArgs["contentHash"];
 };
 
 export function getAttestScreeningInstruction<

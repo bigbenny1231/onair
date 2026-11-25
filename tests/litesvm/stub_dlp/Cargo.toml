@@ -1,0 +1,29 @@
+# Test-only stand-in for the MagicBlock delegation program and magic program (P1-13): the same binary is loaded at both ids
+# in LiteSVM so the `er` build of onair_calls can run delegate_state / undelegate_stale_call without a validator. It logs what
+# the SDK sent (the pinned validator, the seeds, the magic instruction tag) and accepts it. Its own workspace; built by
+# scripts/chain/build-test-programs.sh.
+[package]
+name = "stub-dlp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "stub_dlp"
+
+[features]
+default = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = "1.2.2"
+
+[workspace]
+
+[profile.release]
+overflow-checks = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

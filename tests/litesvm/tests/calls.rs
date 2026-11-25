@@ -102,7 +102,7 @@ fn house_lock_records_drand_round() {
     assert_eq!(c.watch_starts_at, m::drand_round_time(round).unwrap());
     assert!(c.watch_starts_at >= lock_at + 2 && c.watch_starts_at < lock_at + 5);
     assert_eq!(c.watch_ends_at, c.watch_starts_at + 30);
-    assert_eq!(c.reveal_deadline, c.watch_ends_at + m::REVEAL_GRACE_SECS);
+    assert_eq!(c.reveal_deadline, c.watch_ends_at + onair_calls::state::REVEAL_GRACE_DEFAULT_SECS);
     assert_eq!(c.secret_hash, window_hash(&call));
     // the window was sealed on onair_proof when the call opened
     let w: onair_proof::Commitment = env.get(&env.wpda(&call));
@@ -378,8 +378,9 @@ fn house_no_reveal_voids() {
     assert_eq!(events::<events::CallVoided>(&meta.logs)[0].reason, onair_calls::state::void_reason::NO_REVEAL);
     ok(env.claim(&call, &kp(&y)));
     assert_eq!(env.balance(&kp(&y)), 100 * UNIT);
-    // house streams never touch creator exposure
-    assert!(!meta.logs.iter().any(|l| l.contains(&format!("Program {} invoke", onair_core::ID))));
+    // P1-03: house calls count exposure on the house bond like creator calls, and the void released it again
+    assert!(meta.logs.iter().any(|l| l.contains(&format!("Program {} invoke", onair_core::ID))));
+    assert_eq!(env.get::<onair_core::Creator>(&env.stream(&stream).creator).exposure[0], 0);
     env.check_conservation();
 }
 
@@ -672,7 +673,7 @@ fn session_keys_expiry_and_cap() {
     let ride = env.start_ride(&creator, &stream, NO);
     let ix = env.ix_join(&s3, &o, &ride, 10 * UNIT, true);
     ok(env.send(&[ix], &sk3, &[]));
-    let ix = env.ix_join(&s3, &o, &ride, 1, true);
+    let ix = env.ix_join(&s3, &o, &ride, UNIT, true);
     assert_err(env.send(&[ix], &sk3, &[]), E::SessionCapExceeded);
 }
 
@@ -801,7 +802,8 @@ fn randomized_flows_keep_invariants() {
         }
         env.check_conservation();
         let pick = rng.below(10);
-        let out = if pick < 4 { outcome::YES } else if pick < 8 { outcome::NO } else { outcome::VOID };
+        // N2: a house verdict is never VOID (a house void is a no-reveal void that slashes the bond; see tests/p1r2.rs).
+        let out = if pick < 4 { outcome::YES } else if pick < 8 || house_round { outcome::NO } else { outcome::VOID };
         finish(&mut env, &call, out);
         let c = env.call(&call);
         // claim everyone; winners never below stake, payouts never above pool
@@ -903,6 +905,7 @@ fn settle_rejects_other_creators_verdict_and_house_grade_f() {
             payer: kp(&payer),
             signer: kp(&feed),
             proof_config: h::p::proof_config(),
+            floor_shard: h::p::floor_of(&call2),
             creator: icreator,
             commitment: h::p::commit(&icreator, &call2, commit_kind::QUESTION),
             verdict: verdict_pda(&icreator, &call2),
@@ -1287,7 +1290,7 @@ fn real_call_opens_only_with_enough_staked_resolvers() {
             stream,
             system_program: anchor_lang::system_program::ID,
         },
-        onair_calls::instruction::CreateStream { id: 77, mode: 1, coin_mint: None },
+        onair_calls::instruction::CreateStream { id: 77, mode: 1, coin_mint: None, label: String::new() },
     );
     ok(env.send(&[ix], &c, &[]));
     assert_eq!(env.stream(&stream).mode, 1);
@@ -1300,17 +1303,23 @@ fn real_call_opens_only_with_enough_staked_resolvers() {
         env.send(&[ix], &c, &[])
     };
     assert_err(open(&mut env, None), E::TooFewResolvers);
+    // P1-01: the Play (PTS) registry never opens a Real call, even full of resolvers.
     assert_err(open(&mut env, Some(h::p::registry())), E::TooFewResolvers);
     // Not the registry (another onair_proof account): refused.
     assert_err(open(&mut env, Some(h::p::proof_config())), E::TooFewResolvers);
     let need = onair_proof::params::REAL_MIN_RESOLVERS;
     assert_eq!(need, 6);
     for _ in 0..need - 1 {
-        env.stack.resolver(&mut env.svm);
+        env.stack.resolver_real(&mut env.svm);
     }
-    assert_err(open(&mut env, Some(h::p::registry())), E::TooFewResolvers);
-    env.stack.resolver(&mut env.svm);
-    ok(open(&mut env, Some(h::p::registry())));
+    assert_err(open(&mut env, Some(h::p::registry_real())), E::TooFewResolvers);
+    // Six Real resolvers are enough in number, but their 3 SOL does not cover the 5 SOL per-call pot cap.
+    env.stack.resolver_real(&mut env.svm);
+    assert_err(open(&mut env, Some(h::p::registry_real())), E::RealStakeTooLow);
+    for _ in need..10 {
+        env.stack.resolver_real(&mut env.svm);
+    }
+    ok(open(&mut env, Some(h::p::registry_real())));
     // Play is not gated (no resolvers needed, no registry passed): covered by every other test here.
 }
 

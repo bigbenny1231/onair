@@ -17,13 +17,31 @@ export const FEE_SPLIT = { creator: 0.008, protocol: 0.007, holders: 0.003, reso
  * Parimutuel multiplier for the winning side: stake back plus a share of 98% of the losing pool.
  * Never below 1, so a winner never gets back less than their stake. No floor beyond that.
  */
-export function payoutMultiplier(yesPool: number, noPool: number, side: Side) {
-  const win = side === "YES" ? yesPool : noPool, lose = side === "YES" ? noPool : yesPool;
+export function payoutMultiplier(yesPool: number, noPool: number, side: Side, newStake = 1) {
+  // A stake joins the winning pool (onair_math::calls::payout has it inside), so a NEW stake of `newStake` (1 unit by default)
+  // dilutes its own share. Pass 0 for a stake that is already inside the pools.
+  const win = (side === "YES" ? yesPool : noPool) + newStake, lose = side === "YES" ? noPool : yesPool;
   if (win <= 0) return 1;
   return 1 + ((1 - FEE) * Math.max(0, lose)) / win;
 }
-/** Payout for a stake that wins, in the stake's own unit. */
-export const winPayout = (stake: number, yesPool: number, noPool: number, side: Side) => stake * payoutMultiplier(yesPool, noPool, side);
+/** Payout for a stake that wins and is already inside the pools, in the stake's own unit. */
+export const winPayout = (stake: number, yesPool: number, noPool: number, side: Side) => stake * payoutMultiplier(yesPool, noPool, side, 0);
+/**
+ * What a NEW stake would pay if its side wins, at today's pools. The stake joins the winning pool, so it dilutes
+ * its own share (onair_math::calls::payout takes the stake inside the winning pool): stake + stake x 0.98 x L / (W + stake).
+ * Other calls placed before the lock dilute it further, which the sheet says.
+ */
+export function previewPayout(stake: number, yesPool: number, noPool: number, side: Side) {
+  if (stake <= 0) return 0;
+  const win = side === "YES" ? yesPool : noPool, lose = side === "YES" ? noPool : yesPool;
+  return stake + (stake * (1 - FEE) * Math.max(0, lose)) / (Math.max(0, win) + stake);
+}
+
+/**
+ * The call sheet's "Pays if right", in the mode's own unit. The pools are SOL-equivalent in both modes (points = SOL x 100) while the stake
+ * is typed in the mode's unit (50 / 100 / 250 / 500 pts in Play), so the stake goes into previewPayout as SOL-equivalent and the result comes back in points.
+ */
+export const callPayoutPreview = (amount: number, yesPool: number, noPool: number, side: Side, mode: Mode) => toUnit(previewPayout(fromUnit(amount, mode), yesPool, noPool, side), mode);
 
 /** Ride: one rung's step when the survive side wins. Riders sit on the survive side (decision 2). */
 export const rideStep = (survivePool: number, bustPool: number) => (survivePool > 0 ? 1 + ((1 - FEE) * Math.max(0, bustPool)) / survivePool : 1);
@@ -33,13 +51,18 @@ export const OPEN_FEE = 0.001;
 /** Gain cap as a multiple of collateral. */
 export const gainCapK = (moment: boolean) => (moment ? 2 : 3);
 /**
- * Max leverage shrinks near the edges: 5x at 15¢ on the side you hold, up to 20x mid-book.
+ * onair_math::perps::max_leverage_at, in ppm integer math (1 cent = 10,000 ppm), floored: with d the distance to the
+ * nearest edge, 0 below 2 cents (the order is refused), 1x at 2 cents rising to 5x at 15 cents, then to 20x at 50 cents.
  * Moment markets (odds jump on one event) stop at 5x.
  */
 export function maxLeverage(sidePrice: number, moment: boolean) {
-  const edge = Math.min(sidePrice, 100 - sidePrice);
-  const lev = Math.max(1, Math.min(20, Math.round(edge / 3)));
-  return moment ? Math.min(5, lev) : lev;
+  const m = Math.round(sidePrice * 10_000);
+  if (!(m > 0) || m >= 1_000_000) return 0;
+  const d = Math.min(m, 1_000_000 - m);
+  if (d < 20_000) return 0;
+  const lev = d < 150_000 ? 1 + Math.floor(((d - 20_000) * 4) / 130_000) : 5 + Math.floor(((d - 150_000) * 15) / 350_000);
+  const capped = Math.min(lev, 20);
+  return moment ? Math.min(5, capped) : capped;
 }
 /** Price of the side a position holds: YES for a long, NO for a short. */
 export const sidePrice = (yesMark: number, side: "LONG" | "SHORT") => (side === "LONG" ? yesMark : 100 - yesMark);
@@ -48,13 +71,18 @@ export function perpQuote(o: { yesMark: number; side: "LONG" | "SHORT"; collater
   const p = sidePrice(o.yesMark, o.side);
   const maxLev = maxLeverage(p, o.moment);
   const lev = Math.min(o.lev, maxLev);
-  const notional = o.collateral * lev;
   const k = gainCapK(o.moment);
+  // Below the 2 cent edge the program refuses to open (max leverage 0): nothing to quote.
+  if (lev < 1) return { notional: 0, openFee: 0, knockOut: o.yesMark, maxGain: 0, maxGainAt: o.yesMark, borrowPerHour: 0, maxLev, lev: 0 };
+  const notional = o.collateral * lev;
   const koSide = p * (1 - 1 / lev);
-  const capSide = Math.min(100, p * (1 + k / lev));
+  // onair_math::perps::max_gain: the vault reserves min(K x collateral, the gain at a side price of 100).
+  const fullGain = (o.collateral * lev * (100 - p)) / p;
+  const maxGain = Math.min(k * o.collateral, fullGain);
+  const capSide = k * o.collateral <= fullGain ? Math.min(100, p * (1 + k / lev)) : 100;
   // report prices on the YES scale so the chart and the panel agree
   const toYes = (x: number) => (o.side === "LONG" ? x : 100 - x);
-  return { notional, openFee: notional * OPEN_FEE, knockOut: toYes(koSide), maxGain: k * o.collateral, maxGainAt: toYes(capSide), borrowPerHour: notional * o.borrowPerHour, maxLev, lev };
+  return { notional, openFee: notional * OPEN_FEE, knockOut: toYes(koSide), maxGain, maxGainAt: toYes(capSide), borrowPerHour: notional * o.borrowPerHour, maxLev, lev };
 }
 /**
  * Linear PnL on the side price, floored at minus collateral (knock-out) and capped at K x collateral.
@@ -73,8 +101,11 @@ export const curvePrice = (s: number) => 1e-8 * Math.pow(Math.max(1, s), 1.6);
 export const GRADUATION_M = 47;
 
 /* ---------------- disputes (decision 11) ---------------- */
-/** Dispute bond: 10% of the pot, min 5, max 50 (SOL-equivalent). */
-export const disputeBond = (potSol: number) => Math.max(5, Math.min(50, potSol * 0.1));
+/**
+ * Dispute bond (onair_proof dispute_bond): 10% of the pot, at least 5 and at most 50 bond units. A unit is 0.01 SOL in Real
+ * and 1 point (0.01 SOL-equivalent) in Play, so in SOL-equivalent the bond is clamped to [0.05, 0.5].
+ */
+export const disputeBond = (potSol: number) => Math.max(0.05, Math.min(0.5, potSol * 0.1));
 
 /* ---------------- hashing ---------------- */
 /** Real SHA-256 in the browser (Show pack commits, replay state hashes). */

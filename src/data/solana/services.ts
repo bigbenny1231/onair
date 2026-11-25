@@ -2,35 +2,44 @@
  * Services on Solana: the same contracts as mock/, backed by a ChainPort (sdkPort.ts on @onair/sdk), the
  * indexer REST API (indexer.ts) and RPC websocket subscriptions. Money paths (calls, rides, markets, perps,
  * coins, vaults, bonds, resolvers, disputes, wallet, proof) read and write the chain. The house feed, coach
- * cards, replay bundles and room chat come from services/relay (relay.ts, house.ts); the house feed falls back
- * to the in-browser sim while the relay is unreachable. What has no chain or relay side here (LiveKit go-live,
+ * cards, replay bundles and room chat come from services/relay (relay.ts, house.ts); with no relay the house
+ * channels show an offline state (no simulated feed). What has no chain or relay side here (LiveKit go-live,
  * Bridge keys and show packs, all Studio's) still comes from `base`.
  *
  * Units: the UI shows Play in pts and Real in SOL; pools, bonds and exposure in SOL-equivalent (pts / 100).
  * The chain holds base units (pts 6 dp, lamports 9 dp); @onair/sdk toBase / fromBase / toSolEq convert.
  */
-import { CALL_PHASE, DISPUTE_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, OUTCOME, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS } from "@onair/sdk";
+import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
+import { pmAmmPricePpm } from "./pmamm";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
-import { disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
+import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
 import { LOCK_MS } from "../timing";
 import type { ChatMsg, Services, StudioState, Unsub, WalletState } from "../services/contracts";
-import type { CallStatus, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry } from "../types";
+import type { CallStatus, ChainFundState, Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, ProofStep, Resolver, Ride, SegmentMarket, Side, Vault, VaultLogEntry, Vote } from "../types";
 import type { Catalog, Indexer, IxPosition } from "./indexer";
 import { solanaHouse } from "./house";
-import type { ChatClient, HouseFeed } from "./relay";
+import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
 import type { CallView, ChainPort, RideView, TxResult } from "./port";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
 
 const MARKET_VOID = MARKET_STATUS.VOID, MARKET_COLLECTED = MARKET_STATUS.COLLECTED;
+/** Real-mode sales whose follow-up unwrap did not go through: the proceeds wait in the owner's wSOL account. */
+const UNWRAP_NOTE = "Sold. The proceeds are in a wrapped SOL account: Withdraw (Portfolio) turns them into SOL.";
 
 export interface ModeSource { get(): Mode; subscribe(cb: () => void): Unsub }
+/** What the chain has no side for: the static catalog and the studio / show / house fallbacks. The mock layer satisfies it in tests. */
+export type BaseServices = { streams: Pick<Services["streams"], "list" | "get" | "creator">; coins: Pick<Services["coins"], "curvePrice"> } & Pick<Services, "studio" | "shows" | "house">;
 export interface SolanaDeps {
-  port: ChainPort; indexer: Indexer; catalog: Promise<Catalog>; base: Services; mode: ModeSource;
+  port: ChainPort; indexer: Indexer; catalog: Promise<Catalog>; base: BaseServices; mode: ModeSource;
   proofUrl: string; fetch?: ProofFetch; now?: () => number;
   /** services/relay: live house feed and room chat (absent: local sim, no chat). */
   feed?: HouseFeed; chat?: ChatClient; relayUrl?: string; cluster?: "devnet" | "localnet" | "mainnet";
+  /** Trust the relay-supplied drand chain key (explicit localnet on a loopback RPC only; see HouseDeps.trustRelayDrand). */
+  trustRelayDrand?: boolean;
   /** Poll interval for things with no account to subscribe to (ms). */
   pollMs?: number;
+  /** The agents service base (its GET /text/:hash serves the text of a fund title or a vote question; the indexer serves call questions). */
+  textUrl?: string;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
   studio?: { studio: Services["studio"]; shows: Services["shows"] };
 }
@@ -44,6 +53,8 @@ const round = (v: number, mode: Mode) => +v.toFixed(mode === "play" ? 0 : 4);
 const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
 const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
 /** Placeholder texts the indexer serves when nobody published a question's text. */
+/** Shown when no source gives a text that hashes to the call's on-chain question hash. */
+export const UNVERIFIED = "Unverified question";
 const defaultQuestion = (q?: string | null) => !q || /^Call #\d+$/.test(q) || q === "Survives the next rung?";
 
 /** Background reads must never surface as unhandled rejections (RPC down, account missing). */
@@ -62,10 +73,43 @@ async function sha256HexBytes(text: string) {
 
 export function createSolanaServices(d: SolanaDeps): Services {
   const { port, indexer, base, mode } = d;
-  const now = d.now ?? (() => Date.now());
+  // The chain's clock decides lock, watch and verdict timing (the device clock can be minutes off); d.now only moves it later (tests).
+  const now = () => { const chain = port.nowSecs() * 1000; return d.now ? Math.max(d.now(), chain) : chain; };
   const pollMs = d.pollMs ?? 5000;
   let catalog: Catalog = { streams: [], markets: [], perps: [], coins: [], vaults: [] };
-  const ready = d.catalog.then((c) => { catalog = c; return c; });
+  /**
+   * The catalog (from the indexer or a catalog file) only NAMES accounts: every address is pinned to the program-owned account it must be
+   * before it is used for a transaction (RT-E-3). An entry that fails is dropped, so nothing is built for it.
+   */
+  async function pinCatalog(c: Catalog): Promise<Catalog> {
+    if (!port.pinCatalogAddress) return c;
+    const pin = port.pinCatalogAddress.bind(port);
+    type Opts = { house?: boolean; stream?: string; streams?: string[]; label?: string; sym?: string };
+    const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", opts: (x: T, m: Mode) => Opts | null = () => ({})): Promise<T[]> =>
+      Promise.all(items.map(async (x) => {
+        const out = { ...x } as T;
+        for (const m of ["play", "real"] as Mode[]) {
+          const a = x[m]; if (!a) continue;
+          const o = opts(x, m);
+          if (o === null || (await pin(kind, a, m, o)) === false) delete out[m];
+        }
+        return out;
+      })).then((xs) => xs.filter((x) => x.play || x.real));
+    // Streams first: the other kinds are then bound to the pinned stream address of the entry the app's own list puts them on (RT-E-3).
+    const streams = await keep(c.streams, "stream", (x) => ({ house: x.id in CHANNEL_OF, label: x.id }));
+    const streamOf = (sid: string | undefined, m: Mode) => streams.find((s) => s.id === sid)?.[m];
+    const onStream = (sid: string | undefined) => (_x: unknown, m: Mode): Opts | null => {
+      const stream = streamOf(sid, m);
+      return stream ? { stream, house: !!sid && sid in CHANNEL_OF } : null; // no pinned stream for it: nothing to hang the entry on
+    };
+    const [markets, perps, coins] = await Promise.all([
+      keep(c.markets, "market", (x, m) => onStream(fxMarkets.find((f) => f.id === x.id)?.streamId)(x, m)),
+      keep(c.perps, "perp", (x, m) => onStream(fxPerps.find((f) => f.sym === x.sym)?.streamId)(x, m)),
+      keep(c.coins, "coin", (x, m) => ({ sym: x.sym, streams: fxStreams.filter((s) => s.coin === x.sym).map((s) => streamOf(s.id, m)).filter((a): a is string => !!a) })),
+    ]);
+    return { ...c, streams, markets, perps, coins };
+  }
+  const ready = d.catalog.then(async (c) => { catalog = await pinCatalog(c).catch(() => ({ ...c, streams: [], markets: [], perps: [], coins: [] })); return catalog; });
 
   const addrOf = (list: ({ [k: string]: unknown } & Partial<Record<Mode, string>>)[], key: string, k: string, m: Mode) => list.find((x) => x[key] === k)?.[m];
   const streamAddr = (id: string, m: Mode) => addrOf(catalog.streams, "id", id, m);
@@ -83,8 +127,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const owner = port.owner();
     if (!owner) return;
     const md = mode.get();
-    const [bal, eligible, ix, board] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500)]);
-    const patch: Partial<WalletState> = { address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) } };
+    const [bal, eligible, ix, board, app, wsol] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500), port.appBalances(owner).catch(() => undefined), port.wrappedSol?.(owner).catch(() => undefined)]);
+    const patch: Partial<WalletState> = { wrappedSol: wsol !== undefined ? ui("real", wsol) : undefined, address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
     if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
     if (ix) {
       patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };
@@ -102,10 +146,37 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return { ...p, label: mine.label, tx: p.tx ?? mine.tx, ...closedPerp };
       });
       patch.positions = [...merged, ...keep].sort((a, b) => b.at - a.at);
-      // Settled calls pay out on claim (anyone may send it; the payout goes to the owner's wallet account).
-      for (const p of served) if (p.kind === "call" && (p.status === "won" || p.status === "closed") && p.callId) void quiet(claimDue(addrOfKey(p.callId) ?? p.callId, owner));
+      void quiet(scanClaims(owner, served, addrOfKey));
     }
     setWallet(patch);
+  }
+  // ---- claims: settled wins pay into the app wallet on claim, and an overturned verdict owes wronged positions a share of the dispute pool.
+  const doneClaims = new Set<string>();
+  const dueWins = new Set<string>();
+  const dueDisputes = new Map<string, { call: string; ride?: string }>();
+  async function scanClaims(owner: string, served: Position[], addrOfKey: (k?: string) => string | undefined) {
+    for (const p of served.slice(0, 20)) {
+      if (p.kind === "call" && p.callId && (p.status === "won" || p.status === "closed" || p.status === "lost")) {
+        const call = addrOfKey(p.callId) ?? p.callId;
+        if (doneClaims.has(call)) continue;
+        const [pos, v] = await Promise.all([port.callPosition(call, owner), port.verdict(call)]);
+        if (!pos) continue;
+        if (p.status !== "lost" && !pos.claimed) dueWins.add(call); else dueWins.delete(call);
+        const overturned = !!v && v.status === VERDICT_STATUS.OVERTURNED && v.originalOutcome !== undefined && v.outcome !== v.originalOutcome;
+        if (overturned && !pos.disputeClaimed) dueDisputes.set(call, { call }); else dueDisputes.delete(call);
+        if ((pos.claimed || p.status === "lost") && (!v || v.status === VERDICT_STATUS.FINAL)) doneClaims.add(call);
+      } else if (p.kind === "ride" && p.rideId && p.status === "lost") {
+        const rv = await port.ride(p.rideId);
+        if (!rv || rv.status !== RIDE_STATUS.BUSTED || !rv.rungCall) continue;
+        const [v, rider] = await Promise.all([port.verdict(rv.rungCall), port.rider(p.rideId, owner)]);
+        const overturned = !!v && v.status === VERDICT_STATUS.OVERTURNED && v.originalOutcome !== undefined && v.outcome !== v.originalOutcome;
+        const k = `ride:${p.rideId}`;
+        if (overturned && rider && !rider.disputeClaimed) dueDisputes.set(k, { call: rv.rungCall, ride: p.rideId }); else dueDisputes.delete(k);
+      }
+    }
+    // Without a live session key or a burner, claiming opens a wallet popup: the user claims on purpose (Portfolio), nothing pops up unasked.
+    if (port.canSignSilently()) for (const call of [...dueWins]) void quiet(claimDue(call, owner));
+    setWallet({ claimable: { wins: dueWins.size, disputes: dueDisputes.size } });
   }
   const claimTries = new Map<string, number>(); // call → attempts (at most 3)
   const claiming = new Set<string>();
@@ -119,6 +190,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       claimTries.set(call, n + 1);
       await port.claim({ call, owner });
       claimTries.set(call, 3);
+      dueWins.delete(call);
       afterTx();
     } catch { /* tried again on a later refresh */ } finally { claiming.delete(call); }
   }
@@ -139,19 +211,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
     calls.set(address, { address, stream, streamId: streamId ?? "", mode: m });
     return address;
   }
+  /**
+   * The question text for a call. The chain holds only sha256(text), so a text is shown ONLY when it hashes to that on-chain hash:
+   * the indexer, the relay feed and the catalog are all untrusted sources of the TEXT (RT-E-2). With none that matches, the call shows
+   * UNVERIFIED and cannot be placed. A verified text is cached under its hash, so a lie can never be cached.
+   */
   const qCache = new Map<string, string>();
   async function questionFor(streamId: string, hash: string, fromIx?: string | null): Promise<string> {
-    if (fromIx && !defaultQuestion(fromIx)) { qCache.set(hash, fromIx); return fromIx; }
-    if (qCache.has(hash)) return qCache.get(hash)!;
-    const live = d.feed?.questions.get(hash);
-    if (live) { qCache.set(hash, live); return live; }
-    for (const q of [...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : [])]) {
-      if ((await sha256HexBytes(q)) === hash) { qCache.set(hash, q); return q; }
-    }
+    const h = hash.toLowerCase();
+    if (qCache.has(h)) return qCache.get(h)!;
+    const fits = async (t?: string | null) => !!t && !defaultQuestion(t) && (await sha256HexBytes(t)) === h;
+    const known = [d.feed?.questions.get(hash), ...(fxQuestions[streamId] ?? []), ...(fxStreams.find((s) => s.id === streamId)?.bust ? [fxStreams.find((s) => s.id === streamId)!.bust!] : []), fromIx];
+    for (const q of known) if (await fits(q)) { qCache.set(h, q!); return q!; }
     const t = (await indexer.question(hash))?.text;
-    if (t) { qCache.set(hash, t); return t; }
-    // not cached: the house feed may publish it a moment later
-    return "What happens next?";
+    if (await fits(t)) { qCache.set(h, t!); return t!; }
+    return UNVERIFIED;
   }
 
   function statusOf(v: CallView, at: number): CallStatus {
@@ -226,7 +300,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const key = callKey(view);
       if (cur?.key === key) {
         cur.view = view;
-        if (cur.question === "What happens next?") { const q = d.feed?.questions.get(view.questionHash); if (q) { cur.question = q; qCache.set(view.questionHash, q); } }
+        if (cur.question === UNVERIFIED) cur.question = await questionFor(streamId, view.questionHash);
         emit(); return;
       }
       const ixCall = (await indexer.calls(sAddr, 1))?.find((c) => c.id === address);
@@ -239,7 +313,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
       emit();
     };
     void quiet(load());
-    const clock = setInterval(emit, 1000);
+    // A house window's question text is published by the relay right after the call opens on chain, so the first lookup can miss: look again every
+    // second while the text is unverified (a text is shown only when it hashes to the on-chain hash, so asking more often cannot show a lie).
+    let rechecking = false;
+    const recheckQuestion = async () => {
+      if (rechecking || !cur || cur.question !== UNVERIFIED) return;
+      rechecking = true;
+      try { const key = cur.key; const q = await questionFor(streamId, cur.view.questionHash); if (cur && cur.key === key && q !== UNVERIFIED) { cur.question = q; emit(); } } finally { rechecking = false; }
+    };
+    const clock = setInterval(() => { void quiet(recheckQuestion()); emit(); }, 1000);
     const poll = setInterval(() => void quiet(load()), pollMs);
     const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
     return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
@@ -289,18 +371,22 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
 
   // ---------------------------------------------------------------- markets (pm-AMM)
-  const marketState = new Map<string, { link: string; mode: Mode; yesR: number; noR: number; yes: number }>();
+  const marketState = new Map<string, { link: string; mode: Mode; yesR: number; noR: number; yes: number; l0?: number; secsLeft: number }>();
+  /** Reserves and L0 are raw I80F48 bit patterns on chain: the value is bits / 2^48 base units. */
+  const fixedToSol = (md: Mode, bits: bigint) => Number(bits) / 2 ** 48 / (md === "play" ? 1e8 : 1e9);
   async function marketRow(m: SegmentMarket, md: Mode): Promise<SegmentMarket | undefined> {
     const link = addrOf(catalog.markets, "id", m.id, md);
     if (!link) return undefined;
     const ix = (await indexer.markets())?.find((x) => x.id === link);
     const mv = await port.market(link);
-    const yesR = mv ? sol(md, mv.reserveYes) : 1, noR = mv ? sol(md, mv.reserveNo) : 1;
-    // Settled: the outcome. Open: the pool's reserve ratio (the program's curve sets each fill).
+    const yesR = mv ? fixedToSol(md, mv.reserveYes) : 1, noR = mv ? fixedToSol(md, mv.reserveNo) : 1;
+    // Settled: the outcome. Open: the pm-AMM price Phi((y - x) / (L0 sqrt(T - t))) that the program and the perps use, not the raw reserve ratio.
     // Wave 1g: a voided market (MarketLink VOID, or COLLECTED after a void) refunds each share at 0.5.
     const voided = !!mv && (mv.status === MARKET_VOID || (mv.status === MARKET_COLLECTED && mv.outcome === OUTCOME.VOID));
-    const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : (noR / (yesR + noR)) * 100;
-    marketState.set(m.id, { link, mode: md, yesR, noR, yes });
+    const secsLeft = mv ? mv.endTs - port.nowSecs() : 0;
+    const ppm = mv?.lZero ? pmAmmPricePpm(mv.reserveYes, mv.reserveNo, mv.lZero, secsLeft) : undefined;
+    const yes = voided ? 50 : mv?.resolved ? (mv.outcome === OUTCOME.YES ? 100 : 0) : ppm !== undefined ? ppm / 10_000 : (noR / (yesR + noR)) * 100;
+    marketState.set(m.id, { link, mode: md, yesR, noR, yes, l0: mv?.lZero ? fixedToSol(md, mv.lZero) : undefined, secsLeft });
     return { ...m, yes: Math.round(yes), volume: ix ? ix.volume : 0, closesIn: ix?.closesIn ?? m.closesIn, ...(voided ? { voided: true, refundEndsAt: (Math.max(mv!.endTs, mv!.voidAt) + VOID_REFUND_SECS) * 1000 } : {}) };
   }
 
@@ -308,6 +394,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
   const marks = new Map<string, number>();
   const markHub = new Map<string, Hub<{ time: number; value: number }>>();
   const perpAddr = (sym: string, md: Mode) => addrOf(catalog.perps, "sym", sym, md);
+  /** A quote on screen: tell the port the price being shown so the trade's floor is measured from it (debounced; one timer per kind). */
+  const quoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  function noteQuote(i: Parameters<NonNullable<ChainPort["quoteRef"]>>[0]) {
+    if (!port.quoteRef || !port.owner()) return;
+    const k = i.kind === "perpClose" ? `perpClose|${i.position}` : i.kind;
+    clearTimeout(quoteTimers.get(k));
+    quoteTimers.set(k, setTimeout(() => { quoteTimers.delete(k); void quiet(port.quoteRef!(i)); }, 700));
+  }
   const fxPerp = (sym: string) => fxPerps.find((p) => p.sym === sym)!;
   const borrow = new Map<string, number>();
   async function readMark(sym: string) {
@@ -326,7 +420,25 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---------------------------------------------------------------- coins
   const held = new Map<string, number>();
   const coinMint = (sym: string, md: Mode) => addrOf(catalog.coins, "sym", sym, md);
-  const supply = new Map(fxCoins.map((c) => [c.sym, c.supply]));
+  /** Tokens sold on the curve in millions, read from the DBC pool's quote reserve (no sample supply: unknown until read). */
+  const supply = new Map<string, number>();
+  /** The pool's own curve, fee and price when it was read and its fee is the flat base fee: quotes from it are exact (P6-23), the rest are estimates. */
+  const dbcViews = new Map<string, import("@onair/sdk").dbcMath.DbcView>();
+  const QUOTE_PER_SOL: Record<Mode, number> = { play: 1e8, real: 1e9 };
+  /** A decimal amount in whole units as an exact integer of base units (no float multiplication): 0.29 SOL is 290_000_000, not 289_999_999. */
+  const baseUnits = (x: number, perUnit: number): bigint => {
+    const dec = Math.round(Math.log10(perUnit));
+    const [i, f = ""] = Math.max(0, x).toFixed(dec).split(".");
+    return BigInt(i! + f.padEnd(dec, "0").slice(0, dec));
+  };
+  /** Inverse of the curve's area: SOL raised = 1e-2 x s^2.6 / 2.6 (s in millions, onair_math curve.rs). */
+  const supplyAtRaise = (raisedSol: number) => Math.pow(Math.max(0, raisedSol) * 2.6 * 100, 1 / 2.6);
+  async function refreshSupply(sym: string, md: Mode) {
+    const mint = coinMint(sym, md); if (!mint) return;
+    const pool = await port.coinPool(mint);
+    if (pool) supply.set(sym, supplyAtRaise(Number(pool.quoteReserve) / QUOTE_PER_SOL[md]));
+    if (pool?.dbc) dbcViews.set(sym, pool.dbc); else dbcViews.delete(sym);
+  }
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
     if (!owner || !mint) return 0;
@@ -334,6 +446,294 @@ export function createSolanaServices(d: SolanaDeps): Services {
     held.set(`${sym}:${md}`, n);
     return n;
   }
+
+  // ---- holder votes and creator funds (P6-02 / P6-03): read from onair_coins, text from the question stores
+  const texts = new Map<string, string>();
+  async function textOf(hash: string): Promise<string | undefined> {
+    const hit = texts.get(hash); if (hit) return hit;
+    let t = (await indexer.question(hash).catch(() => undefined))?.text;
+    if (!t && d.textUrl) {
+      try { const r = await fetch(`${d.textUrl.replace(/\/$/, "")}/text/${hash}`); if (r.ok) t = ((await r.json()) as { text?: string }).text; } catch { /* no text store */ }
+    }
+    // A text is only believed when it hashes to what the chain holds
+    if (t && (await sha256HexBytes(t)) === hash) { texts.set(hash, t); return t; }
+    return undefined;
+  }
+  const FUND_STATUS_NAME = (f: { status: number; raised: bigint; goal: bigint }): ChainFundState["status"] =>
+    f.status === FUND_STATUS.DONE ? "done" : f.status === FUND_STATUS.FAILED ? "failed" : f.raised >= f.goal ? "funded" : "raising";
+  /** onair_coins PAYEE_TIMELOCK_SECS (48 h) and the fund timers refund() reads. */
+  const PAYEE_TIMELOCK_MS = 48 * 3_600_000;
+  /** onair_coins ANTI_SNIPE_SECS (R4 NF-B): a veto staked in the last 5 minutes of an open vote counts once, not twice */
+  const ANTI_SNIPE_MS = 300_000;
+  const FUND_STALL_MS = 30 * 86_400_000;
+  const FAIL_GRACE_MS = 10 * 86_400_000;
+  /** release_milestone: a passed holder vote the backers have not approved (2/3 of the outside money) waits this long after it passed, then counts as failed. */
+  const BACKER_WINDOW_MS = 7 * 86_400_000;
+  const BACKER_APPROVAL_BPS = 6_667n;
+  const govCache = new Map<string, { at: number; votes: Vote[]; funds: NonNullable<Coin["fund"]>[] }>();
+  const GOV_TTL = 15_000;
+  async function refreshGov(sym: string, md: Mode, force = false) {
+    const mint = coinMint(sym, md); if (!mint || !port.coinVotes || !port.coinFunds) return;
+    const key = `${sym}:${md}`;
+    const hit = govCache.get(key);
+    if (!force && hit && Date.now() - hit.at < GOV_TTL) return;
+    govCache.set(key, { at: Date.now(), votes: hit?.votes ?? [], funds: hit?.funds ?? [] }); // one read in flight per TTL
+    const owner = port.owner();
+    const [vs, fs] = await Promise.all([port.coinVotes({ mint, owner }), port.coinFunds({ mint, owner })]);
+    const t = now();
+    const votes: Vote[] = await Promise.all(vs.map(async (v) => {
+      const q = (await textOf(v.questionHash)) ?? `Holder vote #${v.id}`;
+      const [yes, no] = [Number(v.tally[0]) / 10 ** COIN_DECIMALS, Number(v.tally[1]) / 10 ** COIN_DECIMALS];
+      const open = v.status === VOTE_STATUS.OPEN;
+      const left = Math.max(0, v.endsAt - t);
+      return {
+        id: v.address, q, options: ["Yes", "No"] as [string, string], split: yes + no > 0 ? Math.round((yes / (yes + no)) * 100) : 50,
+        endsIn: !open ? (v.status === VOTE_STATUS.PASSED ? "passed" : v.status === VOTE_STATUS.VETOED ? "vetoed" : "failed") : left > 3_600_000 ? `${Math.ceil(left / 3_600_000)} h` : `${Math.max(1, Math.ceil(left / 60_000))} min`, spawnsMarket: v.action === VOTE_ACTION.SPAWN_MARKET,
+        chain: { open, passed: open ? undefined : v.status === VOTE_STATUS.PASSED, canExecute: open && t >= v.endsAt,
+          ...(v.action === VOTE_ACTION.HOLDER_FUND_SPEND || v.action === VOTE_ACTION.HOLDER_BASE_SPEND
+            ? { spend: { vetoed: v.status === VOTE_STATUS.VETOED, canPay: v.status === VOTE_STATUS.PASSED && !v.consumed, canVeto: !v.consumed && (v.vetoFloor ?? 0n) > 0n && ((v.status === VOTE_STATUS.PASSED && t < (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS) || (open && t < v.endsAt)), ...(open ? { vetoWhileOpen: true, vetoDoubles: t < v.endsAt - ANTI_SNIPE_MS } : { timelockEndsAt: (v.passedAt ?? 0) + PAYEE_TIMELOCK_MS }), ...(v.vetoStake ? { vetoStaked: true, canReleaseVeto: t >= v.vetoStake.unlocksAt } : {}) } }
+            : {}), tally: [yes, no], ...(v.lock ? { mine: { option: v.lock.option, canUnlock: t >= Math.max(v.lock.unlocksAt, v.endsAt) } } : {}) },
+      };
+    }));
+    const funds = await Promise.all(fs.map(async (f) => {
+      const title = (await textOf(f.titleHash)) ?? `Challenge #${f.id}`;
+      const status = FUND_STATUS_NAME(f);
+      const failedByTime = f.status === FUND_STATUS.RAISING && t >= f.deadline && f.raised < f.goal;
+      // refund() also fails a funded fund: 10 days after a failed milestone vote with no release (FAIL_GRACE), or 30 days with no release at all (stall)
+      const funded = f.status === FUND_STATUS.RAISING && f.raised >= f.goal;
+      const failedByGrace = funded && f.failMarkedAt > 0 && t >= f.failMarkedAt + FAIL_GRACE_MS;
+      const stalled = funded && t >= f.lastReleaseAt + FUND_STALL_MS;
+      const closed = funded && t >= f.deadline;
+      const isCreator = !!owner && f.creator === owner;
+      const pending = !!f.pendingVote && f.pendingVote !== "11111111111111111111111111111111";
+      const next = pending ? vs.find((x) => x.address === f.pendingVote) : undefined;
+      const mineVote = f.votedMilestone && f.votedMilestone.milestone === f.nextMilestone ? (f.votedMilestone.yes ? "yes" as const : "no" as const) : undefined;
+      const sole = (v: bigint) => toSolEq(md, v);
+      // The program refuses a PASSED release vote with BackerApproval until the backers approve (2/3 of the outside money) or BACKER_WINDOW after it passed (then it counts
+      // as failed): the button waits, with its reason, instead of sending a transaction that is refused.
+      const releaseState = (fund: typeof f, vote: (typeof vs)[number]): { canRelease: boolean; releaseWaitsUntil?: number; releaseNote?: string } => {
+        if (vote.status === VOTE_STATUS.OPEN) return { canRelease: false };
+        if (vote.status !== VOTE_STATUS.PASSED) return { canRelease: true };
+        const outside = fund.raised - (fund.creatorRaised ?? 0n);
+        if ((fund.backerYes ?? 0n) * 10_000n >= outside * BACKER_APPROVAL_BPS) return { canRelease: true };
+        const until = (vote.passedAt ?? 0) + BACKER_WINDOW_MS;
+        return t >= until ? { canRelease: true } : { canRelease: false, releaseWaitsUntil: until, releaseNote: "Backers have not approved yet: it can be settled once they do, or after 7 days from the vote" };
+      };
+      return {
+        title, raised: sole(f.raised), goal: sole(f.goal), backers: f.backers,
+        chain: { id: f.address, status: failedByTime ? "failed" as const : status, deadline: f.deadline, released: sole(f.released), ...(f.mine ? { mine: sole(f.mine) } : {}), canBack: f.status === FUND_STATUS.RAISING && t < f.deadline, canRefund: !!f.mine && (f.status === FUND_STATUS.FAILED || failedByTime || failedByGrace || stalled),
+          ...(isCreator && closed && f.nextMilestone < f.milestoneCount && !pending ? { canProposeRelease: true } : {}),
+          ...(next && pending ? { release: { vote: next.address, open: next.status === VOTE_STATUS.OPEN, ...releaseState(f, next) } } : {}),
+          ...(!!f.mine && !isCreator && closed ? { canBackerVote: true, ...(mineVote ? { backerVoted: mineVote } : {}) } : {}) },
+      };
+    }));
+    govCache.set(key, { at: Date.now(), votes, funds });
+    resHub.emit();
+  }
+  const govOf = (sym: string, md: Mode) => govCache.get(`${sym}:${md}`);
+  const fundOf = (sym: string, md: Mode, id: string) => { const f = govOf(sym, md)?.funds.find((x) => x.chain?.id === id); if (!f) throw new Error("This challenge is not on chain"); return f; };
+
+  /** The agents' recheck of a coin's screened metadata, kept for a minute here (the agents keep it five). Never throws: no answer is "unknown". */
+  const rechecks = new Map<string, { at: number; status: "unchanged" | "changed" | "unavailable" | "unknown" }>();
+  async function recheckCoin(sym: string, md: Mode): Promise<"unchanged" | "changed" | "unavailable" | "unknown" | undefined> {
+    const mint = coinMint(sym, md);
+    if (!mint || !d.textUrl) return undefined;
+    const hit = rechecks.get(mint);
+    if (hit && Date.now() - hit.at < 60_000) return hit.status;
+    try {
+      const r = await fetch(`${d.textUrl.replace(/[/]+$/, "")}/studio/screening/${mint}?recheck=1`);
+      if (!r.ok) return undefined;
+      const body = (await r.json()) as { recheck?: { status?: string; contentHash?: string } };
+      const status = body.recheck?.status;
+      let v: "unchanged" | "changed" | "unavailable" | "unknown" = status === "changed" || status === "unchanged" || status === "unavailable" ? status : "unknown";
+      // P6-09: Coin.content_hash is what register_coin bound on chain; the bytes the host serves now must hash to it, not just to what the screener kept.
+      if (v === "unchanged" && body.recheck?.contentHash && port.coinContent) {
+        const onChain = await port.coinContent({ mint }).catch(() => undefined);
+        if (onChain && onChain.contentHash !== body.recheck.contentHash) v = "changed";
+      }
+      rechecks.set(mint, { at: Date.now(), status: v });
+      return v;
+    } catch { return undefined; }
+  }
+  /**
+   * Call activity lines in a room ("YES 100 on ...") are what the chain says: the indexer's CallPlaced events for this stream's calls, polled while the room
+   * is open (RT-E-13). The relay's own lines never count as activity. The first poll only notes where the chain is, so a room opens with no replay.
+   */
+  function watchCallActivity(sid: string, cb: (m: ChatMsg) => void): Unsub {
+    if (!indexer.enabled) return () => undefined;
+    let stopped = false; let lastSlot: number | undefined; const seen = new Set<string>();
+    const tick = async () => {
+      if (stopped) return;
+      const rows = await indexer.events("CallPlaced", lastSlot, 200).catch(() => undefined);
+      if (!rows || stopped) return;
+      const fresh = rows.filter((e) => !seen.has(`${e.signature}:${e.seq}`));
+      if (lastSlot !== undefined) {
+        for (const e of [...fresh].reverse()) {
+          const addr = String(e.data.call ?? ""); const reg = [...calls.values()].find((r) => r.address === addr);
+          if (!reg || reg.streamId !== sid) continue;
+          const side = Number(e.data.side) === OUTCOME.YES ? "YES" : "NO";
+          const owner = String(e.data.owner ?? "");
+          cb({ id: `chain:${e.signature}:${e.seq}`, who: owner === port.owner() ? "you" : shortAddr(owner), text: "", kind: "call", side, amount: ui(reg.mode, BigInt(String(e.data.amount ?? "0"))), mode: reg.mode });
+        }
+      }
+      for (const e of fresh) seen.add(`${e.signature}:${e.seq}`);
+      if (seen.size > 2000) for (const k of [...seen].slice(0, 1000)) seen.delete(k);
+      const top = rows.reduce((m, e) => Math.max(m, e.slot), lastSlot ?? 0);
+      if (top > 0) lastSlot = top;
+    };
+    void tick();
+    const t = setInterval(() => void tick(), 4000);
+    return () => { stopped = true; clearInterval(t); };
+  }
+  /**
+   * Follows are private: the indexer answers a wallet's list only to the wallet's session token, which ONE signature buys (domain onair-follows-session-v1) and which
+   * every follow / unfollow (signed anyway) renews. The token lives in memory for the page's session. With no valid token the list is read from this device's own copy
+   * (kept up to date by every follow, unfollow and read) and a wallet that would pop up is NOT asked just for a read: only a wallet that signs silently (a quick-call key)
+   * starts a session by itself.
+   */
+  const followSession: { owner?: string; token?: string; exp?: number } = {};
+  const followSessionListeners = new Set<() => void>();
+  let followSyncTried: string | undefined;
+  const setFollowSession = (owner: string, v: unknown) => {
+    const x = v as { token?: unknown; expiresAt?: unknown } | undefined;
+    if (!x || typeof x.token !== "string" || typeof x.expiresAt !== "number") return;
+    Object.assign(followSession, { owner, token: x.token, exp: x.expiresAt * 1000 });
+    storeSession();
+    for (const l of followSessionListeners) l();
+  };
+  /** The token survives a reload of the tab (sessionStorage, gone when the tab closes; it only reads this wallet's own follow list and lasts a couple of hours), so a returning extension-wallet user is not asked again. */
+  const FOLLOW_SESSION_KEY = "onair.follows.session";
+  const loadStoredSession = () => {
+    if (followSession.token) return;
+    try {
+      const v = JSON.parse(globalThis.sessionStorage?.getItem(FOLLOW_SESSION_KEY) ?? "null") as { owner?: string; token?: string; exp?: number } | null;
+      if (v && typeof v.owner === "string" && typeof v.token === "string" && /^[A-Za-z0-9]{32,128}$/.test(v.token) && typeof v.exp === "number") Object.assign(followSession, v);
+    } catch { /* storage blocked or damaged: the session just starts again */ }
+  };
+  const storeSession = () => { try { if (followSession.token) globalThis.sessionStorage?.setItem(FOLLOW_SESSION_KEY, JSON.stringify(followSession)); else globalThis.sessionStorage?.removeItem(FOLLOW_SESSION_KEY); } catch { /* ignore */ } };
+  /** ZR5 (L6): the bearer for the wallet's follow list is dropped from memory and from this tab's storage when the wallet disconnects or another account takes over. */
+  const clearFollowSession = () => { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); storeSession(); };
+  port.onOwner(() => { const o = port.owner(); loadStoredSession(); if (!o || (followSession.owner && followSession.owner !== o)) clearFollowSession(); });
+  const liveFollowToken = (owner: string): string | undefined => { loadStoredSession(); return followSession.owner === owner && followSession.token && (followSession.exp ?? 0) > now() + 30_000 ? followSession.token : undefined; };
+  const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  const nonce = () => hex(crypto.getRandomValues(new Uint8Array(12)));
+  async function signFollowMsg(owner: string, body: Record<string, unknown>): Promise<{ message: string; signature: string }> {
+    const message = JSON.stringify({ ...body, wallet: owner, ts: Math.floor(now() / 1000), nonce: nonce() });
+    return { message, signature: hex(await port.signMessage!(new TextEncoder().encode(message))) };
+  }
+  /** Starts a session with the wallet's signature. Only when `quiet` is false, or the wallet signs silently, so a page load never opens a wallet popup. */
+  async function startFollowSession(owner: string, quiet: boolean): Promise<string | undefined> {
+    const have = liveFollowToken(owner);
+    if (have) return have;
+    if (!port.signMessage || (quiet && !port.canSignSilently())) return undefined;
+    try { setFollowSession(owner, await indexer.signed("POST", "/v1/follows/session", await signFollowMsg(owner, { domain: "onair-follows-session-v1" }))); } catch { return undefined; }
+    return liveFollowToken(owner);
+  }
+  const followCacheKey = (owner: string) => `onair.follows.${owner}`;
+  const readFollowCache = (owner: string): string[] => { try { const v = JSON.parse(globalThis.localStorage?.getItem(followCacheKey(owner)) ?? "[]") as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []; } catch { return []; } };
+  const writeFollowCache = (owner: string, streams: string[]) => { try { globalThis.localStorage?.setItem(followCacheKey(owner), JSON.stringify([...new Set(streams)].slice(0, 400))); } catch { /* storage blocked */ } };
+  /** Follow / unfollow: a wallet-signed message (docs/build/SIGNED_MESSAGES.md, domain onair-follow-v1) the indexer verifies. The answer carries a fresh follows session. */
+  async function followMsg(action: "follow" | "unfollow", sid: string) {
+    await ready;
+    const owner = await ensureOwner(); const md = mode.get();
+    const stream = streamAddr(sid, md);
+    if (!stream) throw new Error("This stream is not on chain, so there is nothing to follow");
+    if (!port.signMessage) throw new Error("This wallet cannot sign messages, so it cannot follow");
+    const signed = await signFollowMsg(owner, { domain: "onair-follow-v1", action, stream });
+    const out = await indexer.signed(action === "follow" ? "POST" : "DELETE", "/v1/follows", signed);
+    setFollowSession(owner, out?.session);
+    const cur = readFollowCache(owner);
+    writeFollowCache(owner, action === "follow" ? [...cur, sid] : cur.filter((x) => x !== sid));
+  }
+  /** The app ids of the streams this wallet follows: from the indexer with its session token, else this device's copy (never a wallet popup for a read). */
+  async function followList(): Promise<string[]> {
+    await ready;
+    const owner = port.owner();
+    if (!owner) return [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = liveFollowToken(owner) ?? (await startFollowSession(owner, true));
+      if (!token) break;
+      const rows = await indexer.followsMe(token);
+      if (rows === "unauthorized") { Object.assign(followSession, { owner: undefined, token: undefined, exp: undefined }); storeSession(); continue; }
+      if (rows) { const ids = rows.map((f) => streamIdOf(f.stream)).filter((x): x is string => !!x); writeFollowCache(owner, ids); return ids; }
+      break;
+    }
+    return readFollowCache(owner);
+  }
+  /** A ping for every followed stream that goes live (indexer topic follows:<wallet>, joined with the wallet's session token). Reconnects with backoff; silent without an indexer or a wallet. */
+  function watchFollowPings(cb: (streamId: string) => void): Unsub {
+    const url = indexer.wsUrl;
+    if (!url || typeof WebSocket === "undefined") return () => undefined;
+    let ws: WebSocket | undefined; let stopped = false; let backoff = 1000; let timer: ReturnType<typeof setTimeout> | undefined; let sub: string | undefined; let opened = false;
+    const join = async () => {
+      const owner = port.owner();
+      if (!owner || !sub || !opened) return;
+      const token = liveFollowToken(owner) ?? (await startFollowSession(owner, true));
+      if (token && opened) ws?.send(JSON.stringify({ subscribe: [sub], token }));
+    };
+    const onSession = () => void join();
+    followSessionListeners.add(onSession);
+    const open = () => {
+      const owner = port.owner();
+      if (stopped) return;
+      if (!owner) { timer = setTimeout(open, 3000); return; }
+      sub = `follows:${owner}`;
+      try { ws = new WebSocket(`${url}/ws`); } catch { return; }
+      opened = false;
+      ws.onopen = () => { backoff = 1000; opened = true; void join(); };
+      ws.onmessage = (e) => {
+        try {
+          const m = JSON.parse(String(e.data)) as { topic?: string; data?: { type?: string; stream?: string } };
+          if (m.topic !== sub || m.data?.type !== "live" || typeof m.data.stream !== "string") return;
+          const addr = m.data.stream;
+          void ready.then(() => { const id = streamIdOf(addr); if (id) cb(id); });
+        } catch { /* a bad frame is dropped */ }
+      };
+      ws.onclose = () => { opened = false; if (!stopped) { timer = setTimeout(open, backoff); backoff = Math.min(30_000, backoff * 2); } };
+    };
+    open();
+    return () => { stopped = true; followSessionListeners.delete(onSession); if (timer) clearTimeout(timer); ws?.close(); };
+  }
+  const costBetween = (s0: number, s1: number) => 0.01 * (Math.pow(s1, 2.6) - Math.pow(s0, 2.6)) / 2.6; // SOL, s in millions
+  const tokensForCost = (s0: number, sol: number) => Math.pow(Math.pow(s0, 2.6) + (sol * 2.6) / 0.01, 1 / 2.6) - s0; // millions
+  function coinQuote(sym: string, solIn: number): { tokens: number; avg: number; impact: number; after: number; exact?: boolean } {
+    const v = dbcViews.get(sym);
+    const mdq = mode.get();
+    if (v && solIn > 0) {
+      const r = dbcMath.dbcBuy(v, baseUnits(solIn, QUOTE_PER_SOL[mdq]));
+      if (r) {
+        const tokens = Number(r.out) / 10 ** COIN_DECIMALS;
+        const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
+        return { tokens, avg: tokens ? solIn / tokens : 0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: (supply.get(sym) ?? 0) + tokens / 1e6, exact: true };
+      }
+    }
+    const s0 = supply.get(sym);
+    if (s0 === undefined) return { tokens: 0, avg: 0, impact: 0, after: 0 }; // pool not read yet: no number rather than a sample
+    const fee = 0.99; // 1% creator fee on the input
+    const dS = tokensForCost(s0, solIn * fee);
+    const tokens = dS * 1e6;
+    const p0 = curvePrice(s0), p1 = curvePrice(s0 + dS);
+    return { tokens, avg: tokens ? solIn / tokens : p0, impact: p0 ? (p1 / p0 - 1) * 100 : 0, after: s0 + dS };
+  }
+  function coinSellQuote(sym: string, tokens: number): { sol: number; avg: number; impact: number; after: number; exact?: boolean } {
+    const v = dbcViews.get(sym);
+    if (v && tokens > 0) {
+      const r = dbcMath.dbcSell(v, baseUnits(tokens, 10 ** COIN_DECIMALS));
+      if (r) {
+        const sol = Number(r.out) / QUOTE_PER_SOL[mode.get()];
+        const p0 = Number(v.sqrtPrice) ** 2; const p1 = Number(r.sqrtAfter) ** 2;
+        return { sol, avg: tokens ? sol / tokens : 0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: Math.max(0, (supply.get(sym) ?? 0) - tokens / 1e6), exact: true };
+      }
+    }
+    const s0 = supply.get(sym);
+    if (s0 === undefined) return { sol: 0, avg: 0, impact: 0, after: 0 };
+    const dS = Math.min(s0, tokens / 1e6);
+    const solOut = costBetween(s0 - dS, s0) * 0.99;
+    const p0 = curvePrice(s0), p1 = curvePrice(s0 - dS);
+    return { sol: solOut, avg: tokens ? solOut / tokens : p0, impact: p0 ? (1 - p1 / p0) * 100 : 0, after: s0 - dS };
+  }
+
+  async function feedKeyOf(streamAddr: string) { const st = await port.stream(streamAddr); return st ? port.feedKey(st.creator).catch(() => undefined) : undefined; }
 
   // ---------------------------------------------------------------- vault log + resolvers
   let vlog: VaultLogEntry[] = [];
@@ -353,6 +753,14 @@ export function createSolanaServices(d: SolanaDeps): Services {
     fresh.reverse().forEach((e) => vlogHub.emit(e));
   }
   const resHub = new Hub<void>();
+  let proofStake = 10_000, realProofStake = 0.5, yourTier: "Bronze" | "Silver" | "Gold" = "Bronze";
+  async function refreshProofParams() {
+    const c = await port.proofConfig(); if (c) { proofStake = ui("play", c.resolverStake); if (c.realResolverStake !== undefined) realProofStake = ui("real", c.realResolverStake); resHub.emit(); }
+    const o = port.owner(); const pr = o ? await port.profile(o) : undefined;
+    if (pr) { yourTier = pr.tier >= 3 ? "Gold" : pr.tier === 2 ? "Silver" : "Bronze"; resHub.emit(); }
+  }
+  void quiet(refreshProofParams());
+  port.onOwner(() => { void quiet(refreshProofParams()); });
   const tierOf = (correct: number): Resolver["tier"] => (correct >= 500 ? "Gold" : correct >= 100 ? "Silver" : "Bronze");
 
   // ---------------------------------------------------------------- studio
@@ -367,6 +775,25 @@ export function createSolanaServices(d: SolanaDeps): Services {
     studioHub.emit();
   }
 
+  async function disputesRaw(): Promise<Dispute[]> {
+        const ix = await indexer.disputes();
+        const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
+        const reg = (address: string | undefined) => [...calls.entries()].find(([, c]) => c.address === address);
+        if (ix) return ix.map((x) => { const r = reg(x.callId); return { ...x, callId: r?.[0] ?? shortAddr(x.callId), streamId: r?.[1].streamId || undefined }; });
+        return (await port.disputes()).map((x) => { const r = reg(x.subject); return { id: x.address, callId: r?.[0] ?? shortAddr(x.subject ?? x.verdict), streamId: r?.[1].streamId || undefined, question: r?.[1].live?.question ?? "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }; });
+      }
+  /** A ruling parks a bond or reward in the escrow when the disputer's token account could not take it: say so on that dispute (claim_dispute_refund pulls it). */
+  async function withRefunds(rows: Dispute[]): Promise<Dispute[]> {
+    const owner = port.owner();
+    const due = owner && port.refundsDue ? await port.refundsDue(owner).catch(() => []) : [];
+    return due.length ? rows.map((r) => { const x = due.find((y) => y.dispute === r.id); return x ? { ...r, refundDue: sol(x.mode, x.amount) } : r; }) : rows;
+  }
+
+  const houseSvc = solanaHouse({
+    feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
+    resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
+  });
+
   return {
     streams: {
       list: base.streams.list,
@@ -374,8 +801,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
       creator: base.streams.creator,
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       subscribeCall,
+      async follow(sid) { await followMsg("follow", sid); },
+      async unfollow(sid) { await followMsg("unfollow", sid); },
+      async follows() { return followList(); },
+      subscribeLive(cb) { return watchFollowPings(cb); },
       subscribeChat(sid: string, cb: (m: ChatMsg) => void) {
-        if (d.chat) return d.chat.subscribe(sid, cb);
+        if (d.chat) { const offChat = d.chat.subscribe(sid, cb); const offAct = watchCallActivity(sid, cb); return () => { offChat(); offAct(); }; }
         // No relay configured: there is no chat to show, and no sample chat either.
         const t = setTimeout(() => cb({ id: "no-relay", who: "Onair", text: "Chat is off: this deployment has no relay (VITE_RELAY_URL)", kind: "system" }), 0);
         return () => clearTimeout(t);
@@ -384,12 +815,24 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
 
     calls: {
-      multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side),
+      multiplier: (c, side) => payoutMultiplier(c.yesPool, c.noPool, side, 0),
+      async approvalNote({ amount, mode: md }) { return port.owner() ? port.approvalNote?.({ amount: toBase(md, amount), mode: md }).catch(() => undefined) : undefined; },
       async place({ callId, streamId, side, amount, mode: md }) {
         const reg = calls.get(callId);
         if (!reg || reg.mode !== md) throw new Error("This call is not on chain in this mode");
         const live = reg.live;
         if (!live || live.status !== "open" || now() >= live.lockAt) throw new Error("This call is locked");
+        // The relay publishes a house window's text just after the call opens: look again for a few seconds before refusing (only a text that hashes to the chain's is accepted).
+        if (live.question === UNVERIFIED) {
+          for (let i = 0; i < 6 && live.question === UNVERIFIED && now() < live.lockAt - 1000; i++) {
+            await new Promise((r) => setTimeout(r, 700));
+            const q = await questionFor(streamId, reg.view?.questionHash ?? "");
+            if (q !== UNVERIFIED) live.question = q;
+          }
+        }
+        if (live.question === UNVERIFIED) throw new Error("This call's question can't be checked against the chain yet, so it can't be placed. Try again in a moment.");
+        // A house channel's window is judged from its live feed: with the feed down there is nothing to judge, so no call is taken (the same predicate the page uses to close the call panel).
+        if (streamId in CHANNEL_OF && houseSvc.online && !houseSvc.online(streamId)) throw new Error("This channel's live feed is offline, so calls are closed until it is back");
         await ensureOwner();
         const position: Position = { id: `${reg.address}:${now()}`, kind: "call", label: live.question, side, size: amount, entry: 0, status: "pending", mode: md, at: now(), callId, streamId };
         addPosition(position);
@@ -409,6 +852,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       async join({ streamId, amount, mode: md }) {
         const r = rides.get(streamId); const ra = r && rideAddr.get(r.id);
         if (!r || !ra || r.phase !== "boarding") throw new Error("Boards at the next rung's open phase");
+        if (r.question === UNVERIFIED) throw new Error("This ride's question can't be checked against the chain yet, so it can't be joined. Try again in a moment.");
         await ensureOwner();
         const tx = await port.joinRide({ ride: ra.address, amount: toBase(md, amount), mode: md });
         const position: Position = { id: `${ra.address}:ride`, kind: "ride", label: r.question, side: "NO", size: amount, entry: r.index, rung: r.rung, rideId: ra.address, status: "open", mode: md, at: now(), streamId, tx: tx.signature };
@@ -433,14 +877,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
     markets: {
       list: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
       quote({ id, side, amount }) {
-        // Estimate on the last read reserves (complete-set mint + swap, as the mock); the program's own
-        // curve sets the fill and the receipt shows the real shares.
-        const m = marketState.get(id) ?? { yesR: 1000, noR: 1000 };
+        // An estimate on the last read reserves (complete-set mint + swap on x*y = k), priced after the fill with the same
+        // pm-AMM formula the program uses; the program's own curve sets the real fill and the receipt shows the real shares.
+        const m = marketState.get(id);
+        if (!m) return { shares: 0, avg: 0, after: 50 };
+        if (amount > 0) noteQuote({ kind: "marketBuy", link: m.link, side, amount: toBase(m.mode, amount), mode: m.mode });
+        const amt = fromUnit(amount, m.mode); // reserves are SOL-equivalent
         const k = m.yesR * m.noR;
-        const [a, b] = side === "YES" ? [m.yesR + amount, m.noR + amount] : [m.noR + amount, m.yesR + amount];
+        const [a, b] = side === "YES" ? [m.yesR + amt, m.noR + amt] : [m.noR + amt, m.yesR + amt];
         const keep = k / b; const shares = a - keep;
-        const after = side === "YES" ? (b / (keep + b)) * 100 : (keep / (keep + b)) * 100;
-        return { shares, avg: amount / Math.max(1e-9, shares), after };
+        const [ny, nn] = side === "YES" ? [keep, b] : [b, keep];
+        const big = (x: number) => BigInt(Math.round(x * 1e12));
+        const ppm = m.l0 ? pmAmmPricePpm(big(ny), big(nn), big(m.l0), m.secsLeft) : undefined;
+        const yesAfter = ppm !== undefined ? ppm / 10_000 : (nn / (ny + nn)) * 100;
+        return { shares, avg: amt / Math.max(1e-9, shares), after: side === "YES" ? yesAfter : 100 - yesAfter };
       },
       async buy({ id, side, amount, mode: md }) {
         await ready;
@@ -475,7 +925,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const tx = await port.marketSell({ link, side: p.side as Side, shares: toBase(p.mode, toUnit(p.shares ?? 0, p.mode)), mode: p.mode });
         const proceeds = round(ui(p.mode, tx.proceeds), p.mode);
         updatePosition(id, { status: "closed", payout: proceeds }); afterTx();
-        return { proceeds };
+        return { proceeds, ...(tx.unwrapped === false ? { note: UNWRAP_NOTE } : {}) };
       },
     },
 
@@ -503,7 +953,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const poll = setInterval(() => void quiet(readMark(sym)), pollMs);
         return () => { off(); sub?.(); clearInterval(poll); };
       },
-      quote: ({ sym, side, collateral, lev }) => { const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
+      quote: ({ sym, side, collateral, lev }) => { const md = mode.get(); const a = perpAddr(sym, md); if (a) noteQuote({ kind: "perpOpen", perp: a, mode: md }); const p = fxPerp(sym); return perpQuote({ yesMark: markOf(sym), side, collateral, lev, moment: p.moment, borrowPerHour: borrow.get(sym) ?? p.borrowPerHour }); },
       async open({ sym, side, collateral, lev, mode: md }) {
         await ready;
         const a = perpAddr(sym, md);
@@ -520,7 +970,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         addPosition(position); afterTx();
         return receipt(tx, position);
       },
-      pnl(pos, mark) { const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
+      pnl(pos, mark) { if (pos.status === "open" && positionById(pos.id)) noteQuote({ kind: "perpClose", position: pos.id, mode: pos.mode }); const p = fxPerp(pos.sym!); return perpPnl({ side: pos.side as "LONG" | "SHORT", entryYes: pos.entry, markYes: mark ?? markOf(pos.sym!), collateral: pos.size, lev: pos.lev ?? 1, moment: p.moment }); },
       async close(id) {
         const pos = positionById(id);
         if (!pos) throw new Error("No such position");
@@ -528,7 +978,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const out = round(ui(pos.mode, tx.out), pos.mode);
         const pnl = round(out - pos.size, pos.mode);
         updatePosition(id, { status: "closed", payout: out }); afterTx();
-        return { pnl };
+        return { pnl, ...(tx.unwrapped === false ? { note: UNWRAP_NOTE } : {}) };
       },
     },
 
@@ -541,19 +991,172 @@ export function createSolanaServices(d: SolanaDeps): Services {
           // Supply, holders and top holders live in the DBC pool, which the indexer does not follow: it serves
           // them only where meta was published; otherwise the coin shows no holder numbers rather than samples.
           if (row?.supply) supply.set(c.sym, row.supply);
-          void quiet(refreshHeld(c.sym, md));
-          return { ...c, supply: supply.get(c.sym)!, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
+          void quiet(refreshHeld(c.sym, md)); void quiet(refreshSupply(c.sym, md));
+          // Votes and the fund come from onair_coins, never from the sample fixtures (nothing sample on chain)
+          void quiet(refreshGov(c.sym, md));
+          const gov = govOf(c.sym, md);
+          const live = gov?.funds.find((f) => f.chain?.status === "raising" || f.chain?.status === "funded") ?? gov?.funds[0];
+          const { fund: _fund, ...rest } = c;
+          return { ...rest, votes: gov?.votes ?? [], ...(live ? { fund: live } : {}), supply: supply.get(c.sym) ?? 0, holders: row?.holders ?? 0, change24h: row?.change24h ?? 0, topHolders: row?.topHolders?.length ? row.topHolders : [] };
         });
       },
-      price: (sym) => base.coins.curvePrice(supply.get(sym) ?? 1),
-      curvePrice: (s) => base.coins.curvePrice(s),
-      quote: (sym, s) => base.coins.quote(sym, s),
-      sellQuote: (sym, t) => base.coins.sellQuote(sym, t),
+      price: (sym) => curvePrice(supply.get(sym) ?? 1),
+      curvePrice: (s) => curvePrice(s),
+      // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
+      quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },
+      sellQuote: (sym, t) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && t > 0) noteQuote({ kind: "coinSell", mint, amount: BigInt(Math.floor(t * 10 ** COIN_DECIMALS)), mode: md }); return coinSellQuote(sym, t); },
       held: (sym, md) => held.get(`${sym}:${md}`) ?? 0,
+      async castVote({ sym, voteId, option, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.castCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        // The whole holding goes on the side: weight is what a holder carries, and the tokens come back when the vote ends
+        const have = await refreshHeld(sym, md);
+        const base = BigInt(Math.floor(have * 10 ** COIN_DECIMALS));
+        if (base <= 0n) throw new Error(`Hold some $${sym} to vote`);
+        const tx = await port.castCoinVote({ mint, vote: voteId, option, amount: base });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature, locked: have };
+      },
+      async settleVote({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.executeCoinVote || !port.unlockCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain) throw new Error("This vote is not on chain");
+        // an ended vote is settled first (anyone may), then the wallet's own lock is released
+        const tx = v.chain.open ? await port.executeCoinVote({ mint, vote: voteId }) : v.chain.mine?.canUnlock ? await port.unlockCoinVote({ mint, vote: voteId }) : undefined;
+        if (!tx) throw new Error("Nothing to settle on this vote yet");
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async backFund({ sym, fundId, amount, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.contributeToFund) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canBack) throw new Error("This challenge is closed");
+        const tx = await port.contributeToFund({ mint, fund: fundId, amount: toBase(md, toUnit(amount, md)), mode: md });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async refundFund({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.refundFund) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canRefund) throw new Error("Nothing to refund on this challenge");
+        const tx = await port.refundFund({ mint, fund: fundId });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature, refunded: f.chain.mine ?? 0 };
+      },
+      async proposeRelease({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.proposeCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = (await port.coinFunds!({ mint, owner: port.owner() })).find((x) => x.address === fundId);
+        if (!f) throw new Error("This challenge is not on chain");
+        const lim = await port.coinVoteLimits?.();
+        const want = 24 * 3600;
+        const secs = lim ? Math.min(Math.max(want, lim.min), lim.max) : want;
+        // the vote names its fund as the target and the milestone index as the param; its question is the fund's own title
+        const hash = f.titleHash.match(/../g)!.map((h) => parseInt(h, 16));
+        const r = await port.proposeCoinVote({ mint, action: VOTE_ACTION.RELEASE_MILESTONE, questionHash: Uint8Array.from(hash), durationSecs: secs, target: fundId, param: f.nextMilestone });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: r.signature, vote: r.vote };
+      },
+      async releaseMilestone({ sym, fundId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.releaseFundMilestone) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        const rel = f.chain?.release;
+        if (!rel?.canRelease) throw new Error(rel?.open ? "The release vote is still open" : "No release vote to settle yet");
+        // an ended vote is executed first (anyone may), then the milestone settles with it
+        const v = govOf(sym, md)?.votes.find((x) => x.id === rel.vote);
+        if (v?.chain?.open && port.executeCoinVote) await port.executeCoinVote({ mint, vote: rel.vote });
+        const tx = await port.releaseFundMilestone({ mint, fund: fundId, vote: rel.vote });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async backerVote({ sym, fundId, approve, mode: md }) {
+        await ready;
+        if (!coinMint(sym, md) || !port.voteFundMilestone) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const f = fundOf(sym, md, fundId);
+        if (!f.chain?.canBackerVote) throw new Error("You can weigh in once the challenge is funded and closed, as a backer");
+        const tx = await port.voteFundMilestone({ fund: fundId, approve });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async vetoVote({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.vetoCoinVote) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain?.spend?.canVeto) throw new Error("This vote cannot be vetoed now");
+        // The stake: enough to cancel the spend (twice the staked weight above the yes tally) and never below the 1% floor, within what the wallet holds.
+        const me = port.owner() ?? "";
+        const raw = (await port.coinVotes!({ mint, owner: me })).find((x) => x.address === voteId);
+        if (!raw) throw new Error("This vote is not on chain");
+        const have = (await port.coinBaseBalance?.({ mint, owner: me })) ?? 0n;
+        const floor = raw.vetoFloor ?? 0n;
+        const needed = raw.vetoNeeded ?? 0n;
+        const want = needed > floor ? needed : floor;
+        const amount = want > have ? have : want;
+        if (amount < floor || amount === 0n) throw new Error("A veto needs at least 1% of the coin's circulating supply in your wallet");
+        const tx = await port.vetoCoinVote({ mint, vote: voteId, amount });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async releaseVeto({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.releaseCoinVeto) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const v = govOf(sym, md)?.votes.find((x) => x.id === voteId);
+        if (!v?.chain?.spend?.canReleaseVeto) throw new Error("Your veto stake is still locked");
+        const tx = await port.releaseCoinVeto({ mint, vote: voteId });
+        await refreshGov(sym, md, true); await refreshHeld(sym, md); afterTx();
+        return { tx: tx.signature };
+      },
+      async payoutSpend({ sym, voteId, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint || !port.payCoinSpend || !port.coinVotes) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const raw = (await port.coinVotes({ mint, owner: port.owner() })).find((x) => x.address === voteId);
+        if (!raw) throw new Error("This vote is not on chain");
+        if (raw.status !== VOTE_STATUS.PASSED || raw.consumed) throw new Error("This vote has nothing to pay out");
+        const tx = await port.payCoinSpend({ mint, vote: voteId, kind: raw.action === VOTE_ACTION.HOLDER_BASE_SPEND ? "base" : "fund" });
+        await refreshGov(sym, md, true); afterTx();
+        return { tx: tx.signature };
+      },
+      async claimFees({ sym, kind, mode: md }) {
+        await ready;
+        const mint = coinMint(sym, md);
+        if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        await ensureOwner();
+        const tx = kind === "creation" ? await port.claimCoinFees?.({ mint, kind }) : await port.claimCoinPartner?.({ mint, kind });
+        if (!tx) throw new Error(`$${sym} is not on chain in this mode`);
+        afterTx();
+        return { tx: tx.signature };
+      },
+      async funds(sym, md) { await ready; await refreshGov(sym, md, true).catch(() => undefined); return (govOf(sym, md)?.funds ?? []) as never; },
+      async screening(sym, md) { await ready; const status = await recheckCoin(sym, md); return status ? { status } : undefined; },
       async buy({ sym, sol: amt, mode: md }) {
         await ready;
         const mint = coinMint(sym, md);
         if (!mint) throw new Error(`$${sym} is not on chain in this mode`);
+        // The screening judged one set of bytes; if the host now serves others the coin is not what was screened (RT-C-11)
+        if ((await recheckCoin(sym, md)) === "changed") throw new Error(`$${sym}'s page changed after it was screened, so buying is paused until it is screened again`);
         await ensureOwner();
         const tx = await port.coinBuy({ mint, amount: toBase(md, toUnit(amt, md)), mode: md });
         const tokens = Number(tx.tokens) / 10 ** COIN_DECIMALS;
@@ -577,7 +1180,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
           updatePosition(p.id, take >= p.size ? { size: 0, status: "closed" } : { size: p.size - take });
         }
         afterTx();
-        return { sol: fromUnit(ui(md, tx.out), md), tx: tx.signature };
+        return { sol: fromUnit(ui(md, tx.out), md), tx: tx.signature, ...(tx.unwrapped === false ? { note: UNWRAP_NOTE } : {}) };
       },
     },
 
@@ -607,6 +1210,34 @@ export function createSolanaServices(d: SolanaDeps): Services {
       },
       subscribeLog(cb) { const off = vlogHub.on(cb); void quiet(pollVaultLog()); const t = setInterval(() => void quiet(pollVaultLog()), pollMs + 2000); return () => { off(); clearInterval(t); }; },
       log: () => vlog,
+      async mine(id, md) {
+        await ready;
+        const kind = catalog.vaults.find((c) => c.id === id)?.kind; const owner = port.owner();
+        if (kind == null || !owner) return { shares: 0, requests: [] };
+        const [shares, reqs, nav] = await Promise.all([port.vaultShares({ kind, mode: md, owner }), port.vaultRequests(owner), port.vaultNav?.({ kind, mode: md }).catch(() => undefined)]);
+        // What a share is worth is the vault's NAV over its share supply (the program's own rounding), so the number matches what a withdraw pays
+        const worth = (s: bigint) => (nav ? ui(md, math.assetsForShares(s, nav.shares, nav.assets)) : undefined);
+        return { shares: ui(md, shares), ...(nav ? { value: worth(shares) } : {}), requests: reqs.filter((r) => r.kind === kind && r.mode === md).map((r) => ({ id: r.address, shares: ui(md, r.shares), ...(nav ? { value: worth(r.shares) } : {}), readyAt: r.readyAt * 1000 })) };
+      },
+      async requestWithdraw({ id, mode: md, fraction }) {
+        await ready;
+        const kind = catalog.vaults.find((c) => c.id === id)?.kind; const owner = await ensureOwner();
+        if (kind == null) throw new Error("This vault is not on chain");
+        const have = await port.vaultShares({ kind, mode: md, owner });
+        const shares = fraction >= 1 ? have : (have * BigInt(Math.round(fraction * 10_000))) / 10_000n;
+        if (shares <= 0n) throw new Error("You hold no shares of this vault");
+        const tx = await port.vaultRequestWithdraw({ kind, mode: md, shares });
+        afterTx();
+        return { tx: tx.signature };
+      },
+      async cancelWithdraw({ id, mode: md, request }) {
+        await ready;
+        const kind = catalog.vaults.find((c) => c.id === id)?.kind; await ensureOwner();
+        if (kind == null) throw new Error("This vault is not on chain");
+        const tx = await port.vaultCancelWithdraw({ kind, mode: md, request });
+        afterTx();
+        return { tx: tx.signature };
+      },
     },
 
     proof: {
@@ -622,7 +1253,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         const final = !!v && v.status === VERDICT_STATUS.FINAL;
         const inDispute = !!v && (v.status === VERDICT_STATUS.DISPUTED || (v.status === VERDICT_STATUS.PROVISIONAL && now() < v.disputeEndsAt * 1000));
         // Wave 1g: a review panel without a majority of all its seats ends VOID PROVISIONAL (still disputable).
-        const voided = !!v && v.outcome === OUTCOME.VOID;
+        const voided = verdictIn && v!.outcome === OUTCOME.VOID;
         const voidProvisional = voided && v!.status === VERDICT_STATUS.PROVISIONAL;
         const step = (key: string, label: string, detail: string, state: ProofStep["state"]): ProofStep => ({ key, label, detail, state });
         const steps: ProofStep[] = [
@@ -633,8 +1264,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
           step("dispute", "Dispute window", v?.disputeEndsAt ? "10 min, bond-backed" : "Opens with the verdict", final ? "done" : inDispute ? "active" : "todo"),
           step("paid", "Paid out", "Claimed to winners' wallets", call && call.phase === CALL_PHASE.SETTLED ? "done" : "todo"),
         ];
+        const side = verdictIn && !voided ? sideOf(v!.outcome) : undefined;
         const out: Proof = {
-          callId, question: live?.question ?? "", outcome: sideOf(v?.outcome ?? 0) ?? live?.outcome ?? "YES", confidence: v ? v.confidenceBps / 100 || 100 : 0, grade,
+          // No verdict yet: no outcome and no confidence (the sheet says Pending), never a default YES.
+          callId, question: live?.question ?? "", outcome: side ?? (call && call.phase === CALL_PHASE.SETTLED ? sideOf(call.outcome) : undefined), confidence: verdictIn ? (grade === "M" ? v!.confidenceBps / 100 : 100) : 0, grade, verdictIn,
           steps, frames: [], resolvers: ix?.resolvers ?? [],
           feedSig: ix?.feedSig ?? undefined,
           root: { kind: s?.kind === "house" ? "checkpoint" : "frame", hash: fr?.root ?? v?.evidenceRoot ?? "" },
@@ -643,11 +1276,16 @@ export function createSolanaServices(d: SolanaDeps): Services {
         };
         return out;
       },
+      async recent(limit) {
+        await ready; const md = mode.get();
+        const rows = await Promise.all(catalog.streams.map(async (s) => { const a = s[md]; return a ? ((await indexer.calls(a, limit)) ?? []) : []; }));
+        return rows.flat().filter((c) => c.status === "resolved").sort((a, b) => b.watchEndsAt - a.watchEndsAt).slice(0, limit).map((c) => ({ id: c.id, question: c.question, outcome: c.voided ? undefined : c.outcome, voided: c.voided }));
+      },
       async verifyClip(callId) {
         const reg = calls.get(callId);
         if (!reg) return { ok: false, checked: 0, total: 0, detail: "This call is not on chain" };
         const grade = fxStreams.find((x) => x.id === reg.streamId)?.grade ?? "M";
-        return runVerifyClip({ subject: reg.address, grade, port, proofUrl: d.proofUrl, fetch: d.fetch });
+        return runVerifyClip({ subject: reg.address, grade, port, proofUrl: d.proofUrl, fetch: d.fetch, feedKey: await feedKeyOf(reg.stream) });
       },
     },
 
@@ -662,15 +1300,28 @@ export function createSolanaServices(d: SolanaDeps): Services {
           return { name: r.wallet === owner ? "you" : shortAddr(r.wallet), tier: tierOf(r.votesCorrect), stake: sol("play", r.stake), accuracy: votes ? +((100 * r.votesCorrect) / votes).toFixed(1) : 100, votes, you: r.wallet === owner, status: r.onPanel ? "panel" : "active" };
         });
       },
-      async disputes() {
-        const ix = await indexer.disputes();
-        const stat = (s: number): Dispute["status"] => (s === DISPUTE_STATUS.OPEN ? "open" : s === DISPUTE_STATUS.OVERTURNED ? "upheld" : "rejected");
-        if (ix) return ix.map((x) => ({ ...x, callId: [...calls.entries()].find(([, c]) => c.address === x.callId)?.[0] ?? shortAddr(x.callId) }));
-        return (await port.disputes()).map((x) => ({ id: x.address, callId: [...calls.entries()].find(([, c]) => c.address === x.subject)?.[0] ?? shortAddr(x.subject ?? x.verdict), question: "", bond: sol(x.mode, x.bond), opener: x.disputer === port.owner() ? "you" : shortAddr(x.disputer), status: stat(x.status), endsAt: (x.openedAt + 600) * 1000, votes: { uphold: 0, reject: 0 }, panel: 11, marketSubject: x.marketSubject }));
-      },
+      disputes: async () => withRefunds(await disputesRaw()),
       subscribe: (cb) => resHub.on(cb),
-      requirements: (md) => ({ stake: md === "play" ? 10000 : 100, tier: "Silver", yourTier: "Silver" }),
-      async join() { await ensureOwner(); const tx = await port.stakeResolver(); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      // onair_proof: the stake is ProofConfig.resolver_stake in PTS in both modes, and the tier comes from the profile's rep.
+      requirements: (md) => ({ stake: md === "real" ? realProofStake : proofStake, tier: "Silver", yourTier: yourTier }),
+      async join({ mode: md }) { await ensureOwner(); const tx = await port.stakeResolver(md); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async self() {
+        const owner = port.owner(); if (!owner || !port.resolverSelf) return undefined;
+        const md = mode.get(); const r = await port.resolverSelf(owner, md); if (!r) return undefined;
+        return { stake: ui(md, r.stake), ...(r.exitRequestedAt ? { exitRequestedAt: r.exitRequestedAt * 1000, exitReadyAt: (r.exitRequestedAt + RESOLVER_EXIT_DELAY_SECS) * 1000 } : {}) };
+      },
+      async requestExit() { await ensureOwner(); if (!port.requestUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.requestUnstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async unstake() { await ensureOwner(); if (!port.unstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.unstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async cancelExit() { await ensureOwner(); if (!port.cancelUnstakeResolver) throw new Error("Resolver exit is not available here"); const tx = await port.cancelUnstakeResolver(mode.get()); resHub.emit(); afterTx(); return { tx: tx.signature }; },
+      async claimRefund({ disputeId }) {
+        await ensureOwner();
+        if (!port.claimDisputeRefund) throw new Error("Dispute refunds are not available here");
+        const owed = (await port.refundsDue?.(port.owner()!))?.find((x) => x.dispute === disputeId);
+        if (!owed) throw new Error("Nothing is waiting for you on this dispute");
+        const tx = await port.claimDisputeRefund({ verdict: owed.verdict });
+        resHub.emit(); afterTx();
+        return { tx: tx.signature };
+      },
       disputeBond(callId) { const c = calls.get(callId)?.live; return disputeBond(c ? c.yesPool + c.noPool : 0); },
       async openDispute({ callId }) {
         const reg = calls.get(callId);
@@ -711,10 +1362,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     },
 
     shows: d.studio?.shows ?? base.shows,
-    house: solanaHouse({
-      feed: d.feed, base: base.house, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "localnet", fetch: d.fetch as typeof fetch | undefined,
-      resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
-    }),
+    house: houseSvc,
 
     wallet: {
       get: () => wallet,
@@ -728,7 +1376,29 @@ export function createSolanaServices(d: SolanaDeps): Services {
         setWallet({ eligible: true });
         return true;
       },
-      connect: async () => { const a = await ensureOwner(); await refreshWallet(); return a; },
+      connect: async () => {
+        const was = port.owner();
+        const a = await ensureOwner(); await refreshWallet();
+        // The user just clicked Connect: the one moment a wallet that would pop up may be asked to start the follows session (live pings and a follow list from another
+        // device need it; a page load never asks). Once per page and wallet; a refusal is final for this page, a returning tab reuses its stored token instead.
+        if (!was && !port.canSignSilently() && followSyncTried !== a) { followSyncTried = a; void startFollowSession(a, false).catch(() => undefined); }
+        return a;
+      },
+      async withdraw({ mode: md }) {
+        await ensureOwner();
+        const tx = await port.withdraw({ mode: md });
+        await refreshWallet();
+        return { tx: tx.signature, amount: round(ui(md, tx.amount), md) };
+      },
+      async claimDue() {
+        const owner = await ensureOwner();
+        let claimed = 0;
+        for (const call of [...dueWins]) { await port.claim({ call, owner }); dueWins.delete(call); claimTries.set(call, 3); claimed++; }
+        for (const [k, x] of [...dueDisputes]) { await (x.ride ? port.claimRideDisputePayout({ ride: x.ride, call: x.call, owner }) : port.claimDisputePayout({ call: x.call, owner })); dueDisputes.delete(k); claimed++; }
+        setWallet({ claimable: { wins: dueWins.size, disputes: dueDisputes.size } });
+        await refreshWallet();
+        return { claimed };
+      },
     },
   };
 

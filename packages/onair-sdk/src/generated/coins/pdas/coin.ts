@@ -25,7 +25,7 @@ export async function findCoinPda(
 ): Promise<ProgramDerivedAddress> {
   const {
     programAddress:
-      programAddressInput = "FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs" as Address<"FTiL7WV93NzSFM349kHjLKcaJHYhXFkWMMuhEvsN2GGs">,
+      programAddressInput = "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW" as Address<"2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW">,
   } = config;
   const programAddress =
     typeof programAddressInput === "string"

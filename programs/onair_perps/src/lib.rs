@@ -14,7 +14,7 @@ use anchor_lang::prelude::*;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, Transfer};
 use onair_math::perps::{self as pm, Side};
 
-declare_id!("52pbpMUrjqWiWYCgEjqp5MkVEA2N8NCuza6UKVm7pBPH");
+declare_id!("D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC");
 
 use onair_core::Config as CoreConfig;
 use onair_markets::pm_amm::accounts::Market as PmMarket;
@@ -26,6 +26,9 @@ pub mod seeds {
     pub const MARKET: &[u8] = b"perp";
     pub const ESCROW: &[u8] = b"escrow";
     pub const POSITION: &[u8] = b"position";
+    /// ZR5 (L1): `[DELISTED, market_link]`, a 1-byte marker the admin's `delist_market` leaves behind: from then on only the
+    /// Onair admin may list that market again (a creator that was delisted cannot re-squat the slot first).
+    pub const DELISTED: &[u8] = b"delisted";
 }
 
 pub mod kind {
@@ -57,6 +60,11 @@ pub const RING_LEN: usize = 256;
 pub const BUCKETS: usize = 32;
 pub const TWAP_WINDOW_SECS: u32 = 15;
 pub const MAX_STALENESS_SECS: u32 = 30;
+/// Audit PMP-3: `open` and `close` trade only at a mark at most this old (clients bundle `poke_mark` in front of
+/// them), so a pool that moved against the trader cannot be ignored for up to `MAX_STALENESS_SECS`.
+pub const TRADE_MAX_AGE_SECS: i64 = 5;
+/// Audit PMP-6: entries kept per side of the persistent knock-out evidence (see `PerpMarket::lows`).
+pub const EXTREMES: usize = 32;
 pub const BUCKET_SECS: u32 = 30;
 /// Opens stop this long before the scheduled cut (close-only near the end).
 pub const CLOSE_ONLY_SECS: u32 = 60;
@@ -71,9 +79,13 @@ pub const CUT_GAP_DIVISOR: i64 = 4;
 /// Wave 1h: the settlement mark averages this long before the cut (eight 15 s windows), from samples clamped to
 /// within `MAX_SPOT_STEP_PPM` of the mark one window earlier, so moving it means holding a pushed pool for minutes.
 pub const CUT_TWAP_SECS: u32 = 120;
-/// Wave 1h: after this long past the cut, settle_cut takes a partial-weight average (any weight) so one missed
-/// poke never strands a perp.
-pub const CUT_GRACE_SECS: i64 = 3_600;
+/// Wave 1h / P2-07: after this long past the cut, settle_cut takes a partial-weight average (at least
+/// `CUT_MIN_PARTIAL_SECS` of the TWAP window) so one missed poke never strands a perp or delays it by more than 5 minutes.
+pub const CUT_GRACE_SECS: i64 = 300;
+/// P2-07: the least TWAP weight a post-grace settle_cut accepts (seconds of the `CUT_TWAP_SECS` window).
+pub const CUT_MIN_PARTIAL_SECS: u64 = 60;
+/// P2-05: one perp market may hold at most this share (bps) of the Tempo allowance's `max_outstanding` as reserve.
+pub const PER_MARKET_DRAW_BPS: u64 = 2_500;
 /// Wave 1h: open notional per side is capped at this share (bps) of the pm-AMM pool's depth at the cut
 /// (L0 x sqrt(end - cut), in collateral units), scaled by the side's entry price (`oi_fits`). Measured on the real
 /// pm-AMM (pool fees about 2% each way): holding a push that moves the cut mark costs more than it gains on any
@@ -97,6 +109,25 @@ pub fn oi_cap_for(l_zero_bits: u128, end_ts: i64, cut_ts: i64) -> u64 {
     (depth.saturating_mul(OI_CAP_BPS as u128) / 10_000).min(u64::MAX as u128) as u64
 }
 
+/// RT-B-3: the part of the pool depth that is the Oracle's own: `l_zero` x (Oracle LP shares / all LP shares), read
+/// from the market authority's pm-AMM LpPosition. Anyone can add liquidity to a pm-AMM before a perp is listed and
+/// take it out after positions opened, so the cap is sized from the Oracle's share alone. Rounds down.
+pub fn oracle_l_zero(pmk: &PmMarket, oracle_lp_shares: u128) -> u128 {
+    let total = pmk.total_lp_shares;
+    if total == 0 || oracle_lp_shares == 0 {
+        return 0;
+    }
+    let share = oracle_lp_shares.min(total);
+    // ratio in ppm without overflowing u128: scale both down until the total fits 64 bits
+    let (mut s, mut t) = (share, total);
+    while t > u64::MAX as u128 {
+        s >>= 1;
+        t >>= 1;
+    }
+    let ppm = s * 1_000_000 / t.max(1);
+    (pmk.l_zero / 1_000_000).saturating_mul(ppm)
+}
+
 /// Wave 1h: a side's open notional fits the cap at the current entry. The gain from a mark move is the move over
 /// the entry price of the side (YES price for longs, NO price for shorts), so the cap shrinks with it and a 50%
 /// price is the most a side may carry.
@@ -111,6 +142,26 @@ pub fn oi_fits(side_oi: u64, oi_cap: u64, side: Side, entry: u64) -> bool {
 /// Latest cut a perp listed at `now` on a market ending at `end_ts` may use (wave 1h).
 pub fn latest_cut(now: i64, end_ts: i64) -> i64 {
     end_ts.saturating_sub(MIN_CUT_GAP_SECS.max(end_ts.saturating_sub(now) / CUT_GAP_DIVISOR))
+}
+/// Audit PMP-4: pm-AMM's spot price in ppm now. The stored reserves are valid for `end_ts - last_accrual_ts` (pm-AMM
+/// rescales them at constant price whenever it accrues, and nothing here cranks accrue), so the price is read at
+/// that time base: exactly what pm-AMM's own accrue would leave, without a CPI.
+pub fn live_spot_ppm(pmk: &PmMarket, now: i64) -> Option<u64> {
+    let from = if pmk.last_accrual_ts <= 0 { now } else { pmk.last_accrual_ts.min(now) };
+    let secs = pmk.end_ts.checked_sub(from)?;
+    if secs <= 0 {
+        return None;
+    }
+    pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, secs as u64)
+}
+
+/// Audit PMP-2: the cap only ever ratchets down to what the pool's live depth supports (third parties can
+/// withdraw liquidity at any time).
+fn ratchet_cap(m: &mut PerpMarket, pmk: &PmMarket) {
+    let live = oi_cap_for(pmk.l_zero, pmk.end_ts, m.cut_ts);
+    if live < m.oi_cap {
+        m.oi_cap = live;
+    }
 }
 const NATIVE_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
@@ -133,7 +184,57 @@ pub struct MarkBucket {
     pub max: u32,
 }
 
-/// One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 5 KB).
+/// Audit PMP-6: one step of a monotone staircase of recorded marks (see `PerpMarket::lows`).
+#[zero_copy]
+#[derive(Default, Debug)]
+pub struct Extreme {
+    pub ts: i64,
+    pub mark: u32,
+    pub _pad: u32,
+}
+
+/// Insert `(ts, mark)` into a monotone staircase: `low` keeps rising marks (the running minimum since each entry's
+/// time), else falling marks (the running maximum). Dominated entries are dropped. When full, the entry whose loss
+/// costs the least evidence is dropped: the one whose mark is closest to its successor's (the new mark counts as the
+/// last successor). Timestamps are NEVER moved (RT-B-2: the old merge re-stamped the surviving extreme with its
+/// successor's time, so an old dip drifted forward and knocked out positions opened after it). Dropping entry `i`
+/// only changes the answer for positions opened in (ts[i-1], ts[i]], and only by the gap between the two marks, in
+/// the trader's favour (never a false knock-out). Returns that gap (0 when nothing was dropped for room).
+fn push_extreme(arr: &mut [Extreme; EXTREMES], len: &mut u32, ts: i64, mark: u32, low: bool) -> u32 {
+    let mut n = *len as usize;
+    while n > 0 && (if low { arr[n - 1].mark >= mark } else { arr[n - 1].mark <= mark }) {
+        n -= 1;
+    }
+    let mut cost = 0u32;
+    if n == EXTREMES {
+        let gap = |a: u32, b: u32| if low { b.saturating_sub(a) } else { a.saturating_sub(b) };
+        let mut best = 0usize;
+        let mut best_gap = u32::MAX;
+        for i in 0..n {
+            let next = if i + 1 < n { arr[i + 1].mark } else { mark };
+            let g = gap(arr[i].mark, next);
+            if g <= best_gap {
+                best_gap = g;
+                best = i;
+            }
+        }
+        for i in best..n - 1 {
+            arr[i] = arr[i + 1];
+        }
+        n -= 1;
+        cost = best_gap;
+    }
+    arr[n] = Extreme { ts, mark, _pad: 0 };
+    *len = (n + 1) as u32;
+    cost
+}
+
+/// The extreme mark recorded at or after `since` (the first staircase entry that old), if any.
+fn extreme_since(arr: &[Extreme; EXTREMES], len: u32, since: i64) -> Option<u32> {
+    arr[..len as usize].iter().find(|e| e.ts >= since).map(|e| e.mark)
+}
+
+/// One per perp. PDA seeds: [MARKET, market_link]. Zero-copy (about 6 KB).
 #[account(zero_copy)]
 pub struct PerpMarket {
     pub keeper: Pubkey,
@@ -182,6 +283,13 @@ pub struct PerpMarket {
     pub oi_cap: u64,
     pub ring: [MarkSample; RING_LEN],
     pub buckets: [MarkBucket; BUCKETS],
+    /// Audit PMP-6 (appended): knock-out evidence that outlives the ring and the buckets. `lows` is a staircase of
+    /// rising marks (entry i is the lowest mark recorded from its time on), `highs` of falling marks; every poke
+    /// feeds both. A long was knocked if the lowest mark since it opened reached its trigger, a short the highest.
+    pub lows: [Extreme; EXTREMES],
+    pub highs: [Extreme; EXTREMES],
+    pub lows_len: u32,
+    pub highs_len: u32,
 }
 
 impl PerpMarket {
@@ -275,12 +383,24 @@ impl PerpMarket {
             b.min = b.min.min(mark);
             b.max = b.max.max(mark);
         }
+        let _ = push_extreme(&mut self.lows, &mut self.lows_len, now, mark, true);
+        let _ = push_extreme(&mut self.highs, &mut self.highs_len, now, mark, false);
         self.last_mark = mark as u64;
         self.last_mark_ts = now;
     }
 
     /// Mark-history evidence that `ko_yes` was reached at or after `since`.
     pub fn crossed_since(&self, side: Side, ko_yes: u64, since: i64) -> bool {
+        // Audit PMP-6: the persistent staircase first (it outlives the ring and the buckets).
+        let ext = match side {
+            Side::Long => extreme_since(&self.lows, self.lows_len, since),
+            Side::Short => extreme_since(&self.highs, self.highs_len, since),
+        };
+        if let Some(e) = ext {
+            if pm::is_knocked(side, ko_yes, e as u64) {
+                return true;
+            }
+        }
         for s in self.newest_first() {
             if s.ts < since {
                 break;
@@ -296,11 +416,20 @@ impl PerpMarket {
 
     /// A fresh mark that also covers its whole window: what opens trade at.
     fn warm_mark(&self, now: i64) -> Result<u64> {
-        let mark = self.fresh_mark(now)?;
+        let mark = self.trade_mark(now)?;
         require!(!self.lagging(), PerpsError::MarkLagging);
         let need = (self.twap_window_secs as u64).max(pm::MIN_MARK_WEIGHT_SECS);
         require!(self.mark_weight_secs as u64 >= need, PerpsError::MarkWarmingUp);
         Ok(mark)
+    }
+
+    /// Audit PMP-3: the mark a trade (open or close) prices at must be at most `TRADE_MAX_AGE_SECS` old.
+    fn trade_mark(&self, now: i64) -> Result<u64> {
+        require!(
+            self.last_mark_ts > 0 && now - self.last_mark_ts <= TRADE_MAX_AGE_SECS.min(self.max_staleness_secs as i64),
+            PerpsError::StaleMark
+        );
+        Ok(self.last_mark)
     }
 
     fn fresh_mark(&self, now: i64) -> Result<u64> {
@@ -349,6 +478,13 @@ pub struct CreatePerpArgs {
     pub borrow_bps_hour: u16,
 }
 
+#[event]
+pub struct PerpMarketDelisted {
+    pub perp: Pubkey,
+    pub market_link: Pubkey,
+    /// ZR5 (M1): stray tokens somebody sent to the escrow to block this, swept to the admin's `dust_to` before the escrow closed.
+    pub swept: u64,
+}
 #[event]
 pub struct PerpMarketCreated {
     pub perp: Pubkey,
@@ -484,6 +620,20 @@ pub enum PerpsError {
     MarkLagging,
     #[msg("open interest on this side is at its cap for the pool's depth")]
     OpenInterestCap,
+    #[msg("this market already holds its share of the Tempo allowance; try a smaller position or wait for exits")]
+    MarketDrawCap,
+    #[msg("a creator may list a perp only on a market it funded itself (the Onair admin lists the others)")]
+    CreatorNotFunded,
+    #[msg("a creator lists a continuous or moment perp with the standard borrow fee; house channels are listed by the Onair admin")]
+    CreatorPerpTerms,
+    #[msg("the market is not open")]
+    MarketNotOpen,
+    #[msg("only a perp nobody has traded can be delisted")]
+    PerpInUse,
+    #[msg("this market was delisted by the Onair admin: only the admin may list it again")]
+    RelistLocked,
+    #[msg("the dust sweep account must be a token account of the escrow's mint, not the escrow itself")]
+    BadSweepAccount,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -614,13 +764,58 @@ fn settle_latched(x: &ExitAccounts, m: &mut PerpMarket, p: &PerpPosition) -> Res
     finish_exit(x, m, p, s, reason, mark)
 }
 
+fn close_inner(ctx: Context<Exit>, min_payout: u64) -> Result<()> {
+        require_keys_eq!(ctx.accounts.signer.key(), ctx.accounts.position.owner, PerpsError::NotOwner);
+        let now = Clock::get()?.unix_timestamp;
+        let p: PerpPosition = (**ctx.accounts.position).clone();
+        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
+        let mut m = ctx.accounts.perp_market.load_mut()?;
+        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        require!(now < m.cut_ts, PerpsError::PastCut);
+        let mark = m.trade_mark(now)?;
+        // Wave 1h: no close at a mark that is still catching up with the pool (either way).
+        require!(!m.lagging(), PerpsError::MarkLagging);
+        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
+        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
+        let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
+        let reason = if s.knocked { exit::KNOCKOUT } else { exit::CLOSE };
+        require!(s.payout >= min_payout, PerpsError::Slippage);
+        finish_exit(&x, &mut m, &p, s, reason, mark)
+}
+
 #[program]
 pub mod onair_perps {
     use super::*;
 
-    /// Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets.
+    /// The Onair admin lists a perp on a pm-AMM market linked by onair_markets (any terms). Fin-chain: the market's
+    /// own creator may list one too, on a market it funded itself (`creator_deposits > 0`; admin-funded and house
+    /// markets stay admin-listed), while the market is open, with the standard terms (not a house channel, the
+    /// default borrow fee; the keeper is the creator, who has no house freeze). Everything that bounds the Tempo
+    /// exposure applies unchanged: the per-market 25% reserve cap (P2-05), the allowance's `max_per_draw`, the open
+    /// interest cap sized from the Oracle LP's depth (RT-B-3) and the cut gap; the creator's bond already carries
+    /// the market's liquidity as exposure (onair_markets deposit_liquidity). The creator pays the rent.
     pub fn create_market(ctx: Context<CreatePerpMarket>, args: CreatePerpArgs) -> Result<()> {
+        let mut args = args;
         let now = Clock::get()?.unix_timestamp;
+        if ctx.accounts.admin.key() != ctx.accounts.core_config.admin {
+            let link = &ctx.accounts.market_link;
+            require!(link.creator_deposits > 0 && link.lp_deposited > 0, PerpsError::CreatorNotFunded);
+            // ZR5 (L1): after an admin delist the slot is admin-only (the marker is a program-owned account the delist created)
+            require!(ctx.accounts.delist_marker.data_is_empty(), PerpsError::RelistLocked);
+            require!(link.status == onair_markets::status::OPEN, PerpsError::MarketNotOpen);
+            require!(!args.is_house && args.borrow_bps_hour == pm::DEFAULT_BORROW_BPS_PER_HOUR, PerpsError::CreatorPerpTerms);
+            args.keeper = link.creator;
+            // R4 (NF-E): a house operator that funded its own market lists a HOUSE perp (keeper = the operator, who signs
+            // freeze_moment under the house guard): it cannot get a creator perp without that guard
+            args.is_house = link.is_house;
+            // R4 (NF-F): the symbol of a creator's perp is the market's own name (first 16 bytes, zero padded), never free text, so
+            // a listing cannot impersonate another market in a UI
+            let mut sym = [0u8; 16];
+            let name = &ctx.accounts.pm_market.name;
+            let n = name.iter().position(|b| *b == 0).unwrap_or(name.len()).min(16);
+            sym[..n].copy_from_slice(&name[..n]);
+            args.sym = sym;
+        }
         let mint = ctx.accounts.mint.key();
         let expected = match args.mode {
             0 => ctx.accounts.core_config.pts_mint,
@@ -634,7 +829,15 @@ pub mod onair_perps {
         require!(link.mode == args.mode, PerpsError::WrongLink);
         require!(args.cut_ts > now && args.cut_ts <= latest_cut(now, link.end_ts), PerpsError::BadCut);
         // Wave 1h: open interest is sized from the pool's depth at the cut; none means no price to trade on.
-        let oi_cap = oi_cap_for(ctx.accounts.pm_market.l_zero, ctx.accounts.pm_market.end_ts, args.cut_ts);
+        let oracle_shares = {
+            let lp = &ctx.accounts.oracle_lp;
+            require!(lp.owner == &onair_markets::pm_amm::ID && !lp.data_is_empty(), PerpsError::WrongLink);
+            let data = lp.try_borrow_data()?;
+            let mut slice: &[u8] = &data;
+            onair_markets::pm_amm::accounts::LpPosition::try_deserialize(&mut slice)?.shares
+        };
+        let oracle_l0 = oracle_l_zero(&ctx.accounts.pm_market, oracle_shares);
+        let oi_cap = oi_cap_for(oracle_l0, ctx.accounts.pm_market.end_ts, args.cut_ts);
         require!(oi_cap > 0, PerpsError::MarkUnavailable);
         let (max_lev, k) = match args.kind {
             kind::CONTINUOUS => (pm::MAX_LEVERAGE, pm::K_CONTINUOUS),
@@ -670,7 +873,7 @@ pub mod onair_perps {
         // averages against it. Opens still wait until the average covers its whole window.
         let pmk = &ctx.accounts.pm_market;
         require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
-        if let Some(spot) = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64) {
+        if let Some(spot) = live_spot_ppm(pmk, now) {
             m.push_spot(now, spot as u32);
             m.record_mark(now, spot as u32);
         }
@@ -690,6 +893,92 @@ pub mod onair_perps {
         Ok(())
     }
 
+    /// R4 (NF-F): the Onair admin delists a perp nobody has traded (so a creator's squatted listing, with its own cut or
+    /// terms, can be replaced by the admin's): never opened (`next_position_id == 0`), no collateral, no positions, no
+    /// reserve, fees or open interest, not settled. ZR5 (M1): tokens a squatter sent to the escrow to block this are no
+    /// position state, so whatever sits in the escrow is swept to the admin's `dust_to` token account (same mint) before the
+    /// escrow closes. The perp and its escrow close and the rent goes to the market's creator wallet. ZR5 (L1): a marker
+    /// (`[DELISTED, market_link]`) is left so only the admin can list the market again.
+    pub fn delist_market(ctx: Context<DelistPerpMarket>) -> Result<()> {
+        {
+            let m = ctx.accounts.perp_market.load()?;
+            require!(
+                m.next_position_id == 0
+                    && m.open_positions == 0
+                    && m.total_collateral == 0
+                    && m.total_reserved == 0
+                    && m.fees_collected == 0
+                    && m.oi_long == 0
+                    && m.oi_short == 0
+                    && m.settle_kind == settle_kind::NONE,
+                PerpsError::PerpInUse
+            );
+        }
+        require!(
+            ctx.accounts.dust_to.mint == ctx.accounts.escrow.mint && ctx.accounts.dust_to.key() != ctx.accounts.escrow.key(),
+            PerpsError::BadSweepAccount
+        );
+        let signer: &[&[&[u8]]] = &[&[quorum_vaults::seeds::GRANTEE_AUTH, &[ctx.bumps.grantee_auth]]];
+        let swept = ctx.accounts.escrow.amount;
+        if swept > 0 {
+            token::transfer(
+                CpiContext::new_with_signer(
+                    ctx.accounts.token_program.key(),
+                    Transfer {
+                        from: ctx.accounts.escrow.to_account_info(),
+                        to: ctx.accounts.dust_to.to_account_info(),
+                        authority: ctx.accounts.grantee_auth.to_account_info(),
+                    },
+                    signer,
+                ),
+                swept,
+            )?;
+        }
+        token::close_account(CpiContext::new_with_signer(
+            ctx.accounts.token_program.key(),
+            token::CloseAccount {
+                account: ctx.accounts.escrow.to_account_info(),
+                destination: ctx.accounts.rent_to.to_account_info(),
+                authority: ctx.accounts.grantee_auth.to_account_info(),
+            },
+            signer,
+        ))?;
+        // the relist lock (L1): create the 1-byte marker unless a previous delist already did
+        let marker = ctx.accounts.delist_marker.to_account_info();
+        if marker.data_is_empty() {
+            let link_key = ctx.accounts.market_link.key();
+            let mseeds: &[&[&[u8]]] = &[&[seeds::DELISTED, link_key.as_ref(), &[ctx.bumps.delist_marker]]];
+            let need = Rent::get()?.minimum_balance(1).saturating_sub(marker.lamports());
+            if need > 0 {
+                anchor_lang::system_program::transfer(
+                    CpiContext::new(
+                        ctx.accounts.system_program.key(),
+                        anchor_lang::system_program::Transfer { from: ctx.accounts.admin.to_account_info(), to: marker.clone() },
+                    ),
+                    need,
+                )?;
+            }
+            anchor_lang::system_program::allocate(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.key(),
+                    anchor_lang::system_program::Allocate { account_to_allocate: marker.clone() },
+                    mseeds,
+                ),
+                1,
+            )?;
+            anchor_lang::system_program::assign(
+                CpiContext::new_with_signer(
+                    ctx.accounts.system_program.key(),
+                    anchor_lang::system_program::Assign { account_to_assign: marker.clone() },
+                    mseeds,
+                ),
+                &crate::ID,
+            )?;
+        }
+        emit!(PerpMarketDelisted { perp: ctx.accounts.perp_market.key(), market_link: ctx.accounts.market_link.key(), swept });
+        Ok(())
+    }
+
     /// Read the pm-AMM pool, record a spot sample and update the 15 s average mark.
     /// Permissionless; clients bundle it in front of open and close. Wave 1g: refused at or after the cut
     /// (`PastCut`); each sample counts for at most 5 s of the 15 s average, so a full-weight mark needs a poke at
@@ -698,10 +987,10 @@ pub mod onair_perps {
         let now = Clock::get()?.unix_timestamp;
         let pmk = &ctx.accounts.pm_market;
         require!(!pmk.resolved && pmk.end_ts > now, PerpsError::MarkUnavailable);
-        let spot = pm::pm_amm_price_ppm(pmk.reserve_yes, pmk.reserve_no, pmk.l_zero, (pmk.end_ts - now) as u64)
-            .ok_or(PerpsError::MarkUnavailable)?;
+        let spot = live_spot_ppm(pmk, now).ok_or(PerpsError::MarkUnavailable)?;
         let mut m = ctx.accounts.perp_market.load_mut()?;
         require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
+        ratchet_cap(&mut m, pmk);
         // Wave 1g: no sample at or after the cut. settle_cut averages the samples taken before it, so nothing
         // done once trading has stopped (close is refused after the cut) can move the settlement mark.
         require!(now < m.cut_ts, PerpsError::PastCut);
@@ -733,6 +1022,12 @@ pub mod onair_perps {
             }
             let q = pm::quote_open(side_e, entry, collateral, leverage, m.gain_cap_k, m.open_fee_bps, m.max_leverage)
                 .map_err(map_quote_err)?;
+            // P2-05: one market cannot reserve more than its share of the allowance and starve the other perps
+            let cap = (ctx.accounts.allowance.max_outstanding as u128) * (PER_MARKET_DRAW_BPS as u128) / 10_000;
+            require!(
+                (m.total_reserved as u128).checked_add(q.reserve as u128).ok_or(PerpsError::Overflow)? <= cap,
+                PerpsError::MarketDrawCap
+            );
             (q, entry, m.next_position_id, m.borrow_bps_hour, m.mode)
         };
 
@@ -794,7 +1089,9 @@ pub mod onair_perps {
                 Side::Long => m.oi_long = m.oi_long.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
                 Side::Short => m.oi_short = m.oi_short.checked_add(quote.notional).ok_or(PerpsError::Overflow)?,
             }
-            // Wave 1h: the side's open notional stays within the cap set from the pool's depth.
+            // Wave 1h: the side's open notional stays within the cap set from the pool's depth. Audit PMP-2: the
+            // cap follows the pool's live depth (it only goes down).
+            ratchet_cap(&mut m, &ctx.accounts.pm_market);
             let side_oi = if side_e == Side::Long { m.oi_long } else { m.oi_short };
             require!(oi_fits(side_oi, m.oi_cap, side_e, entry), PerpsError::OpenInterestCap);
             m.open_positions += 1;
@@ -841,21 +1138,14 @@ pub mod onair_perps {
 
     /// Owner closes at the current mark (allowed while frozen; not after the cut).
     pub fn close(ctx: Context<Exit>) -> Result<()> {
-        require_keys_eq!(ctx.accounts.signer.key(), ctx.accounts.position.owner, PerpsError::NotOwner);
-        let now = Clock::get()?.unix_timestamp;
-        let p: PerpPosition = (**ctx.accounts.position).clone();
-        let x = ctx.accounts.exit_accounts(ctx.bumps.grantee_auth);
-        let mut m = ctx.accounts.perp_market.load_mut()?;
-        require!(m.settle_kind == settle_kind::NONE, PerpsError::AlreadySettled);
-        require!(now < m.cut_ts, PerpsError::PastCut);
-        let mark = m.fresh_mark(now)?;
-        // Wave 1h: no close at a mark that is still catching up with the pool (either way).
-        require!(!m.lagging(), PerpsError::MarkLagging);
-        let side = Side::from_u8(p.side).ok_or(PerpsError::BadSide)?;
-        let evidence = m.crossed_since(side, p.ko_yes, p.opened_at);
-        let s = settle_at(&p, mark, borrow_due(&p, now)?, evidence)?;
-        let reason = if s.knocked { exit::KNOCKOUT } else { exit::CLOSE };
-        finish_exit(&x, &mut m, &p, s, reason, mark)
+        close_inner(ctx, 0)
+    }
+
+    /// P2-03: `close` with an on-chain floor: reverts with `Slippage` when the payout (after borrow, knock-out and
+    /// the mark at send time) is below `min_payout`, so a price move between the client's dry run and the send cannot
+    /// cost the trader more than they accepted.
+    pub fn close_with_limit(ctx: Context<Exit>, min_payout: u64) -> Result<()> {
+        close_inner(ctx, min_payout)
     }
 
     /// Keeper knocks out a position whose mark history reached its trigger, or whose equity
@@ -915,7 +1205,7 @@ pub mod onair_perps {
             let (mark, weight) = m.twap_over(cut, CUT_TWAP_SECS as i64).ok_or(PerpsError::StaleMark)?;
             let grace_over = now >= cut.checked_add(CUT_GRACE_SECS).ok_or(PerpsError::Overflow)?;
             if grace_over {
-                require!(weight > 0, PerpsError::StaleMark);
+                require!(weight >= CUT_MIN_PARTIAL_SECS, PerpsError::StaleMark);
             } else {
                 require!(
                     m.last_mark_ts > 0 && m.last_mark_ts >= cut - m.max_staleness_secs as i64,
@@ -987,7 +1277,9 @@ fn latch_verdict(v: &Verdict, link: &MarketLink, m: &PerpMarket) -> Result<(u8, 
 #[derive(Accounts)]
 #[instruction(args: CreatePerpArgs)]
 pub struct CreatePerpMarket<'info> {
-    #[account(mut, address = core_config.admin @ PerpsError::NotAdmin)]
+    /// The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+    /// on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+    #[account(mut, constraint = admin.key() == core_config.admin || admin.key() == market_link.creator @ PerpsError::NotAdmin)]
     pub admin: Signer<'info>,
     #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
     pub core_config: Box<Account<'info, CoreConfig>>,
@@ -1007,6 +1299,41 @@ pub struct CreatePerpMarket<'info> {
     /// The link's pm-AMM market: seeds the mark at creation.
     #[account(address = market_link.pm_market @ PerpsError::WrongLink)]
     pub pm_market: Box<Account<'info, PmMarket>>,
+    /// CHECK: the Oracle's pm-AMM LP position [lp, pm_market, market authority]: the cap is sized from its share of
+    /// the depth only (RT-B-3).
+    #[account(seeds = [b"lp", pm_market.key().as_ref(), market_link.authority.as_ref()], bump, seeds::program = onair_markets::pm_amm::ID)]
+    pub oracle_lp: UncheckedAccount<'info>,
+    /// CHECK: ZR5 (L1) the relist lock marker `[DELISTED, market_link]`: it must be empty for a creator listing (the admin
+    /// ignores it). Only the PDA address is checked here.
+    #[account(seeds = [seeds::DELISTED, market_link.key().as_ref()], bump)]
+    pub delist_marker: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct DelistPerpMarket<'info> {
+    #[account(mut, address = core_config.admin @ PerpsError::NotAdmin)]
+    pub admin: Signer<'info>,
+    #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
+    pub core_config: Box<Account<'info, CoreConfig>>,
+    #[account(mut, close = rent_to, constraint = perp_market.load()?.market_link == market_link.key() @ PerpsError::WrongLink)]
+    pub perp_market: AccountLoader<'info, PerpMarket>,
+    pub market_link: Box<Account<'info, MarketLink>>,
+    #[account(mut, constraint = escrow.key() == perp_market.load()?.escrow @ PerpsError::WrongLink)]
+    pub escrow: Box<Account<'info, TokenAccount>>,
+    /// CHECK: this program's grantee PDA; owns every escrow.
+    #[account(seeds = [quorum_vaults::seeds::GRANTEE_AUTH], bump)]
+    pub grantee_auth: UncheckedAccount<'info>,
+    /// CHECK: receives the rent of the perp and its escrow: the market's creator wallet.
+    #[account(mut, address = market_link.creator @ PerpsError::WrongLink)]
+    pub rent_to: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+    /// ZR5 (M1): the admin's token account (escrow mint) that receives any stray tokens sitting in the escrow.
+    #[account(mut)]
+    pub dust_to: Box<Account<'info, TokenAccount>>,
+    /// CHECK: ZR5 (L1) the relist lock marker `[DELISTED, market_link]`, created here.
+    #[account(mut, seeds = [seeds::DELISTED, market_link.key().as_ref()], bump)]
+    pub delist_marker: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -1052,6 +1379,9 @@ pub struct Open<'info> {
     pub quorum_vaults_program: Program<'info, quorum_vaults::program::QuorumVaults>,
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
+    /// Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows.
+    #[account(constraint = pm_market.key() == perp_market.load()?.pm_market @ PerpsError::WrongLink)]
+    pub pm_market: Box<Account<'info, PmMarket>>,
 }
 
 /// Shared by close, knockout and settle_cut (and embedded in settle_outcome).
@@ -1119,4 +1449,161 @@ pub struct FreezeMoment<'info> {
     pub keeper: Signer<'info>,
     #[account(mut)]
     pub perp_market: AccountLoader<'info, PerpMarket>,
+}
+
+#[cfg(test)]
+mod staircase_tests {
+    use super::*;
+
+    fn rng(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state >> 33
+    }
+
+    /// Property (RT-B-2, replaces the round-2 "never lose a breach"): against the full history the staircase never
+    /// reports a MORE extreme value than the truth (no false knock-out: a dip before a position opened never
+    /// reaches it) and never a LESS extreme one by more than the total gap of the entries it had to drop. Random
+    /// walks far longer than its 32 entries, both directions.
+    #[test]
+    fn random_walks_never_invent_a_breach_and_lose_at_most_the_dropped_gaps() {
+        for seed in 1..200u64 {
+            for low in [true, false] {
+                let mut st = seed * 7919;
+                let mut arr = [Extreme::default(); EXTREMES];
+                let mut len = 0u32;
+                let mut hist: Vec<(i64, u32)> = vec![];
+                let mut lost = 0u64;
+                let mut m: i64 = 500_000;
+                let mut t: i64 = 1000;
+                let steps = 100 + (rng(&mut st) % 700) as i64;
+                for _ in 0..steps {
+                    t += 1 + (rng(&mut st) % 40) as i64;
+                    let r = rng(&mut st) % 100;
+                    let d = if r < 60 { (rng(&mut st) % 3000) as i64 } else { (rng(&mut st) % 60000) as i64 };
+                    m += if rng(&mut st) % 2 == 0 { d } else { -d };
+                    m = m.clamp(1_000, 999_000);
+                    // Hover just above/below a trigger sometimes (the marginal breach case).
+                    if rng(&mut st) % 9 == 0 {
+                        m = if low { 400_001 } else { 600_001 };
+                    }
+                    lost += push_extreme(&mut arr, &mut len, t, m as u32, low) as u64;
+                    hist.push((t, m as u32));
+                }
+                for &since in hist.iter().map(|(ts, _)| ts).step_by(7) {
+                    let truth = hist.iter().filter(|(ts, _)| *ts >= since).map(|(_, mk)| *mk);
+                    let truth = if low { truth.min() } else { truth.max() }.unwrap();
+                    let got = extreme_since(&arr, len, since).unwrap();
+                    if low {
+                        assert!(got >= truth, "false low breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!((got - truth) as u64 <= lost, "lost too much seed {seed} since {since}: got {got} truth {truth} lost {lost}");
+                    } else {
+                        assert!(got <= truth, "false high breach seed {seed} since {since}: got {got} truth {truth}");
+                        assert!((truth - got) as u64 <= lost, "lost too much seed {seed} since {since}: got {got} truth {truth} lost {lost}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adversarial walks: a dip, a hover just above it, then a long monotone ladder of distinct marks that forces
+    /// many evictions. The dip stays visible up to the dropped gaps (a 2 ppm gap here), and never grows.
+    #[test]
+    fn ladder_after_dip_keeps_the_dip_up_to_the_dropped_gap() {
+        for seed in 1..300u64 {
+            for low in [true, false] {
+                let mut st = seed * 104729;
+                let mut arr = [Extreme::default(); EXTREMES];
+                let mut len = 0u32;
+                let mut lost = 0u64;
+                let (base, dip, hover): (i64, i64, i64) = if low { (500_000, 399_999, 400_001) } else { (500_000, 600_001, 599_999) };
+                let mut t = 100i64;
+                lost += push_extreme(&mut arr, &mut len, t, base as u32, low) as u64;
+                t += 1 + (rng(&mut st) % 30) as i64;
+                let dip_t = t;
+                lost += push_extreme(&mut arr, &mut len, t, dip as u32, low) as u64;
+                t += 1 + (rng(&mut st) % 30) as i64;
+                lost += push_extreme(&mut arr, &mut len, t, hover as u32, low) as u64;
+                let mut m = hover;
+                for _ in 0..(40 + rng(&mut st) % 200) {
+                    t += 1 + (rng(&mut st) % 60) as i64;
+                    let step = 1 + (rng(&mut st) % 4000) as i64;
+                    m = if low { (m + step).min(999_000) } else { (m - step).max(1_000) };
+                    lost += push_extreme(&mut arr, &mut len, t, m as u32, low) as u64;
+                }
+                let got = extreme_since(&arr, len, dip_t).unwrap() as i64;
+                if low {
+                    assert!(got >= dip && got - dip <= lost as i64, "dip seed {seed}: {got} lost {lost}");
+                } else {
+                    assert!(got <= dip && dip - got <= lost as i64, "spike seed {seed}: {got} lost {lost}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn judge_repro_keeps_the_breach_up_to_the_dropped_gap() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        let mut lost = 0u64;
+        lost += push_extreme(&mut arr, &mut len, 1, 500_000, true) as u64;
+        lost += push_extreme(&mut arr, &mut len, 10, 399_999, true) as u64;
+        lost += push_extreme(&mut arr, &mut len, 11, 400_001, true) as u64;
+        for i in 0..40u32 {
+            lost += push_extreme(&mut arr, &mut len, 20 + i as i64 * 30, 420_000 + i * 20_000 / 2, true) as u64;
+        }
+        assert!(extreme_since(&arr, len, 5).unwrap() as u64 <= 399_999 + lost);
+    }
+
+    /// RT-B-2 (attacker unit test from the red team): a long opened after a dip is never knocked out by it, however
+    /// long keepers keep poking a recovering market.
+    #[test]
+    fn merge_does_not_walk_an_old_dip_into_the_future() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        let dip_t = 1_000i64;
+        let dip = 480_000u32;
+        push_extreme(&mut arr, &mut len, dip_t, dip, true);
+        let open_t = dip_t + 45;
+        let entry = 507_000u64;
+        let ko = pm::knockout_yes(Side::Long, entry, 20).unwrap(); // 481_650
+        for i in 1..400u32 {
+            let t = dip_t + 5 * i as i64;
+            push_extreme(&mut arr, &mut len, t, dip + 3_000 * i, true);
+            if t >= open_t {
+                if let Some(e) = extreme_since(&arr, len, open_t) {
+                    assert!(e as u64 > ko, "position opened after the dip is reported knocked by the dip: t {t} evidence {e}");
+                }
+            }
+        }
+    }
+
+    /// R2: with equal gaps the NEWEST entry is dropped, so a steady one-directional recovery never forgets the oldest
+    /// (most valuable) extreme: a position opened before the dip still sees it after thousands of pokes.
+    #[test]
+    fn uniform_ramp_keeps_the_oldest_extreme() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        push_extreme(&mut arr, &mut len, 1_000, 480_000, true);
+        for i in 1..3_000u32 {
+            push_extreme(&mut arr, &mut len, 1_000 + 5 * i as i64, 480_000 + 1_700 * i, true);
+        }
+        assert_eq!(extreme_since(&arr, len, 1_000), Some(480_000), "the dip survives a uniform ramp");
+        // and no false knock-out: a position opened later never sees a mark below the true minimum after its open
+        let open_t = 1_000 + 5 * 1_500;
+        let e = extreme_since(&arr, len, open_t).unwrap();
+        assert!(e >= 480_000 + 1_700 * 1_500, "evidence after open is never more extreme than the real history: {e}");
+    }
+
+    /// RT-B-2: a position opened BEFORE the dip still sees it while the dip is in the staircase.
+    #[test]
+    fn a_dip_after_open_is_still_seen() {
+        let mut arr = [Extreme::default(); EXTREMES];
+        let mut len = 0u32;
+        push_extreme(&mut arr, &mut len, 100, 505_000, true);
+        push_extreme(&mut arr, &mut len, 150, 480_000, true);
+        for i in 1..20u32 {
+            push_extreme(&mut arr, &mut len, 150 + 5 * i as i64, 480_000 + 3_000 * i, true);
+        }
+        assert_eq!(extreme_since(&arr, len, 120), Some(480_000));
+    }
 }

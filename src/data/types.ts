@@ -54,7 +54,7 @@ export interface LiveCall {
   noPool: number;
   status: CallStatus;
   outcome?: Side;
-  /** A house window whose secret was never revealed voids and refunds. */
+  /** A house window whose secret was never revealed voids and refunds; the operator's bond pays the players their share and, on a seeded window, a seed bonus (2x the seed, at most the players' stake) to the Sentinel side (HouseVoidPenalized.seed_bonus). A void made by a dispute ruling costs the operator nothing. */
   voided?: boolean;
   history: Side[];
   /** drand round fixed at lock (house channels). */
@@ -83,7 +83,11 @@ export interface PerpQuote { notional: number; openFee: number; knockOut: number
 
 /** One rung of a Show Coin's holder ladder. `tier` is the holder level ("Fan" … "Co-host"); `hold` is tokens needed. */
 export interface PerkTier { tier: string; name: string; hold: number; desc: string; icon: "chat" | "vote" | "spark" | "gift" | "studio" }
-export interface Vote { id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean }
+export interface Vote {
+  id: string; q: string; options: [string, string]; split: number; endsIn: string; spawnsMarket: boolean;
+  /** Solana mode: the vote on chain (a holder's tokens are locked on a side until it ends). */
+  chain?: { open: boolean; passed?: boolean; canExecute: boolean; /** A passed spend vote (holder fund or holder base): it can be paid out once its payee timelock ran, and a holder with 1% of the supply may veto it while it runs. */ spend?: { canPay: boolean; canVeto: boolean; timelockEndsAt?: number; /** the vote is still open: a veto staked now counts twice and decides when the vote is settled */ vetoWhileOpen?: boolean; /** while open: the stake still counts twice (false in the vote's last 5 minutes, when it counts once) */ vetoDoubles?: boolean; vetoed?: boolean; /** the wallet staked tokens against it (held in the vote's escrow) and whether the lock ran out so they can be taken back */ vetoStaked?: boolean; canReleaseVeto?: boolean }; /** the wallet's own lock: side, and whether it can take its tokens back */ mine?: { option: number; canUnlock: boolean }; /** yes and no tokens locked, whole tokens */ tally: [number, number] };
+}
 export interface Coin {
   sym: string; name: string; creatorId: string; hue: string;
   /** The one-line reason to hold, shown wherever the coin is pitched. */
@@ -93,10 +97,26 @@ export interface Coin {
   supply: number; maxSupply: number; // in millions of tokens; maxSupply is the graduation point
   holders: number; change24h: number;
   perks: PerkTier[]; votes: Vote[];
-  fund?: { title: string; raised: number; goal: number; backers: number };
+  fund?: {
+    title: string; raised: number; goal: number; backers: number;
+    /** Solana mode: the fund on chain (SOL-equivalent amounts above). */
+    chain?: ChainFundState;
+  };
   topHolders: { name: string; amount: number }[];
 }
 
+/** A creator fund on chain (a viewer challenge is one with a single milestone). */
+export interface ChainFundState {
+  id: string; status: "raising" | "funded" | "done" | "failed"; deadline: number; released: number;
+  /** What the wallet put in (SOL-equivalent), and what it can do now. */
+  mine?: number; canBack: boolean; canRefund: boolean;
+  /** Creator side: the fund is funded and its deadline passed, so the creator may propose the release vote of the next milestone (P3-03). */
+  canProposeRelease?: boolean;
+  /** A holder vote to release the next milestone: still open (`open`), or ended and ready to settle on the fund (`canRelease`). */
+  release?: { vote: string; open: boolean; canRelease: boolean; /** a passed vote the backers have not approved yet: settling waits (ms) until they do or until this time, with the reason */ releaseWaitsUntil?: number; releaseNote?: string };
+  /** A backer (not the creator) may approve or reject the next milestone; `voted` is what this wallet chose (P3-01). */
+  canBackerVote?: boolean; backerVoted?: "yes" | "no";
+}
 export interface Vault { id: string; name: string; tagline: string; navChange30d: number; tvl: number; agents: number; quorum: [number, number]; risk: "Low" | "Medium" | "High"; drawdown: number; alloc: [string, number][]; series: number[]; log: [string, string][] }
 export interface VaultLogEntry { id: string; vault: string; agent: string; text: string; signed: [number, number]; tx: string; at: number }
 
@@ -116,7 +136,9 @@ export interface Position {
 export type ProofGrade = "F" | "C" | "R" | "M";
 export interface ProofStep { key: string; label: string; detail: string; state: "done" | "active" | "todo" }
 export interface Proof {
-  callId: string; question: string; outcome: Side; confidence: number;
+  callId: string; question: string;
+  /** Unset until a verdict is posted (the sheet shows "Pending"); never defaulted to YES. */
+  outcome?: Side; confidence: number;
   grade: ProofGrade;
   steps: ProofStep[]; frames: string[]; resolvers: { name: string; vote: Side; stake: number }[];
   /** Grade F and R: the signature from the bonded feed key (Bridge or house runner). */
@@ -129,10 +151,12 @@ export interface Proof {
   disputeEndsAt: number; slot: number; sig: string;
   /** The verdict is VOID (refunds); with `provisional` it can still be disputed (a review panel with no seat majority). */
   voided?: boolean; provisional?: boolean;
+  /** A verdict is posted on chain (provisional or final). False while the call is still being decided. */
+  verdictIn?: boolean;
 }
 
 /** Result of Verify clip: frames re-hashed in the browser and checked against the on-chain root. */
-export interface ClipCheck { ok: boolean; checked: number; total: number; detail: string }
+export interface ClipCheck { ok: boolean; checked: number; total: number; detail: string; /** What the check proved, for the toast title. */ title?: string }
 
 export interface Receipt { ok: true; tx: string; at: number; position: Position }
 
@@ -151,15 +175,15 @@ export interface Ride {
 }
 
 /* ---------------- Studio / shows / resolvers / house ---------------- */
-export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string }
-export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number }
+export interface ShowQuestion { q: string; answer: Side; salt: string; hash?: string; /** Bridge-judged calls: the game template and its params, published with the question text so the relay can hand the call to the creator's Bridge. */ template?: string; params?: Record<string, unknown> }
+export interface ShowPack { id: string; title: string; root: string; questions: ShowQuestion[]; committedAt: number; /** Solana mode: whether the sealed backup reached the indexer (the pack always stays on this device). */ backup?: { state: "saved" | "failed"; reason?: string; at: number } }
 export type ResolverTier = "Bronze" | "Silver" | "Gold";
 export interface Resolver { name: string; tier: ResolverTier; stake: number; accuracy: number; votes: number; house?: boolean; you?: boolean; status: "active" | "panel" | "cooldown" }
-export interface Dispute { id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean }
+export interface Dispute { /** Solana mode: a bond or reward the ruling parked in the escrow for this wallet (SOL-equivalent): claim_dispute_refund pulls it. */ refundDue?: number; id: string; callId: string; question: string; bond: number; opener: string; status: "open" | "upheld" | "rejected"; endsAt: number; votes: { uphold: number; reject: number }; panel: number; marketSubject?: boolean; /** The stream of the disputed call, when this app knows it (the stream room lists its challenges). */ streamId?: string }
 
 export interface BotballTick { kind: "botball"; t: number; ball: [number, number]; cars: { team: "red" | "blue"; x: number; y: number; a: number }[]; score: { red: number; blue: number } }
 export interface ChessTick { kind: "chess"; t: number; board: string[]; lastMove?: [number, number]; evalCp: number; moveNo: number; white: string; black: string; illegal: { white: number; black: number } }
 export interface ShowTick { kind: "show"; t: number; prompt: string; value: string; revealed?: Side; chain: number }
 export type HouseTick = BotballTick | ChessTick | ShowTick;
 export interface CoachCard { team: "red" | "blue"; coach: string; card: string; reason: string }
-export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[] }
+export interface ReplayBundle { callId: string; streamId: string; seed: number; drandRound: number; checkpoints: string[]; stateHash: string; events: { t: number; what: string }[]; /** Solana mode: who this window's play depends on ("operator-trusted" for an LLM headline game, "gateway-attested"); absent for a fully replayable window. */ trust?: string }

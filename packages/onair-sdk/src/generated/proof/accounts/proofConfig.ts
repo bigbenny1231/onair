@@ -77,6 +77,25 @@ export type ProofConfig = {
   bump: number;
   authBump: number;
   callerBump: number;
+  /**
+   * Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not
+   * unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after
+   * the creator authority, feed key and disputer are barred).
+   * Deprecated (P1-09): the floor now lives in 16 DisputeFloorShard PDAs; this field stays 0.
+   */
+  disputableUntil: bigint;
+  /** P1-01: minimum Real-mode resolver stake (wSOL base units). */
+  realResolverStake: bigint;
+  /** P1-01: Real-mode resolver penalties held in the wSOL stake vault, not owed to any resolver. */
+  penaltyPoolReal: bigint;
+  /** P1-10: seconds a seated resolver is given before the vote window counts (panel closes notice + vote_window after the draw). */
+  noticeSecs: bigint;
+  /** P1-15: per mode, the largest pot a Grade M verdict may take the fast path on. */
+  aiFastMaxPot: Array<bigint>;
+  /** P1-14: the cluster's genesis hash; closes the settle message. */
+  clusterTag: ReadonlyUint8Array;
+  /** Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`). */
+  marketVerdictSecs: bigint;
 };
 
 export type ProofConfigArgs = {
@@ -96,6 +115,25 @@ export type ProofConfigArgs = {
   bump: number;
   authBump: number;
   callerBump: number;
+  /**
+   * Latest `dispute_ends_at` of any PROVISIONAL verdict written. While it is in the future a resolver may not
+   * unstake if that would leave fewer than REAL_MIN_RESOLVERS drawable ones (a dispute needs MIN_PANEL after
+   * the creator authority, feed key and disputer are barred).
+   * Deprecated (P1-09): the floor now lives in 16 DisputeFloorShard PDAs; this field stays 0.
+   */
+  disputableUntil: number | bigint;
+  /** P1-01: minimum Real-mode resolver stake (wSOL base units). */
+  realResolverStake: number | bigint;
+  /** P1-01: Real-mode resolver penalties held in the wSOL stake vault, not owed to any resolver. */
+  penaltyPoolReal: number | bigint;
+  /** P1-10: seconds a seated resolver is given before the vote window counts (panel closes notice + vote_window after the draw). */
+  noticeSecs: number | bigint;
+  /** P1-15: per mode, the largest pot a Grade M verdict may take the fast path on. */
+  aiFastMaxPot: Array<number | bigint>;
+  /** P1-14: the cluster's genesis hash; closes the settle message. */
+  clusterTag: ReadonlyUint8Array;
+  /** Seconds after a market's end a non-VOID MarketLink verdict may still be written (0 = `params::MARKET_VERDICT_LATEST_SECS`). */
+  marketVerdictSecs: number | bigint;
 };
 
 /** Gets the encoder for {@link ProofConfigArgs} account data. */
@@ -117,6 +155,13 @@ export function getProofConfigEncoder(): FixedSizeEncoder<ProofConfigArgs> {
       ["bump", getU8Encoder()],
       ["authBump", getU8Encoder()],
       ["callerBump", getU8Encoder()],
+      ["disputableUntil", getI64Encoder()],
+      ["realResolverStake", getU64Encoder()],
+      ["penaltyPoolReal", getU64Encoder()],
+      ["noticeSecs", getI64Encoder()],
+      ["aiFastMaxPot", getArrayEncoder(getU64Encoder(), { size: 2 })],
+      ["clusterTag", fixEncoderSize(getBytesEncoder(), 32)],
+      ["marketVerdictSecs", getI64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: PROOF_CONFIG_DISCRIMINATOR }),
   );
@@ -140,6 +185,13 @@ export function getProofConfigDecoder(): FixedSizeDecoder<ProofConfig> {
     ["bump", getU8Decoder()],
     ["authBump", getU8Decoder()],
     ["callerBump", getU8Decoder()],
+    ["disputableUntil", getI64Decoder()],
+    ["realResolverStake", getU64Decoder()],
+    ["penaltyPoolReal", getU64Decoder()],
+    ["noticeSecs", getI64Decoder()],
+    ["aiFastMaxPot", getArrayDecoder(getU64Decoder(), { size: 2 })],
+    ["clusterTag", fixDecoderSize(getBytesDecoder(), 32)],
+    ["marketVerdictSecs", getI64Decoder()],
   ]);
 }
 
@@ -221,5 +273,5 @@ export async function fetchAllMaybeProofConfig(
 }
 
 export function getProofConfigSize(): number {
-  return 159;
+  return 247;
 }

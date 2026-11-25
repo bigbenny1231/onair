@@ -12,7 +12,7 @@ npm test                         # vitest: timing, commit/reveal, checkpoints, b
 npm run typecheck
 ```
 
-Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s without it), watch 30 s, verdict 4 s.
+Window cycle: open 12 s (the call opens on chain first and the drand round comes from the chain's `lock_at`), lock, drand round 2 to 5 s later, watch 30 s from a start tick fixed at open (the round's time + 3 s; no beacon in hand at that tick voids the window, it never slides), verdict 4 s.
 
 ## Environment
 
@@ -25,11 +25,17 @@ Window cycle: open 12 s, lock, drand round 2 to 5 s later (void after 10 s witho
 | `BEACON_MODE` | `drand` | `local` uses the LOCAL TEST BEACON (not drand) for offline runs |
 | `HOUSE_CLOCK` | `system` | `chain` times windows from the local validator's Clock sysvar instead of wall time. Only with `BEACON_MODE=local`, `CHAIN_ADAPTER=solana` and `SOLANA_RPC_URL`: a loaded solana-test-validator lags wall time by a second or two, which would make the runner and `lock_call` fix different beacon rounds and void every window. Used by `scripts/dev/fullstack.sh` |
 | `DRAND_URLS` | api.drand.sh, drand.cloudflare.com, api2/api3.drand.sh | relays, tried in order; every round is BLS-verified |
-| `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess; without it coaches are scripted and chess is engine only |
+| `AI_GATEWAY_URL`, `AI_GATEWAY_TOKEN` | (none) | AI coaches and headline chess via the gateway's `POST /v1/run` (`coach_pick`, `headline_chess`); without it coaches are scripted and chess is engine only |
 | `AI_DEADLINE_MS` | `2000` | per-call deadline before the fallback |
 | `COACH_MODEL`, `HEADLINE_WHITE_MODEL`, `HEADLINE_BLACK_MODEL` | `claude-haiku-5-5`, `claude-haiku-5-5`, `gemini-flash` | model names passed to the gateway |
 | `ENGINE_HEADLINE_UTC` | `01:00` | daily headline game start (needs the gateway) |
 | `HOUSE_CHANNELS` | `botball,engine-room,hilo` | which channels to run |
+| `HEADLINE_WINDOWS` | `true` | `false` cuts calls on LLM headline games. On, a Play-mode stream always takes calls (labelled `operator-trusted`, or `gateway-attested` when the move check below is independent). The game airs live either way |
+| `HEADLINE_REAL_STREAMS` | `off` | P4-01: whether Real-mode streams take calls on the headline game. A gateway signature by a key the operator named proves nothing against the operator, so it needs an independent check: `off` = Play-mode streams only (default); `rederivable` = the gateway's pinned local model plays (greedy, manifest digest committed in the config root) and anyone re-derives every move; `independent-key` = the attestation key is held by a signer the operator does not control (the web verifies against `expectedAttestKey`). The runner keeps its own witness of the gateway's decision log (`attest-witness.jsonl` in `DATA_DIR`) |
+| `OPEN_TIMEOUT_MS` | `22000` | longest an open may take from bind to lock; committed in the config root (`timing.openTimeoutMs`) and the bound for verify()'s bind replay |
+| `VOID_CAP_MAX`, `VOID_CAP_OF`, `VOID_COOLDOWN_MS` | `3`, `20`, `3600000` | stop opening house calls when `MAX` of the last `OF` locked windows were voided after lock (ledger defaults of the on-chain cap, P1-04); the record starts over `VOID_COOLDOWN_MS` after the NEWEST of them, like the program (`house_void_gate`). `/status` shows `voidRate`, `/voids` lists them |
+| `FEED_WORKER` | `true` | serve the feed and write the heartbeat from a worker thread (a busy sim never delays `/status`); `false` serves in-process |
+| `LOCAL_BEACON_SEED` | random per process | seed of the LOCAL TEST BEACON (`BEACON_MODE=local`, which is refused against a non-local RPC unless `ONAIR_CLUSTER=localnet`) |
 | `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
 
 Node's `fetch` ignores `HTTPS_PROXY`; behind a proxy set `NODE_USE_ENV_PROXY=1` (Node 22.21+).

@@ -43,10 +43,10 @@ import {
   type ResolvedInstructionAccountMeta,
 } from "@solana/program-client-core";
 import {
+  findInitializeRegistryPda,
+  findInitializeStakeVaultPda,
   findProofConfigPda,
-  findRegistryPda,
   findResolverPda,
-  findStakeVaultPda,
 } from "../pdas";
 import { ONAIR_PROOF_PROGRAM_ADDRESS } from "../programs";
 
@@ -310,7 +310,7 @@ export async function getStakeResolverInstructionAsync<
   if (!accounts.profile.value) {
     accounts.profile.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([112, 114, 111, 102, 105, 108, 101]),
@@ -327,7 +327,7 @@ export async function getStakeResolverInstructionAsync<
   if (!accounts.excluded.value) {
     accounts.excluded.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([101, 120, 99, 108, 117, 100, 101, 100]),
@@ -353,10 +353,14 @@ export async function getStakeResolverInstructionAsync<
     );
   }
   if (!accounts.registry.value) {
-    accounts.registry.value = await findRegistryPda({ programAddress });
+    accounts.registry.value = await findInitializeRegistryPda({
+      programAddress,
+    });
   }
   if (!accounts.stakeVault.value) {
-    accounts.stakeVault.value = await findStakeVaultPda({ programAddress });
+    accounts.stakeVault.value = await findInitializeStakeVaultPda({
+      programAddress,
+    });
   }
   if (!accounts.tokenProgram.value) {
     accounts.tokenProgram.value =

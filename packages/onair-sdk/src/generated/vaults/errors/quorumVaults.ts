@@ -75,6 +75,14 @@ export const QUORUM_VAULTS_ERROR__OVER_MAX_OUTSTANDING = 0x178b; // 6027
 export const QUORUM_VAULTS_ERROR__BAD_REMAINING_ACCOUNTS = 0x178c; // 6028
 /** OutOfOrder: Withdrawals must be processed in queue order */
 export const QUORUM_VAULTS_ERROR__OUT_OF_ORDER = 0x178d; // 6029
+/** NavJustMarked: NAV was marked in this second; try again after it */
+export const QUORUM_VAULTS_ERROR__NAV_JUST_MARKED = 0x178e; // 6030
+/** MarkTooSoon: Too soon after the last NAV mark */
+export const QUORUM_VAULTS_ERROR__MARK_TOO_SOON = 0x178f; // 6031
+/** NotUpgradeAuthority: Not the program's upgrade authority */
+export const QUORUM_VAULTS_ERROR__NOT_UPGRADE_AUTHORITY = 0x1790; // 6032
+/** RequestTooSmall: Withdrawal request is below the minimum size (0.01% of shares, or your whole balance) */
+export const QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL = 0x1791; // 6033
 
 export type QuorumVaultsError =
   | typeof QUORUM_VAULTS_ERROR__ALREADY_APPROVED
@@ -93,16 +101,20 @@ export type QuorumVaultsError =
   | typeof QUORUM_VAULTS_ERROR__EXPIRED
   | typeof QUORUM_VAULTS_ERROR__INSUFFICIENT_FREE
   | typeof QUORUM_VAULTS_ERROR__MARK_TOO_LARGE
+  | typeof QUORUM_VAULTS_ERROR__MARK_TOO_SOON
   | typeof QUORUM_VAULTS_ERROR__MATH_OVERFLOW
   | typeof QUORUM_VAULTS_ERROR__MISSING_RATIONALE
+  | typeof QUORUM_VAULTS_ERROR__NAV_JUST_MARKED
   | typeof QUORUM_VAULTS_ERROR__NEGATIVE_NAV
   | typeof QUORUM_VAULTS_ERROR__NOT_APPROVED
   | typeof QUORUM_VAULTS_ERROR__NOT_OPEN
   | typeof QUORUM_VAULTS_ERROR__NOT_SIGNER
+  | typeof QUORUM_VAULTS_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof QUORUM_VAULTS_ERROR__OUT_OF_ORDER
   | typeof QUORUM_VAULTS_ERROR__OVER_MAX_DRAW
   | typeof QUORUM_VAULTS_ERROR__OVER_MAX_OUTSTANDING
   | typeof QUORUM_VAULTS_ERROR__PAUSED
+  | typeof QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL
   | typeof QUORUM_VAULTS_ERROR__STALE_SIGNER_SET
   | typeof QUORUM_VAULTS_ERROR__UNAUTHORIZED
   | typeof QUORUM_VAULTS_ERROR__ZERO_AMOUNT
@@ -127,16 +139,20 @@ if (process.env["NODE_ENV"] !== "production") {
     [QUORUM_VAULTS_ERROR__EXPIRED]: `Proposal expired`,
     [QUORUM_VAULTS_ERROR__INSUFFICIENT_FREE]: `Not enough free funds`,
     [QUORUM_VAULTS_ERROR__MARK_TOO_LARGE]: `Change is over the single-agent mark limit; use a MarkNav proposal`,
+    [QUORUM_VAULTS_ERROR__MARK_TOO_SOON]: `Too soon after the last NAV mark`,
     [QUORUM_VAULTS_ERROR__MATH_OVERFLOW]: `Arithmetic overflow`,
     [QUORUM_VAULTS_ERROR__MISSING_RATIONALE]: `A rationale hash is required`,
+    [QUORUM_VAULTS_ERROR__NAV_JUST_MARKED]: `NAV was marked in this second; try again after it`,
     [QUORUM_VAULTS_ERROR__NEGATIVE_NAV]: `NAV cannot go negative`,
     [QUORUM_VAULTS_ERROR__NOT_APPROVED]: `Proposal is not approved`,
     [QUORUM_VAULTS_ERROR__NOT_OPEN]: `Proposal is not open`,
     [QUORUM_VAULTS_ERROR__NOT_SIGNER]: `Not a quorum signer of this vault`,
+    [QUORUM_VAULTS_ERROR__NOT_UPGRADE_AUTHORITY]: `Not the program's upgrade authority`,
     [QUORUM_VAULTS_ERROR__OUT_OF_ORDER]: `Withdrawals must be processed in queue order`,
     [QUORUM_VAULTS_ERROR__OVER_MAX_DRAW]: `Draw is over the allowance's max per draw`,
     [QUORUM_VAULTS_ERROR__OVER_MAX_OUTSTANDING]: `Draw would pass the allowance's max outstanding`,
     [QUORUM_VAULTS_ERROR__PAUSED]: `Vault is paused`,
+    [QUORUM_VAULTS_ERROR__REQUEST_TOO_SMALL]: `Withdrawal request is below the minimum size (0.01% of shares, or your whole balance)`,
     [QUORUM_VAULTS_ERROR__STALE_SIGNER_SET]: `Signer set changed since this proposal was made`,
     [QUORUM_VAULTS_ERROR__UNAUTHORIZED]: `Not allowed`,
     [QUORUM_VAULTS_ERROR__ZERO_AMOUNT]: `Amount must be positive`,

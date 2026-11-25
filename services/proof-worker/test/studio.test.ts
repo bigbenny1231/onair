@@ -12,7 +12,7 @@ import { livekitIngress, rtmpIngress, STUDIO_DOMAIN, StudioSessions, verifyStudi
 import { ProofWorker } from "../src/worker.js";
 import { subject, testVideo, tmp, until } from "./helpers.js";
 
-const CORE = address("2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo");
+const CORE = address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
 

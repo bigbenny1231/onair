@@ -29,7 +29,8 @@ const fill = (n: number, len = 32) => new Uint8Array(len).fill(n);
 describe("settle message (docs/build/SIGNED_MESSAGES.md section 1)", () => {
   it("matches the Rust layout byte for byte (same inputs as proof.rs settle_message_layout_is_stable)", () => {
     const m = settleMessage({ programId: PID, grade: 2, mode: 1, subject: fill(2), outcome: 1, evidenceRoot: fill(3), drandRound: 0x0102030405060708n });
-    expect(m.length).toBe(123);
+    expect(m.length).toBe(155);
+    expect([...m.slice(123, 155)]).toEqual([...new Uint8Array(32)]);
     expect(new TextDecoder().decode(m.slice(0, 15))).toBe("ONAIR_SETTLE_V1");
     expect(m[15]).toBe(0);
     expect(toBase58(m.slice(16, 48))).toBe(PROOF_PROGRAM_ID);
@@ -58,11 +59,11 @@ describe("settle message (docs/build/SIGNED_MESSAGES.md section 1)", () => {
     const d = ed25519InstructionData(k.publicKey, sig, msg);
     const u16 = (o: number) => d[o]! | (d[o + 1]! << 8);
     expect([d[0], d[1]]).toEqual([1, 0]);
-    expect([u16(2), u16(4), u16(6), u16(8), u16(10), u16(12), u16(14)]).toEqual([48, 0xffff, 16, 0xffff, 112, 123, 0xffff]);
+    expect([u16(2), u16(4), u16(6), u16(8), u16(10), u16(12), u16(14)]).toEqual([48, 0xffff, 16, 0xffff, 112, 155, 0xffff]);
     expect(d.slice(16, 48)).toEqual(k.publicKey);
     expect(d.slice(48, 112)).toEqual(sig);
     expect(d.slice(112)).toEqual(msg);
-    expect(d.length).toBe(112 + 123);
+    expect(d.length).toBe(112 + 155);
     expect(ed25519.verify(sig, msg, k.publicKey)).toBe(true);
   });
 });
@@ -156,5 +157,15 @@ describe("FeedChecker (relay side)", () => {
     c.accept(events[0]!, 1e13);
     expect(() => c.accept(other[1]!, 1e13)).toThrow();
     expect(verifySig(k.publicKey, hexToBytes(events[0]!.msg), hexToBytes(events[0]!.sig))).toBe(true);
+  });
+});
+
+describe("settle message cluster tag (P1-14)", () => {
+  it("carries the tag at 123..155 and decodes it back", () => {
+    const tag = fill(0xab);
+    const m = settleMessage({ programId: PID, grade: 0, mode: 0, subject: fill(9), outcome: 2, evidenceRoot: fill(4), drandRound: 0n, clusterTag: tag });
+    expect(m.length).toBe(155);
+    expect(m.slice(123, 155)).toEqual(tag);
+    expect(decodeSettleMessage(m).clusterTag).toEqual(tag);
   });
 });

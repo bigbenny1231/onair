@@ -71,11 +71,12 @@ export type OpenInstruction<
   TAccountTempoTreasury extends string | AccountMeta<string> = string,
   TAccountGranteeAuth extends string | AccountMeta<string> = string,
   TAccountQuorumVaultsProgram extends string | AccountMeta<string> =
-    "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug",
+    "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
   TAccountTokenProgram extends string | AccountMeta<string> =
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+  TAccountPmMarket extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -124,6 +125,9 @@ export type OpenInstruction<
       TAccountTokenProgram extends string
         ? ReadonlyAccount<TAccountTokenProgram>
         : TAccountTokenProgram,
+      TAccountPmMarket extends string
+        ? ReadonlyAccount<TAccountPmMarket>
+        : TAccountPmMarket,
       ...TRemainingAccounts,
     ]
   >;
@@ -195,6 +199,7 @@ export type OpenAsyncInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
 > = {
   owner: TAccountOwner;
   coreConfig?: TAccountCoreConfig;
@@ -210,6 +215,8 @@ export type OpenAsyncInput<
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows. */
+  pmMarket: TAccountPmMarket;
   side: OpenInstructionDataArgs["side"];
   collateral: OpenInstructionDataArgs["collateral"];
   leverage: OpenInstructionDataArgs["leverage"];
@@ -231,6 +238,7 @@ export async function getOpenInstructionAsync<
   TAccountQuorumVaultsProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountPmMarket extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: OpenAsyncInput<
@@ -247,7 +255,8 @@ export async function getOpenInstructionAsync<
     TAccountGranteeAuth,
     TAccountQuorumVaultsProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountPmMarket
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -310,6 +319,10 @@ export async function getOpenInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPmMarket,
+      InstructionAccountInputAddress<TAccountPmMarket>
     >
   >
 > {
@@ -388,6 +401,11 @@ export async function getOpenInstructionAsync<
       isSigner: false,
       isWritable: false,
     },
+    pmMarket: {
+      value: input.pmMarket ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -401,7 +419,7 @@ export async function getOpenInstructionAsync<
   if (!accounts.coreConfig.value) {
     accounts.coreConfig.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(new Uint8Array([99, 111, 110, 102, 105, 103])),
       ],
@@ -410,7 +428,7 @@ export async function getOpenInstructionAsync<
   if (!accounts.excluded.value) {
     accounts.excluded.value = await getProgramDerivedAddress({
       programAddress:
-        "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo" as Address<"2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo">,
+        "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79" as Address<"7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([101, 120, 99, 108, 117, 100, 101, 100]),
@@ -427,7 +445,7 @@ export async function getOpenInstructionAsync<
   if (!accounts.allowance.value) {
     accounts.allowance.value = await getProgramDerivedAddress({
       programAddress:
-        "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">,
+        "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">,
       seeds: [
         getBytesEncoder().encode(
           new Uint8Array([97, 108, 108, 111, 119, 97, 110, 99, 101]),
@@ -440,9 +458,9 @@ export async function getOpenInstructionAsync<
         ),
         getBytesEncoder().encode(
           new Uint8Array([
-            59, 230, 38, 123, 202, 243, 251, 1, 75, 35, 63, 177, 34, 252, 50,
-            79, 247, 77, 53, 108, 129, 71, 211, 48, 131, 51, 138, 140, 143, 144,
-            48, 172,
+            179, 247, 47, 90, 19, 169, 232, 82, 59, 207, 68, 65, 77, 154, 228,
+            205, 76, 73, 35, 196, 110, 150, 82, 94, 143, 115, 222, 159, 94, 173,
+            253, 119,
           ]),
         ),
       ],
@@ -453,7 +471,7 @@ export async function getOpenInstructionAsync<
   }
   if (!accounts.quorumVaultsProgram.value) {
     accounts.quorumVaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
@@ -480,6 +498,7 @@ export async function getOpenInstructionAsync<
       getAccountMeta("quorumVaultsProgram", accounts.quorumVaultsProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("pmMarket", accounts.pmMarket),
     ],
     data: getOpenInstructionDataEncoder().encode(
       args as OpenInstructionDataArgs,
@@ -542,6 +561,10 @@ export async function getOpenInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPmMarket,
+      InstructionAccountInputAddress<TAccountPmMarket>
     >
   >);
 }
@@ -565,6 +588,7 @@ export type OpenInput<
     InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput =
     InstructionAccountInput,
+  TAccountPmMarket extends InstructionAccountInput = InstructionAccountInput,
 > = {
   owner: TAccountOwner;
   coreConfig: TAccountCoreConfig;
@@ -580,6 +604,8 @@ export type OpenInput<
   quorumVaultsProgram?: TAccountQuorumVaultsProgram;
   systemProgram?: TAccountSystemProgram;
   tokenProgram?: TAccountTokenProgram;
+  /** Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows. */
+  pmMarket: TAccountPmMarket;
   side: OpenInstructionDataArgs["side"];
   collateral: OpenInstructionDataArgs["collateral"];
   leverage: OpenInstructionDataArgs["leverage"];
@@ -601,6 +627,7 @@ export function getOpenInstruction<
   TAccountQuorumVaultsProgram extends InstructionAccountInput,
   TAccountSystemProgram extends InstructionAccountInput,
   TAccountTokenProgram extends InstructionAccountInput,
+  TAccountPmMarket extends InstructionAccountInput,
   TProgramAddress extends Address = typeof ONAIR_PERPS_PROGRAM_ADDRESS,
 >(
   input: OpenInput<
@@ -617,7 +644,8 @@ export function getOpenInstruction<
     TAccountGranteeAuth,
     TAccountQuorumVaultsProgram,
     TAccountSystemProgram,
-    TAccountTokenProgram
+    TAccountTokenProgram,
+    TAccountPmMarket
   >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
@@ -679,6 +707,10 @@ export function getOpenInstruction<
   ResolvedInstructionAccountMeta<
     TAccountTokenProgram,
     InstructionAccountInputAddress<TAccountTokenProgram>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPmMarket,
+    InstructionAccountInputAddress<TAccountPmMarket>
   >
 > {
   // Program address.
@@ -756,6 +788,11 @@ export function getOpenInstruction<
       isSigner: false,
       isWritable: false,
     },
+    pmMarket: {
+      value: input.pmMarket ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -768,7 +805,7 @@ export function getOpenInstruction<
   // Resolve default values.
   if (!accounts.quorumVaultsProgram.value) {
     accounts.quorumVaultsProgram.value =
-      "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug" as Address<"4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug">;
+      "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy" as Address<"BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy">;
   }
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
@@ -795,6 +832,7 @@ export function getOpenInstruction<
       getAccountMeta("quorumVaultsProgram", accounts.quorumVaultsProgram),
       getAccountMeta("systemProgram", accounts.systemProgram),
       getAccountMeta("tokenProgram", accounts.tokenProgram),
+      getAccountMeta("pmMarket", accounts.pmMarket),
     ],
     data: getOpenInstructionDataEncoder().encode(
       args as OpenInstructionDataArgs,
@@ -857,6 +895,10 @@ export function getOpenInstruction<
     ResolvedInstructionAccountMeta<
       TAccountTokenProgram,
       InstructionAccountInputAddress<TAccountTokenProgram>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPmMarket,
+      InstructionAccountInputAddress<TAccountPmMarket>
     >
   >);
 }
@@ -881,6 +923,8 @@ export type ParsedOpenInstruction<
     quorumVaultsProgram: TAccountMetas[11];
     systemProgram: TAccountMetas[12];
     tokenProgram: TAccountMetas[13];
+    /** Audit PMP-2: the perp's pm-AMM market, for the live depth the open interest cap follows. */
+    pmMarket: TAccountMetas[14];
   };
   data: OpenInstructionData;
 };
@@ -893,12 +937,12 @@ export function parseOpenInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>,
 ): ParsedOpenInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 14) {
+  if (instruction.accounts.length < 15) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 14,
+        expectedAccountMetas: 15,
       },
     );
   }
@@ -925,6 +969,7 @@ export function parseOpenInstruction<
       quorumVaultsProgram: getNextAccount(),
       systemProgram: getNextAccount(),
       tokenProgram: getNextAccount(),
+      pmMarket: getNextAccount(),
     },
     data: getOpenInstructionDataDecoder().decode(instruction.data),
   };

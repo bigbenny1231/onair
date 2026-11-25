@@ -5,11 +5,12 @@ import type { AiGateway } from "./gateway-client.js";
 import { HiloHost, type CommittedPack } from "./host/hilo-host.js";
 import { AgentKey } from "./keys.js";
 import { silentLogger, type Logger } from "./log.js";
+import type { MetaFetcher } from "./screening/metadata.js";
 import { ScreeningSwarm, type CoinSubmission, type QuestionSubmission } from "./screening/swarm.js";
 import { VaultAgent, type DecisionRecord } from "./vaults/agent.js";
 import { SentinelSeeder, type CallOpened } from "./vaults/sentinel-seeder.js";
 import type { StrategyContext, VaultPolicy, VaultSnapshot } from "./vaults/types.js";
-import { VerdictService, type FeedCheckRequest, type MomentRequest, type VerdictOptions } from "./verdict/service.js";
+import { DEFAULT_VERDICT_OPTIONS, VerdictService, type FeedCheckRequest, type MomentRequest, type VerdictOptions } from "./verdict/service.js";
 
 export const AGENT_ROLES = ["sentinel", "oracle", "tempo", "herald", "screening", "verdict"] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
@@ -69,9 +70,9 @@ export function parseContext(w: any, now: Date): StrategyContext {
   return {
     now,
     openSeeds: c.openSeeds,
-    markets: c.markets?.map((m: any) => ({ marketId: str(m.marketId, "marketId"), depth: big(m.depth, "depth"), secondsToEnd: Number(m.secondsToEnd), resolved: Boolean(m.resolved), oracleShare: big(m.oracleShare ?? "0", "oracleShare"), ...(m.bondRoom !== undefined ? { bondRoom: big(m.bondRoom, "bondRoom") } : {}) })),
+    markets: c.markets?.map((m: any) => ({ marketId: str(m.marketId, "marketId"), depth: big(m.depth, "depth"), secondsToEnd: Number(m.secondsToEnd), resolved: Boolean(m.resolved), oracleShare: big(m.oracleShare ?? "0", "oracleShare"), ...(m.bondRoom !== undefined ? { bondRoom: big(m.bondRoom, "bondRoom") } : {}), ...(typeof m.destination === "string" ? { destination: str(m.destination, "destination", 64) } : {}), ...(typeof m.creator === "string" ? { creator: str(m.creator, "creator", 64) } : {}) })),
     perps: c.perps?.map((p: any) => ({ market: str(p.market, "market"), reserved: big(p.reserved, "reserved"), cap: big(p.cap, "cap"), openInterest: big(p.openInterest, "openInterest") })),
-    milestones: c.milestones?.map((m: any) => ({ coin: str(m.coin, "coin"), milestoneId: str(m.milestoneId, "milestoneId"), approvedByVote: Boolean(m.approvedByVote), requested: big(m.requested, "requested"), released: Boolean(m.released) })),
+    milestones: c.milestones?.map((m: any) => ({ coin: str(m.coin, "coin"), milestoneId: str(m.milestoneId, "milestoneId"), approvedByVote: Boolean(m.approvedByVote), requested: big(m.requested, "requested"), released: Boolean(m.released), ...(typeof m.destination === "string" ? { destination: str(m.destination, "destination", 64) } : {}) })),
     feeSweeps: c.feeSweeps?.map((f: any) => ({ coin: str(f.coin, "coin"), accrued: big(f.accrued, "accrued") })),
   };
 }
@@ -86,6 +87,17 @@ export interface RunnerDeps {
   extraTerms?: string[];
   hostConcurrency?: number;
   now?: () => Date;
+  /** Fetches a coin's metadata URI before screening (SCREENING_FETCH_URI). Without it the screener sees only the URI string. */
+  metaFetcher?: MetaFetcher;
+  /**
+   * Symbols that already exist on chain (Coin accounts), read from the chain or the indexer. Consulted when a coin is
+   * screened, so uniqueness never rests on this process's memory.
+   */
+  symbolSource?: () => Promise<{ symbol: string; mint: string }[]>;
+  /** How long a pass reserves its symbol for its mint; the attestation lifetime (SCREENING_TTL_S). */
+  symbolReservationS?: number;
+  /** Where screening results are kept between restarts (AGENTS_DATA_DIR/screenings.jsonl); default memory only. */
+  screeningFile?: string;
 }
 
 /**
@@ -99,7 +111,9 @@ export class Runner {
   readonly swarm: ScreeningSwarm;
   readonly verdict: VerdictService;
   readonly host: HiloHost;
-  readonly symbols = new Set<string>();
+  /** symbol -> who holds it. Registered symbols (from chain) never expire; a pass reserves one for its attestation lifetime. */
+  private readonly taken = new Map<string, { mint: string; until: number | null; creator?: string }>();
+  private symbolsLoadedAt = 0;
   private ticks = new Map<string, Promise<unknown>>();
   private logger: Logger;
   private now: () => Date;
@@ -115,9 +129,38 @@ export class Runner {
         (["sentinel", "oracle", "tempo", "herald"] as const).map((k) => [k, new VaultAgent(k, keys[k], gateway, chain, policies[m][k], this.logger)]),
       ) as Record<VaultKind, VaultAgent>;
     this.agents = { play: mk("play"), real: mk("real") };
-    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, () => this.symbols, deps.extraTerms ?? [], this.logger);
-    this.verdict = new VerdictService(keys.verdict, gateway, chain, deps.verdict ?? { minConfidence: 0.7, uncheckedFeedPolicy: "accept" }, this.logger);
+    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime() });
+    this.verdict = new VerdictService(keys.verdict, gateway, chain, deps.verdict ?? DEFAULT_VERDICT_OPTIONS, this.logger);
     this.host = new HiloHost(gateway, { concurrency: deps.hostConcurrency ?? 1 }, this.logger);
+  }
+
+  /** Symbols held by a coin other than `mint`: registered ones, and unexpired reservations of other mints. */
+  private symbolsTakenByOthers(mint: string): Set<string> {
+    const now = this.now().getTime();
+    const out = new Set<string>();
+    for (const [sym, t] of this.taken) {
+      if (t.until !== null && t.until <= now) this.taken.delete(sym);
+      else if (t.mint !== mint) out.add(sym);
+    }
+    return out;
+  }
+
+  /** Records a symbol that exists on chain for a mint (permanent). */
+  registerSymbol(symbol: string, mint: string) {
+    this.taken.set(symbol, { mint, until: null });
+  }
+
+  private async refreshSymbols() {
+    if (!this.deps.symbolSource) return;
+    const now = this.now().getTime();
+    if (now - this.symbolsLoadedAt < 15_000) return;
+    try {
+      for (const s of await this.deps.symbolSource()) this.registerSymbol(s.symbol, s.mint);
+      this.symbolsLoadedAt = now;
+    } catch (e) {
+      // Fail closed: if chain symbols cannot be read, a coin is not screened as unique.
+      throw new EventError(`symbol list unavailable: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   signers(): Record<AgentRole, string> {
@@ -159,12 +202,23 @@ export class Runner {
         str(c.mint, "mint");
         str(c.creator, "creator");
         if (typeof c.name !== "string" || typeof c.symbol !== "string") throw new EventError("name and symbol are required");
+        await this.refreshSymbols();
         const r = await this.swarm.screenCoin({ ...c, creatorBonded: Boolean(c.creatorBonded), creatorExcluded: Boolean(c.creatorExcluded) });
-        if (r.status === "passed") this.symbols.add(c.symbol);
+        // A pass reserves the symbol for this mint for as long as the attestation lives (a second screening of the same
+        // mint stays fine; a different mint cannot take it). Only a registration makes it permanent.
+        if (r.status === "passed") {
+          // One open reservation per wallet: a new pass releases the wallet's earlier unregistered ones, so a bonded wallet
+          // cannot hold many tickers for a rival with throwaway mints. Expired reservations are dropped on every pass.
+          const nowMs = this.now().getTime();
+          for (const [sym, t] of this.taken) {
+            if (t.until !== null && (t.until <= nowMs || (t.creator === c.creator && !(t.mint === c.mint && sym === c.symbol)))) this.taken.delete(sym);
+          }
+          this.taken.set(c.symbol, { mint: c.mint, until: nowMs + (this.deps.symbolReservationS ?? 86_400) * 1000, creator: c.creator });
+        }
         return r;
       }
       case "coin_registered":
-        this.symbols.add(str(evt.symbol, "symbol", 16));
+        this.registerSymbol(str(evt.symbol, "symbol", 16), str(evt.mint, "mint"));
         return { ok: true };
       case "question_submitted":
         return this.swarm.checkQuestion(evt.question as QuestionSubmission);

@@ -16,6 +16,7 @@
 import type { FeedEvent } from "./sources/source.ts";
 import type { GameId, Outcome } from "./protocol.ts";
 import { OUTCOME } from "./protocol.ts";
+import { canonicalQuestionText, checkParams } from "./questions.ts";
 
 export interface CallSpec {
   subject: string; // base58 pubkey
@@ -231,7 +232,7 @@ export const TEMPLATES: Template[] = [
   untilTemplate({
     id: "chess.win",
     game: "lichess",
-    question: () => "Streamer wins this game?",
+    question: (p) => canonicalQuestionText("chess.win", p) ?? "",
     endKinds: ["game_end"],
     needsActive: true,
     maxMs: 3 * 3600_000,
@@ -243,7 +244,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.queens_off",
     game: "lichess",
-    question: () => "Queens come off in the next 30 s?",
+    question: (p) => canonicalQuestionText("chess.queens_off", p) ?? "",
     match: (e) => e.kind === "move" && P(e).queens === 0,
     pre: (events, a) => {
       let q: number | null = null;
@@ -258,7 +259,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.flag",
     game: "lichess",
-    question: (p) => (p.who === "opponent" ? "Opponent flags in the next 30 s?" : "Streamer flags in the next 30 s?"),
+    question: (p) => canonicalQuestionText("chess.flag", p) ?? "",
     check: (p) => (p.who === undefined || ["streamer", "opponent", "either"].includes(String(p.who)) ? null : "who must be streamer, opponent or either"),
     match: (e, p) => {
       if (e.kind !== "game_end" || P(e).status !== "outoftime") return false;
@@ -273,7 +274,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.check",
     game: "lichess",
-    question: () => "A check in the next 30 s?",
+    question: (p) => canonicalQuestionText("chess.check", p) ?? "",
     check: checkBy,
     match: (e, p) => e.kind === "check" && byMatch(e, p),
     endsEarly: true,
@@ -281,7 +282,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "chess.capture",
     game: "lichess",
-    question: () => "A capture in the next 30 s?",
+    question: (p) => canonicalQuestionText("chess.capture", p) ?? "",
     check: checkBy,
     match: (e, p) => e.kind === "capture" && (p.piece === undefined || P(e).piece === p.piece) && byMatch(e, p),
     endsEarly: true,
@@ -289,7 +290,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.goal",
     game: "rocket-league",
-    question: () => "Goal in the next 30 s?",
+    question: (p) => canonicalQuestionText("rl.goal", p) ?? "",
     check: checkRlTeam,
     match: (e, p) => e.kind === "goal" && rlTeamMatch(e, p),
     endsEarly: true,
@@ -297,7 +298,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.save",
     game: "rocket-league",
-    question: () => "A save in the next 30 s?",
+    question: (p) => canonicalQuestionText("rl.save", p) ?? "",
     check: checkRlTeam,
     match: (e, p) => e.kind === "save" && rlTeamMatch(e, p),
     endsEarly: true,
@@ -305,7 +306,7 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "rl.demo",
     game: "rocket-league",
-    question: () => "A demolition in the next 30 s?",
+    question: (p) => canonicalQuestionText("rl.demo", p) ?? "",
     check: checkRlTeam,
     match: (e, p) => e.kind === "demo" && rlTeamMatch(e, p),
     endsEarly: true,
@@ -313,7 +314,7 @@ export const TEMPLATES: Template[] = [
   untilTemplate({
     id: "rl.match_win",
     game: "rocket-league",
-    question: (p) => `${String(p.team ?? "streamer")} wins this match?`,
+    question: (p) => canonicalQuestionText("rl.match_win", p) ?? "",
     check: (p) => (["blue", "orange", "streamer"].includes(String(p.team ?? "streamer")) ? null : "team must be blue, orange or streamer"),
     endKinds: ["match_end"],
     needsActive: true,
@@ -328,7 +329,7 @@ export const TEMPLATES: Template[] = [
   untilTemplate({
     id: "cs2.round_win",
     game: "cs2",
-    question: (p) => `${String(p.team ?? "streamer")} wins this round?`,
+    question: (p) => canonicalQuestionText("cs2.round_win", p) ?? "",
     check: (p) => (["CT", "T", "streamer"].includes(String(p.team ?? "streamer")) ? null : "team must be CT, T or streamer"),
     endKinds: ["round_end", "match_end"],
     needsActive: true,
@@ -343,14 +344,14 @@ export const TEMPLATES: Template[] = [
   windowTemplate({
     id: "cs2.kill",
     game: "cs2",
-    question: () => "Streamer gets a kill in the next 30 s?",
+    question: (p) => canonicalQuestionText("cs2.kill", p) ?? "",
     match: (e) => e.kind === "kill",
     endsEarly: true,
   }),
   windowTemplate({
     id: "cs2.bomb_planted",
     game: "cs2",
-    question: () => "Bomb planted in the next 30 s?",
+    question: (p) => canonicalQuestionText("cs2.bomb_planted", p) ?? "",
     match: (e) => e.kind === "bomb_planted",
     endsEarly: true,
   }),
@@ -371,5 +372,9 @@ export function validateCall(c: CallSpec, game: GameId, decodeSubject: (s: strin
   }
   if (!Number.isSafeInteger(c.watchAt) || !Number.isSafeInteger(c.watchEndsAt) || c.watchEndsAt <= c.watchAt) return "bad watch window";
   if (c.watchEndsAt - c.watchAt > 10 * 60_000) return "watch window longer than 10 minutes";
+  // Strict params first (RT-C-6): only the template's own keys, each a string from its allowed set, so a value of another JSON type
+  // can never print the same question text yet be judged as a different question.
+  const pe = checkParams(c.template, c.params);
+  if (pe) return pe;
   return tpl.check?.(c.params ?? {}) ?? null;
 }

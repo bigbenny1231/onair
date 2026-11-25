@@ -101,6 +101,46 @@ describe("wave 1f: shared instruction builders", () => {
     expect(res.accounts![3]!.address).toBe(pm.address);
   });
 
+  it("P1 round 2: a house call's settle/void accounts carry the core bond vault, dispute pool and vault authority; a creator call's do not", async () => {
+    const { client } = fakeChain({}, { t: 0 });
+    const [stream, call, creator] = (await Promise.all([1, 2, 3].map(() => generateKeyPairSigner()))) as S[] as [S, S, S];
+    for (const isHouse of [true, false]) {
+      client.account = (async (_p: string, a: string, name: string) => {
+        if (name === "Call") return { stream: stream.address, seed_each: 0n, ride: "11111111111111111111111111111111" };
+        if (name === "Stream") return { mode: 1, is_house: isHouse, creator: creator.address };
+        throw new Error(`unexpected ${a}`);
+      }) as never;
+      const acc = await client.callFollowupAccounts(call.address);
+      if (isHouse) {
+        expect(acc.core_vault_auth).toBe(await client.pdas.core.vaultAuth());
+        expect(acc.bond_vault).toBe(await client.pdas.core.bondVault(1));
+        expect(acc.dispute_pool).toBe(await client.pdas.core.disputePool(1));
+        expect(acc.token_program).toBeTruthy();
+      } else {
+        expect([acc.core_vault_auth, acc.bond_vault, acc.dispute_pool, acc.token_program]).toEqual([null, null, null, null]);
+      }
+    }
+  });
+
+  it("collect_liquidity: the Oracle vault's accounts, the collateral of the mode, the pm-AMM PDAs", async () => {
+    const { client, ixs } = fakeChain({}, { t: 0 });
+    const [cranker, link, pm, auth, wallet, treasury] = (await Promise.all([1, 2, 3, 4, 5, 6].map(() => generateKeyPairSigner()))) as S[] as [S, S, S, S, S, S];
+    client.account = (async (_p: string, a: string, name: string) => {
+      if (name === "Vault") return { treasury: treasury.address };
+      throw new Error(`unexpected ${a}`);
+    }) as never;
+    const market = { pm_market: pm.address, authority: auth.address, creator: wallet.address, mode: 1 } as never;
+    const ix = await ixs.collectLiquidity({ cranker, link: link.address, market });
+    const by = Object.fromEntries(ix.accounts!.map((a, i) => [i, a.address]));
+    expect(by[0]).toBe(cranker.address);
+    expect(by[1]).toBe(link.address);
+    expect(by[4]).toBe("So11111111111111111111111111111111111111112");
+    expect(by[9]).toBe(await client.pda("onair_markets", ["lp_yes", pubkeyBytes(link.address)]));
+    expect(by[13]).toBe(await client.pdas.vaults.vault(1, 1));
+    expect(by[15]).toBe(treasury.address);
+    expect(ix.accounts!.length).toBe(25);
+  });
+
   it("wave 1h: latest cut, open interest room, and settle_outcome with no verdict account passes none", async () => {
     expect(latestCut(1_000, 1_600)).toBe(1_300);
     expect(latestCut(0, 4_000)).toBe(3_000);
@@ -120,11 +160,11 @@ describe("wave 1f: shared instruction builders", () => {
     expect(tail).toEqual([client.ids.onair_perps, link.address]); // the absent verdict is the program id
   });
 
-  it("appends the resolver registry to Real open_call only", async () => {
+  it("appends the Real resolver registry to Real open_call only", async () => {
     const { client, ixs } = fakeChain({}, { t: 0 });
     const signer = await generateKeyPairSigner();
     const [stream, call] = (await Promise.all([generateKeyPairSigner(), generateKeyPairSigner()])).map((k) => k.address as string) as [string, string];
-    const registry = await client.pdas.proof.registry();
+    const registry = await client.pdas.proof.registryReal(); // P1-01: Real opens read the wSOL pool
     const args = { signer, stream, call, questionHash: new Uint8Array(32), secretHash: new Uint8Array(32) };
     const real = await ixs.openCall({ ...args, mode: 1 });
     expect(real.accounts!.at(-1)!.address).toBe(registry);

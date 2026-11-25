@@ -9,8 +9,11 @@
  * `/house/bundle/<call>` can hand out the replay bundle, and publishes question text to the indexer keyed by
  * the sha256 it computes itself.
  */
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createHash } from "node:crypto";
 import WebSocket from "ws";
+import { DigestLedger, windowLeaf } from "./archive-digest.ts";
 
 export const CHANNELS = ["botball", "engine-room", "hilo"] as const;
 export type Channel = (typeof CHANNELS)[number];
@@ -33,6 +36,27 @@ interface ChannelState {
   verdicts: FeedEvent[];
 }
 
+/** Event types kept in the dispute archive: everything the operator signed that a disputer may need (P5-08). */
+const ARCHIVED = new Set(["phase", "checkpoint", "input", "verdict", "hilo"]);
+
+/** One window's signed events, as the house runner emitted them, plus the live checkpoints before its open. */
+export interface WindowArchive {
+  channel: Channel;
+  windowId: number;
+  /** Signed live checkpoints that preceded the window's open (oldest first): the chain its anchor hangs off. */
+  live: FeedEvent[];
+  /** The window's own phase / checkpoint / input / hilo / verdict events in arrival order. */
+  events: FeedEvent[];
+  /** True once the verdict (or a VOID) was seen. */
+  settled: boolean;
+  /** Set when the per window caps stopped it recording (the archive is then a prefix, flagged so nobody trusts it as complete). */
+  truncated: boolean;
+  firstAt: number;
+  lastAt: number;
+}
+
+interface ArchiveEntry extends WindowArchive { bytes: number; settledAt?: number; /** leaf of the sealed window (archive-digest.ts); no event is recorded after it */ sealed?: string }
+
 export interface VerdictRef { channel: Channel; windowId: number; call: string; outcome: string; at: number }
 
 export interface HouseOptions {
@@ -41,6 +65,22 @@ export interface HouseOptions {
     log: (m: string, extra?: Record<string, unknown>) => void;
     onQuestion?: (hashHex: string, text: string) => void;
     WebSocketImpl?: typeof WebSocket;
+    /** Dispute archive bounds (P5-08). Windows kept, events and bytes per window, bytes in all, and how long after the verdict. */
+    archiveMaxWindows?: number;
+    archiveMaxEventsPerWindow?: number;
+    archiveMaxBytesPerWindow?: number;
+    archiveMaxTotalBytes?: number;
+    archiveRetentionMs?: number;
+    /**
+     * P5-08: where the archive is kept on disk. `archivePath` names the legacy single-file snapshot (still read, then migrated); the windows live one file each in
+     * `<archivePath>.d/` (`<channel>-<windowId>.json`, written atomically, only the windows that changed) plus `tail.json`. Unset: memory only, lost on restart.
+     */
+    archivePath?: string;
+    /** A window is sealed this long after its verdict: later events are not recorded and its leaf joins the day's digest (default 30000 ms). */
+    archiveSealMs?: number;
+    /** How long after a change the changed windows are written (default 5000 ms; a stop writes at once). */
+    archiveSaveMs?: number;
+    now?: () => number;
   }
 
 export class HouseHub {
@@ -50,14 +90,128 @@ export class HouseHub {
   private state = new Map<Channel, ChannelState>(CHANNELS.map((c) => [c, { phases: [], verdicts: [] }]));
   private byCall = new Map<string, VerdictRef>();
   private published = new Set<string>();
+  /** `${channel}:${windowId}` -> that window's signed events (P5-08), oldest first. */
+  private archive = new Map<string, ArchiveEntry>();
+  private archiveBytes = 0;
+  /** Recent out-of-window signed checkpoints per channel: copied into a window's archive when it opens. */
+  private liveTail = new Map<Channel, FeedEvent[]>(CHANNELS.map((c) => [c, []]));
   private stopped = false;
   private backoff = 500;
   connected = false;
   received = 0;
 
   private readonly o: HouseOptions;
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The per-day ledger of sealed windows (archive-digest.ts): what the daily on-chain digest is computed from. */
+  readonly digests: DigestLedger;
   constructor(o: HouseOptions) {
     this.o = o;
+    this.digests = new DigestLedger(o.archivePath ? `${o.archivePath}.digests.jsonl` : undefined, () => this.nowMs());
+    this.loadArchive();
+    // a window whose seal time passed while the relay was down is sealed now
+    for (const [k, a] of this.archive) if (a.settled && !a.sealed) this.sealLater(k, 0);
+  }
+
+  private sealTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private sealLater(key: string, ms: number): void {
+    if (this.sealTimers.has(key)) return;
+    const t = setTimeout(() => { this.sealTimers.delete(key); this.seal(key); }, ms);
+    t.unref?.();
+    this.sealTimers.set(key, t);
+  }
+  /** Seals a settled window: its leaf is fixed, recorded in the day's ledger, and nothing more is added to it. */
+  seal(key: string): void {
+    const a = this.archive.get(key);
+    if (!a || a.sealed || !a.settled) return;
+    a.sealed = windowLeaf(a);
+    this.digests.add(a.channel, a.windowId, a.sealed, this.nowMs());
+    this.scheduleSave(key);
+  }
+
+  private get archiveDir(): string | undefined { return this.o.archivePath ? `${this.o.archivePath}.d` : undefined; }
+  /** Windows changed (or dropped) since the last write. */
+  private dirty = new Set<string>();
+  private tailDirty = false;
+  private static fileOf(key: string): string { return `${key.replace(":", "-")}.json`; }
+
+  private restoreWindow(a: ArchiveEntry): boolean {
+    if (!a || !CHANNELS.includes(a.channel) || !Number.isSafeInteger(a.windowId) || !Array.isArray(a.events) || !Array.isArray(a.live) || !Number.isFinite(a.bytes)) return false;
+    const key = `${a.channel}:${a.windowId}`;
+    if (this.archive.has(key)) return false;
+    this.archive.set(key, a);
+    this.archiveBytes += a.bytes;
+    return true;
+  }
+
+  /**
+   * Restores the archive written before a restart: one file per window (a damaged file loses only that window), the live tail, and the older
+   * single-file snapshot when one is still there (its windows are written into the directory by the next save). Windows past their retention are dropped by the first gc.
+   */
+  private loadArchive(): void {
+    const path = this.o.archivePath;
+    if (!path) return;
+    const dir = this.archiveDir!;
+    let bad = 0;
+    try {
+      if (existsSync(dir)) {
+        for (const f of readdirSync(dir)) {
+          if (f === "tail.json") {
+            try {
+              const t = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, FeedEvent[]>;
+              for (const c of CHANNELS) if (Array.isArray(t[c])) this.liveTail.set(c, t[c]!.slice(-32));
+            } catch { bad++; }
+          } else if (f.endsWith(".json")) {
+            try { if (!this.restoreWindow(JSON.parse(readFileSync(join(dir, f), "utf8")) as ArchiveEntry)) bad++; } catch { bad++; }
+          }
+        }
+      }
+      if (existsSync(path)) {
+        try {
+          const d = JSON.parse(readFileSync(path, "utf8")) as { v?: number; windows?: ArchiveEntry[]; liveTail?: Record<string, FeedEvent[]> };
+          if (d.v !== 1 || !Array.isArray(d.windows)) throw new Error("unknown format");
+          for (const a of d.windows) if (this.restoreWindow(a)) this.dirty.add(`${a.channel}:${a.windowId}`);
+          for (const c of CHANNELS) if (Array.isArray(d.liveTail?.[c]) && !(this.liveTail.get(c)?.length)) this.liveTail.set(c, d.liveTail![c]!.slice(-32));
+          this.tailDirty = true;
+          this.migrateLegacy = true;
+        } catch (e) {
+          this.o.log("dispute archive snapshot unreadable; starting from the window files", { error: String(e) });
+        }
+      }
+      this.gcArchive();
+      this.o.log("dispute archive restored", { windows: this.archive.size, unreadableFiles: bad });
+    } catch (e) {
+      this.o.log("dispute archive unreadable; starting empty", { error: String(e) });
+    }
+  }
+  private migrateLegacy = false;
+
+  /** Writes the changed windows soon (one pass per burst of events). */
+  private scheduleSave(key?: string): void {
+    if (!this.o.archivePath) return;
+    if (key) this.dirty.add(key); else this.tailDirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveArchive(); }, this.o.archiveSaveMs ?? 5000);
+    this.saveTimer.unref?.();
+  }
+
+  /** Atomic writes (temp file and rename) of only the windows that changed, removal of the ones dropped, and the live tail. */
+  saveArchive(): void {
+    const dir = this.archiveDir;
+    if (!dir) return;
+    try {
+      mkdirSync(dir, { recursive: true });
+      const write = (file: string, text: string) => { const tmp = join(dir, `${file}.tmp`); writeFileSync(tmp, text); renameSync(tmp, join(dir, file)); };
+      for (const key of [...this.dirty]) {
+        const a = this.archive.get(key);
+        if (a) write(HouseHub.fileOf(key), JSON.stringify(a));
+        else { try { unlinkSync(join(dir, HouseHub.fileOf(key))); } catch { /* already gone */ } }
+        this.dirty.delete(key);
+      }
+      if (this.tailDirty) { write("tail.json", JSON.stringify(Object.fromEntries(this.liveTail))); this.tailDirty = false; }
+      if (this.migrateLegacy && this.o.archivePath) { try { renameSync(this.o.archivePath, `${this.o.archivePath}.migrated`); } catch { /* keep it */ } this.migrateLegacy = false; }
+    } catch (e) {
+      this.o.log("could not write the dispute archive", { error: String(e) });
+    }
   }
 
   start(): void {
@@ -69,6 +223,10 @@ export class HouseHub {
   stop(): void {
     this.stopped = true;
     this.ws?.terminate();
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    for (const t of this.sealTimers.values()) clearTimeout(t);
+    this.sealTimers.clear();
+    this.saveArchive();
   }
 
   private connect(): void {
@@ -116,6 +274,7 @@ export class HouseHub {
   private track(e: FeedEvent): void {
     const st = this.state.get(e.channel);
     if (!st) return;
+    this.record(e);
     switch (e.type) {
       case "phase":
         if (e.phase === "open") {
@@ -152,6 +311,97 @@ export class HouseHub {
         break;
       }
     }
+  }
+
+  /* ---------------- dispute archive (P5-08) ---------------- */
+
+  private nowMs(): number {
+    return (this.o.now ?? Date.now)();
+  }
+
+  /**
+   * Keeps the signed phase / checkpoint / input / hilo / verdict events of every window, so a disputer who did not record
+   * the live feed can still show the operator's own signatures (equivocation in the open message or the live anchor).
+   * Bounded per window (events, bytes), in all (windows, bytes) and in time (dropped after the dispute window).
+   */
+  private record(e: FeedEvent): void {
+    if (!ARCHIVED.has(e.type)) return;
+    const ch = e.channel;
+    const wid = Number(e.windowId);
+    const t = this.nowMs();
+    const text = JSON.stringify(e);
+    // An out-of-window checkpoint: it joins the channel's live tail (the chain the next window's anchor hangs off) and the
+    // window it is stamped with, if that window is archived.
+    if (e.type === "checkpoint" && e.inWindow !== true) {
+      const tail = this.liveTail.get(ch)!;
+      tail.push(e);
+      if (tail.length > 32) tail.shift();
+      this.scheduleSave();
+    }
+    if (!Number.isSafeInteger(wid) || wid < 0) return;
+    const key = `${ch}:${wid}`;
+    let a = this.archive.get(key);
+    if (!a) {
+      // Only a window's open opens its archive; events of a window nobody saw open are not guessed at.
+      if (!(e.type === "phase" && e.phase === "open") && e.type !== "hilo") return;
+      a = { channel: ch, windowId: wid, live: [...(this.liveTail.get(ch) ?? [])], events: [], settled: false, truncated: false, firstAt: t, lastAt: t, bytes: 0 };
+      a.bytes = a.live.reduce((n, x) => n + JSON.stringify(x).length, 0);
+      this.archive.set(key, a);
+      this.archiveBytes += a.bytes;
+    }
+    if (a.sealed) return; // sealed: its digest leaf is fixed
+    a.lastAt = t;
+    if (a.events.length >= (this.o.archiveMaxEventsPerWindow ?? 600) || a.bytes + text.length > (this.o.archiveMaxBytesPerWindow ?? 1_000_000)) {
+      // The verdict is always kept (it is one event and settles the window); anything else past the caps is dropped.
+      if (e.type !== "verdict") {
+        a.truncated = true;
+        this.gcArchive();
+        return;
+      }
+    }
+    a.events.push(e);
+    a.bytes += text.length;
+    this.archiveBytes += text.length;
+    if (e.type === "verdict" && !a.settled) {
+      a.settled = true;
+      a.settledAt = t;
+      this.sealLater(key, this.o.archiveSealMs ?? 30_000);
+    }
+    this.gcArchive();
+    this.scheduleSave(key);
+  }
+
+  /** Drops windows past the retention, then the oldest while a window or byte cap is exceeded. */
+  private gcArchive(): void {
+    const t = this.nowMs();
+    const keep = this.o.archiveRetentionMs ?? 2 * 3600_000;
+    const maxWindows = this.o.archiveMaxWindows ?? 120;
+    const maxBytes = this.o.archiveMaxTotalBytes ?? 64 * 1024 * 1024;
+    const drop = (k: string) => {
+      const a = this.archive.get(k);
+      if (a) this.archiveBytes -= a.bytes;
+      this.archive.delete(k);
+      if (this.o.archivePath) this.dirty.add(k);
+    };
+    for (const [k, a] of this.archive) if (t - (a.settledAt ?? a.lastAt) > keep) drop(k);
+    while (this.archive.size > maxWindows || this.archiveBytes > maxBytes) {
+      const oldest = this.archive.keys().next().value;
+      if (oldest === undefined) break;
+      drop(oldest);
+    }
+  }
+
+  /** The archived events of one window, or undefined (never archived, dropped after the retention, or evicted). */
+  archiveOf(channel: Channel, windowId: number): WindowArchive | undefined {
+    this.gcArchive();
+    const a = this.archive.get(`${channel}:${windowId}`);
+    if (!a) return undefined;
+    const { bytes: _b, settledAt: _s, ...pub } = a;
+    return pub;
+  }
+
+  get archiveStats(): { windows: number; bytes: number } {
+    return { windows: this.archive.size, bytes: this.archiveBytes };
   }
 
   private publishQuestion(text: string): void {
@@ -237,6 +487,6 @@ export class HouseHub {
   }
 
   status(): Record<string, unknown> {
-    return { upstream: this.connected, clients: this.clients.size, events: this.received, settledCalls: this.byCall.size };
+    return { upstream: this.connected, clients: this.clients.size, events: this.received, settledCalls: this.byCall.size, archive: this.archiveStats };
   }
 }

@@ -1,5 +1,5 @@
 {
-  "address": "B3kwYqZSmP5cM1ntHkJuAM1Y2J9hK6iNfnuyE6r3kKzg",
+  "address": "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho",
   "metadata": {
     "name": "onair_markets",
     "version": "0.1.0",
@@ -239,76 +239,76 @@
               {
                 "kind": "const",
                 "value": [
-                  149,
-                  73,
-                  182,
-                  237,
-                  133,
-                  234,
-                  73,
-                  133,
-                  24,
-                  212,
-                  254,
-                  220,
-                  207,
-                  126,
-                  71,
-                  18,
+                  240,
                   84,
-                  101,
-                  197,
-                  187,
-                  4,
-                  185,
+                  87,
+                  107,
+                  170,
+                  21,
+                  207,
+                  23,
+                  41,
+                  117,
+                  29,
+                  146,
+                  94,
+                  168,
+                  27,
+                  98,
+                  106,
+                  61,
+                  86,
+                  183,
+                  200,
+                  190,
+                  223,
+                  154,
+                  13,
                   175,
-                  149,
-                  160,
-                  11,
-                  162,
-                  129,
-                  113,
-                  57,
-                  247,
-                  209
+                  93,
+                  148,
+                  225,
+                  27,
+                  3,
+                  174
                 ]
               }
             ],
             "program": {
               "kind": "const",
               "value": [
-                57,
-                162,
-                226,
-                166,
-                55,
-                127,
-                15,
-                248,
-                59,
-                130,
-                81,
-                226,
-                172,
-                92,
-                246,
-                11,
-                236,
-                99,
-                188,
-                92,
-                217,
-                38,
-                30,
-                17,
-                89,
-                70,
-                193,
-                211,
-                169,
-                120,
-                126,
-                11
+                152,
+                245,
+                239,
+                141,
+                178,
+                203,
+                186,
+                94,
+                208,
+                178,
+                252,
+                158,
+                144,
+                36,
+                49,
+                97,
+                230,
+                60,
+                209,
+                3,
+                79,
+                48,
+                75,
+                21,
+                21,
+                206,
+                161,
+                144,
+                206,
+                234,
+                107,
+                162
               ]
             }
           }
@@ -344,7 +344,7 @@
         },
         {
           "name": "quorum_vaults_program",
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "pm_amm_program",
@@ -377,38 +377,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -442,38 +442,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -504,7 +504,7 @@
         },
         {
           "name": "onair_core_program",
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
         }
       ],
       "args": []
@@ -557,38 +557,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -612,38 +612,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -781,6 +781,10 @@
         {
           "name": "rent",
           "address": "SysvarRent111111111111111111111111111111111"
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
         }
       ],
       "args": [
@@ -824,7 +828,12 @@
         "Seed pm-AMM liquidity from the Oracle vault: draw (signed by this program's grantee PDA)",
         "into the market's stage account, then deposit as the market authority. The LP position",
         "belongs to the authority and comes back to the vault through `collect_liquidity`. Wave 1g: the amount",
-        "is added to the market creator's onair_core exposure (so the creator needs a bond covering it)."
+        "is added to the market creator's onair_core exposure (so the creator needs a bond covering it).",
+        "P2-09: the funder (`admin` account, kept under that name for the IDL) is the market's creator or the Onair",
+        "admin, so a creator launches and funds a market alone. A creator-funded market is bounded three ways: the",
+        "allowance's `max_per_draw` (the draw below), `max_creator_seed` per market, and the creator's bond exposure.",
+        "P2-08: on the first deposit of a non-house creator's market the funder also pays the seed-skew fee",
+        "(`skew_fee`) from `payer_token` into the market's stage; collect_liquidity hands it to the Oracle vault."
       ],
       "discriminator": [
         245,
@@ -839,6 +848,9 @@
       "accounts": [
         {
           "name": "admin",
+          "docs": [
+            "P2-09: the funder: the market's creator wallet or the Onair admin (named `admin` for IDL compatibility)."
+          ],
           "writable": true,
           "signer": true
         },
@@ -861,38 +873,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1019,76 +1031,76 @@
               {
                 "kind": "const",
                 "value": [
-                  149,
-                  73,
-                  182,
-                  237,
-                  133,
-                  234,
-                  73,
-                  133,
-                  24,
-                  212,
-                  254,
-                  220,
-                  207,
-                  126,
-                  71,
-                  18,
+                  240,
                   84,
-                  101,
-                  197,
-                  187,
-                  4,
-                  185,
+                  87,
+                  107,
+                  170,
+                  21,
+                  207,
+                  23,
+                  41,
+                  117,
+                  29,
+                  146,
+                  94,
+                  168,
+                  27,
+                  98,
+                  106,
+                  61,
+                  86,
+                  183,
+                  200,
+                  190,
+                  223,
+                  154,
+                  13,
                   175,
-                  149,
-                  160,
-                  11,
-                  162,
-                  129,
-                  113,
-                  57,
-                  247,
-                  209
+                  93,
+                  148,
+                  225,
+                  27,
+                  3,
+                  174
                 ]
               }
             ],
             "program": {
               "kind": "const",
               "value": [
-                57,
-                162,
-                226,
-                166,
-                55,
-                127,
-                15,
-                248,
-                59,
-                130,
-                81,
-                226,
-                172,
-                92,
-                246,
-                11,
-                236,
-                99,
-                188,
-                92,
-                217,
-                38,
-                30,
-                17,
-                89,
-                70,
-                193,
-                211,
-                169,
-                120,
-                126,
-                11
+                152,
+                245,
+                239,
+                141,
+                178,
+                203,
+                186,
+                94,
+                208,
+                178,
+                252,
+                158,
+                144,
+                36,
+                49,
+                97,
+                230,
+                60,
+                209,
+                3,
+                79,
+                48,
+                75,
+                21,
+                21,
+                206,
+                161,
+                144,
+                206,
+                234,
+                107,
+                162
               ]
             }
           }
@@ -1124,7 +1136,7 @@
         },
         {
           "name": "quorum_vaults_program",
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "pm_amm_program",
@@ -1167,38 +1179,38 @@
             "program": {
               "kind": "const",
               "value": [
-                20,
-                230,
-                44,
-                14,
-                245,
-                162,
-                14,
-                63,
-                183,
-                167,
-                137,
-                152,
-                173,
-                88,
-                172,
-                45,
-                228,
-                82,
-                168,
-                3,
-                45,
-                149,
-                175,
-                23,
-                62,
-                163,
+                97,
+                237,
+                169,
                 75,
-                191,
+                179,
+                132,
+                69,
+                95,
+                121,
+                246,
+                172,
+                110,
+                161,
+                125,
+                188,
                 157,
-                204,
-                14,
-                188
+                86,
+                196,
+                67,
+                186,
+                45,
+                155,
+                131,
+                169,
+                246,
+                171,
+                196,
+                147,
+                130,
+                61,
+                109,
+                112
               ]
             }
           }
@@ -1229,7 +1241,15 @@
         },
         {
           "name": "onair_core_program",
-          "address": "2Qaiipx7zMp6PtsHoX3FveyMxG8akRER1639GgUpeneo"
+          "address": "7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"
+        },
+        {
+          "name": "payer_token",
+          "docs": [
+            "P2-08: the funder's collateral token account that pays the seed-skew fee (needed only when the fee is above 0)."
+          ],
+          "writable": true,
+          "optional": true
         }
       ],
       "args": [
@@ -1268,7 +1288,8 @@
           "signer": true
         },
         {
-          "name": "link"
+          "name": "link",
+          "writable": true
         },
         {
           "name": "authority",
@@ -1535,38 +1556,38 @@
             "program": {
               "kind": "const",
               "value": [
-                3,
-                122,
-                22,
-                219,
-                20,
-                245,
-                52,
-                218,
-                46,
-                25,
-                144,
-                225,
-                63,
-                151,
-                240,
-                17,
-                209,
-                152,
-                176,
-                196,
-                25,
-                75,
-                36,
-                44,
-                173,
+                6,
+                184,
                 98,
+                210,
+                2,
+                33,
+                68,
+                130,
+                91,
+                116,
+                252,
+                121,
+                120,
+                57,
+                98,
+                31,
+                153,
+                155,
+                55,
+                74,
+                36,
+                28,
+                78,
+                53,
+                233,
+                152,
                 137,
-                56,
-                54,
-                200,
-                71,
-                173
+                40,
+                63,
+                20,
+                133,
+                201
               ]
             }
           }
@@ -1677,76 +1698,76 @@
               {
                 "kind": "const",
                 "value": [
-                  149,
-                  73,
-                  182,
-                  237,
-                  133,
-                  234,
-                  73,
-                  133,
-                  24,
-                  212,
-                  254,
-                  220,
-                  207,
-                  126,
-                  71,
-                  18,
+                  240,
                   84,
-                  101,
-                  197,
-                  187,
-                  4,
-                  185,
+                  87,
+                  107,
+                  170,
+                  21,
+                  207,
+                  23,
+                  41,
+                  117,
+                  29,
+                  146,
+                  94,
+                  168,
+                  27,
+                  98,
+                  106,
+                  61,
+                  86,
+                  183,
+                  200,
+                  190,
+                  223,
+                  154,
+                  13,
                   175,
-                  149,
-                  160,
-                  11,
-                  162,
-                  129,
-                  113,
-                  57,
-                  247,
-                  209
+                  93,
+                  148,
+                  225,
+                  27,
+                  3,
+                  174
                 ]
               }
             ],
             "program": {
               "kind": "const",
               "value": [
-                57,
-                162,
-                226,
-                166,
-                55,
-                127,
-                15,
-                248,
-                59,
-                130,
-                81,
-                226,
-                172,
-                92,
-                246,
-                11,
-                236,
-                99,
-                188,
-                92,
-                217,
-                38,
-                30,
-                17,
-                89,
-                70,
-                193,
-                211,
-                169,
-                120,
-                126,
-                11
+                152,
+                245,
+                239,
+                141,
+                178,
+                203,
+                186,
+                94,
+                208,
+                178,
+                252,
+                158,
+                144,
+                36,
+                49,
+                97,
+                230,
+                60,
+                209,
+                3,
+                79,
+                48,
+                75,
+                21,
+                21,
+                206,
+                161,
+                144,
+                206,
+                234,
+                107,
+                162
               ]
             }
           }
@@ -1782,7 +1803,7 @@
         },
         {
           "name": "quorum_vaults_program",
-          "address": "4szJ8jCMEZ9uLws3ioQfxgvgrsdFH5VVMaRAC26w4Jug"
+          "address": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy"
         },
         {
           "name": "system_program",
@@ -1791,6 +1812,45 @@
         {
           "name": "token_program",
           "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "sweep_authority",
+      "docs": [
+        "Audit PMP-8: after the liquidity is collected, whatever the market authority PDA still holds above its",
+        "rent-exempt minimum (the unspent Metaplex allowance) goes back to the market creator who paid it.",
+        "Permissionless."
+      ],
+      "discriminator": [
+        233,
+        248,
+        160,
+        45,
+        134,
+        131,
+        138,
+        225
+      ],
+      "accounts": [
+        {
+          "name": "link"
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "relations": [
+            "link"
+          ]
+        },
+        {
+          "name": "creator",
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
         }
       ],
       "args": []
@@ -2043,6 +2103,51 @@
       "code": 6023,
       "name": "VerdictInFlight",
       "msg": "a verdict exists for this market; it resolves through resolve"
+    },
+    {
+      "code": 6024,
+      "name": "FundingMissing",
+      "msg": "create_market must be followed, in the same transaction, by the Oracle deposit_liquidity for this market"
+    },
+    {
+      "code": 6025,
+      "name": "RefundWindowClosed",
+      "msg": "the void refund window has closed; the liquidity is collected from now"
+    },
+    {
+      "code": 6026,
+      "name": "SeedPriceOutOfBand",
+      "msg": "A creator's market must open at a seed price of 45% to 55% (house markets may set any price)"
+    },
+    {
+      "code": 6027,
+      "name": "SeedOverCap",
+      "msg": "a creator-funded market takes at most MAX_CREATOR_SEED of Oracle liquidity"
+    },
+    {
+      "code": 6028,
+      "name": "SkewFeeMissing",
+      "msg": "this seed price needs the funder's collateral token account to pay the skew fee"
+    },
+    {
+      "code": 6029,
+      "name": "NotFunder",
+      "msg": "only the market creator or the Onair admin may fund a market"
+    },
+    {
+      "code": 6030,
+      "name": "PoolPriceOutOfBand",
+      "msg": "a creator may top a market up only while the pool price is inside the 45% to 55% band"
+    },
+    {
+      "code": 6031,
+      "name": "TooManyCreatorDeposits",
+      "msg": "a creator makes at most MAX_CREATOR_DEPOSITS deposits into a market"
+    },
+    {
+      "code": 6032,
+      "name": "TopupWindowClosed",
+      "msg": "a creator may top a market up only in the first minutes after it opens"
     }
   ],
   "types": [
@@ -2105,6 +2210,13 @@
           {
             "name": "updated_at",
             "type": "i64"
+          },
+          {
+            "name": "exit_haircut_bps",
+            "docs": [
+              "Withdrawals price this allowance's outstanding at (10_000 - this) bps of par."
+            ],
+            "type": "u16"
           }
         ]
       }
@@ -2190,6 +2302,20 @@
           {
             "name": "vault_auth_bump",
             "type": "u8"
+          },
+          {
+            "name": "dispute_forfeited",
+            "docs": [
+              "Per mode: disputer bonds forfeited into the dispute pool by an upheld dispute (onair_proof reports them with",
+              "`record_forfeit`) and not swept yet. Nothing owes them to anyone, so this is all `sweep_dispute_pool` may",
+              "take: a slashed bond in the pool (the reward and the wronged side's budget) is never counted here."
+            ],
+            "type": {
+              "array": [
+                "u64",
+                2
+              ]
+            }
           }
         ]
       }
@@ -2609,6 +2735,40 @@
               "When the market voided (verdict or stale); 0 otherwise. The refund window runs from max(end_ts, void_at)."
             ],
             "type": "i64"
+          },
+          {
+            "name": "seed_price_bps",
+            "docs": [
+              "P2-08: the seed price the market opened at (the first Oracle deposit's skew fee is computed from it)."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "void_yes",
+            "docs": [
+              "P2-06: YES and NO the escrow received on purpose in a void market: the Oracle's own LP tokens and the holders'",
+              "refunds. The void winner is the side with the larger count, so a direct token donation cannot tilt it."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "void_no",
+            "type": "u64"
+          },
+          {
+            "name": "creator_deposits",
+            "docs": [
+              "NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most",
+              "`MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "is_house",
+            "docs": [
+              "The market's creator is a house operator (onair_core Creator.is_house at creation): a perp on it is a house perp."
+            ],
+            "type": "bool"
           }
         ]
       }
@@ -2800,6 +2960,46 @@
           {
             "name": "total_loss",
             "type": "u64"
+          },
+          {
+            "name": "solo_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current solo-drift window started, and when it started (RT-B-1)."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "solo_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "exit_discount",
+            "docs": [
+              "Sum over allowances of floor(outstanding * exit_haircut_bps / 10_000): what withdrawals do not pay on lent funds."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor",
+            "docs": [
+              "NAV before the latest mark-down and when it happened: deposits within `DEPOSIT_ANCHOR_SECS` pay max(nav, this)."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
+            "type": "i64"
           }
         ]
       }
@@ -2916,6 +3116,13 @@
               "`draw_panel` mixes that slot's SlotHashes entry into the seed and refuses to draw before it."
             ],
             "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "docs": [
+              "Who paid this account's rent (the settler); `close_verdict` returns it there."
+            ],
+            "type": "pubkey"
           }
         ]
       }

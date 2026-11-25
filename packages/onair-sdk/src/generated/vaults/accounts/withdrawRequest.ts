@@ -63,6 +63,11 @@ export type WithdrawRequest = {
   requestedAt: bigint;
   readyAt: bigint;
   bump: number;
+  /**
+   * What the shares were worth when requested: the payout is min(this, their worth at processing), so a NAV
+   * raised after the request cannot be cashed out by it (RT-B-1).
+   */
+  assetsCap: bigint;
 };
 
 export type WithdrawRequestArgs = {
@@ -73,6 +78,11 @@ export type WithdrawRequestArgs = {
   requestedAt: number | bigint;
   readyAt: number | bigint;
   bump: number;
+  /**
+   * What the shares were worth when requested: the payout is min(this, their worth at processing), so a NAV
+   * raised after the request cannot be cashed out by it (RT-B-1).
+   */
+  assetsCap: number | bigint;
 };
 
 /** Gets the encoder for {@link WithdrawRequestArgs} account data. */
@@ -87,6 +97,7 @@ export function getWithdrawRequestEncoder(): FixedSizeEncoder<WithdrawRequestArg
       ["requestedAt", getI64Encoder()],
       ["readyAt", getI64Encoder()],
       ["bump", getU8Encoder()],
+      ["assetsCap", getU64Encoder()],
     ]),
     (value) => ({ ...value, discriminator: WITHDRAW_REQUEST_DISCRIMINATOR }),
   );
@@ -103,6 +114,7 @@ export function getWithdrawRequestDecoder(): FixedSizeDecoder<WithdrawRequest> {
     ["requestedAt", getI64Decoder()],
     ["readyAt", getI64Decoder()],
     ["bump", getU8Decoder()],
+    ["assetsCap", getU64Decoder()],
   ]);
 }
 
@@ -193,5 +205,5 @@ export async function fetchAllMaybeWithdrawRequest(
 }
 
 export function getWithdrawRequestSize(): number {
-  return 105;
+  return 113;
 }

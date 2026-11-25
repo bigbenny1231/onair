@@ -8,6 +8,7 @@
 
 export * from "./allowance";
 export * from "./config";
+export * from "./extreme";
 export * from "./markBucket";
 export * from "./market";
 export * from "./marketLink";

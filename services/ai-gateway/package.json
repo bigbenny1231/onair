@@ -18,7 +18,8 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.13.0",
-    "ajv": "^8.20.0"
+    "ajv": "^8.20.0",
+    "chess.js": "1.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",
