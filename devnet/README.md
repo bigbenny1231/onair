@@ -35,9 +35,9 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
 
 1. **Fund the deployer.** Send devnet SOL to the `deployer` address in `pubkeys.json`
    (https://faucet.solana.com, or any devnet SOL you hold). Needs from the owner: the SOL.
-   For the current build (7 `.so` files, 4.82 MB, at the default 125% `--max-len` headroom): about 42.0 SOL of program rent that stays locked, about 6.6 SOL more while the largest
+   For the current build (7 `.so` files, 4.83 MB, at the default 125% `--max-len` headroom): about 42.1 SOL of program rent that stays locked, about 6.6 SOL more while the largest
    upload buffer (`onair_calls`) is open (refunded), and about 7.4 SOL for the bootstrap (5.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees,
-   0.15 SOL for the five house-bond funder wallets). Plan on 56 SOL in the wallet before step 3 (65 with the optional `--real-pool`, 8.1 SOL more; the minimum is about 50 SOL if the buffer
+   0.15 SOL for the five house-bond funder wallets). Plan on 57 SOL in the wallet before step 3 (65 with the optional `--real-pool`, 8.1 SOL more; the minimum is about 49.5 SOL if the buffer
    refund lands before the bootstrap starts). `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build; the repo variable `DEVNET_PROGRAM_HEADROOM_PCT`,
    default 125, sets the `--max-len` headroom: 100 saves about 8 SOL but means a redeploy when a program grows. The bootstrap checks
    its own need and says what is missing. The faucet hands out a few SOL per request, so this may take several.

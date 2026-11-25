@@ -185,7 +185,9 @@ fn n1_ride_and_void_penalty_claims_are_closed_after_the_sweep() {
     env.warp(onair_calls::state::CLOSE_GRACE_SECS + 1);
     let forfeit0 = env.core_cfg().dispute_forfeited[0];
     ok(env.sweep_dispute_remainder(&call));
-    assert_eq!(env.core_cfg().dispute_forfeited[0], forfeit0 + 40 * UNIT, "the unclaimed penalty is forfeited");
+    // ZR5 (NF-D): the unseeded call's retained seed bonus (the players' stake again, 40) is forfeited with it, so the admin can sweep it
+    assert_eq!(env.call(&call).retained_forfeit, 40 * UNIT);
+    assert_eq!(env.core_cfg().dispute_forfeited[0], forfeit0 + 40 * UNIT + 40 * UNIT, "the unclaimed penalty and the retained bonus are forfeited");
     assert_err(env.claim_void_penalty(&call, &kp(&y)), E::RemainderSwept);
 }
 
