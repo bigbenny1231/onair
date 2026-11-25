@@ -479,6 +479,8 @@ services:
       # one bonded wallet may use PROOF_PAYER_WALLET_SHARE of the day (services/proof-worker/src/budget.ts)
       PROOF_PAYER_MIN_BOND_LAMPORTS: ${PROOF_PAYER_MIN_BOND_LAMPORTS:-100000000}
       PROOF_PAYER_WALLET_SHARE: ${PROOF_PAYER_WALLET_SHARE:-0.2}
+      # a bonded wallet also spends at most this x its real bond a day (a farm of bonded wallets must lock more than it burns)
+      PROOF_PAYER_BOND_MULTIPLE: ${PROOF_PAYER_BOND_MULTIPLE:-0.5}
       PROOF_PAYER_DAILY_LAMPORTS: ${PROOF_PAYER_DAILY_LAMPORTS:-500000000}
       PROOF_PAYER_LAMPORTS_PER_CALL: ${PROOF_PAYER_LAMPORTS_PER_CALL:-2500000}
       PROOF_DEFAULT_CREATOR: ${PROOF_DEFAULT_CREATOR:-}

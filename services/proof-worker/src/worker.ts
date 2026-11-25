@@ -212,6 +212,11 @@ export class ProofWorker {
 
   // ------------------------------------------------------------------ calls
 
+  /** True when this call id is already registered (the Studio does not debit a repeat). */
+  hasCall(callId: string): boolean {
+    return !!this.o.calls.get(callId);
+  }
+
   openCall(spec: CallSpec): CallRecord {
     if (!isAddress(spec.callId)) throw new InputError("callId must be the call's base58 subject pubkey");
     if (!STREAM_ID.test(spec.streamId)) throw new InputError("streamId must be 1-64 of [A-Za-z0-9_-]");

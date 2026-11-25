@@ -214,7 +214,7 @@ export async function creatorPda(authority: string, coreProgram: Address): Promi
 }
 
 /** `tier`: "bonded" = the creator's REAL on-chain bond is at least the configured minimum (the payer covers its frame proofs); "credit" = no such bond, the creator prepays. */
-interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "credit" | "bonded" }
+interface Session { authority: string; stream: string; streamId: string; ingest: IngestSession; startedAt: number; calls: number; tier: "credit" | "bonded"; /** the creator's real bond in lamports (L4); undefined without a chain reader */ bond?: number }
 
 /** The worker calls this layer needs (ProofWorker satisfies it). */
 export interface StudioWorker {
@@ -222,6 +222,8 @@ export interface StudioWorker {
   stopStream(streamId: string): Promise<boolean>;
   streamInfo(streamId: string): { running: boolean; frames: number; lastFrameAt: number | null; error: string | null } | undefined;
   openCall(spec: CallSpec): unknown;
+  /** True when this call id is already registered (optional: without it every open_call counts as new). */
+  hasCall?(callId: string): boolean;
 }
 
 export interface StudioLimits {
@@ -267,6 +269,8 @@ export class StudioSessions {
   private readonly byKey = new Map<string, Session>();
   private readonly byAuthority = new Map<string, Session>();
   private readonly starts = new Map<string, number[]>();
+  /** open_call registrations in flight (one debit per call id, however many requests race). */
+  private readonly opening = new Map<string, Promise<unknown>>();
   readonly guard: ReplayGuard;
   private readonly limits: StudioLimits;
 
@@ -295,9 +299,12 @@ export class StudioSessions {
     if (!this.o.budget || !this.o.chain?.readTransfers || !this.o.payerAddress) throw new InputError("this worker does not take prepaid fees");
     const transfers = await this.o.chain.readTransfers(sig);
     if (!transfers) throw new InputError("that transaction was not found on chain yet; wait a moment and retry");
-    const paid = transfers.filter((t) => t.ok && t.from === r.authority && t.to === this.o.payerAddress).reduce((n, t) => n + t.lamports, 0);
+    const mine = transfers.filter((t) => t.ok && t.from === r.authority && t.to === this.o.payerAddress);
+    const paid = mine.reduce((n, t) => n + t.lamports, 0);
     if (paid <= 0) throw new InputError("that transaction did not send lamports from your wallet to the worker's payer");
-    try { return { credit: this.o.budget.addCredit(r.authority, paid, sig), callFeeLamports: this.o.callFeeLamports ?? 0 }; } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
+    // L3: the transfer's on-chain time ages it (a transfer older than the ledger's horizon can no longer be credited)
+    const blockTime = mine.every((t) => typeof t.blockTime === "number") ? Math.min(...mine.map((t) => t.blockTime as number)) : null;
+    try { return { credit: this.o.budget.addCredit(r.authority, paid, sig, blockTime), callFeeLamports: this.o.callFeeLamports ?? 0 }; } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
   }
 
   /** Closes sessions that are idle or too old (called on every start and on a timer). Returns how many. */
@@ -327,6 +334,7 @@ export class StudioSessions {
     if (hist.length >= this.limits.maxStartsPerHour) throw new InputError("too many sessions from this wallet this hour");
     let creator: string;
     let tier: "credit" | "bonded" = "bonded";
+    let bond: number | undefined;
     if (this.o.chain) {
       const st = await this.o.chain.readStream(stream);
       if (!st) throw new InputError("that stream does not exist on chain");
@@ -338,6 +346,7 @@ export class StudioSessions {
       creator = st.creator;
       // the payer covers a creator only against REAL stake: the creator's real bond must reach the configured minimum
       tier = (this.o.minBondLamports ?? 0) <= 0 || (cr.bond?.real ?? 0n) >= BigInt(this.o.minBondLamports!) ? "bonded" : "credit";
+      bond = Number(cr.bond?.real ?? 0n);
     } else creator = await creatorPda(r.authority, this.o.coreProgram); // no chain reader (a logging worker): nothing is paid, so nothing is gated
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);
@@ -351,7 +360,7 @@ export class StudioSessions {
     }
     hist.push(now);
     this.starts.set(r.authority, hist);
-    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0, tier };
+    const s: Session = { authority: r.authority, stream, streamId, ingest, startedAt: now, calls: 0, tier, ...(bond !== undefined ? { bond } : {}) };
     this.byKey.set(ingest.streamKey, s);
     this.byAuthority.set(r.authority, s);
     return { streamKey: ingest.streamKey, ingestUrl: ingest.ingestUrl, whipUrl: ingest.whipUrl, kind: this.o.ingress.kind, streamId };
@@ -384,34 +393,48 @@ export class StudioSessions {
     return { stopped: true };
   }
 
-  /** Sync without a chain reader, async with one. */
+  /**
+   * Sync without a chain reader, async with one. ZR5 (L9): a call that is already registered (or being registered right now) is answered again without
+   * another debit: a client retry never burns credit twice. The worker enforces that the repeat names the same stream and window.
+   */
   openCall(body: unknown): unknown {
     const r = this.verify<{ streamKey?: unknown; callId?: unknown; openAt?: unknown; lockAt?: unknown; watchEndsAt?: unknown }>(body, "open_call");
     const p = r.payload;
     const s = this.session(r.authority, p.streamKey);
     const n = (v: unknown) => (v === undefined ? undefined : Number(v));
     const callId = String(p.callId ?? "");
+    const flying = this.opening.get(`${s.streamId}:${callId}`);
+    if (flying) return flying;
+    const spec = () => ({ callId, streamId: s.streamId, openAt: n(p.openAt) ?? NaN, lockAt: n(p.lockAt), watchEndsAt: n(p.watchEndsAt) });
+    if (this.o.worker.hasCall?.(callId)) {
+      // registered already: no debit, no session count. Without a chain reader the repeat must still match; with one it must be this session's stream's call.
+      if (!this.o.chain) return this.o.worker.openCall(spec());
+      return this.openChecked(s, callId, false);
+    }
     if (s.calls >= this.limits.maxCallsPerSession) throw new InputError("this session already registered the most calls it may");
     const budget = this.o.budget;
-    try { budget?.charge(r.authority, s.tier); } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
+    let paid: "credit" | "bonded" | undefined;
+    try { paid = budget?.charge(r.authority, s.tier, s.bond); } catch (e) { if (e instanceof BudgetError) throw new InputError(e.message); throw e; }
     try {
       if (!this.o.chain) {
         s.calls++;
-        return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: n(p.openAt) ?? NaN, lockAt: n(p.lockAt), watchEndsAt: n(p.watchEndsAt) });
+        return this.o.worker.openCall(spec());
       }
-      const pending = this.openChecked(s, callId);
-      return pending.catch((e) => { budget?.refund(r.authority, s.tier); throw e; });
-    } catch (e) { budget?.refund(r.authority, s.tier); throw e; }
+      const key = `${s.streamId}:${callId}`;
+      const pending = this.openChecked(s, callId, true).catch((e) => { if (paid) budget?.refund(r.authority, paid); throw e; }).finally(() => this.opening.delete(key));
+      this.opening.set(key, pending);
+      return pending;
+    } catch (e) { if (paid) budget?.refund(r.authority, paid); throw e; }
   }
 
   /** The call must be on chain, on this session's stream, unsettled; its window is the chain's. */
-  private async openChecked(s: Session, callId: string) {
+  private async openChecked(s: Session, callId: string, count: boolean) {
     if (!B58_RE.test(callId)) throw new InputError("callId must be the call's base58 subject pubkey");
     const c = await this.o.chain!.readCall(callId);
     if (!c) throw new InputError("that call does not exist on chain");
     if (c.stream !== s.stream) throw new InputError("that call belongs to another stream");
     if (c.outcome !== 0) throw new InputError("that call is already settled");
-    s.calls++;
+    if (count) s.calls++;
     return this.o.worker.openCall({ callId, streamId: s.streamId, openAt: c.openedAt * 1000, lockAt: c.lockAt * 1000, watchEndsAt: c.watchEndsAt * 1000, verified: true });
   }
 

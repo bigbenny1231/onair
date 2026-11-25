@@ -37,7 +37,7 @@ export interface Config {
   /** Read X-Forwarded-For (last element) from private peers only; set when the port is reachable through the proxy alone. */
   trustProxy: boolean;
   studio: {
-    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; walletShare: number; minBondLamports: number; file: string };
+    budget: { dailyLamports: number; perWalletCalls: number; lamportsPerCall: number; walletShare: number; bondMultiple: number; minBondLamports: number; file: string };
     ipLimit: { burst: number; refillS: number };
     ingest: "livekit" | "rtmp";
     livekitInput: "rtmp" | "whip";
@@ -129,6 +129,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             // a farm of wallets then costs real stake. One bonded wallet may use PROOF_PAYER_WALLET_SHARE of the day. A creator without a bond prepays its
             // calls from its own wallet (POST /studio/credit), so it is never locked out and never costs the payer anything.
             walletShare: Number(env.PROOF_PAYER_WALLET_SHARE ?? 0.2) || 0.2,
+            // L4: a bonded wallet also spends at most PROOF_PAYER_BOND_MULTIPLE x its real bond a day (a farm of bonded wallets must lock more than it burns); 0 = off
+            bondMultiple: Number(env.PROOF_PAYER_BOND_MULTIPLE ?? 0.5),
             minBondLamports: num(env.PROOF_PAYER_MIN_BOND_LAMPORTS, 100_000_000, "PROOF_PAYER_MIN_BOND_LAMPORTS"),
             file: env.PROOF_PAYER_BUDGET_FILE ?? `${env.PROOF_DATA_DIR ?? "/data"}/payer-budget.json`,
           },

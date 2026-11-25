@@ -1,4 +1,5 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { getAddressDecoder } from "@solana/kit";
@@ -88,7 +89,7 @@ describe("fin-off2: free payer coverage needs an on-chain creator bond; a farm o
     // a bonded creator is untouched by all of that
     expect(() => b.charge("real-creator", "bonded")).not.toThrow();
     // a creator that prepaid gets exactly what it paid for
-    b.addCredit("play-creator", 25, "feeTx1");
+    b.addCredit("play-creator", 25, "feeTx1", Math.floor(Date.now() / 1000));
     b.charge("play-creator", "credit"); b.charge("play-creator", "credit");
     expect(() => b.charge("play-creator", "credit")).toThrow(/credit_required/);
     expect(b.creditOf("play-creator")).toBe(5);
@@ -98,15 +99,15 @@ describe("fin-off2: free payer coverage needs an on-chain creator bond; a farm o
     let t = Date.UTC(2026, 0, 1, 23);
     const file = join(tmp(), "budget.json");
     const a = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file, now: () => t });
-    a.addCredit("w", 30, "sigA");
-    expect(() => a.addCredit("w", 30, "sigA")).toThrow(/already credited/);
+    a.addCredit("w", 30, "sigA", Math.floor(t / 1000));
+    expect(() => a.addCredit("w", 30, "sigA", Math.floor(t / 1000))).toThrow(/already credited/);
     a.charge("w", "credit");
     a.refund("w", "credit");
     expect(a.creditOf("w")).toBe(30);
     t += 3_600_000 * 2; // next UTC day
     const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file, now: () => t });
     expect(b.creditOf("w")).toBe(30);
-    expect(() => b.addCredit("w", 30, "sigA")).toThrow(/already credited/); // the used transaction list survives too
+    expect(() => b.addCredit("w", 30, "sigA", Math.floor(t / 1000))).toThrow(/already credited/); // the used transaction list survives too
   });
   it("alerts once at 50% of the day (and once at 80%)", () => {
     const alerts: string[] = [];
@@ -141,7 +142,7 @@ describe("fin-off2: the Studio gates coverage on the creator's real bond (end to
         readStream: async () => ({ authority: w.address, operator: A(0), creator: CREATOR, mode: 0, isHouse: false }),
         readCreator: async () => ({ authority: w.address, feedKey: "Feed", bond: { play: 10n ** 12n, real } }), // a huge PLAY bond is free points and never counts
         readCall: async () => ({ stream: STREAM, openedAt: 1000, lockAt: 1012, watchStartsAt: 1012, watchEndsAt: 1042, outcome: 0 }),
-        readTransfers: async (sig: string) => (transfers[sig] ?? null)?.map((t) => ({ ok: true, ...t, blockTime: 1 })) ?? null,
+        readTransfers: async (sig: string) => (transfers[sig] ?? null)?.map((t) => ({ ok: true, ...t, blockTime: Math.floor(Date.now() / 1000) })) ?? null,
       },
     });
     return { w, sessions, opened, budget };
@@ -175,7 +176,7 @@ describe("fin-off2: the Studio gates coverage on the creator's real bond (end to
     const r3 = rig(0n, t2);
     const s3 = await r3.sessions.start(signed(r3.w, "start_stream", { stream: STREAM }));
     // transfers are keyed to r3's wallet only after r3 exists: rebuild the fixture with r3's address
-    (r3.sessions as unknown as { o: { chain: { readTransfers: (s: string) => Promise<unknown> } } }).o.chain.readTransfers = async (sig) => (sig === good ? [{ ok: true, from: r3.w.address, to: PAYER, lamports: 25, blockTime: 1 }] : null);
+    (r3.sessions as unknown as { o: { chain: { readTransfers: (s: string) => Promise<unknown> } } }).o.chain.readTransfers = async (sig) => (sig === good ? [{ ok: true, from: r3.w.address, to: PAYER, lamports: 25, blockTime: Math.floor(Date.now() / 1000) }] : null);
     expect(await r3.sessions.addCredit(signed(r3.w, "add_credit", { feeTx: good }))).toMatchObject({ credit: 25 });
     await expect(r3.sessions.addCredit(signed(r3.w, "add_credit", { feeTx: good }))).rejects.toThrow(/already credited/);
     await open(r3, s3.streamKey); await Promise.resolve().then(() => open(r3, s3.streamKey));
@@ -183,5 +184,94 @@ describe("fin-off2: the Studio gates coverage on the creator's real bond (end to
     await expect(Promise.resolve().then(() => open(r3, s3.streamKey))).rejects.toThrow(/credit_required/);
     expect(r3.budget.snapshot().lamports).toBe(0); // the payer's day was never touched
     void rs;
+  });
+});
+
+describe("ZR5 L3: the fee-transaction ledger never forgets a signature that could still be credited", () => {
+  it("keeps every signature across a restart (no 5000 cut), and refuses a transfer older than the horizon by its on-chain time", () => {
+    let t = Date.UTC(2026, 0, 1, 12);
+    const file = join(tmp(), "budget.json");
+    const nowS = () => Math.floor(t / 1000);
+    const a = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file, now: () => t });
+    a.addCredit("w", 7, "FIRST", nowS());
+    for (let i = 0; i < 5200; i++) a.addCredit(`w${i % 10}`, 1, `sig-${i}`, nowS()); // far more than the old 5000-entry cut
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file, now: () => t });
+    expect(() => b.addCredit("w", 7, "FIRST", nowS())).toThrow(/already credited/); // the oldest is still remembered after the restart
+    // a transfer older than the horizon (30 days) cannot be credited at all, whether or not it is in the list
+    expect(() => b.addCredit("w", 7, "OLD", nowS() - 31 * 86_400)).toThrow(/older than 30 days/);
+    expect(() => b.addCredit("w", 7, "NOTIME", null)).toThrow(/no block time/);
+    // entries leave the list by AGE only: once FIRST is older than the horizon it is refused by age instead
+    t += 31 * 86_400_000;
+    const c = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file, now: () => t });
+    expect(() => c.addCredit("w", 7, "FIRST", nowS() - 31 * 86_400)).toThrow(/older than 30 days/);
+    c.addCredit("w", 1, "FRESH", nowS()); // any save rewrites the list
+    expect(JSON.parse(readFileSync(file, "utf8")).usedFeeTxs.FIRST).toBeUndefined(); // pruned, safely: its transfer can no longer be credited
+  });
+  it("a ledger written by the first format (a bare list) is read and its signatures stay remembered", () => {
+    const file = join(tmp(), "budget.json");
+    writeFileSync(file, JSON.stringify({ day: new Date().toISOString().slice(0, 10), lamports: 0, wallets: {}, alerted: false, credits: { w: 5 }, usedFeeTxs: ["LEGACY"] }));
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, file });
+    expect(b.creditOf("w")).toBe(5);
+    expect(() => b.addCredit("w", 1, "LEGACY", Math.floor(Date.now() / 1000))).toThrow(/already credited/);
+  });
+});
+
+describe("ZR5 L4: bonded sybils cannot exhaust the day: the allowance follows the bond, and an honest creator falls back to prepaid credit", () => {
+  it("a bonded wallet spends at most bondMultiple x its bond a day, so burning the payer's day takes locked stake of twice its size", () => {
+    const b = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 10, walletShare: 0.2, bondMultiple: 0.5 });
+    let n = 0; for (;;) { try { b.charge("sybil-0", "bonded", 100); n++; } catch { break; } }
+    expect(n).toBe(5); // 100 lamports of bond buys 50 lamports of the day = 5 calls (the plain share would have allowed 20)
+    // five bonded sybils at the minimum bond burn 250 of the 1000-lamport day, not all of it
+    for (let i = 1; i < 5; i++) for (let k = 0; k < 20; k++) { try { b.charge(`sybil-${i}`, "bonded", 100); } catch { break; } }
+    expect(b.snapshot().lamports).toBe(250);
+    // a creator that staked more gets a proportionally larger allowance, still bounded by walletShare
+    let big = 0; for (;;) { try { b.charge("whale", "bonded", 10_000); big++; } catch { break; } }
+    expect(big).toBe(20); // 0.2 x 1000 / 10
+  });
+  it("a bonded creator whose allowance or whose day is used up is not locked out: it spends its own prepaid credit, else is told to prepay (credit_required)", () => {
+    const b = new PayerBudget({ dailyLamports: 100, perWalletCalls: 0, lamportsPerCall: 10, walletShare: 1 });
+    for (let i = 0; i < 10; i++) expect(b.charge(`w${i}`, "bonded")).toBe("bonded"); // the whole day is spent
+    expect(() => b.charge("honest", "bonded")).toThrow(/credit_required.*spending limit/);
+    try { b.charge("honest", "bonded"); } catch (e) { expect((e as { code?: string }).code).toBe("credit_required"); }
+    b.addCredit("honest", 25, "tx-honest", Math.floor(Date.now() / 1000));
+    expect(b.charge("honest", "bonded")).toBe("credit"); // fell back
+    expect(b.snapshot().lamports).toBe(100); // the payer's day did not move
+    b.refund("honest", "credit");
+    expect(b.creditOf("honest")).toBe(25);
+  });
+});
+
+describe("ZR5 L9: a repeated open_call of a registered call burns no further credit", () => {
+  const A = (n: number) => getAddressDecoder().decode(new Uint8Array(32).fill(n));
+  const STREAM = A(10), CALL = A(11), CREATOR = A(12), PAYER = A(13);
+  it("the first open debits one call; a retry (even racing) is answered without a debit, and a failed registration is refunded", async () => {
+    const w = wallet(); const registered = new Set<string>(); let opens = 0;
+    const budget = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 10 });
+    budget.addCredit(w.address, 100, "pre", Math.floor(Date.now() / 1000));
+    const sessions = new StudioSessions({
+      ingress: rtmpIngress({ listenUrl: "rtmp://127.0.0.1:{port}/live/{streamKey}", publicUrl: "rtmp://x:{port}/live", portBase: 40300, ports: 2 }),
+      worker: { startStream: () => undefined, stopStream: async () => true, streamInfo: () => ({ running: true, frames: 0, lastFrameAt: null, error: null }), hasCall: (id: string) => registered.has(id), openCall: (c: { callId: string }) => { if (!registered.has(c.callId)) opens++; registered.add(c.callId); return { ok: true }; } } as never,
+      feedKeys: ["Feed"], coreProgram: address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"),
+      budget, minBondLamports: 1000, payerAddress: PAYER, callFeeLamports: 10,
+      chain: {
+        readStream: async () => ({ authority: w.address, operator: A(0), creator: CREATOR, mode: 0, isHouse: false }),
+        readCreator: async () => ({ authority: w.address, feedKey: "Feed", bond: { play: 0n, real: 0n } }), // unbonded: pays from its credit
+        readCall: async (id: string) => (id === A(99) ? null : { stream: STREAM, openedAt: 1000, lockAt: 1012, watchStartsAt: 1012, watchEndsAt: 1042, outcome: 0 }),
+      },
+    });
+    const s = await sessions.start(signed(w, "start_stream", { stream: STREAM }));
+    const open = (id = CALL) => sessions.openCall(signed(w, "open_call", { streamKey: s.streamKey, callId: id }));
+    await Promise.all([open(), open()]); // two requests racing for one new call: one registration, one debit
+    expect(opens).toBe(1);
+    expect(budget.creditOf(w.address)).toBe(90);
+    await open(); await open(); // client retries of a registered call
+    expect(budget.creditOf(w.address)).toBe(90);
+    expect(opens).toBe(1);
+    // a call that cannot be registered (not on chain) is refunded
+    await expect(open(A(99))).rejects.toThrow(/does not exist on chain/);
+    expect(budget.creditOf(w.address)).toBe(90);
+    // another call debits once more
+    await open(A(14));
+    expect(budget.creditOf(w.address)).toBe(80);
   });
 });

@@ -63,7 +63,7 @@ CU in LiteSVM: about 15.2k.
 
 Every Studio call the worker accepts costs its payer one `commit_frames` transaction. Free coverage needs a REAL on-chain creator bond: the creator's `bond[real]` must be at least
 `PROOF_PAYER_MIN_BOND_LAMPORTS` (default 0.1 SOL; 0 = everyone is covered, for a localnet), so a farm of wallets costs real stake (locked for the bond cooldown, slashable) instead of nothing,
-and a Play-points bond never counts. Bonded creators share `PROOF_PAYER_DAILY_LAMPORTS`, one wallet at most `PROOF_PAYER_WALLET_SHARE` (default 0.2) of it. A creator WITHOUT such a bond is not
+and a Play-points bond never counts. Bonded creators share `PROOF_PAYER_DAILY_LAMPORTS`, one wallet at most `PROOF_PAYER_WALLET_SHARE` (default 0.2) of it and at most `PROOF_PAYER_BOND_MULTIPLE` (default 0.5) x its real bond a day, so a farm of bonded wallets must lock more stake than it can burn; a bonded creator that used its allowance (or the day) falls back to its own prepaid credit, else is asked to prepay (`credit_required`). Credited fee transactions are remembered by on-chain age (30 days), never by count. A creator WITHOUT such a bond is not
 refused: `GET /studio/config` publishes `{payer, callFeeLamports, minBondLamports}`, the creator prepays from its own wallet (one system transfer to the payer, any number of calls) and posts the
 signature (`POST /studio/credit`, signed `add_credit` {feeTx}); the worker checks on chain that it succeeded, came FROM that wallet and went TO the payer, credits it once (a signature counts
 once, credits survive a restart), and each `open_call` spends `callFeeLamports` of it. Prepaid calls cost the payer nothing net, so they never touch the day's budget and unbonded wallets cannot
