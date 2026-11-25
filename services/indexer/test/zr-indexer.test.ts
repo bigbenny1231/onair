@@ -182,9 +182,9 @@ describe("P5-07 pack backups", () => {
     expect((await put(owner, ct, { ts: Math.floor(Date.now() / 1000) - 20 })).status).toBe(409);
     expect((await call("GET", `/v1/pack-backups/${PACK_HASH}`)).body.ciphertext).toBe(newer);
   });
-  it("size cap 8 KB, ciphertext bound to the signature, commitment bound to the path, unknown commitment 404", async () => {
-    expect((await put(owner, Buffer.alloc(8 * 1024 + 1, 1).toString("base64"), { ts: Math.floor(Date.now() / 1000) + 10 })).status).toBe(413);
-    expect((await put(owner, Buffer.alloc(8 * 1024, 1).toString("base64"), { ts: Math.floor(Date.now() / 1000) + 11 })).status).toBe(200);
+  it("size cap 96 KB, ciphertext bound to the signature, commitment bound to the path, unknown commitment 404", async () => {
+    expect((await put(owner, Buffer.alloc(96 * 1024 + 1, 1).toString("base64"), { ts: Math.floor(Date.now() / 1000) + 10 })).status).toBe(413);
+    expect((await put(owner, Buffer.alloc(96 * 1024, 1).toString("base64"), { ts: Math.floor(Date.now() / 1000) + 11 })).status).toBe(200);
     const s = await sign(owner, { domain: PACK_BACKUP_DOMAIN, commitment: PACK_HASH, ciphertextSha256: "00".repeat(32), ts: Math.floor(Date.now() / 1000) + 12 });
     expect((await call("PUT", `/v1/pack-backups/${PACK_HASH}`, { ...s, ciphertext: ct })).body.error).toMatch(/ciphertextSha256/);
     const wrongPath = await sign(owner, { domain: PACK_BACKUP_DOMAIN, commitment: "cd".repeat(32), ciphertextSha256: createHash("sha256").update(Buffer.from(ct, "base64")).digest("hex"), ts: Math.floor(Date.now() / 1000) + 14 });
