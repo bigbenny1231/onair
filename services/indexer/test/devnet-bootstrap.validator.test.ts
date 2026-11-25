@@ -147,4 +147,23 @@ describe.skipIf(!E2E)("e2e: devnet bootstrap on a local validator", () => {
       for (const step of ["core.claim_daily(demo)", "calls.create_stream(demo creator)", "vaults.set_allowance(oracle -> onair_markets)", "coins.init_config"]) expect(failedAt.some((l) => l.includes(step)), `cut off in ${step}; cut at: ${[...new Set(failedAt)].join(" | ")}`).toBe(true);
     } finally { fresh.stop(); }
   });
+
+  it("--real-pool (off by default) stakes the Real resolver pool with generated keys and posts the house's Real bond; a re-run adds nothing", { timeout: 300_000 }, async () => {
+    const keys = join(dir, "keys"); // the same ops key directory the first run filled
+    const out = join(dir, "bootstrap-real.json");
+    // two resolvers keep the test small (the CLI default is ten); the option object is the same one the flag fills
+    const r = await bootstrapDevnet(client, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: val.rpcUrl, allowLocalTest: true, realPool: { resolvers: 2, houseBondSol: 1 } });
+    writeFileSync(out, JSON.stringify(r));
+    expect(Object.keys(r.realPool!)).toEqual(["resolver-real-0", "resolver-real-1"]);
+    const reg = await client.account<{ entries: { wallet: string; weight: bigint }[]; total_stake: bigint }>("onair_proof", await client.pdas.proof.registryReal(), "ResolverRegistry");
+    expect(reg!.entries).toHaveLength(2);
+    expect(BigInt(reg!.total_stake)).toBe(1_000_000_000n);
+    const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", r.houseCreator, "Creator");
+    expect(BigInt(c!.bond[1]!)).toBe(1_000_000_000n);
+    for (const f of readdirSync(keys).filter((n) => n.startsWith("resolver-real-"))) expect(statSync(join(keys, f)).mode & 0o777).toBe(0o600);
+    expect(JSON.stringify(r)).not.toMatch(/secret|\[\d+,\d+,\d+/);
+    const again = await bootstrapDevnet(client, { admin: TEST_ADMIN, keysDir: keys, rpcUrl: val.rpcUrl, allowLocalTest: true, realPool: { resolvers: 2, houseBondSol: 1 } });
+    expect(again.accounts.created).toEqual([]);
+  });
+
 });

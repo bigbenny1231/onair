@@ -236,7 +236,11 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
 
   // ---- calls
   await step("calls.init_config", await p.calls.config(), async () =>
-    client.send([await client.ix("onair_calls", "init_config", { keeper: keeper.address, fee_recipients: feeRecipients }, { admin })]));
+    client.send([await client.ix("onair_calls", "init_config", { keeper: keeper.address, fee_recipients: feeRecipients }, { admin })]).then(async () => {
+      // P1 round 2 (N3 / N4 / N8): the house exposure caps and the reveal grace, written explicitly in the same step (a fresh CallsConfig only; the
+      // layout grew, so a config from the previous build is created again, never migrated).
+      await client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]);
+    }));
   for (const mode of [0, 1]) {
     await step(`calls.init_treasury(${mode})`, await p.calls.treasury(mode), async () =>
       client.send([await client.ix("onair_calls", "init_treasury", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM })]));
@@ -306,6 +310,12 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       realPoolKeys[name] = wallet.address;
       await step(`proof.stake_resolver_real[${i}]`, await p.proof.resolverReal(wallet.address), async () => {
         await topUp(name, wallet.address, stake + BigInt(LAMPORTS / 10)); // the stake plus rent for the profile, resolver and token accounts and fees
+        // A resolver needs a Profile (claim_daily makes it), the eligibility pass and Silver reputation, both from the core admin (the deployer).
+        if (!(await has(await p.core.profile(wallet.address)))) await claimDaily(client, wallet);
+        await client.send([
+          await client.ix("onair_core", "issue_pass", {}, { admin, wallet: wallet.address, pass_mint: await p.core.passMint() }),
+          await client.ix("onair_core", "update_reputation", { delta: 500 }, { authority: admin, profile: await p.core.profile(wallet.address) }),
+        ]);
         const { ixs } = await wsolIxs(wallet, stake);
         await client.send([...ixs, await client.ix("onair_proof", "stake_resolver_real", {}, { wallet, from: await client.ata(wallet.address, NATIVE_MINT), registry: await p.proof.registryReal(), stake_vault: await p.proof.stakeVaultReal() })], { payer: wallet });
       });
@@ -350,11 +360,6 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   for (const [mode, quote] of [["play", ptsMint], ["real", NATIVE_MINT]] as const) {
     await step(`dbc.create_config(${mode})`, dbcCfg[mode].address, () =>
       createDbcConfig(client, { dbc, config: dbcCfg[mode], quote, admin, feeClaimer, eventAuthority, curveFile, mode }));
-  // P1 round 2 (N3 / N4 / N8): the house exposure caps and the reveal grace, set to the programs' defaults explicitly so the numbers are on chain.
-  await step("calls.set_house_params", async () => {
-    const c = await client.account<{ house_call_cap_bps?: number }>("onair_calls", await p.calls.config(), "CallsConfig");
-    return !!c && Number(c.house_call_cap_bps ?? 0) > 0;
-  }, async () => client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]));
   }
   await step("coins.init_config", await client.pda("onair_coins", ["coins_config"]), async () =>
     client.send([OnairIx.withRemaining(await client.ix("onair_coins", "init_config", {
