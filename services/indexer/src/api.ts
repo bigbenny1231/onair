@@ -607,8 +607,20 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     while (mine.length > MAX_SESSIONS_PER_WALLET) sessions.delete(mine.shift()!);
     perWallet.set(wallet, mine);
     if (sessions.size > MAX_SESSIONS) for (const [k, v] of sessions) { if (v.exp <= nowS || sessions.size > MAX_SESSIONS) sessions.delete(k); else break; }
+    if (perWallet.size > MAX_SESSIONS) sweepSessions();
     return { token, expiresAt: nowS + sessionTtlS };
   };
+  /** Drops expired sessions and forgets a wallet that has none left (the per-wallet list used to outlive its sessions for good). */
+  const sweepSessions = () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    for (const [k, v] of sessions) if (v.exp <= nowS) sessions.delete(k);
+    for (const [w, list] of perWallet) {
+      const live = list.filter((x) => sessions.has(x));
+      if (live.length) perWallet.set(w, live); else perWallet.delete(w);
+    }
+  };
+  const sessionSweeper = setInterval(sweepSessions, 60_000);
+  sessionSweeper.unref();
   /** The wallet a follows token belongs to, or null (unknown, expired). */
   const sessionWallet = (token: string): string | null => {
     if (!/^[0-9a-f]{64}$/.test(token)) return null;
@@ -712,7 +724,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     const url = parseTarget(req.url);
     if (!url) return void res.writeHead(400, { "content-type": "application/json" }).end('{"error":"bad request target"}');
     // a follow list and the session tokens are one wallet's: never stored by a cache in between
-    if (url.pathname.startsWith("/v1/follows")) res.setHeader("cache-control", "private, no-store");
+    // (and so is a pack backup: ciphertext served only to its owner's session)
+    if (url.pathname.startsWith("/v1/follows") || url.pathname.startsWith("/v1/pack-backups")) res.setHeader("cache-control", "private, no-store");
     try {
       for (const [m, re, keys, h] of routes) {
         if (m !== req.method) continue;
@@ -741,6 +754,8 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // (or "unsubscribe"); the server pushes {"topic", "data"} with the same shapes as REST.
   const wss = new WebSocketServer({ server, path: "/v1/ws", maxPayload: 16 * 1024 });
   const subs = new Map<WebSocket, Set<string>>();
+  /** For a private follows:<wallet> topic, the hash of the session token that authorised it: the subscription ends with that session. */
+  const wsAuth = new Map<WebSocket, Map<string, string>>();
   const perIpSockets = new Map<string, number>();
   wss.on("connection", (ws, req) => {
     const who = clientIp(req, o.trustProxy ?? true);
@@ -770,13 +785,19 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
         if (typeof t !== "string" || t.length >= 80 || set.size >= 64 || !validTopic(t)) continue;
         // follows:<wallet> says which streams that wallet follows: with private follows only that wallet's session may listen
         if (!o.followsPublic && t.startsWith("follows:") && sessionOf !== t.slice("follows:".length)) continue;
+        if (!o.followsPublic && t.startsWith("follows:") && typeof m.token === "string") {
+          const a = wsAuth.get(ws) ?? new Map<string, string>();
+          a.set(t, hashTok(m.token));
+          wsAuth.set(ws, a);
+        }
         set.add(t);
       }
-      for (const t of [m.unsubscribe ?? []].flat()) set.delete(t);
+      for (const t of [m.unsubscribe ?? []].flat()) { set.delete(t); wsAuth.get(ws)?.delete(t as string); }
       sendTo(ws, JSON.stringify({ subscribed: [...set] }));
     });
     ws.on("close", () => {
       subs.delete(ws);
+      wsAuth.delete(ws);
       if (!who.internal) {
         const n = (perIpSockets.get(who.ip) ?? 1) - 1;
         if (n <= 0) perIpSockets.delete(who.ip);
@@ -795,7 +816,22 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   };
   const push = (topic: string, data: unknown) => {
     const msg = JSON.stringify({ topic, data });
-    for (const [ws, set] of subs) if (set.has(topic)) sendTo(ws, msg);
+    const nowS = Math.floor(Date.now() / 1000);
+    for (const [ws, set] of subs) {
+      if (!set.has(topic)) continue;
+      // a private follows topic is pushed only while the session that opened it is alive: past its expiry the subscription is dropped (the app signs again)
+      if (!o.followsPublic && topic.startsWith("follows:")) {
+        const h = wsAuth.get(ws)?.get(topic);
+        const s = h ? sessions.get(h) : undefined;
+        if (!s || s.exp <= nowS || s.wallet !== topic.slice("follows:".length)) {
+          set.delete(topic);
+          wsAuth.get(ws)?.delete(topic);
+          sendTo(ws, JSON.stringify({ subscribed: [...set], dropped: [topic], reason: "session expired" }));
+          continue;
+        }
+      }
+      sendTo(ws, msg);
+    }
   };
   const wants = (topic: string) => [...subs.values()].some((s) => s.has(topic));
 
@@ -827,7 +863,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     for (const t of topics) if (t.startsWith("call:")) schedule(t, () => views.currentCall(t.slice(5)));
   }, 1000);
   ticker.unref();
-  server.on("close", () => clearInterval(ticker));
+  server.on("close", () => { clearInterval(ticker); clearInterval(sessionSweeper); });
 
   // P5-15: a stream "goes live" when it opens a call after LIVE_GAP_MS without one. Pings go to live:<stream> and, for every wallet
   // that follows the stream, to follows:<wallet>. Only calls opened in the last two minutes count (a backfill pings nobody).

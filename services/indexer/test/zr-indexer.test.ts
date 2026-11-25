@@ -325,6 +325,33 @@ describe("P5-15 follows", () => {
   }, 15_000);
 });
 
+describe("fin-off2: a private follows subscription ends with its session; pack backups are never cached", () => {
+  it("is dropped (and nothing pushed) once the session that opened it has expired", async () => {
+    const ws = new WebSocket(base.replace("http", "ws") + "/v1/ws");
+    const got: any[] = [];
+    ws.on("message", (d) => got.push(JSON.parse(String(d))));
+    await new Promise((r) => ws.on("open", r));
+    const sess = await call("POST", "/v1/follows/session", await sign(owner, { domain: FOLLOW_SESSION_DOMAIN }));
+    ws.send(JSON.stringify({ subscribe: [`follows:${owner.address}`], token: sess.body.token }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(got.at(-1)).toEqual({ subscribed: [`follows:${owner.address}`] });
+    const real = Date.now;
+    try {
+      Date.now = () => real() + 3 * 3600 * 1000; // past the 2 h session
+      const nowS = Math.floor(Date.now() / 1000);
+      ingestor.emit("account", row("CallExp1111111111111111111111111111", "Call", { stream: S1, phase: 0, opened_at: String(nowS) }));
+      await new Promise((r) => setTimeout(r, 300));
+    } finally { Date.now = real; }
+    expect(got.filter((m) => m.topic === `follows:${owner.address}`)).toHaveLength(0);
+    expect(got.some((m) => Array.isArray(m.dropped) && m.dropped.includes(`follows:${owner.address}`))).toBe(true);
+    ws.close();
+  }, 15_000);
+  it("answers a pack backup read with cache-control private, no-store", async () => {
+    const r = await fetch(`${base}/v1/pack-backups/${"ab".repeat(32)}`);
+    expect(r.headers.get("cache-control")).toBe("private, no-store");
+  });
+});
+
 describe("P5-19 abuse bound on the aggregate routes", () => {
   it("a flood of random valid-looking stream keys costs no database work and never evicts the hot entries", async () => {
     // warm the hot entries
