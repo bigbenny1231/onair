@@ -387,7 +387,13 @@
     {
       "name": "create_market",
       "docs": [
-        "Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets."
+        "The Onair admin lists a perp on a pm-AMM market linked by onair_markets (any terms). Fin-chain: the market's",
+        "own creator may list one too, on a market it funded itself (`creator_deposits > 0`; admin-funded and house",
+        "markets stay admin-listed), while the market is open, with the standard terms (not a house channel, the",
+        "default borrow fee; the keeper is the creator, who has no house freeze). Everything that bounds the Tempo",
+        "exposure applies unchanged: the per-market 25% reserve cap (P2-05), the allowance's `max_per_draw`, the open",
+        "interest cap sized from the Oracle LP's depth (RT-B-3) and the cut gap; the creator's bond already carries",
+        "the market's liquidity as exposure (onair_markets deposit_liquidity). The creator pays the rent."
       ],
       "discriminator": [
         103,
@@ -402,6 +408,10 @@
       "accounts": [
         {
           "name": "admin",
+          "docs": [
+            "The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)",
+            "on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility."
+          ],
           "writable": true,
           "signer": true
         },
@@ -1965,6 +1975,21 @@
       "code": 6033,
       "name": "MarketDrawCap",
       "msg": "this market already holds its share of the Tempo allowance; try a smaller position or wait for exits"
+    },
+    {
+      "code": 6034,
+      "name": "CreatorNotFunded",
+      "msg": "a creator may list a perp only on a market it funded itself (the Onair admin lists the others)"
+    },
+    {
+      "code": 6035,
+      "name": "CreatorPerpTerms",
+      "msg": "a creator lists a continuous or moment perp with the standard borrow fee; house channels are listed by the Onair admin"
+    },
+    {
+      "code": 6036,
+      "name": "MarketNotOpen",
+      "msg": "the market is not open"
     }
   ],
   "types": [
@@ -2532,6 +2557,14 @@
           {
             "name": "void_no",
             "type": "u64"
+          },
+          {
+            "name": "creator_deposits",
+            "docs": [
+              "NF-1: how many deposits a non-admin funder (the creator) has made. A creator may make at most",
+              "`MAX_CREATOR_DEPOSITS`, each inside `CREATOR_TOPUP_WINDOW_SECS` of the market's creation."
+            ],
+            "type": "u8"
           }
         ]
       }
@@ -3279,6 +3312,17 @@
           },
           {
             "name": "nav_anchor_at",
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_adjust",
+            "docs": [
+              "nav_adjust when the current quorum-mark window started, and when it started."
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "quorum_anchor_at",
             "type": "i64"
           }
         ]

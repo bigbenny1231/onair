@@ -612,6 +612,12 @@ pub enum PerpsError {
     OpenInterestCap,
     #[msg("this market already holds its share of the Tempo allowance; try a smaller position or wait for exits")]
     MarketDrawCap,
+    #[msg("a creator may list a perp only on a market it funded itself (the Onair admin lists the others)")]
+    CreatorNotFunded,
+    #[msg("a creator lists a continuous or moment perp with the standard borrow fee; house channels are listed by the Onair admin")]
+    CreatorPerpTerms,
+    #[msg("the market is not open")]
+    MarketNotOpen,
 }
 
 fn map_quote_err(e: pm::PerpError) -> Error {
@@ -765,9 +771,23 @@ fn close_inner(ctx: Context<Exit>, min_payout: u64) -> Result<()> {
 pub mod onair_perps {
     use super::*;
 
-    /// Admin (core config admin) lists a perp on a pm-AMM market linked by onair_markets.
+    /// The Onair admin lists a perp on a pm-AMM market linked by onair_markets (any terms). Fin-chain: the market's
+    /// own creator may list one too, on a market it funded itself (`creator_deposits > 0`; admin-funded and house
+    /// markets stay admin-listed), while the market is open, with the standard terms (not a house channel, the
+    /// default borrow fee; the keeper is the creator, who has no house freeze). Everything that bounds the Tempo
+    /// exposure applies unchanged: the per-market 25% reserve cap (P2-05), the allowance's `max_per_draw`, the open
+    /// interest cap sized from the Oracle LP's depth (RT-B-3) and the cut gap; the creator's bond already carries
+    /// the market's liquidity as exposure (onair_markets deposit_liquidity). The creator pays the rent.
     pub fn create_market(ctx: Context<CreatePerpMarket>, args: CreatePerpArgs) -> Result<()> {
+        let mut args = args;
         let now = Clock::get()?.unix_timestamp;
+        if ctx.accounts.admin.key() != ctx.accounts.core_config.admin {
+            let link = &ctx.accounts.market_link;
+            require!(link.creator_deposits > 0 && link.lp_deposited > 0, PerpsError::CreatorNotFunded);
+            require!(link.status == onair_markets::status::OPEN, PerpsError::MarketNotOpen);
+            require!(!args.is_house && args.borrow_bps_hour == pm::DEFAULT_BORROW_BPS_PER_HOUR, PerpsError::CreatorPerpTerms);
+            args.keeper = link.creator;
+        }
         let mint = ctx.accounts.mint.key();
         let expected = match args.mode {
             0 => ctx.accounts.core_config.pts_mint,
@@ -1143,7 +1163,9 @@ fn latch_verdict(v: &Verdict, link: &MarketLink, m: &PerpMarket) -> Result<(u8, 
 #[derive(Accounts)]
 #[instruction(args: CreatePerpArgs)]
 pub struct CreatePerpMarket<'info> {
-    #[account(mut, address = core_config.admin @ PerpsError::NotAdmin)]
+    /// The Onair admin (any market, unchanged) or, fin-chain, the market's own creator wallet (`market_link.creator`)
+    /// on a creator-funded market (see `create_market`). Named `admin` for IDL compatibility.
+    #[account(mut, constraint = admin.key() == core_config.admin || admin.key() == market_link.creator @ PerpsError::NotAdmin)]
     pub admin: Signer<'info>,
     #[account(seeds = [onair_core::seeds::CONFIG], bump = core_config.bump, seeds::program = onair_core::ID)]
     pub core_config: Box<Account<'info, CoreConfig>>,
