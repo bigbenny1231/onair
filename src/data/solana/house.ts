@@ -54,6 +54,9 @@ export interface HouseDeps {
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const keyHex = (k: string) => (/^[0-9a-f]{64}$/i.test(k) ? k.toLowerCase() : toHex(new Uint8Array(getAddressEncoder().encode(toAddress(k)))));
 
+/** onair_proof CommitKind::CONFIG_ROOT. */
+const COMMIT_CONFIG_ROOT = 1;
+
 export function solanaHouse(d: HouseDeps): HouseService {
   const { feed } = d;
   const f = d.fetch ?? ((u: string) => fetch(u));
@@ -138,11 +141,27 @@ export function solanaHouse(d: HouseDeps): HouseService {
 
       const engine = bundle.channel === "engine-room" ? await getEngine() : undefined;
       if (bundle.channel !== "engine-room" || engine) {
+        // P4-02: the house posts ONE CONFIG_ROOT commitment (the open anchor) between open_call and lock_call of a call. The indexer lists the candidates; the
+        // CHAIN is asked about each (its PDA, creator, kind and time), and the window must have been bound to that single commitment. None or several: the
+        // anchor is not pinned here (the check after the replay still looks the window's own anchor up).
+        let expectedOpenAnchor: string | undefined;
+        const cands = (await d.indexer.commitments?.(stream.creator, COMMIT_CONFIG_ROOT, call.openedAt, call.lockAt).catch(() => undefined)) ?? [];
+        const onChainAnchors: string[] = [];
+        for (const c of cands.slice(0, 6)) {
+          if (c.hash.toLowerCase() === (bundle.configRoot ?? "").toLowerCase()) continue;
+          const chk = await d.port.configCommit?.(stream.creator, c.hash).catch(() => undefined);
+          if (chk && chk.hash.toLowerCase() === c.hash.toLowerCase() && chk.committedAt >= call.openedAt && chk.committedAt <= call.lockAt) onChainAnchors.push(c.hash.toLowerCase());
+        }
+        if (onChainAnchors.length === 1) expectedOpenAnchor = onChainAnchors[0];
+        // P4-03: a Higher or Lower pack is seeded from the lock round of the channel's previous call (the first pack after a fresh start has none, so it stays unpinned).
+        const prevRounds = call.index > 0 && d.port.callRoundsBefore ? await d.port.callRoundsBefore(call.stream, call.index, 1).catch(() => undefined) : undefined;
+        const expectedPackSeedRound = prevRounds && prevRounds.length === 1 ? prevRounds[0] : undefined;
         const r = await sim.verify(bundle as unknown as Parameters<typeof sim.verify>[0], {
           ...(engine ? { engine } : {}), expectedFeedKey: expected, chains,
           expectedLockAtMs: call.lockAt * 1000, expectedDrandRound: call.drandRound, expectedQuestionHash: call.questionHash,
           call: { pubkey: new Uint8Array(getAddressEncoder().encode(toAddress(address))), secretHash: call.secretHash ?? "" },
           expectedConfigRoot: cfg.hash, configCommittedAtMs: cfg.committedAt * 1000, callOpenedAtMs: call.openedAt * 1000,
+          ...(expectedOpenAnchor ? { expectedOpenAnchor } : {}), ...(expectedPackSeedRound !== undefined ? { expectedPackSeedRound } : {}),
         });
         // P4-02: a headline window's open anchor (sha256 of its signed open message and its bind checkpoint) is committed on chain right after open_call
         // (a CONFIG_ROOT commitment whose subject is the anchor). The window must have been bound to that very commitment, and it must predate the lock.
@@ -166,7 +185,7 @@ export function solanaHouse(d: HouseDeps): HouseService {
           : r.ok && !r.pinned ? "The replay is not tied to this call's on-chain fields"
           : r.ok && !outcomeOk ? `The replay ends ${r.outcome}, but the verdict on chain is ${posted === 1 ? "YES" : posted === 2 ? "NO" : "VOID"}`
           : pins[0]!);
-        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const };
+        return { ok, hash: r.finalStateHash ?? bundle.verdict.finalStateHash, detail, method: "re-run" as const, trust: r.trust, attest: r.attestCheck };
       }
 
       // Engine Room: signatures, hash chain and Merkle root of the signed checkpoints.

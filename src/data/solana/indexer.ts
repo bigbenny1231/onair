@@ -75,6 +75,10 @@ export class Indexer {
       return r.status === 429 && old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined;
     } catch { return undefined; }
   }
+  /** A creator's commitments of one kind in a time range (unix s), oldest first: the house's open-anchor commitments of a call. Untrusted: each is checked on chain by the caller. */
+  commitments(creator: string, kind: number, from: number, to: number): Promise<{ address: string; subject: string; hash: string; committedAt: number }[] | undefined> {
+    return this.get(`/v1/commitments?creator=${encodeURIComponent(creator)}&kind=${kind}&from=${Math.max(1, Math.floor(from))}&to=${Math.floor(to)}`);
+  }
   /** A signed write (follow / unfollow): the body is the exact signed message and its hex signature. Throws the indexer's own error text. */
   async signed(method: "POST" | "DELETE" | "PUT", path: string, body: unknown): Promise<void> {
     if (!this.base) throw new Error("Connect the indexer first");

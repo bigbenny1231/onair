@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAddressDecoder, generateKeyPairSigner, signBytes } from "@solana/kit";
 import { actions, canonicalQuestionText, sessionKeyFromBytes, toHex } from "@onair/sdk";
 import { beacon, botballBundle, signer } from "../../../packages/house-sim/test/helpers";
+import * as sim from "../../../packages/house-sim/src/index.ts";
 import { bytesToHex, concatBytes, sha256, utf8ToBytes } from "../../../packages/house-sim/src/bytes.ts";
 import { questions } from "../fixtures";
 import { services as mock } from "../mock";
@@ -149,7 +150,7 @@ describe("RT-E-3: catalog addresses are pinned to program-owned accounts before 
 });
 
 describe("RT-E-4 / RT-E-5: house verify is pinned to the call, the config commitment and the on-chain verdict; a relay's drand key is not trusted by default", () => {
-  async function setup(over: { trust?: boolean; cluster?: "localnet" | "devnet"; call?: Partial<CallView>; verdictOutcome?: number; commit?: { hash: string; committedAt: number } | null } = {}) {
+  async function setup(over: { noAnchor?: boolean; trust?: boolean; cluster?: "localnet" | "devnet"; call?: Partial<CallView>; verdictOutcome?: number; commit?: { hash: string; committedAt: number } | null } = {}) {
     const bundle = await botballBundle();
     const callAddr = getAddressDecoder().decode(new Uint8Array(32).fill(9));
     const secretHash = bytesToHex(sha256(concatBytes(utf8ToBytes("ONAIR_WINDOW_V1\0"), new Uint8Array(32).fill(9), Uint8Array.from(Buffer.from(bundle.secret, "hex")))));
@@ -159,10 +160,13 @@ describe("RT-E-4 / RT-E-5: house verify is pinned to the call, the config commit
       call: async () => call, stream: async () => ({ creator: "C", isHouse: true }), feedKey: async () => getAddressDecoder().decode(signer.publicKey),
       verdict: async () => ({ evidenceRoot: bundle.verdict.checkpointRoot, outcome: over.verdictOutcome ?? outcome }),
       // the config root's commitment (may be missing or late); any other root asked for is a window's open anchor (P4-02), committed before the lock
-      configCommit: async (_c: string, root: string) => (over.commit === null ? undefined : root === bundle.configRoot ? over.commit ?? { hash: bundle.configRoot, committedAt: 1_700_000_000 } : { hash: root, committedAt: 1_699_999_000 }),
+      configCommit: async (_c: string, root: string) => (over.commit === null ? undefined : root === bundle.configRoot ? over.commit ?? { hash: bundle.configRoot, committedAt: 1_700_000_000 } : { hash: root, committedAt: 1_700_000_101 }),
     } as unknown as ChainPort;
+    // the open anchor the house committed on chain for THIS call (bound to the call address): the indexer lists it, the chain port confirms it
+    const anchor = (await sim.verify(bundle as never, { chains: [beacon.chain as never], call: { pubkey: new Uint8Array(32).fill(9), secretHash } })).openAnchor;
+    const indexer = { commitments: async () => (anchor && !over.noAnchor ? [{ address: "X", subject: "S", hash: anchor, committedAt: 1_700_000_101 }] : []) } as never;
     const house = solanaHouse({
-      feed: { hello: { drandChain: beacon.chain }, live: () => true } as never, relayUrl: "http://relay", port, indexer: {} as never, cluster: over.cluster ?? "localnet", trustRelayDrand: over.trust ?? true,
+      feed: { hello: { drandChain: beacon.chain }, live: () => true } as never, relayUrl: "http://relay", port, indexer, cluster: over.cluster ?? "localnet", trustRelayDrand: over.trust ?? true,
       resolve: () => ({ address: callAddr, streamId: "botball" }),
       fetch: (async () => ({ ok: true, json: async () => JSON.parse(JSON.stringify(bundle)) })) as never,
     });
@@ -173,6 +177,12 @@ describe("RT-E-4 / RT-E-5: house verify is pinned to the call, the config commit
     const r = await setup();
     expect(r.detail).toMatch(/matches this call's lock time, drand round, question and sealed secret/);
     expect(r.ok).toBe(true);
+  });
+  it("P4-02: the open anchor is read from chain (the single CONFIG_ROOT commit between open and lock) and the window is pinned to it; without one the window is not pinned", async () => {
+    const withAnchor = await setup();
+    expect(withAnchor.ok).toBe(true);
+    const without = await setup({ noAnchor: true });
+    expect(without.ok).toBe(false);
   });
   it("a bundle for a different question / lock / round / secret is refused (the attacker's proof)", async () => {
     expect((await setup({ call: { questionHash: "ab".repeat(32) } })).ok).toBe(false);
