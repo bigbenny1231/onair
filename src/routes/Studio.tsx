@@ -567,7 +567,7 @@ function ShowPackScreen() {
           </div>
         ) : <>
           <p className="mt-3 text-[13px] text-fg-3">Nothing committed yet. Answers stay on this device until you commit.</p>
-          {api.shows.recoverPack && <Button variant="secondary" className="mt-3 w-full" onClick={async () => { try { const r = await api.shows.recoverPack!(); toast({ title: r ? "Pack recovered" : "No backup found", body: r ? "Your answers are back" : "Nothing was committed from this wallet", tone: r ? "yes" : "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Recover pack</Button>}
+          {api.shows.recoverPack && <Button variant="secondary" className="mt-3 w-full" onClick={async () => { try { const r = await api.shows.recoverPack!(); const bad = api.shows.recoverIssues?.() ?? []; toast(r ? { title: "Pack recovered", body: bad.length ? `Your answers are back. ${bad.length} older backup${bad.length === 1 ? " was" : "s were"} not opened` : "Your answers are back", tone: "yes" } : bad.length ? { title: `${bad.length} backup${bad.length === 1 ? "" : "s"} found but not opened`, body: bad[0]!.reason, tone: "no" } : { title: "No backup found", body: "Nothing was committed from this wallet", tone: "neutral" }); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); } }}>Recover pack</Button>}
         </>}
       </div>
     </div>

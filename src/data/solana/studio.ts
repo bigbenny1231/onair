@@ -13,7 +13,7 @@ import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, to
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Mode, ShowPack, Side } from "../types";
-import { deriveSalt, fromBase64, legacyPackKeyMessage, masterKey, PACK_BACKUP_DOMAIN, packKeyMessage, seal, sha256Hex, unseal } from "./packVault";
+import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
 import type { StudioPort } from "./studioPort";
 
 export interface StudioDeps {
@@ -35,6 +35,10 @@ export interface StudioDeps {
   coinUriBase?: string;
   /** Feed keys this build trusts the proof worker to sign frame roots with (VITE_PROOF_FEED_KEYS). With none, the worker must be reached over this origin, https or loopback. */
   feedKeyPins?: string[];
+  /** The stable app id in the pack key message (VITE_PACK_APP_ID, default "onair"). Never change it after launch: packs sealed under one id open only with it. */
+  packAppId?: string;
+  /** Origins an older (v2) pack may have been sealed on besides this page's own (VITE_PACK_ORIGINS, comma separated): preview URLs, www and apex, localhost. */
+  packOrigins?: string[];
   fetch?: typeof fetch;
   now?: () => number;
   pollMs?: number;
@@ -299,6 +303,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   interface PackBlob extends PackSecrets { id: string; title: string; committedAt: number; questions: { q: string; template?: string; params?: Record<string, unknown> }[]; calls: StoredPack["calls"] }
   let unlocked: PackSecrets | undefined;
   const masterKeys = new Map<string, CryptoKey>();
+  /** Backups the last recoverPack() found but could not open (so the user is told, not left with a silent skip). */
+  let recoverIssues: { root: string; reason: string }[] = [];
   let lastBackupTs = 0;
   const loadPack = () => {
     const owner = port.owner();
@@ -319,24 +325,40 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
    * derive the same key again, so a pack sealed with it could not be opened later.
    */
   async function packMaster(root: string, verify = false) {
-    const hit = masterKeys.get(root); if (hit && !verify) return hit;
-    const message = packKeyMessage(root);
+    const ck = `v3|${root}`;
+    const hit = masterKeys.get(ck); if (hit && !verify) return hit;
+    const message = packKeyMessageV3(root, d.packAppId || PACK_APP_ID);
     const sig = await port.signMessage(message);
     if (verify) {
       const again = await port.signMessage(message);
       if (again.length !== sig.length || again.some((b, i) => b !== sig[i])) throw new Error("Your wallet signs the same message differently every time, so a key derived from it could not open this pack later. Use a wallet with ordinary (deterministic) Ed25519 signatures");
     }
     const k = await masterKey(sig);
-    masterKeys.set(root, k); return k;
+    masterKeys.set(ck, k); return k;
   }
-  /** A pack sealed before the v2 message: its key comes from the v1 signature (one extra prompt, only for such packs). */
-  async function legacyMaster(root: string) { return masterKey(await port.signMessage(legacyPackKeyMessage(root))); }
-  /** Opens a sealed pack: the v2 key first, the v1 key for a pack sealed before it. */
+  /** The older keys, in the order they are tried: v2 for this page's origin and every configured origin (a preview or www/apex deployment sealed it), then v1. Each is cached per pack root. */
+  function olderKeyCandidates(root: string): { id: string; message: () => Uint8Array }[] {
+    const here = (globalThis as { location?: { origin?: string } }).location?.origin;
+    const origins = [...new Set([...(here ? [here] : []), ...(d.packOrigins ?? [])])];
+    return [...origins.map((o) => ({ id: `v2|${o}|${root}`, message: () => packKeyMessage(root, o) })), { id: `v1|${root}`, message: () => legacyPackKeyMessage(root) }];
+  }
+  /**
+   * Opens a sealed pack. A blob with the v3 marker needs only the v3 key (one signature). Anything else was sealed before v3: the v2 key for each known origin,
+   * then the v1 key (a signature each, cached per root so Recover never asks twice for one). A wallet that refuses to sign stops the search (no more prompts);
+   * a key that does not open the blob moves on to the next.
+   */
   async function unsealPack(root: string, sealed: string): Promise<PackBlob> {
-    try { return await unseal<PackBlob>(await packMaster(root), sealed); }
-    catch (e) {
-      try { return await unseal<PackBlob>(await legacyMaster(root), sealed); } catch { throw e; }
+    let first: unknown;
+    if (isSealedV3(sealed)) {
+      const key = await packMaster(root);
+      try { return await unseal<PackBlob>(key, sealed, true); } catch (e) { first = e; }
     }
+    for (const c of olderKeyCandidates(root)) {
+      let key = masterKeys.get(c.id);
+      if (!key) { key = await masterKey(await port.signMessage(c.message())); masterKeys.set(c.id, key); }
+      try { return await unseal<PackBlob>(key, sealed); } catch (e) { first ??= e; }
+    }
+    throw first ?? new Error("This backup could not be opened with this wallet");
   }
   const saltsOf = (seed: string, n: number) => Promise.all(Array.from({ length: n }, (_, i) => deriveSalt(unhex(seed), i).then(hex)));
   /** Put the answers and salts back in memory (one wallet signature when this page does not hold them yet). */
@@ -352,7 +374,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   async function blobOf(verify = false): Promise<string | undefined> {
     if (!pack || !unlocked) return undefined;
     const b: PackBlob = { ...unlocked, id: pack.id, title: pack.title, committedAt: pack.committedAt, questions: pack.questions.map((q) => ({ q: q.q, ...(q.template ? { template: q.template } : {}), ...(q.params ? { params: q.params } : {}) })), calls: pack.calls };
-    return seal(await packMaster(pack.root, verify), b);
+    return seal(await packMaster(pack.root, verify), b, true);
   }
   /**
    * Seals the pack under the wallet-derived key and writes it to storage (plain copy without answers or salts + the sealed blob), then backs the
@@ -577,22 +599,27 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       await persistPack();
       return (pack as StoredPack & { backup?: { state: "saved" | "failed"; reason?: string; at: number } }).backup;
     },
+    recoverIssues: () => [...recoverIssues],
     async recoverPack() {
       const owner = await ensureOwner();
       if (!d.indexerUrl || !port.commitmentsOf) return undefined;
       const rows = (await port.commitmentsOf()).slice(0, 40);
       const token = await indexerSession(owner);
+      recoverIssues = [];
       for (const c of rows) {
         const r = await http(`${d.indexerUrl.replace(/\/$/, "")}/v1/pack-backups/${c.hash}`, { headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
-        if (!r || !r.ok) continue;
+        if (!r) { recoverIssues.push({ root: c.hash, reason: "the backup service could not be reached" }); continue; }
+        if (!r.ok) { if (r.status !== 404) recoverIssues.push({ root: c.hash, reason: `the backup service answered ${r.status}` }); continue; }
         const b = (await r.json().catch(() => undefined)) as { ciphertext?: string } | undefined;
         if (!b?.ciphertext) continue;
-        const blob = await unsealPack(c.hash, b.ciphertext).catch(() => undefined);
-        if (!blob) continue;
+        let opened: PackBlob | undefined;
+        try { opened = await unsealPack(c.hash, b.ciphertext); } catch (e) { recoverIssues.push({ root: c.hash, reason: `it could not be opened with this wallet (${errText(e)})` }); continue; }
+        const blob = opened;
+        if (!blob || !Array.isArray(blob.questions) || !Array.isArray(blob.answers) || typeof blob.seed !== "string") { recoverIssues.push({ root: c.hash, reason: "it opened but is not a question pack" }); continue; }
         const salts = blob.salts ?? (await saltsOf(blob.seed, blob.questions.length));
         const qs = await Promise.all(blob.questions.map(async (q, i) => ({ ...q, answer: blob.answers[i]!, salt: salts[i]!, hash: hex(await packLeaf(await actions.proof.questionHash(q.q), outcomeOf(blob.answers[i]!), unhex(salts[i]!))) })));
         // the backup is only trusted if it rebuilds the root the chain holds
-        if (hex(await packRoot(qs.map((q) => unhex(q.hash)))) !== c.hash) continue;
+        if (hex(await packRoot(qs.map((q) => unhex(q.hash)))) !== c.hash) { recoverIssues.push({ root: c.hash, reason: "its contents do not rebuild the pack the chain holds" }); continue; }
         const calls = { ...(blob.calls ?? {}) };
         // The backup can be older than the chain: a question opened after it was written has a call on chain already, and opening it again would reopen it.
         if (port.callsOfStream) {

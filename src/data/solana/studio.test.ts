@@ -8,7 +8,7 @@ import type { Mode } from "../types";
 import type { TxResult } from "./port";
 import { createSolanaStudio, packLeaf, packRoot, QUESTION_META_DOMAIN, STUDIO_DOMAIN } from "./studio";
 import type { CreatorAccount, CreatorDispute, StudioCall, StudioPort } from "./studioPort";
-import { legacyPackKeyMessage, masterKey, packKeyMessage, seal, unseal } from "./packVault";
+import { legacyPackKeyMessage, masterKey, packKeyMessage, packKeyMessageV3, seal, unseal } from "./packVault";
 
 const T0 = 1_800_000_000;
 const OWNER = "67vHA8qZGCJKw1UNGUJZME4MwEWDRGWzp7MGvsut43A8";
@@ -530,7 +530,7 @@ describe("P6-01 Launch a market: every template opens something real on chain", 
 });
 
 describe("pack secrets (P6-05)", () => {
-  const mk = (storage: ReturnType<typeof memStorage>, backups: Map<string, any>, port = fakePort()) => {
+  const mk = (storage: ReturnType<typeof memStorage>, backups: Map<string, any>, port = fakePort(), extra: Partial<Parameters<typeof createSolanaStudio>[0]> = {}) => {
     const http = fakeHttp({
       "/studio/config": () => ({ body: { feedKeys: [WORKER_KEY], ingest: "rtmp" } }),
       "/studio/streams$": () => ({ body: { streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" } }),
@@ -543,7 +543,7 @@ describe("pack secrets (P6-05)", () => {
     });
     const calls = http.calls;
     const f = (async (url: string, init?: RequestInit) => (init?.method === "PUT" || init?.method === undefined) ? http.f(url, init) : http.f(url, init)) as typeof fetch;
-    const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], indexerUrl: "http://indexer.test", fetch: f, storage, now: () => port.nowSecs() * 1000, pollMs: 60_000 });
+    const s = createSolanaStudio({ port, mode: { get: () => "play", subscribe: () => () => {} }, proofUrl: "http://proof.test", feedKeyPins: [WORKER_KEY], indexerUrl: "http://indexer.test", fetch: f, storage, now: () => port.nowSecs() * 1000, pollMs: 60_000, ...extra });
     return { port, calls, ...s };
   };
   const settle = () => new Promise((r) => setTimeout(r, 50));
@@ -613,16 +613,17 @@ describe("pack secrets (P6-05)", () => {
     expect(b.port.openQuestion).toHaveBeenCalledOnce();
     expect(Buffer.from((b.port.openQuestion as unknown as { mock: { calls: { salt: Uint8Array }[][] } }).mock.calls[0]![0]!.salt).toString("hex")).toBe(salt);
   });
-  it("the pack key message is domain separated (v2): it names the app and the pack and warns, and is never the old bare text (P6-05 low)", async () => {
+  it("the pack key message is domain separated (v3): it names the app (a stable id, not the origin) and the pack and warns, and is never the old bare text (P6-05 low)", async () => {
     const a = mk(memStorage(), new Map());
     await a.studio.goLive();
     const seen: string[] = [];
     a.port.signMessage = async (m) => { seen.push(new TextDecoder().decode(m)); return new Uint8Array(64).fill(7); };
     const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
     const m = seen.find((x) => x.startsWith("Onair pack key"))!;
-    expect(m.startsWith("Onair pack key v2\n")).toBe(true);
+    expect(m.startsWith("Onair pack key v3\n")).toBe(true);
     expect(m).toMatch(/Never sign it for another site/);
-    expect(m).toContain("app: ");
+    expect(m).toContain("app: onair\n");
+    expect(m).not.toMatch(/https?:|localhost/);
     expect(m).toContain(`pack: ${p.root}`);
     expect(seen.some((x) => x.startsWith("Onair pack key v1:"))).toBe(false);
   });
@@ -645,7 +646,7 @@ describe("pack secrets (P6-05)", () => {
     // re-seal the stored blob the way the first version did
     const key = `onair.studio.pack.${a.port.owner()}`;
     const stored = JSON.parse(storage.getItem(key)!);
-    const blob = await unseal<unknown>(await masterKey(await sigOf(packKeyMessage(p.root))), stored.sealed);
+    const blob = await unseal<unknown>(await masterKey(await sigOf(packKeyMessageV3(p.root))), stored.sealed, true);
     stored.sealed = await seal(await masterKey(await sigOf(legacyPackKeyMessage(p.root))), blob);
     storage.setItem(key, JSON.stringify(stored));
     const b = mk(storage, backups, a.port);
@@ -660,6 +661,76 @@ describe("pack secrets (P6-05)", () => {
     const read = f.calls.find((c) => c.url.includes(`/v1/pack-backups/${p.root}`));
     expect(read).toBeDefined();
     expect(f.calls.some((c) => c.url.endsWith("/v1/follows/session"))).toBe(true);
+  });
+  const sigOf = async (m: Uint8Array) => Uint8Array.from({ length: 64 }, (_, i) => (m[i % m.length]! * 3 + i + m.length) & 255);
+  const atOrigin = async (origin: string, f: () => Promise<void>) => {
+    const had = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", { value: { origin }, configurable: true, writable: true });
+    try { await f(); } finally { if (had) Object.defineProperty(globalThis, "location", had); else delete (globalThis as { location?: unknown }).location; }
+  };
+  it("a pack sealed on one origin opens on another (the key does not depend on the origin), also after a preview -> production move (fin-off2)", async () => {
+    const storage = memStorage(); const backups = new Map();
+    let root = "";
+    const port1 = fakePort();
+    await atOrigin("https://preview-abc.vercel.app", async () => {
+      const a = mk(storage, backups, port1);
+      await a.studio.goLive(); a.port.signMessage = sigOf;
+      root = (await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] })).root;
+      await settle();
+    });
+    await atOrigin("https://onair.fun", async () => {
+      const b = mk(storage, backups, port1);
+      b.port.signMessage = sigOf;
+      await b.shows.open(0);
+      expect(b.port.openQuestion).toHaveBeenCalledOnce();
+      expect(root).not.toBe("");
+    });
+  });
+  it("a pack sealed by the v2 build on a preview origin opens on the production origin when that origin is configured, and says so when it is not (fin-off2)", async () => {
+    const storage = memStorage(); const backups = new Map();
+    let root = "";
+    const a = mk(storage, backups);
+    await a.studio.goLive(); a.port.signMessage = sigOf;
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    root = p.root; await settle();
+    // re-seal the stored blob the way the v2 build did, on another origin
+    const key = `onair.studio.pack.${a.port.owner()}`;
+    const stored = JSON.parse(storage.getItem(key)!);
+    const blob = await unseal<unknown>(await masterKey(await sigOf(packKeyMessageV3(root))), stored.sealed, true);
+    stored.sealed = await seal(await masterKey(await sigOf(packKeyMessage(root, "https://preview-xyz.vercel.app"))), blob);
+    storage.setItem(key, JSON.stringify(stored));
+    await atOrigin("https://onair.fun", async () => {
+      const unconfigured = mk(storage, backups, a.port);
+      unconfigured.port.signMessage = sigOf;
+      await expect(unconfigured.shows.open(0)).rejects.toThrow();
+      const configured = mk(storage, backups, a.port, { packOrigins: ["https://preview-xyz.vercel.app"] });
+      configured.port.signMessage = sigOf;
+      await configured.shows.open(0);
+      expect(configured.port.openQuestion).toHaveBeenCalledOnce();
+    });
+  });
+  it("Recover reports the backups it could not open instead of skipping them, and asks the wallet for each key once per pack (fin-off2)", async () => {
+    const backups = new Map();
+    const a = mk(memStorage(), backups);
+    await a.studio.goLive(); a.port.signMessage = sigOf;
+    const p = await a.shows.commitPack({ title: "t", questions: [{ q: "Does the boss die?", answer: "YES" }] });
+    await settle();
+    const good = p.root;
+    const lost = "cd".repeat(32), v1 = "ef".repeat(32);
+    // a backup sealed under a key this wallet cannot reproduce, and one sealed by a v1 build
+    backups.set(lost, { ciphertext: await seal(await masterKey(Uint8Array.from({ length: 64 }, (_, i) => i + 9)), { x: 1 }) });
+    backups.set(v1, { ciphertext: await seal(await masterKey(await sigOf(legacyPackKeyMessage(v1))), { x: 1 }) });
+    a.port.commitmentsOf = async () => [{ subject: "S1", hash: lost, committedAt: 3 }, { subject: "S2", hash: v1, committedAt: 2 }, { subject: "S", hash: good, committedAt: 1 }];
+    const f = mk(memStorage(), backups, a.port);
+    const prompts: string[] = [];
+    f.port.signMessage = async (m) => { prompts.push(new TextDecoder().decode(m)); return sigOf(m); };
+    const r = await f.shows.recoverPack!();
+    expect(r?.root).toBe(good);
+    const issues = f.shows.recoverIssues!();
+    expect(issues.map((i) => i.root).sort()).toEqual([lost, v1].sort());
+    expect(issues.every((i) => /could not be opened|rebuild|not a question pack/.test(i.reason))).toBe(true);
+    // each pack's older keys are signed once (v2 for this origin, then v1), never repeated within the run
+    expect(new Set(prompts).size).toBe(prompts.length);
   });
   it("recovers the pack from the indexer backup when the browser copy is gone, and refuses a backup that does not match the chain", async () => {
     const backups = new Map();

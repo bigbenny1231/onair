@@ -274,6 +274,8 @@ export interface ShowService {
   pack(): ShowPack | undefined;
   /** Solana mode: find this wallet's newest pack again from its encrypted backup (the browser copy was lost). Undefined when there is none. */
   recoverPack?(): Promise<ShowPack | undefined>;
+  /** Solana mode: the backups the last recoverPack() found but could not open or read (a pack sealed under a key this wallet cannot reproduce, a service error), root and reason. */
+  recoverIssues?(): { root: string; reason: string }[];
   /** Solana mode: back the sealed pack up to the indexer again after a failed backup; gives the backup state. */
   backupPack?(): Promise<{ state: "saved" | "failed"; reason?: string; at: number } | undefined>;
   /**

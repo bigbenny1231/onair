@@ -25,6 +25,8 @@ export interface SolanaConfig {
   agentsUrl?: string; coinUriBase?: string;
   /** Feed keys the proof worker is trusted to sign with (VITE_PROOF_FEED_KEYS, comma separated). */
   proofFeedKeys?: string[];
+  /** The stable app id in the pack key message (VITE_PACK_APP_ID, default "onair") and the origins older packs may have been sealed on (VITE_PACK_ORIGINS, comma separated). */
+  packAppId?: string; packOrigins?: string[];
   /** The proof worker's name in signed Studio messages (its PROOF_STUDIO_AUDIENCE); sent as "aud". */
   studioAudience?: string;
   /** The agents service's name in the signed screen_coin request (its AGENTS_STUDIO_AUDIENCE); sent as "aud", omitted when unset. */
@@ -62,6 +64,8 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     sessionTtlSecs: over.sessionTtlSecs ?? 4 * 3600,
     agentsUrl: over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined),
     proofFeedKeys: over.proofFeedKeys ?? (env.VITE_PROOF_FEED_KEYS ? env.VITE_PROOF_FEED_KEYS.split(",").map((k) => k.trim()).filter(Boolean) : undefined),
+    packAppId: over.packAppId ?? (env.VITE_PACK_APP_ID || undefined),
+    packOrigins: over.packOrigins ?? (env.VITE_PACK_ORIGINS ? env.VITE_PACK_ORIGINS.split(",").map((k) => k.trim()).filter(Boolean) : undefined),
     coinUriBase: over.coinUriBase ?? (env.VITE_COIN_URI_BASE || undefined),
     agentsAudience: over.agentsAudience ?? (env.VITE_AGENTS_STUDIO_AUDIENCE || defaultAgentsAudience(over.agentsUrl ?? (env.VITE_AGENTS_URL || undefined))),
     studioAudience: over.studioAudience ?? (env.VITE_PROOF_STUDIO_AUDIENCE || undefined),
