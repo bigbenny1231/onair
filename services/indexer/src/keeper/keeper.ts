@@ -17,6 +17,8 @@
  *             Dispute.opened_at) and no panel could be drawn (too few resolvers), lapse_review (the
  *             verdict becomes FINAL VOID) or lapse_dispute (the verdict also becomes FINAL VOID, the
  *             bond goes back); both release the snapshot's seat locks in the registry.
+ *   disputes  (R3-1) every OPEN dispute's panel is drawn first thing in a pass, the moment its committed slot passed; an aged-out slot hash is
+ *             recommitted at once; lapse_dispute only when the program itself answered NotEnoughResolvers.
  *   panels    tally_panel (review) / rule_dispute (dispute) once every seat voted or the panel
  *             closed; settle_seat for every seat of a tallied panel.
  *   perps     knockout positions whose mark crossed the knock-out; settle_outcome once the perp's
@@ -266,6 +268,8 @@ export class Keeper {
   async runOnce(): Promise<KeeperAction[]> {
     const now = await this.chainNow();
     const out: KeeperAction[] = [];
+    // R3-1 residual: an OPEN dispute is heard only if its panel is drawn before LAPSE_SECS; the draw is permissionless, so it comes first in every pass.
+    out.push(...(await this.phase("disputes", () => this.disputePanels(now))));
     out.push(...(await this.phase("calls", () => this.calls(now))));
     out.push(...(await this.phase("verdicts", () => this.verdicts(now))));
     out.push(...(await this.phase("panels", () => this.panels(now))));
@@ -374,6 +378,44 @@ export class Keeper {
     return out;
   }
 
+  /* ---------------- disputes ---------------- */
+
+  /**
+   * R3-1 residual: an operator colluding with a disputer could otherwise turn a valid losing verdict into a no-slash VOID: lapse_dispute is
+   * open to anyone once a dispute is LAPSE_SECS old with no panel drawn. A draw is permissionless and needs only MIN_PANEL drawable resolvers,
+   * so every OPEN dispute gets its panel drawn the first pass after its committed slot passed (the draw is its own first phase, ahead of
+   * every other crank), and a slot hash that aged out is recommitted at once whether or not the lapse is due (a keeper that was down must
+   * never be the reason a dispute lapses). verdicts() lapses a dispute only on the program's own NotEnoughResolvers, never on a transport
+   * error or a missing slot hash.
+   */
+  async disputePanels(now: number): Promise<KeeperAction[]> {
+    void now;
+    const out: KeeperAction[] = [];
+    let slot: bigint | null = null;
+    for (const { address: dispute, data: d } of await this.client.accounts<DisputeAccount>("onair_proof", "Dispute")) {
+      try {
+        if (d.status !== DISPUTE_STATUS.OPEN) continue;
+        const v = await this.client.account<VerdictAccount>("onair_proof", d.verdict, "Verdict");
+        if (!v || v.status !== VERDICT_STATUS.DISPUTED || BigInt(v.panel_slot) === 0n) continue;
+        if (await this.client.fetchRaw(await this.client.pdas.proof.panel(d.verdict, PANEL_DISPUTE))) continue;
+        slot ??= BigInt(await this.client.rpc.getSlot({ commitment: "confirmed" }).send());
+        if (slot <= BigInt(v.panel_slot)) continue;
+        const drawn = await this.act("draw_panel(dispute)", d.verdict, async () => [
+          await this.ixs.drawPanel({ payer: this.signer, subject: v.subject, kind: PANEL_DISPUTE, verdictCreator: v.creator }),
+        ]);
+        out.push(drawn);
+        if (!drawn.ok && drawn.error === "SlotHashUnavailable") {
+          out.push(await this.act("recommit_panel_slot", d.verdict, async () => [await this.ixs.recommitPanelSlot(d.verdict)], 100_000));
+        } else if (!drawn.ok) {
+          this.log("keeper: dispute panel not drawn (retried every pass)", { dispute, verdict: d.verdict, error: drawn.error });
+        }
+      } catch (e) {
+        this.log("keeper item skipped", { item: dispute, error: (e as Error).message });
+      }
+    }
+    return out;
+  }
+
   /* ---------------- verdicts ---------------- */
 
   async verdicts(now: number): Promise<KeeperAction[]> {
@@ -403,10 +445,17 @@ export class Keeper {
           ]);
           out.push(drawn);
           if (drawn.ok) continue;
-          // A hash that aged out is recommitted while the lapse is not due; after that the panel lapses.
-          if (drawn.error === "SlotHashUnavailable" && !lapseDue) {
+          // A hash that aged out is recommitted while the lapse is not due; after that the panel lapses. A dispute is recommitted even when the
+          // lapse is due: a missing slot hash is no evidence that nobody could be drawn.
+          if (drawn.error === "SlotHashUnavailable" && (!lapseDue || kind === PANEL_DISPUTE)) {
             out.push(await this.act("recommit_panel_slot", verdict, async () => [await this.ixs.recommitPanelSlot(verdict)], 100_000));
+            continue;
           }
+          // A dispute lapses (VOID, no slash) only when the program itself says too few resolvers could be drawn; a transport error or any other
+          // refusal is retried next pass.
+          if (kind === PANEL_DISPUTE && drawn.error !== "NotEnoughResolvers") continue;
+        } else if (kind === PANEL_DISPUTE) {
+          continue; // the committed slot has not passed yet: nothing was tried, so nothing may lapse
         }
         if (lapseDue) {
           out.push(
