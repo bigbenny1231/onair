@@ -76,9 +76,9 @@ test("P5-03 the indexer image creates and chowns /data (the settler's volume) be
   assert.match(compose, /settler_data:\/data/);
 });
 
-test("P5-11 devnet-authority runs only on build/onair-v1, validates the input before it is written, and the three chain workflows exclude each other without dropping a queued run", () => {
+test("P5-11 devnet-authority runs only on main, validates the input before it is written, and the three chain workflows exclude each other without dropping a queued run", () => {
   const wf = read(".github/workflows/devnet-authority.yml");
-  assert.match(wf, /if: github\.ref == 'refs\/heads\/build\/onair-v1'/);
+  assert.match(wf, /if: github\.ref == 'refs\/heads\/main'/);
   assert.ok(!wf.includes('echo "NEW=$NEW"'), "the raw input is never echoed into GITHUB_ENV");
   assert.ok(wf.includes("printf 'NEW=%s\\n' \"$NEW\" >> \"$GITHUB_ENV\""));
   const check = wf.indexOf("=~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$");

@@ -4,17 +4,17 @@
 # Only public addresses are printed and committed (devnet/pubkeys.json).
 # Devnet only: these keys must never hold mainnet funds.
 #
-# Run: push a change to devnet/request-keys on build/onair-v1. Refuses to run if keys.enc exists.
+# Run: by hand only, from main: Actions > devnet-keys > Run workflow (branch: main). A push never runs it. Refuses to run if keys.enc exists.
 name: devnet-keys
 on:
-  push:
-    branches: [build/onair-v1]
-    paths: [devnet/request-keys]
+  workflow_dispatch:
 permissions:
   contents: write
 concurrency: devnet-keys
 jobs:
   keygen:
+    # Only from main: dispatching from another branch does nothing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: devnet
     steps:
@@ -70,4 +70,4 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add devnet/keys.enc devnet/pubkeys.json
           git commit -m "devnet: encrypted deploy and program keys, public addresses"
-          git push origin HEAD:build/onair-v1
+          git push origin HEAD:main

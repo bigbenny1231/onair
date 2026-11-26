@@ -9,11 +9,11 @@
 # transfer and shredded. Only public addresses are printed. After the handover the deployer key can no longer upgrade anything: the
 # next upgrade is a proposal in the multisig (devnet/README.md, "Upgrade authority").
 #
-# Hardening (round 2): the job runs only on the ref build/onair-v1 (a user with write access cannot dispatch it from another branch whose
+# Hardening (round 2): the job runs only on the ref main (a user with write access cannot dispatch it from another branch whose
 # scripts differ and that would then hold the decrypted key); the free-text new_authority input is validated as a base58 32-byte address
 # BEFORE it is written anywhere, and is written with printf '%s' so no newline can add environment variables for the key-handling steps; all
 # three chain workflows (deploy, bootstrap, authority) each have their own concurrency group and wait for each other (scripts/ci/wait-devnet-chain.sh), so a handover never overlaps an upgrade and no queued request is dropped. Set this by hand
-# in GitHub (Settings > Environments > devnet): required reviewers, "Deployment branches: build/onair-v1 only", and keep DEVNET_KEY_PASSPHRASE
+# in GitHub (Settings > Environments > devnet): required reviewers, "Deployment branches: main only", and keep DEVNET_KEY_PASSPHRASE
 # as an environment secret of devnet (not a repo secret) so no other workflow or branch can read it.
 name: devnet-authority
 on:
@@ -47,7 +47,7 @@ jobs:
     # Same environment as the other devnet workflows: required reviewers there gate this one too.
     environment: devnet
     # Never from another branch: the scripts and steps of the ref run with the deployer key.
-    if: github.ref == 'refs/heads/build/onair-v1'
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
       - name: Wait for the other chain workflows
