@@ -20,10 +20,10 @@ env:
   # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted keys are mounted into this image.
   IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
-  # --max-len headroom in percent of each binary (P5-12h): room to upgrade to a bigger build without closing and redeploying. 125 costs
-  # about 38 SOL of locked rent for the 7 programs (scripts/chain/devnet-budget.mjs prints the exact need); lower it (100 = none) when
-  # the faucet is the limit, at the price of a redeploy when a program grows.
-  HEADROOM_PCT: ${{ vars.DEVNET_PROGRAM_HEADROOM_PCT || '125' }}
+  # --max-len headroom in percent of each binary (P5-12h). Default 100 (none): an upgrade to a bigger build extends the program
+  # first (solana program extend, below), paying only the extra rent then, so headroom only locks faucet SOL up front. 125 costs
+  # about 8.4 SOL more (scripts/chain/devnet-budget.mjs prints the exact need).
+  HEADROOM_PCT: ${{ vars.DEVNET_PROGRAM_HEADROOM_PCT || '100' }}
 jobs:
   deploy:
     # Only from main: dispatching from another branch does nothing.
@@ -85,26 +85,51 @@ jobs:
         run: |
           set -euo pipefail
           sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
-          echo "{" > devnet/deployed.json; first=1
+          # A failed upload must not leave its buffer rent locked: close leftover buffers on any exit.
+          trap 'sol program close --buffers --bypass-warning >/dev/null 2>&1 || true' EXIT
+          echo "{" > devnet/deployed.json; first=1; partial=""
+          rent() { echo $(( (128 + $1) * 6960 )); }
           for p in $PROGRAMS; do
             id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
             size=$(stat -c %s "target/deploy/$p.so")
+            want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
             if sol program show "$id" >/dev/null 2>&1; then
-              echo "== upgrading $p ($id)"
-              sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
-                --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+              # Same bytes already on chain (a re-run after a partial batch): skip, no buffer, no fees.
+              rm -f "target/onchain-$p.so"
+              if sol program dump "$id" "target/onchain-$p.so" >/dev/null 2>&1 && [ "$(stat -c %s "target/onchain-$p.so")" -ge "$size" ] \
+                && [ "$(head -c "$size" "target/onchain-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]; then
+                echo "== $p ($id) already deployed with this build, skipped"
+              else
+                cur=$(sol program show "$id" --output json | jq -r .dataLen)
+                case "$cur" in ''|*[!0-9]*) echo "::error::could not read the data length of $p"; exit 1;; esac
+                if [ "$size" -gt "$cur" ]; then echo "== extending $p by $((size - cur)) bytes"; sol program extend "$id" $((size - cur)); fi
+                echo "== upgrading $p ($id)"
+                sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
+                  --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+              fi
             else
+              maxlen=$((size * HEADROOM_PCT / 100))
+              # Program + ProgramData rent stays locked; the upload buffer is refunded after; 0.05 SOL covers the upload fees.
+              need=$(( $(rent $((45 + maxlen))) + $(rent 36) + $(rent $((37 + size))) + 50000000 ))
+              have=$(sol balance --lamports | awk '{print $1}')
+              case "$have" in ''|*[!0-9]*) echo "::error::could not read the deployer balance"; exit 1;; esac
+              if [ "$have" -lt "$need" ]; then
+                partial="$partial $p"
+                echo "::warning::Skipped $p for now: the deployer has $(awk "BEGIN{printf \"%.2f\", $have/1e9}") SOL and $p needs about $(awk "BEGIN{printf \"%.2f\", $need/1e9}") SOL at once. Trying the smaller ones. Add devnet SOL and run devnet-deploy again: it skips what is already on chain."
+                continue
+              fi
               echo "== deploying $p ($id)"
               sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
-                --max-len $((size * HEADROOM_PCT / 100)) --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
+                --max-len "$maxlen" --with-compute-unit-price 20000 --max-sign-attempts 60 --use-rpc
             fi
             [ $first -eq 1 ] || echo "," >> devnet/deployed.json
-            printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)" >> devnet/deployed.json
+            printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$want" >> devnet/deployed.json
             first=0
           done
           printf '\n}\n' >> devnet/deployed.json
           sol program close --buffers --bypass-warning >/dev/null 2>&1 || true
           echo "deployer balance after: $(sol balance)"
+          if [ -n "$partial" ]; then echo "### Partial deploy: not yet deployed for lack of SOL:$partial. Fund the deployer and run devnet-deploy again." >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Shred keys
         if: always()
         run: |

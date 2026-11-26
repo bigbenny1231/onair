@@ -35,11 +35,15 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
 
 1. **Fund the deployer.** Send devnet SOL to the `deployer` address in `pubkeys.json`
    (https://faucet.solana.com, or any devnet SOL you hold). Needs from the owner: the SOL.
-   For the current build (7 `.so` files, 4.83 MB, at the default 125% `--max-len` headroom): about 42.1 SOL of program rent that stays locked, about 6.6 SOL more while the largest
-   upload buffer (`onair_calls`) is open (refunded), and about 7.4 SOL for the bootstrap (5.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees,
-   0.15 SOL for the five house-bond funder wallets). Plan on 57 SOL in the wallet before step 3 (65 with the optional `--real-pool`, 8.1 SOL more; the minimum is about 49.5 SOL if the buffer
-   refund lands before the bootstrap starts). `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build; the repo variable `DEVNET_PROGRAM_HEADROOM_PCT`,
-   default 125, sets the `--max-len` headroom: 100 saves about 8 SOL but means a redeploy when a program grows. The bootstrap checks
+   For the current build (7 `.so` files, 4.83 MB, at the default 100% `--max-len`, no headroom): about 33.7 SOL of program rent that stays locked, plus the
+   upload buffer of the program being deployed, refunded right after (the largest, `onair_calls`, needs about 13.3 SOL in the wallet at once), and about 4.4 SOL for the
+   bootstrap (2.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees, 0.15 SOL for the five house-bond funder wallets).
+   Plan on about 38 SOL in total (46 with the optional `--real-pool`, 8.1 SOL more). It does not have to arrive at once: `devnet-deploy` deploys
+   every program the wallet can pay for, skips the rest with a note, and on the next run skips what is already on chain, so run it after each
+   faucet round. `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build. The repo variable
+   `DEVNET_PROGRAM_HEADROOM_PCT` (default 100) adds `--max-len` headroom; it is not needed, because an upgrade to a bigger build extends the
+   program first and pays only the extra rent then. The repo variable `DEVNET_FUND_SOL` raises the operational keys' funding (keeper and settler
+   default to 0.5 SOL each, enough for many thousands of transactions; top them up any time). The bootstrap checks
    its own need and says what is missing. The faucet hands out a few SOL per request, so this may take several.
 2. **Rotate the program ids and rebuild.** Already applied on this branch (`node scripts/chain/rotate-ids.mjs --check` exits 0; run the script again only if `pubkeys.json` changes). The script, run on the branch that is going to
    deploy (it rewrites every old Onair id to the one in `pubkeys.json`, regenerates the fixtures that embed ids as
