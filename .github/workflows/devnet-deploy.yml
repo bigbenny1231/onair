@@ -46,6 +46,9 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD":/w -w /w "$IMAGE" bash -lc './scripts/chain/build.sh'
+          # The container builds as root; hand target/ back to the runner user so the tests (cargo, logs in target/test-logs)
+          # and the deploy step (program dumps in target/) can write there. Run 1 failed every test on "Permission denied".
+          sudo chown -R "$(id -u):$(id -g)" target
           ls -l target/deploy/*.so
       - name: Run every program test before deploying
         # Catches a broken build (e.g. stripped entrypoints from cargo feature unification) and any
