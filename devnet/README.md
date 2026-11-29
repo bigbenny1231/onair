@@ -16,11 +16,11 @@ Devnet only. Nothing here may ever hold mainnet funds.
   keys under `DEVNET_DEMO_PASSPHRASE` when `--demo-creator` is used. One leaked passphrase exposes one group, not all 19+ signers.
 - `bootstrap.json`: public addresses of everything `devnet-bootstrap` created (config accounts, house creator and
   streams, vaults, allowances, DBC configs, operational key addresses). Safe to read and to commit.
-- `request-keys`, `request-deploy`, `request-bootstrap`: changing one of these on `build/onair-v1` runs the matching
-  workflow once (`devnet-keys`, `devnet-deploy`, `devnet-bootstrap`). Bump the file by writing a new timestamp in it. Only
-  `request-keys` exists in the tree; `request-deploy` and `request-bootstrap` are deliberately NOT committed, so merging this
-  branch deploys nothing: create the file (`date -u > devnet/request-deploy`) in the commit that should deploy, after the id
-  rotation (step 2) is merged. The same goes for `request-bootstrap` after the deploy.
+- `devnet-keys`, `devnet-deploy`, `devnet-bootstrap`: run by hand only, from `main` (GitHub > Actions > the workflow >
+  Run workflow, branch `main`). A push or a merge never runs them, so merging into `main` deploys nothing and spends nothing.
+  Each job refuses to run from any other branch, and the `devnet` environment (Deployment branches: `main` only, required
+  reviewer) holds the secrets. Results (`deployed.json`, `bootstrap.json`, the encrypted key archives) are committed back to `main`.
+  `request-keys` is a leftover marker from the one-time key run; it no longer triggers anything.
 - `devnet-authority` (manual, never on a push): hands the upgrade authority to a multisig, see "Upgrade authority" below.
 
 ## Workflow ordering (off-chain round 2)
@@ -35,22 +35,26 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
 
 1. **Fund the deployer.** Send devnet SOL to the `deployer` address in `pubkeys.json`
    (https://faucet.solana.com, or any devnet SOL you hold). Needs from the owner: the SOL.
-   For the current build (7 `.so` files, 4.83 MB, at the default 125% `--max-len` headroom): about 42.1 SOL of program rent that stays locked, about 6.6 SOL more while the largest
-   upload buffer (`onair_calls`) is open (refunded), and about 7.4 SOL for the bootstrap (5.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees,
-   0.15 SOL for the five house-bond funder wallets). Plan on 57 SOL in the wallet before step 3 (65 with the optional `--real-pool`, 8.1 SOL more; the minimum is about 49.5 SOL if the buffer
-   refund lands before the bootstrap starts). `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build; the repo variable `DEVNET_PROGRAM_HEADROOM_PCT`,
-   default 125, sets the `--max-len` headroom: 100 saves about 8 SOL but means a redeploy when a program grows. The bootstrap checks
+   For the current build (7 `.so` files, 4.83 MB, at the default 100% `--max-len`, no headroom): about 33.7 SOL of program rent that stays locked, plus the
+   upload buffer of the program being deployed, refunded right after (the largest, `onair_calls`, needs about 13.3 SOL in the wallet at once), and about 4.4 SOL for the
+   bootstrap (2.2 SOL funds the operational keys, 2 SOL reserve for account rent, DBC configs and fees, 0.15 SOL for the five house-bond funder wallets).
+   Plan on about 38 SOL in total (46 with the optional `--real-pool`, 8.1 SOL more). It does not have to arrive at once: `devnet-deploy` deploys
+   every program the wallet can pay for, skips the rest with a note, and on the next run skips what is already on chain, so run it after each
+   faucet round. `node scripts/chain/devnet-budget.mjs target/deploy` prints the exact rent for your build. The repo variable
+   `DEVNET_PROGRAM_HEADROOM_PCT` (default 100) adds `--max-len` headroom; it is not needed, because an upgrade to a bigger build extends the
+   program first and pays only the extra rent then. The repo variable `DEVNET_FUND_SOL` raises the operational keys' funding (keeper and settler
+   default to 0.5 SOL each, enough for many thousands of transactions; top them up any time). The bootstrap checks
    its own need and says what is missing. The faucet hands out a few SOL per request, so this may take several.
 2. **Rotate the program ids and rebuild.** Already applied on this branch (`node scripts/chain/rotate-ids.mjs --check` exits 0; run the script again only if `pubkeys.json` changes). The script, run on the branch that is going to
    deploy (it rewrites every old Onair id to the one in `pubkeys.json`, regenerates the fixtures that embed ids as
    bytes, and is idempotent; `--check` lists what is left). Commit the result and merge it. The programs get rebuilt by
    `devnet-deploy` itself (`declare_id!` is compiled in), and its test step runs every program test at the new ids;
    `scripts/chain/check-ids.sh` fails the run first if anything was missed. Needs from the owner: merge the rotation
-   PR into `build/onair-v1`.
-3. **Deploy.** Change `devnet/request-deploy` on `build/onair-v1`. Builds, tests, deploys the 7 programs with the
-   deployer as upgrade authority and commits `devnet/deployed.json`. Needs from the owner: the push, and approval of
+   PR into `main`.
+3. **Deploy.** Run `devnet-deploy` by hand from `main` (Actions > devnet-deploy > Run workflow). Builds, tests, deploys the 7 programs with the
+   deployer as upgrade authority and commits `devnet/deployed.json`. Needs from the owner: the Run workflow tap, and approval of
    the `devnet` environment if reviewers are required.
-4. **Bootstrap.** Change `devnet/request-bootstrap` on `build/onair-v1`. `devnet-bootstrap` checks the ids, checks
+4. **Bootstrap.** Run `devnet-bootstrap` by hand from `main` (Actions > devnet-bootstrap > Run workflow). `devnet-bootstrap` checks the ids, checks
    the 7 programs are on devnet with the deployer as upgrade authority, then runs
    `services/indexer/src/devnet/bootstrap-devnet.ts`: funds the operational keys from the deployer, initializes core
    (config, mode vaults, pass mint), proof (config, escrows), calls (config, treasuries), the house creator and its
@@ -58,7 +62,7 @@ The proof worker's payer (frame-proof fees, `PROOF_PAYER_KEYPAIR`) is not funded
    allowances, the two Meteora DBC configs and the coins config. It commits `devnet/ops-keys.enc` and
    `devnet/bootstrap.json`. Safe to run again after a failure: existing accounts are skipped and existing keys are
    reused. It does not seed demo data (PTS in the vaults, the house market, perp and coin, a demo creator).
-   Needs from the owner: the push, the `devnet` environment approval and the four `DEVNET_VAULT_PASSPHRASE_*` secrets (see Files).
+   Needs from the owner: the Run workflow tap, the `devnet` environment approval and the four `DEVNET_VAULT_PASSPHRASE_*` secrets (see Files).
    Optional repo variables: `DEVNET_RPC_URL` (a private devnet RPC; the run refuses anything that is not devnet by genesis hash),
    `DEVNET_FEE_RECIPIENTS` (three comma separated addresses, default: three generated keys), `DEVNET_ALLOWANCE_PTS` (JSON, the allowance
    caps in PTS: Oracle to markets 2000, Tempo to perps 1500 by default; they are set once at init, later changes are a quorum proposal)

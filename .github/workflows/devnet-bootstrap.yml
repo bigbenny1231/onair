@@ -10,14 +10,12 @@
 # DEVNET_FUND_SOL (JSON, e.g. {"keeper":3}). Only public addresses are printed
 # and committed (devnet/bootstrap.json). Devnet only.
 #
-# Run: push a change to devnet/request-bootstrap on build/onair-v1.
+# Run: by hand only, from main: Actions > devnet-bootstrap > Run workflow (branch: main). A push never runs it.
 # Safe to re-run: an account that already exists is skipped, and keys already in devnet/ops-keys.enc are reused,
 # never replaced. A run that fails half way still commits the keys it made, so the next run finishes the job.
 name: devnet-bootstrap
 on:
-  push:
-    branches: [build/onair-v1]
-    paths: [devnet/request-bootstrap]
+  workflow_dispatch:
 permissions:
   contents: write
   actions: read
@@ -33,6 +31,8 @@ env:
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
 jobs:
   bootstrap:
+    # Only from main: dispatching from another branch does nothing.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
@@ -180,5 +180,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           for f in devnet/ops-keys*.enc devnet/bootstrap.json; do [ -f "$f" ] && git add "$f"; done || true
           git commit -m "devnet: protocol bootstrapped, encrypted operational keys, public addresses" || exit 0
-          git pull --rebase origin build/onair-v1
-          git push origin HEAD:build/onair-v1
+          git pull --rebase origin main
+          git push origin HEAD:main

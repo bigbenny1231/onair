@@ -51,7 +51,7 @@ const ONAIR_PROGRAMS = ["onair_core", "onair_proof", "quorum_vaults", "onair_mar
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 
 /** SOL each operational key is topped up to (a re-run tops up what was spent, never above). */
-export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 2, settler: 2, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
+export const DEFAULT_FUND_SOL: Record<string, number> = { keeper: 0.5, settler: 0.5, house: 0.5, verdict: 0.2, houseFeed: 0.2, screening: 0.2, vaultProposer: 0.05, demoCreator: 0.5 };
 export const DEFAULT_ALLOWANCE_PTS = { oracle: 2_000n, tempo: 1_500n };
 
 /**

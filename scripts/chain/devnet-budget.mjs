@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SOL needed to deploy the 7 programs at a given --max-len headroom (P5-12h), from the .so sizes. Pure arithmetic, no network.
-//   node scripts/chain/devnet-budget.mjs [target/deploy] [--headroom 125]
+//   node scripts/chain/devnet-budget.mjs [target/deploy] [--headroom 100]
 // Rent: 6960 lamports per byte (3480 x 2 years) over (128 + data length). A program owns two accounts: the program (36 bytes) and its
 // ProgramData (45 + max_len bytes); the upload buffer (37 + len, refunded) is open at the same time as the biggest one.
 import { readdirSync, statSync } from "node:fs";
@@ -19,7 +19,7 @@ export function parseHeadroom(v) {
   return n;
 }
 
-export function budget(sizes, headroomPct = 125) {
+export function budget(sizes, headroomPct = 100) {
   const pct = BigInt(parseHeadroom(headroomPct));
   const rows = Object.entries(sizes).map(([name, size]) => {
     const maxLen = (BigInt(size) * pct) / 100n;
@@ -33,7 +33,7 @@ export function budget(sizes, headroomPct = 125) {
 if (process.argv[1] && join(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const hi = args.indexOf("--headroom");
-  const headroom = hi >= 0 ? args.splice(hi, 2)[1] : "125";
+  const headroom = hi >= 0 ? args.splice(hi, 2)[1] : "100";
   const dir = args[0] ?? join(dirname(fileURLToPath(import.meta.url)), "../../target/deploy");
   const sizes = {};
   for (const p of PROGRAMS) { try { sizes[p] = statSync(join(dir, `${p}.so`)).size; } catch { /* missing */ } }
