@@ -102,9 +102,9 @@ jobs:
         run: |
           set -euo pipefail
           docker pull -q "$IMAGE" >/dev/null
-          g=$(timeout 60 docker run --rm --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" genesis-hash | tr -d '[:space:]') || true
+          g=$(timeout -k 10s 60 docker run --rm --init --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" genesis-hash | tr -d '[:space:]') || true
           [ "$g" = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" ] || { echo "::error::the RPC did not answer as Solana devnet within 60 s (genesis '$g')"; exit 1; }
-          echo "devnet RPC answers (genesis $g); slot $(timeout 30 docker run --rm --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" slot)"
+          echo "devnet RPC answers (genesis $g); slot $(timeout -k 10s 30 docker run --rm --init --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" slot)"
           case "$HEADROOM_PCT" in ''|*[!0-9]*) echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be a whole number"; exit 1;; esac
           [ "$HEADROOM_PCT" -ge 100 ] && [ "$HEADROOM_PCT" -le 300 ] || { echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be between 100 and 300"; exit 1; }
           if [ "$RPC" = "https://api.devnet.solana.com" ]; then echo "using the public devnet RPC"; else echo "using a private devnet RPC"; fi
@@ -133,9 +133,9 @@ jobs:
             if sol account "$p" >/dev/null 2>&1; then echo "partner program $p present on devnet"; else echo "::warning::partner program $p not found on devnet"; fi
           done
           node scripts/chain/devnet-budget.mjs target/deploy --headroom "$HEADROOM_PCT"
-          # One tiny self-transfer (the fee only, 0.000005 SOL) must confirm within 2 minutes, or the RPC is not taking transactions now.
-          timeout 120 docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
-            solana --url "$RPC" --keypair /k/deployer.json transfer "$dep" 0.000000001 --allow-unfunded-recipient --with-compute-unit-price 100000 \
+          # One tiny transfer (1 lamport to the incinerator plus the fee, about 0.000005 SOL) must confirm within 2 minutes, or the RPC is not taking transactions now.
+          timeout -k 10s 120 docker run --rm --init --network host -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+            solana --url "$RPC" --keypair /k/deployer.json transfer 1nc1nerator11111111111111111111111111111111 0.000000001 --with-compute-unit-price 100000 \
             || { echo "::error::a test transaction did not confirm within 2 minutes; the RPC is not taking transactions now. Re-run later, or set a private DEVNET_RPC_URL secret."; exit 1; }
           echo "test transaction confirmed"
       - name: Deploy or upgrade
@@ -148,16 +148,29 @@ jobs:
           # One upload, resumable: each program has its own buffer keypair, so a retry with the same buffer writes only the chunks
           # still missing. Attempts alternate between sending straight to the validators (TPU) and through the RPC (--use-rpc), each
           # capped at 20 minutes, so a stall costs one attempt, not the run (run 3 spent 58 min on one --use-rpc upload, then failed).
+          onchain_matches() { # program: true when the program on chain holds exactly target/deploy/<program>.so
+            local p=$1 id size want
+            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json); size=$(stat -c %s "target/deploy/$p.so"); want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
+            rm -f "target/onchain-$p.so"
+            sol program dump "$id" "target/onchain-$p.so" >/dev/null 2>&1 && [ "$(stat -c %s "target/onchain-$p.so")" -ge "$size" ] \
+              && [ "$(head -c "$size" "target/onchain-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]
+          }
+          exists() { # program id: 0 if a program account is there; asks up to 3 times so one RPC hiccup is not read as "not deployed"
+            local i
+            for i in 1 2 3; do sol program show "$1" >/dev/null 2>&1 && return 0; sol account "$1" 2>&1 | grep -qiE "not ?found" && return 1; sleep 5; done
+            return 1
+          }
           upload() { # program, extra deploy args...
             local p=$1; shift
             local buf="$RUNNER_TEMP/k/buffer-$p.json"
             [ -f "$buf" ] || docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force -o "/k/buffer-$p.json" >/dev/null
             local a mode name
             for a in 1 2 3 4 5 6; do
+              if [ "$a" -gt 1 ] && onchain_matches "$p"; then echo "== $p is on chain with this build (the last attempt landed)"; return 0; fi
               if [ $((a % 2)) -eq 1 ]; then mode=""; else mode="--use-rpc"; fi
               name="deploy-$p-$a"
               echo "== $p attempt $a ${mode:-(TPU)}"
-              if timeout --signal=TERM 20m docker run --rm --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+              if timeout -k 20s 20m docker run --rm --init --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
                    solana --url "$RPC" --keypair /k/deployer.json program deploy "target/deploy/$p.so" --program-id "/k/$p.json" \
                    --buffer "/k/buffer-$p.json" --upgrade-authority /k/deployer.json --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
                 return 0
@@ -174,11 +187,9 @@ jobs:
             size=$(stat -c %s "target/deploy/$p.so")
             want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
             ok=1
-            if sol program show "$id" >/dev/null 2>&1; then
+            if exists "$id"; then
               # Same bytes already on chain (a re-run after a partial batch): skip, no buffer, no fees.
-              rm -f "target/onchain-$p.so"
-              if sol program dump "$id" "target/onchain-$p.so" >/dev/null 2>&1 && [ "$(stat -c %s "target/onchain-$p.so")" -ge "$size" ] \
-                && [ "$(head -c "$size" "target/onchain-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]; then
+              if onchain_matches "$p"; then
                 echo "== $p ($id) already deployed with this build, skipped"
               else
                 cur=$(sol program show "$id" --output json | jq -r .dataLen)
