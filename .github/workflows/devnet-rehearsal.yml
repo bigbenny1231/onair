@@ -1,0 +1,92 @@
+name: devnet-rehearsal
+# Dress rehearsal of devnet-bootstrap, with no secrets, no devnet writes and no SOL:
+#   1. the read-only preflight against devnet itself (scripts/chain/devnet-preflight.mjs);
+#   2. a local validator loaded with the exact program binaries that are on devnet now (the seven Onair programs and
+#      Meteora DBC, dumped from devnet), a throwaway admin standing in for the deployer as upgrade authority;
+#   3. bootstrap-devnet.ts run against it twice: the first run must create every account, the second must create nothing.
+# A pass means the setup run's account creation works against devnet's programs; only devnet's own state (SOL, RPC) can still differ.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - services/indexer/src/devnet/**
+      - services/indexer/src/dev/**
+      - services/indexer/src/chain/**
+      - scripts/chain/devnet-preflight.mjs
+      - scripts/chain/dbc-config.json
+      - idls/**
+      - devnet/pubkeys.json
+      - .github/workflows/devnet-rehearsal.yml
+permissions:
+  contents: read
+concurrency:
+  group: devnet-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
+  PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+  DBC: dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
+  RPC: https://api.devnet.solana.com
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Install indexer dependencies
+        working-directory: services/indexer
+        run: npm ci --ignore-scripts
+      - name: Preflight against devnet (read only)
+        run: node scripts/chain/devnet-preflight.mjs --rpc "$RPC"
+      - name: Dump the programs on devnet
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/so"
+          docker pull -q "$IMAGE" >/dev/null
+          docker run --rm -v "$RUNNER_TEMP:/t" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force --outfile /t/admin.json >/dev/null
+          sol() { docker run --rm --network host -v "$RUNNER_TEMP:/t" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /t/admin.json "$@"; }
+          dump() { for i in 1 2 3 4; do sol program dump "$1" "/t/so/$2.so" >/dev/null && [ -s "$RUNNER_TEMP/so/$2.so" ] && return 0; sleep $((i * 5)); done; echo "::error::cannot dump $2 ($1) from devnet"; return 1; }
+          for p in $PROGRAMS; do dump "$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)" "$p"; done
+          dump "$DBC" dynamic_bonding_curve
+          ls -l "$RUNNER_TEMP/so"
+      - name: Start a local validator with those programs
+        run: |
+          set -euo pipefail
+          admin=$(docker run --rm -v "$RUNNER_TEMP:/t" -e HOME=/tmp "$IMAGE" solana-keygen pubkey /t/admin.json)
+          args=""
+          for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) /so/$p.so $admin"; done
+          # Agave's accounts-db needs io_uring, which Docker's default seccomp profile blocks.
+          docker run -d --rm --name rehearsal-validator --security-opt seccomp=unconfined --network host -v "$RUNNER_TEMP/so:/so:ro" "$IMAGE" \
+            bash -lc "solana-test-validator --reset --quiet --ledger /tmp/ledger --rpc-port 8899 --mint $admin --bpf-program $DBC /so/dynamic_bonding_curve.so $args"
+          for i in $(seq 1 90); do
+            h=$(curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' http://127.0.0.1:8899 | jq -r '.result // 0' 2>/dev/null || echo 0)
+            [ "${h:-0}" -gt 2 ] && { echo "validator up at block $h"; exit 0; }
+            sleep 2
+          done
+          docker logs rehearsal-validator | tail -50; echo "::error::local validator did not start"; exit 1
+      - name: Run the setup (bootstrap-devnet.ts) twice against it
+        working-directory: services/indexer
+        run: |
+          set -euo pipefail
+          admin=$(docker run --rm -v "$RUNNER_TEMP:/t" -e HOME=/tmp "$IMAGE" solana-keygen pubkey /t/admin.json)
+          # devnet/pubkeys.json with the throwaway admin as the deployer (the CLI checks the keypair against it)
+          jq --arg a "$admin" '.deployer = $a' ../../devnet/pubkeys.json > "$RUNNER_TEMP/pubkeys.json"
+          export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops"
+          BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run1.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
+          BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run2.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
+          c1=$(jq '.accounts.created | length' "$RUNNER_TEMP/run1.json"); s1=$(jq '.accounts.skipped | length' "$RUNNER_TEMP/run1.json")
+          c2=$(jq '.accounts.created | length' "$RUNNER_TEMP/run2.json")
+          echo "first run: $c1 created, $s1 skipped; second run: $c2 created"
+          [ "$c1" -ge 24 ] && [ "$s1" -eq 0 ] || { echo "::error::the first run should create every account"; exit 1; }
+          [ "$c2" -eq 0 ] || { echo "::error::the second run should create nothing"; exit 1; }
+      - name: Validator log on failure
+        if: failure()
+        run: docker logs rehearsal-validator 2>&1 | tail -80 || true
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f rehearsal-validator >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/ops" "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/so"
