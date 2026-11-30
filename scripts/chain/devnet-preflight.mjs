@@ -10,7 +10,7 @@
  *   - every address of DAMM_V2_MIGRATION_CONFIGS (read from programs/onair_coins/src/lib.rs, the source of truth, and equal to the SDK's and the
  *     keeper's copies) exists, is owned by the DAMM v2 program and is a `Config` account (discriminator, 320 bytes of data);
  *   - the config(s) the Onair DBC configs migrate to (scripts/chain/dbc-config.json migration_fee_option) have the content DBC's migration checks:
- *     creatable only by DBC's pool authority, no vault, static config, timestamp activation, both-token fee mode, the full price range and, for the
+ *     creatable only by DBC's pool authority, no vault, static config, timestamp activation, the fee mode the Onair DBC configs map to, the full price range and, for the
  *     fixed-fee options, the flat fee of that option (a linear scheduler with no periods). A config that is there but not like this fails too.
  *
  * Usage: node scripts/chain/devnet-preflight.mjs [--rpc <url>] [--allow-any-cluster]
@@ -45,6 +45,11 @@ const dbcCfg = JSON.parse(readFileSync(join(root, "scripts/chain/dbc-config.json
 const dbcIdl = JSON.parse(readFileSync(join(root, "idls/dbc.json"), "utf8"));
 const dbcPoolAuthority = dbcIdl.instructions.flatMap((i) => i.accounts).find((a) => a.name === "pool_authority" && a.address)?.address;
 const required = [...new Set([dbcCfg.pool.migration_fee_option])];
+/** The DAMM v2 collect_fee_mode the migrated pool gets from the DBC config's collect_fee_mode (Meteora docs, DBC config key): DBC QuoteToken (0) maps
+ *  to DAMM v2 OnlyB (1, quote token only), DBC OutputToken (1) to DAMM v2 BothToken (0). Meteora's FixedBps configs on devnet are OnlyB. */
+const DAMM_MODE_NAMES = ["BothToken", "OnlyB"];
+const wantDammMode = { 0: 1, 1: 0 }[dbcCfg.pool.collect_fee_mode];
+if (wantDammMode === undefined) { console.error(`preflight: scripts/chain/dbc-config.json collect_fee_mode ${dbcCfg.pool.collect_fee_mode} has no fixed DAMM v2 mode`); process.exit(2); }
 
 /* ---------------- tiny helpers ---------------- */
 const ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -111,7 +116,7 @@ table.forEach((addr, option) => {
   if (FEE_NUMERATOR[option] !== null && cliff !== FEE_NUMERATOR[option]) problems.push(`flat fee is ${cliff} (1e-9), ${OPTION_NAMES[option]} is ${FEE_NUMERATOR[option]}`);
   if (FEE_NUMERATOR[option] !== null && (mode !== 0 || periods !== 0)) problems.push(`fee scheduler is mode ${mode} with ${periods} periods, a flat fee is mode 0 with none`);
   if (b[192] !== 1) problems.push(`activation_type ${b[192]} (timestamp is 1)`);
-  if (b[193] !== 0) problems.push(`collect_fee_mode ${b[193]} (both tokens is 0)`);
+  if (b[193] !== wantDammMode) problems.push(`collect_fee_mode ${b[193]}, the Onair DBC configs (collect_fee_mode ${dbcCfg.pool.collect_fee_mode}) migrate to ${wantDammMode} (${DAMM_MODE_NAMES[wantDammMode]})`);
   if (b[194] !== 0) problems.push(`config_type ${b[194]} (static is 0)`);
   const lo = b.readBigUInt64LE(208) | (b.readBigUInt64LE(216) << 64n), hi = b.readBigUInt64LE(224) | (b.readBigUInt64LE(232) << 64n);
   if (lo !== MIN_SQRT || hi !== MAX_SQRT) problems.push("the price range is not the full range");
