@@ -156,8 +156,13 @@ jobs:
               && [ "$(head -c "$size" "target/onchain-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]
           }
           exists() { # program id: 0 if a program account is there; asks up to 3 times so one RPC hiccup is not read as "not deployed"
-            local i
-            for i in 1 2 3; do sol program show "$1" >/dev/null 2>&1 && return 0; sol account "$1" 2>&1 | grep -qiE "not ?found" && return 1; sleep 5; done
+            local i out
+            for i in 1 2 3; do
+              sol program show "$1" >/dev/null 2>&1 && return 0
+              out=$(sol account "$1" 2>&1 || true)  # captured first: under pipefail a failing `sol | grep` would hide grep's match
+              printf '%s' "$out" | grep -qiE "not ?found" && return 1
+              sleep 5
+            done
             return 1
           }
           upload() { # program, extra deploy args...
