@@ -84,6 +84,8 @@ jobs:
       RPC: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Wait for the other chain workflows
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,6 +124,21 @@ jobs:
             [ "$pk" = "$want" ] || { echo "::error::keypair for $n does not match devnet/pubkeys.json"; exit 1; }
           done
           echo "keys decrypted and match the public addresses"
+      - name: Check the setup run's secrets are in place (warning only)
+        env:
+          V1: ${{ secrets.DEVNET_VAULT_PASSPHRASE_ORACLE }}
+          V2: ${{ secrets.DEVNET_VAULT_PASSPHRASE_SENTINEL }}
+          V3: ${{ secrets.DEVNET_VAULT_PASSPHRASE_TEMPO }}
+          V4: ${{ secrets.DEVNET_VAULT_PASSPHRASE_HERALD }}
+        run: |
+          missing=""
+          for n in 1:ORACLE 2:SENTINEL 3:TEMPO 4:HERALD; do v="V${n%%:*}"; [ "${#v}" -gt 0 ] && val="${!v}" || val=""; [ "${#val}" -ge 12 ] || missing="$missing DEVNET_VAULT_PASSPHRASE_${n#*:}"; done
+          if [ -n "$missing" ]; then
+            echo "::warning::devnet-bootstrap (the setup run after this) will stop until these secrets exist in the devnet environment, 12+ characters, all different:$missing"
+            echo "### Before the setup run: add$missing to Settings > Environments > devnet" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "the four vault passphrase secrets are present"
+          fi
       - name: Check balance, partner programs, and that a transaction lands
         run: |
           set -euo pipefail
@@ -134,9 +151,14 @@ jobs:
           done
           node scripts/chain/devnet-budget.mjs target/deploy --headroom "$HEADROOM_PCT"
           # One tiny transfer (1 lamport to the incinerator plus the fee, about 0.000005 SOL) must confirm within 2 minutes, or the RPC is not taking transactions now.
-          timeout -k 10s 120 docker run --rm --init --network host -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
-            solana --url "$RPC" --keypair /k/deployer.json transfer 1nc1nerator11111111111111111111111111111111 0.000000001 --with-compute-unit-price 100000 \
-            || { echo "::error::a test transaction did not confirm within 2 minutes; the RPC is not taking transactions now. Re-run later, or set a private DEVNET_RPC_URL secret."; exit 1; }
+          # No --init when running as the runner user: tini cannot exec the image's solana as a non-root user (run 4: "exec solana failed:
+          # Permission denied"). timeout -k kills the docker client; docker rm -f then stops the container.
+          if ! timeout -k 10s 120 docker run --rm --name preflight-tx --network host -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+            solana --url "$RPC" --keypair /k/deployer.json transfer 1nc1nerator11111111111111111111111111111111 0.000000001 --allow-unfunded-recipient --with-compute-unit-price 100000; then
+            docker rm -f preflight-tx >/dev/null 2>&1 || true
+            echo "::error::the test transaction failed or did not confirm within 2 minutes (see the line above). If it timed out, the RPC is not taking transactions now: re-run later, or set a private DEVNET_RPC_URL secret."
+            exit 1
+          fi
           echo "test transaction confirmed"
       - name: Deploy or upgrade
         run: |
@@ -175,7 +197,7 @@ jobs:
               if [ $((a % 2)) -eq 1 ]; then mode=""; else mode="--use-rpc"; fi
               name="deploy-$p-$a"
               echo "== $p attempt $a ${mode:-(TPU)}"
-              if timeout -k 20s 20m docker run --rm --init --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+              if timeout -k 20s 20m docker run --rm --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
                    solana --url "$RPC" --keypair /k/deployer.json program deploy "target/deploy/$p.so" --program-id "/k/$p.json" \
                    --buffer "/k/buffer-$p.json" --upgrade-authority /k/deployer.json --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
                 return 0
