@@ -25,7 +25,6 @@ concurrency:
   group: devnet-bootstrap
   cancel-in-progress: false
 env:
-  RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
   # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted deployer key is mounted into this image.
   IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
@@ -38,6 +37,10 @@ jobs:
     # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
     # and move DEVNET_KEY_PASSPHRASE into it, so no workflow edit alone can read the secret.
     environment: devnet
+    env:
+      # Optional private devnet RPC: secret DEVNET_RPC_URL (e.g. a free provider key), else repo variable DEVNET_RPC_URL, else the public
+      # endpoint. bootstrap-devnet.ts refuses anything whose genesis hash is not devnet's.
+      RPC: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
     steps:
       - uses: actions/checkout@v4
         with:
