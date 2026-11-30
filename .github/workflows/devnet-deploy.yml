@@ -84,6 +84,8 @@ jobs:
       RPC: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Wait for the other chain workflows
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,6 +124,21 @@ jobs:
             [ "$pk" = "$want" ] || { echo "::error::keypair for $n does not match devnet/pubkeys.json"; exit 1; }
           done
           echo "keys decrypted and match the public addresses"
+      - name: Check the setup run's secrets are in place (warning only)
+        env:
+          V1: ${{ secrets.DEVNET_VAULT_PASSPHRASE_ORACLE }}
+          V2: ${{ secrets.DEVNET_VAULT_PASSPHRASE_SENTINEL }}
+          V3: ${{ secrets.DEVNET_VAULT_PASSPHRASE_TEMPO }}
+          V4: ${{ secrets.DEVNET_VAULT_PASSPHRASE_HERALD }}
+        run: |
+          missing=""
+          for n in 1:ORACLE 2:SENTINEL 3:TEMPO 4:HERALD; do v="V${n%%:*}"; [ "${#v}" -gt 0 ] && val="${!v}" || val=""; [ "${#val}" -ge 12 ] || missing="$missing DEVNET_VAULT_PASSPHRASE_${n#*:}"; done
+          if [ -n "$missing" ]; then
+            echo "::warning::devnet-bootstrap (the setup run after this) will stop until these secrets exist in the devnet environment, 12+ characters, all different:$missing"
+            echo "### Before the setup run: add$missing to Settings > Environments > devnet" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "the four vault passphrase secrets are present"
+          fi
       - name: Check balance, partner programs, and that a transaction lands
         run: |
           set -euo pipefail
