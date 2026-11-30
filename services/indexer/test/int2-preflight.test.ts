@@ -14,8 +14,9 @@ const lib = readFileSync(new URL("programs/onair_coins/src/lib.rs", root), "utf8
 const table = [...(/DAMM_V2_MIGRATION_CONFIGS: \[Pubkey; 7\] = \[([\s\S]*?)\];/.exec(lib)![1]!).matchAll(/pubkey!\("([A-Za-z0-9]+)"\)/g)].map((m) => m[1]!);
 const MIN = 4_295_048_016n, MAX = 79_226_673_521_066_979_257_578_248_091n;
 
-/** The hand-built Config account bytes of tests/litesvm/tests/fin_damm.rs, with a few knobs to break. */
-function config(o: { creator?: string; cliff?: bigint; activation?: number; vault?: boolean; len?: number; disc?: string } = {}): { data: [string, string]; owner: string; executable: boolean; lamports: number } {
+/** The hand-built Config account bytes of tests/litesvm/tests/fin_damm.rs, with a few knobs to break. collect_fee_mode defaults to 1 (OnlyB), as Meteora's
+ *  FixedBps100 config on devnet has it: the Onair DBC configs collect in the quote token (DBC QuoteToken 0 -> DAMM v2 OnlyB 1). */
+function config(o: { creator?: string; cliff?: bigint; activation?: number; collectMode?: number; vault?: boolean; len?: number; disc?: string } = {}): { data: [string, string]; owner: string; executable: boolean; lamports: number } {
   const d = Buffer.alloc(o.len ?? 328);
   Buffer.from(o.disc ?? "9b0caae01efacc82", "hex").copy(d, 0);
   const b = d.subarray(8);
@@ -24,6 +25,7 @@ function config(o: { creator?: string; cliff?: bigint; activation?: number; vaul
     Buffer.from(base58Decode(o.creator ?? poolAuth)).copy(b, 32);
     b.writeBigUInt64LE(o.cliff ?? 10_000_000n, 64);
     b[192] = o.activation ?? 1;
+    b[193] = o.collectMode ?? 1;
     b.writeBigUInt64LE(MIN, 208); b.writeBigUInt64LE(MAX & 0xffffffffffffffffn, 224); b.writeBigUInt64LE(MAX >> 64n, 232);
   }
   return { data: [d.toString("base64"), "base64"], owner: DAMM, executable: false, lamports: 1 };
@@ -56,6 +58,14 @@ describe("devnet preflight: DAMM v2 migration configs", () => {
     expect(r.out).toMatch(/preflight: ok/);
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/DAMM v2 config 2 \(FixedBps100\).*flat fee 100 bps/);
+    server!.close();
+  });
+
+  it("a used config with the both-token fee mode fails: the Onair DBC configs migrate into a quote-only (OnlyB) pool", async () => {
+    const a = healthy(); a[table[2]!] = config({ collectMode: 0 });
+    const r = await run(await cluster(a));
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/FAIL .*config 2 .*collect_fee_mode 0, the Onair DBC configs \(collect_fee_mode 0\) migrate to 1 \(OnlyB\)/);
     server!.close();
   });
   it("fails, with what to do, when the config the Onair DBC configs migrate into is missing, foreign, malformed or not what DBC checks", async () => {
