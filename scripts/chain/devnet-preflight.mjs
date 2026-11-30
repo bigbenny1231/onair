@@ -63,8 +63,13 @@ function b58(bytes) {
 }
 async function call(method, params) {
   let res;
-  try { res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }); }
-  catch (e) { console.error(`preflight: cannot reach the RPC ${rpc}: ${e.message}`); process.exit(2); }
+  // A busy public RPC answers 429 (or a 5xx): wait and ask again, up to 6 times, before giving up.
+  for (let i = 1; ; i++) {
+    try { res = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }); }
+    catch (e) { if (i < 6) { await new Promise((r) => setTimeout(r, 1000 * 2 ** (i - 1))); continue; } console.error(`preflight: cannot reach the RPC ${rpc}: ${e.message}`); process.exit(2); }
+    if (![429, 500, 502, 503, 504].includes(res.status) || i >= 6) break;
+    await new Promise((r) => setTimeout(r, 1000 * 2 ** (i - 1)));
+  }
   const j = await res.json().catch(() => ({}));
   if (j.error || !("result" in j)) { console.error(`preflight: RPC ${method} failed: ${JSON.stringify(j.error ?? j).slice(0, 300)}`); process.exit(2); }
   return j.result;

@@ -442,7 +442,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const admin = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(must("DEVNET_DEPLOYER_KEYPAIR"), "utf8")) as number[]), true);
   if (pubkeys && admin.address !== pubkeys.deployer) throw new Error(`the deployer keypair is ${admin.address}, devnet/pubkeys.json says ${pubkeys.deployer}`);
   const outJson = process.env.BOOTSTRAP_OUT_JSON ?? join(REPO, "devnet/bootstrap.json");
-  const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}) });
+  // On a real cluster: a slower confirm poll keeps the run under the public devnet RPC's rate limit, and a 429 is retried, not fatal.
+  const client = new OnairClient({ rpcUrl, ...(programIds ? { programIds } : {}), ...(allowLocalTest ? {} : { pollMs: 1000, rpcRetry: true }) });
   const result = await bootstrapDevnet(client, {
     admin, rpcUrl, allowLocalTest, keysDir: must("BOOTSTRAP_KEYS_DIR"), demoCreator: args.includes("--demo-creator"),
     realPool: args.includes("--real-pool") ? {} : undefined,

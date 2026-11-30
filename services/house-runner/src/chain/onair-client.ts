@@ -15,14 +15,17 @@ import {
   addSignersToTransactionMessage,
   appendTransactionMessageInstructions,
   compressTransactionMessageUsingAddressLookupTables,
+  createDefaultRpcTransport,
   createKeyPairSignerFromBytes,
   createSolanaRpc,
+  createSolanaRpcFromTransport,
   createTransactionMessage,
   getBase64EncodedWireTransaction,
   getProgramDerivedAddress,
   getSignatureFromTransaction,
   isSolanaError,
   pipe,
+  SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
@@ -140,6 +143,8 @@ export interface OnairClientOptions {
   commitment?: Commitment;
   programIds?: ProgramIds;
   pollMs?: number;
+  /** Retry a rate-limited (429) or briefly failing RPC request (retryingTransport). Off by default: services with their own retry loops keep failing fast. */
+  rpcRetry?: boolean;
 }
 
 function isSigner(v: unknown): v is TransactionSigner {
@@ -169,6 +174,34 @@ const concat = (...parts: Uint8Array[]) => {
   return out;
 };
 
+/** HTTP statuses a public RPC returns when it is busy or rate limiting (devnet's public endpoint answers 429 under load). */
+const RETRYABLE_HTTP = new Set([429, 500, 502, 503, 504]);
+
+/**
+ * The default HTTP transport with retries: a rate-limited (429) or briefly failing (5xx, network) request waits and is sent again,
+ * honoring Retry-After when the RPC gives one, so one throttled read does not end a long run (devnet bootstrap, keepers). Any
+ * JSON-RPC error inside a 200 response, and every other HTTP status, is returned at once. Re-sending sendTransaction is safe: the
+ * same signed transaction lands at most once.
+ */
+export function retryingTransport(url: string, o: { attempts?: number; baseMs?: number; maxMs?: number } = {}): ReturnType<typeof createDefaultRpcTransport> {
+  const inner = createDefaultRpcTransport({ url });
+  const attempts = o.attempts ?? 8, baseMs = o.baseMs ?? 500, maxMs = o.maxMs ?? 15_000;
+  return (async (config: Parameters<typeof inner>[0]) => {
+    for (let i = 1; ; i++) {
+      try {
+        return await inner(config);
+      } catch (e) {
+        const http = isSolanaError(e, SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR) ? (e.context as { statusCode: number; headers?: Headers }) : undefined;
+        const network = !http && e instanceof TypeError; // fetch failed: connection reset, DNS, TLS
+        if (i >= attempts || (!network && !(http && RETRYABLE_HTTP.has(http.statusCode)))) throw e;
+        const after = Number(http?.headers?.get?.("retry-after"));
+        const wait = Number.isFinite(after) && after > 0 ? Math.min(after * 1000, maxMs) : Math.min(baseMs * 2 ** (i - 1), maxMs) * (0.75 + Math.random() / 2);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }) as ReturnType<typeof createDefaultRpcTransport>;
+}
+
 export class OnairClient {
   readonly rpc: ReturnType<typeof createSolanaRpc>;
   readonly commitment: Commitment;
@@ -178,7 +211,7 @@ export class OnairClient {
   private readonly pollMs: number;
 
   constructor(o: OnairClientOptions) {
-    this.rpc = createSolanaRpc(o.rpcUrl);
+    this.rpc = o.rpcRetry ? (createSolanaRpcFromTransport(retryingTransport(o.rpcUrl)) as ReturnType<typeof createSolanaRpc>) : createSolanaRpc(o.rpcUrl);
     this.commitment = o.commitment ?? "confirmed";
     this.pollMs = o.pollMs ?? 400;
     const ids = {} as Record<OnairProgram, Address>;
