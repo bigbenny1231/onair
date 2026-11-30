@@ -1,6 +1,8 @@
 # Builds the 7 Onair programs and deploys or upgrades them on Solana devnet.
-# Keys come from devnet/keys.enc, decrypted on the runner with the DEVNET_KEY_PASSPHRASE secret and
-# shredded at the end. Only public addresses are printed. Devnet only.
+# Two jobs: `build` (no secrets: build, every program test, the .so files saved as a run artifact) and `deploy` (devnet environment:
+# keys from devnet/keys.enc, decrypted on the runner with the DEVNET_KEY_PASSPHRASE secret and shredded at the end). If the deploy job
+# fails (a slow or dropped upload), "Re-run failed jobs" on the run page runs only the deploy job again, in minutes, with the same build.
+# Only public addresses are printed. Devnet only.
 #
 # Run: by hand only, from main: Actions > devnet-deploy > Run workflow (branch: main). A push never runs it.
 # Refuses to deploy unless every program's declare_id! matches devnet/pubkeys.json and its keypair.
@@ -10,44 +12,33 @@ on:
 permissions:
   contents: write
   actions: read
-# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the first step
+# Own group per workflow (one pending run per group: a shared group dropped a queued run of another kind). Only one chain workflow runs at a time: the deploy job
 # waits for the OLDER (smaller run id) unfinished runs of the other two, failing closed when GitHub cannot be asked (scripts/ci/wait-devnet-chain.sh).
 concurrency:
   group: devnet-deploy
   cancel-in-progress: false
 env:
-  # Optional repo variable DEVNET_RPC_URL (a private devnet RPC); refused unless its genesis hash is devnet's.
-  RPC: ${{ vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
   # Pinned by digest (solanafoundation/anchor:v1.0.2): the decrypted keys are mounted into this image.
   IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
   # --max-len headroom in percent of each binary (P5-12h). Default 100 (none): an upgrade to a bigger build extends the program
-  # first (solana program extend, below), paying only the extra rent then, so headroom only locks faucet SOL up front. 125 costs
-  # about 8.4 SOL more (scripts/chain/devnet-budget.mjs prints the exact need).
+  # first (solana program extend, below), paying only the extra rent then. 125 costs about 8.4 SOL more (scripts/chain/devnet-budget.mjs).
   HEADROOM_PCT: ${{ vars.DEVNET_PROGRAM_HEADROOM_PCT || '100' }}
 jobs:
-  deploy:
+  build:
     # Only from main: dispatching from another branch does nothing.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
-    # and move DEVNET_KEY_PASSPHRASE into it, so no workflow edit alone can read the secret.
-    environment: devnet
     steps:
       - name: Free runner disk space
-        # Run 2 passed every program test but the last, which hit "No space left on device": the build image, the
-        # SBF build and the host test builds together outgrow the runner's free disk. Drop preinstalled SDKs this job never uses.
+        # Run 2 passed every program test but the last, which hit "No space left on device". Drop preinstalled SDKs this job never uses.
         run: |
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
           sudo docker image prune -af >/dev/null 2>&1 || true
           df -h /
       - uses: actions/checkout@v4
-      - name: Wait for the other chain workflows
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/ci/wait-devnet-chain.sh devnet-deploy.yml
       - name: Check program IDs match devnet/pubkeys.json
         # declare_id!, Anchor.toml [programs.devnet] and every hard-coded cross-program id.
         run: scripts/chain/check-ids.sh devnet/pubkeys.json
@@ -55,17 +46,68 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm -v "$PWD":/w -w /w "$IMAGE" bash -lc './scripts/chain/build.sh'
-          # The container builds as root; hand target/ back to the runner user so the tests (cargo, logs in target/test-logs)
-          # and the deploy step (program dumps in target/) can write there. Run 1 failed every test on "Permission denied".
+          # The container builds as root; hand target/ back to the runner user (run 1 failed every test on "Permission denied").
           sudo chown -R "$(id -u):$(id -g)" target
           ls -l target/deploy/*.so
+          ( cd target/deploy && sha256sum *.so ) | tee "$RUNNER_TEMP/so.sha256"
+          cp "$RUNNER_TEMP/so.sha256" target/deploy/so.sha256
+      - name: Save the program binaries before the tests touch target/
+        uses: actions/upload-artifact@v4
+        with:
+          name: onair-programs
+          path: |
+            target/deploy/*.so
+            target/deploy/so.sha256
+          if-no-files-found: error
+          retention-days: 7
       - name: Run every program test before deploying
-        # Catches a broken build (e.g. stripped entrypoints from cargo feature unification) and any
-        # id mismatch the tests can see, before any key is decrypted.
+        # Catches a broken build (e.g. stripped entrypoints from cargo feature unification) and any id mismatch the tests can see.
+        # No key exists in this job.
         run: |
           set -euo pipefail
           rustup toolchain install stable --profile minimal && rustup default stable
           NO_BUILD= scripts/chain/test-all.sh
+          # The tests must not have changed the binaries that were saved.
+          ( cd target/deploy && sha256sum -c --quiet so.sha256 )
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    # Add required reviewers to this environment in GitHub settings (Settings > Environments > devnet)
+    # and keep DEVNET_KEY_PASSPHRASE in it, so no workflow edit alone can read the secret.
+    environment: devnet
+    env:
+      # Optional private devnet RPC: environment or repo secret DEVNET_RPC_URL (e.g. a free provider key; kept secret because the key is in the URL),
+      # else repo variable DEVNET_RPC_URL, else the public endpoint. Refused below unless its genesis hash is devnet's.
+      RPC: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the other chain workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/wait-devnet-chain.sh devnet-deploy.yml
+      - uses: actions/download-artifact@v4
+        with:
+          name: onair-programs
+          path: target/deploy
+      - name: Check the binaries and program IDs
+        run: |
+          set -euo pipefail
+          ( cd target/deploy && sha256sum -c --quiet so.sha256 )
+          scripts/chain/check-ids.sh devnet/pubkeys.json
+          ls -l target/deploy/*.so
+      - name: Preflight, devnet RPC (fails in seconds, before any key is decrypted)
+        run: |
+          set -euo pipefail
+          docker pull -q "$IMAGE" >/dev/null
+          g=$(timeout 60 docker run --rm --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" genesis-hash | tr -d '[:space:]') || true
+          [ "$g" = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" ] || { echo "::error::the RPC did not answer as Solana devnet within 60 s (genesis '$g')"; exit 1; }
+          echo "devnet RPC answers (genesis $g); slot $(timeout 30 docker run --rm --network host -e HOME=/tmp "$IMAGE" solana --url "$RPC" slot)"
+          case "$HEADROOM_PCT" in ''|*[!0-9]*) echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be a whole number"; exit 1;; esac
+          [ "$HEADROOM_PCT" -ge 100 ] && [ "$HEADROOM_PCT" -le 300 ] || { echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be between 100 and 300"; exit 1; }
+          if [ "$RPC" = "https://api.devnet.solana.com" ]; then echo "using the public devnet RPC"; else echo "using a private devnet RPC"; fi
       - name: Decrypt keys
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
@@ -80,36 +122,58 @@ jobs:
             [ "$pk" = "$want" ] || { echo "::error::keypair for $n does not match devnet/pubkeys.json"; exit 1; }
           done
           echo "keys decrypted and match the public addresses"
-      - name: Check balance and partner programs
+      - name: Check balance, partner programs, and that a transaction lands
         run: |
           set -euo pipefail
-          case "$HEADROOM_PCT" in ''|*[!0-9]*) echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be a whole number"; exit 1;; esac
-          [ "$HEADROOM_PCT" -ge 100 ] && [ "$HEADROOM_PCT" -le 300 ] || { echo "::error::DEVNET_PROGRAM_HEADROOM_PCT must be between 100 and 300"; exit 1; }
-          sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" "$@"; }
+          sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
           dep=$(jq -r .deployer devnet/pubkeys.json)
           for i in 1 2 3; do sol airdrop 2 "$dep" >/dev/null 2>&1 && echo "airdrop ok" || true; done
-          echo "deployer balance: $(sol balance "$dep")"
+          echo "deployer balance: $(sol balance)"
           for p in GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s; do
             if sol account "$p" >/dev/null 2>&1; then echo "partner program $p present on devnet"; else echo "::warning::partner program $p not found on devnet"; fi
           done
           node scripts/chain/devnet-budget.mjs target/deploy --headroom "$HEADROOM_PCT"
+          # One tiny self-transfer (the fee only, 0.000005 SOL) must confirm within 2 minutes, or the RPC is not taking transactions now.
+          timeout 120 docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+            solana --url "$RPC" --keypair /k/deployer.json transfer "$dep" 0.000000001 --allow-unfunded-recipient --with-compute-unit-price 100000 \
+            || { echo "::error::a test transaction did not confirm within 2 minutes; the RPC is not taking transactions now. Re-run later, or set a private DEVNET_RPC_URL secret."; exit 1; }
+          echo "test transaction confirmed"
       - name: Deploy or upgrade
         run: |
           set -euo pipefail
           sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
-          # Devnet only: refuse any RPC whose genesis hash is not devnet's.
-          gh_hash=$(sol genesis-hash | tr -d '[:space:]')
-          [ "$gh_hash" = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" ] || { echo "::error::RPC is not Solana devnet (genesis $gh_hash)"; exit 1; }
-          # Program data goes straight to the validators (TPU), not through the RPC: run 3 spent 58 min pushing onair_core through
-          # the public devnet RPC (--use-rpc) and failed with "Data writes to account failed: Max retries exceeded".
           # A failed upload must not leave its buffer rent locked: close leftover buffers on any exit.
           trap 'sol program close --buffers --bypass-warning >/dev/null 2>&1 || true' EXIT
-          echo "{" > devnet/deployed.json; first=1; partial=""
           rent() { echo $(( (128 + $1) * 6960 )); }
+          # One upload, resumable: each program has its own buffer keypair, so a retry with the same buffer writes only the chunks
+          # still missing. Attempts alternate between sending straight to the validators (TPU) and through the RPC (--use-rpc), each
+          # capped at 20 minutes, so a stall costs one attempt, not the run (run 3 spent 58 min on one --use-rpc upload, then failed).
+          upload() { # program, extra deploy args...
+            local p=$1; shift
+            local buf="$RUNNER_TEMP/k/buffer-$p.json"
+            [ -f "$buf" ] || docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force -o "/k/buffer-$p.json" >/dev/null
+            local a mode name
+            for a in 1 2 3 4 5 6; do
+              if [ $((a % 2)) -eq 1 ]; then mode=""; else mode="--use-rpc"; fi
+              name="deploy-$p-$a"
+              echo "== $p attempt $a ${mode:-(TPU)}"
+              if timeout --signal=TERM 20m docker run --rm --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
+                   solana --url "$RPC" --keypair /k/deployer.json program deploy "target/deploy/$p.so" --program-id "/k/$p.json" \
+                   --buffer "/k/buffer-$p.json" --upgrade-authority /k/deployer.json --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
+                return 0
+              fi
+              docker rm -f "$name" >/dev/null 2>&1 || true
+              echo "::warning::$p attempt $a did not finish; resuming with the same buffer"
+              sleep 10
+            done
+            return 1
+          }
+          echo "{" > devnet/deployed.json; first=1; partial=""; failed=""
           for p in $PROGRAMS; do
             id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
             size=$(stat -c %s "target/deploy/$p.so")
             want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
+            ok=1
             if sol program show "$id" >/dev/null 2>&1; then
               # Same bytes already on chain (a re-run after a partial batch): skip, no buffer, no fees.
               rm -f "target/onchain-$p.so"
@@ -121,8 +185,7 @@ jobs:
                 case "$cur" in ''|*[!0-9]*) echo "::error::could not read the data length of $p"; exit 1;; esac
                 if [ "$size" -gt "$cur" ]; then echo "== extending $p by $((size - cur)) bytes"; sol program extend "$id" $((size - cur)); fi
                 echo "== upgrading $p ($id)"
-                sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
-                  --with-compute-unit-price 20000 --max-sign-attempts 100
+                upload "$p" || ok=0
               fi
             else
               maxlen=$((size * HEADROOM_PCT / 100))
@@ -132,13 +195,13 @@ jobs:
               case "$have" in ''|*[!0-9]*) echo "::error::could not read the deployer balance"; exit 1;; esac
               if [ "$have" -lt "$need" ]; then
                 partial="$partial $p"
-                echo "::warning::Skipped $p for now: the deployer has $(awk "BEGIN{printf \"%.2f\", $have/1e9}") SOL and $p needs about $(awk "BEGIN{printf \"%.2f\", $need/1e9}") SOL at once. Trying the smaller ones. Add devnet SOL and run devnet-deploy again: it skips what is already on chain."
+                echo "::warning::Skipped $p for now: the deployer has $(awk "BEGIN{printf \"%.2f\", $have/1e9}") SOL and $p needs about $(awk "BEGIN{printf \"%.2f\", $need/1e9}") SOL at once. Add devnet SOL and run devnet-deploy again: it skips what is already on chain."
                 continue
               fi
               echo "== deploying $p ($id)"
-              sol program deploy "target/deploy/$p.so" --program-id "/k/$p.json" --upgrade-authority /k/deployer.json \
-                --max-len "$maxlen" --with-compute-unit-price 20000 --max-sign-attempts 100
+              upload "$p" --max-len "$maxlen" || ok=0
             fi
+            if [ $ok -eq 0 ]; then failed="$failed $p"; echo "::error::$p did not deploy after 6 attempts"; continue; fi
             [ $first -eq 1 ] || echo "," >> devnet/deployed.json
             printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$want" >> devnet/deployed.json
             first=0
@@ -147,16 +210,20 @@ jobs:
           sol program close --buffers --bypass-warning >/dev/null 2>&1 || true
           echo "deployer balance after: $(sol balance)"
           if [ -n "$partial" ]; then echo "### Partial deploy: not yet deployed for lack of SOL:$partial. Fund the deployer and run devnet-deploy again." >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -n "$failed" ]; then echo "### Upload failed for:$failed. Use Re-run failed jobs: it skips what is already on chain." >> "$GITHUB_STEP_SUMMARY"; echo "deployed_ok=0" >> "$GITHUB_ENV"; fi
       - name: Shred keys
         if: always()
         run: |
           [ -d "$RUNNER_TEMP/k" ] && find "$RUNNER_TEMP/k" -type f -exec shred -u {} + || true
       - name: Record deployed programs
+        # Also after some uploads failed, so what did land is on record; the job then fails so the run shows red.
+        if: always() && hashFiles('devnet/deployed.json') != ''
         run: |
           cat devnet/deployed.json
+          jq -e . devnet/deployed.json >/dev/null || { echo "::error::devnet/deployed.json is incomplete (the deploy step stopped early); not committing it"; exit 1; }
           git config user.name "onair-devnet-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add devnet/deployed.json
-          git commit -m "devnet: programs deployed" || exit 0
-          git pull --rebase origin main
-          git push origin HEAD:main
+          git commit -m "devnet: programs deployed" || true
+          git pull --rebase origin main && git push origin HEAD:main || echo "::warning::could not push devnet/deployed.json"
+          [ "${deployed_ok:-1}" = "1" ] || { echo "::error::some programs did not deploy; see the step summary"; exit 1; }
