@@ -93,7 +93,9 @@ jobs:
           # The solana CLI (3.x) will not run `program show` without a signer, even though it signs nothing: a throwaway, never funded,
           # key stands in (P5-12e). The authority is read by program-authority.mjs, which fails closed on anything but an address.
           docker run --rm -v "$RUNNER_TEMP:/t" -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force --outfile /t/readonly.json >/dev/null
-          sol() { docker run --rm --network host -v "$PWD:/w" -v "$RUNNER_TEMP/readonly.json:/ro.json:ro" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /ro.json "$@"; }
+          sol1() { docker run --rm --network host -v "$PWD:/w" -v "$RUNNER_TEMP/readonly.json:/ro.json:ro" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /ro.json "$@"; }
+          # A busy public RPC answers 429: each read is tried up to 4 times, with a pause, before the step fails.
+          sol() { local i out; for i in 1 2 3 4; do if out=$(sol1 "$@"); then printf '%s\n' "$out"; return 0; fi; sleep $((i * 5)); done; return 1; }
           dep=$(jq -r .deployer devnet/pubkeys.json)
           echo "deployer: $dep, balance: $(sol balance "$dep")"
           for p in $PROGRAMS; do
