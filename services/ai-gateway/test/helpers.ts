@@ -6,14 +6,15 @@ import type { Provider, ProviderKind, ProviderRequest, ProviderResult, RoutesCon
 
 export const realConfig = () => loadConfig(undefined, { GEMINI_VISION_MODEL: "gemini-test-vision" });
 
-/** The shipped routes with every timeout and deadline scaled down so tests run fast. */
+/** The shipped routes with every timeout and deadline scaled down so tests run fast. Judging week is forced off unless env says
+ * otherwise, so the outcome never depends on the wall clock (routes.json switches headline chess to Sonnet for Dec 1-8 2026). */
 export function fastConfig(scale = 0.01, env: Record<string, string> = { GEMINI_VISION_MODEL: "gemini-test-vision" }): LoadedConfig {
   const raw = structuredClone(realConfig().raw) as RoutesConfig;
   for (const route of Object.values(raw.jobs)) {
     route.deadlineMs = Math.max(20, Math.round(route.deadlineMs * scale));
     for (const s of route.steps) if (s.timeoutMs) s.timeoutMs = Math.max(10, Math.round(s.timeoutMs * scale));
   }
-  return parseConfig(raw, env);
+  return parseConfig(raw, { GATEWAY_JUDGING_WEEK: "off", ...env });
 }
 
 export type Handler = (req: ProviderRequest) => Promise<ProviderResult> | ProviderResult;

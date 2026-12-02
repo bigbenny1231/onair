@@ -1,0 +1,111 @@
+# Dress rehearsal of indexer-deploy, with no secrets and no real server:
+#   1. Ubuntu 26.04 (the box's release, in a container): the packages remote-setup.sh installs exist, and its SSH settings
+#      parse and win over cloud-init's "PasswordAuthentication yes".
+#   2. A GitHub runner stands in for the box: deploy/indexer/ship.sh logs in over SSH to root@localhost with a throwaway key and
+#      runs remote-setup.sh, exactly as indexer-deploy does against the real box. Caddy (local certificate for "localhost"),
+#      Postgres and the indexer must come up, /api/healthz must answer over HTTPS, and a second run must keep the generated secrets
+#      and the database.
+# A pass means the deploy works end to end; only the box itself (Hetzner's image, its address, Let's Encrypt) can still differ.
+name: indexer-rehearsal
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - deploy/**
+      - services/indexer/**
+      - devnet/pubkeys.json
+      - .github/workflows/indexer-*.yml
+permissions:
+  contents: read
+concurrency:
+  group: indexer-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ubuntu-2604:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages and SSH settings on Ubuntu 26.04
+        run: |
+          docker run --rm -v "$PWD/deploy/indexer:/w:ro" ubuntu:26.04 bash -euo pipefail -c '
+            export DEBIAN_FRONTEND=noninteractive
+            . /etc/os-release; echo "$PRETTY_NAME"; [ "$VERSION_ID" = 26.04 ]
+            apt-get update -qq
+            # The packages remote-setup.sh installs must all resolve on 26.04.
+            apt-get install -y -qq --dry-run docker.io docker-compose-v2 ufw curl ca-certificates openssl unattended-upgrades >/dev/null
+            echo "packages: ok"
+            apt-get install -y -qq openssh-server >/dev/null
+            mkdir -p /etc/ssh/sshd_config.d /run/sshd
+            # What cloud-init writes on a server created without an SSH key (passwords on).
+            printf "PasswordAuthentication yes\n" > /etc/ssh/sshd_config.d/50-cloud-init.conf
+            # The file remote-setup.sh writes, taken from the script itself.
+            sed -n "/^cat > \/etc\/ssh\/sshd_config.d\/10-onair.conf <<.EOF.$/,/^EOF$/p" /w/remote-setup.sh | sed "1d;\$d" > /etc/ssh/sshd_config.d/10-onair.conf
+            cat /etc/ssh/sshd_config.d/10-onair.conf
+            sshd -t
+            sshd -T -C user=root,host=x,addr=1.2.3.4 > /tmp/eff
+            grep -qx "passwordauthentication no" /tmp/eff
+            grep -qx "kbdinteractiveauthentication no" /tmp/eff
+            grep -qx "permitrootlogin without-password" /tmp/eff || grep -qx "permitrootlogin prohibit-password" /tmp/eff
+            grep -qx "pubkeyauthentication yes" /tmp/eff
+            echo "ssh settings: ok (keys only for root, passwords off)"
+          '
+
+  runner-as-box:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ONAIR_DOMAIN: localhost
+      INDEXER_CORS_ORIGIN: https://bigbenny1231.github.io
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the runner's root log in over SSH with a throwaway key
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh-keygen -q -t ed25519 -N "" -C rehearsal -f "$RUNNER_TEMP/id"
+          sudo install -d -m 700 /root/.ssh
+          sudo tee -a /root/.ssh/authorized_keys < "$RUNNER_TEMP/id.pub" >/dev/null
+          sudo chmod 600 /root/.ssh/authorized_keys
+          command -v sshd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server >/dev/null; }
+          sudo systemctl start ssh
+          ssh-keyscan -t ed25519 127.0.0.1 > "$RUNNER_TEMP/known_hosts"
+          echo "SSH_OPTS=-i $RUNNER_TEMP/id -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o ConnectTimeout=15 -o ServerAliveInterval=30" >> "$GITHUB_ENV"
+          ssh -i "$RUNNER_TEMP/id" -o BatchMode=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" root@127.0.0.1 'echo "root login: ok"'
+      - name: First run (as indexer-deploy runs it)
+        run: |
+          set -euo pipefail
+          deploy/indexer/ship.sh 127.0.0.1 | tee "$RUNNER_TEMP/run1.log"
+          grep -qx 'ONAIR_INDEXER_URL=https://localhost/api' "$RUNNER_TEMP/run1.log"
+      - name: The indexer answers through Caddy over HTTPS, and internal routes stay closed
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do curl -fsSk --max-time 5 https://localhost/api/healthz && break; sleep 2; done
+          echo
+          curl -fsSk --max-time 5 https://localhost/api/healthz >/dev/null
+          code=$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/v1/admin)
+          [ "$code" = 404 ] || { echo "::error::/api/v1/admin answered $code, expected 404"; exit 1; }
+          echo "routes: ok"
+      - name: Still reachable over SSH with keys only, passwords off
+        run: |
+          set -euo pipefail
+          ssh $SSH_OPTS root@127.0.0.1 'sshd -T -C user=root,host=x,addr=1.2.3.4 | grep -x "passwordauthentication no" && ufw status | head -12'
+      - name: Second run keeps the secrets and the database
+        run: |
+          set -euo pipefail
+          before=$(sudo sha256sum /opt/onair/secrets.env)
+          psql() { sudo docker exec onair-postgres-1 psql -tA -U onair -d onair -c "$1"; }
+          psql 'create table rehearsal_marker (x int); insert into rehearsal_marker values (1);'
+          deploy/indexer/ship.sh 127.0.0.1 | tee "$RUNNER_TEMP/run2.log"
+          [ "$(sudo sha256sum /opt/onair/secrets.env)" = "$before" ] || { echo "::error::the second run replaced the secrets"; exit 1; }
+          n=$(psql 'select count(*) from rehearsal_marker')
+          [ "$n" = 1 ] || { echo "::error::the database did not survive the second run"; exit 1; }
+          curl -fsSk --max-time 5 https://localhost/api/healthz >/dev/null
+          echo "second run: secrets kept, database kept, indexer healthy"
+      - name: Logs on failure
+        if: failure()
+        run: |
+          cd /opt/onair/app/deploy 2>/dev/null && sudo docker compose --env-file .env --profile wave2 logs --tail 60 caddy postgres indexer || true
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/id" "$RUNNER_TEMP/id.pub"

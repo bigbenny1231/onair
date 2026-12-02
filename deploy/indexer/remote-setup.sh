@@ -25,8 +25,12 @@ log() { echo "== $*"; }
 
 log "packages"
 apt-get update -qq
-# Docker from Ubuntu's own archive: works on every supported release (24.04, 26.04) without a third-party apt source.
-apt-get install -y -qq docker.io docker-compose-v2 ufw curl ca-certificates openssl unattended-upgrades >/dev/null
+pkgs="ufw curl ca-certificates openssl unattended-upgrades"
+# Docker from Ubuntu's own archive (works on 24.04 and 26.04 without a third-party apt source), unless a Docker with the compose
+# plugin is already there (GitHub's runners, where the rehearsal runs this script, ship Docker CE, which docker.io would replace).
+docker compose version >/dev/null 2>&1 || pkgs="docker.io docker-compose-v2 $pkgs"
+# shellcheck disable=SC2086
+apt-get install -y -qq $pkgs >/dev/null
 systemctl enable --now docker >/dev/null
 docker compose version
 
@@ -47,7 +51,9 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 EOF
-sshd -t && (systemctl reload ssh 2>/dev/null || systemctl reload sshd)
+sshd -t
+# ssh.socket may start sshd on demand (Ubuntu 24.04+), so the service can be inactive; new logins read the file either way.
+systemctl try-reload-or-restart ssh 2>/dev/null || systemctl try-reload-or-restart sshd 2>/dev/null || true
 
 log "code"
 mkdir -p "$ROOT"

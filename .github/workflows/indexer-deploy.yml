@@ -1,5 +1,6 @@
 # Sets up (first run) or updates (every later run) the indexer box: Caddy with TLS, Postgres and the indexer, following the
-# seven devnet programs. Runs deploy/indexer/remote-setup.sh on the box over SSH with the key from indexer-ssh-key.
+# seven devnet programs. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
+# indexer-ssh-key; indexer-rehearsal runs the same two scripts on a GitHub runner on every pull request that touches them.
 #
 # Before the first run, once: the box's root password is changed in the Hetzner web console (Hetzner asks for it at the first
 # login) and the line in devnet/indexer-ssh.pub is added to /root/.ssh/authorized_keys. After that, every run is one tap.
@@ -74,16 +75,10 @@ jobs:
             exit 1
           fi
           echo "$out"
-      - name: Ship the code
+      - name: Ship the code, set up and start Caddy, Postgres and the indexer
         run: |
           set -euo pipefail
-          git archive --format=tar HEAD | ssh $SSH_OPTS "root@$HOST" 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new && install -m 700 /opt/onair/app.new/deploy/indexer/remote-setup.sh /root/onair-setup.sh'
-      - name: Set up and start Caddy, Postgres and the indexer
-        run: |
-          set -euo pipefail
-          ids=$(jq -c 'del(.deployer)' devnet/pubkeys.json | base64 -w0)
-          q() { printf '%q' "$1"; }
-          ssh $SSH_OPTS "root@$HOST" "export ONAIR_PROGRAM_IDS=\$(echo $ids | base64 -d) ONAIR_DOMAIN=$(q "$ONAIR_DOMAIN") ACME_EMAIL=$(q "$ACME_EMAIL") INDEXER_CORS_ORIGIN=$(q "$INDEXER_CORS_ORIGIN") SOLANA_RPC_URL=$(q "$SOLANA_RPC_URL") SOLANA_WS_URL=$(q "$SOLANA_WS_URL"); /root/onair-setup.sh" | tee "$RUNNER_TEMP/setup.log"
+          deploy/indexer/ship.sh "$HOST" | tee "$RUNNER_TEMP/setup.log"
           url=$(grep -o 'ONAIR_INDEXER_URL=.*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2-)
           [ -n "$url" ] || { echo "::error::the setup script did not report the indexer URL"; exit 1; }
           echo "INDEXER_URL=$url" >> "$GITHUB_ENV"
