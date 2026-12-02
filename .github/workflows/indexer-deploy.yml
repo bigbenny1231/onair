@@ -1,0 +1,111 @@
+# Sets up (first run) or updates (every later run) the indexer box: Caddy with TLS, Postgres and the indexer, following the
+# seven devnet programs. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
+# indexer-ssh-key; indexer-rehearsal runs the same two scripts on a GitHub runner on every pull request that touches them.
+#
+# Before the first run, once: the box's root password is changed in the Hetzner web console (Hetzner asks for it at the first
+# login) and the line in devnet/indexer-ssh.pub is added to /root/.ssh/authorized_keys. After that, every run is one tap.
+# The box's SSH host key is pinned on the first run (devnet/indexer-host-keys) and checked on every run after.
+#
+# Run: by hand only, from main: Actions > indexer-deploy > Run workflow (branch: main).
+name: indexer-deploy
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: Box address (IPv4)
+        default: 5.161.243.156
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: indexer-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: devnet
+    env:
+      HOST: ${{ inputs.host }}
+      ONAIR_DOMAIN: ${{ vars.INDEXER_DOMAIN }}
+      ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+      INDEXER_CORS_ORIGIN: ${{ vars.INDEXER_CORS_ORIGIN || 'https://bigbenny1231.github.io' }}
+      SOLANA_RPC_URL: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
+      SOLANA_WS_URL: ${{ vars.DEVNET_WS_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check preconditions
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "::error::host must be an IPv4 address"; exit 1; }
+          [ "${#PASS}" -ge 12 ] || { echo "::error::DEVNET_KEY_PASSPHRASE secret is missing"; exit 1; }
+          [ -s devnet/indexer-ssh.enc ] && [ -s devnet/indexer-ssh.pub ] || { echo "::error::run indexer-ssh-key first"; exit 1; }
+          jq -e 'del(.deployer) | length == 7' devnet/pubkeys.json >/dev/null || { echo "::error::devnet/pubkeys.json does not list the 7 programs"; exit 1; }
+      - name: Decrypt the deploy key and pin the host key
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc -out "$RUNNER_TEMP/id"
+          KH="$RUNNER_TEMP/known_hosts"
+          if [ -s devnet/indexer-host-keys ] && grep -q "^$HOST " devnet/indexer-host-keys; then
+            grep "^$HOST " devnet/indexer-host-keys > "$KH"
+            echo "host key: pinned"
+          else
+            for i in 1 2 3 4 5; do ssh-keyscan -T 10 -t ed25519 "$HOST" 2>/dev/null > "$KH" && [ -s "$KH" ] && break; sleep 5; done
+            [ -s "$KH" ] || { echo "::error::cannot reach $HOST on port 22"; exit 1; }
+            echo "host key: first contact, pinned now"; echo "NEW_HOST_KEY=1" >> "$GITHUB_ENV"
+          fi
+          ssh-keygen -lf "$KH"
+          cat >> "$GITHUB_ENV" <<EOF
+          SSH_OPTS=-i $RUNNER_TEMP/id -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KH -o ConnectTimeout=15 -o ServerAliveInterval=30
+          EOF
+      - name: Log in to the box
+        run: |
+          set -euo pipefail
+          if ! out=$(ssh $SSH_OPTS "root@$HOST" 'echo ok' 2>&1); then
+            echo "$out"
+            echo "::error::the key login failed. Add the line in devnet/indexer-ssh.pub to /root/.ssh/authorized_keys on the box (Hetzner web console), after changing the root password there if Hetzner asks for it."
+            exit 1
+          fi
+          echo "$out"
+      - name: Ship the code, set up and start Caddy, Postgres and the indexer
+        run: |
+          set -euo pipefail
+          # The certificate name comes from the address the workflow was given, never from the box's own guess.
+          export ONAIR_DOMAIN="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"
+          deploy/indexer/ship.sh "$HOST" | tee "$RUNNER_TEMP/setup.log"
+          url=$(grep -o 'ONAIR_INDEXER_URL=.*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2-)
+          [ -n "$url" ] || { echo "::error::the setup script did not report the indexer URL"; exit 1; }
+          echo "INDEXER_URL=$url" >> "$GITHUB_ENV"
+      - name: Check the indexer from the internet
+        run: |
+          set -euo pipefail
+          # Caddy may need a minute for its first certificate.
+          for i in $(seq 1 24); do
+            if body=$(curl -fsS --max-time 10 "$INDEXER_URL/healthz"); then echo "$body"; echo "indexer: $INDEXER_URL"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::$INDEXER_URL/healthz did not answer over HTTPS"; exit 1
+      - name: Record the indexer address
+        run: |
+          set -euo pipefail
+          if [ "${NEW_HOST_KEY:-0}" = 1 ]; then { grep -v "^$HOST " devnet/indexer-host-keys 2>/dev/null || true; cat "$RUNNER_TEMP/known_hosts"; } > devnet/indexer-host-keys.new && mv devnet/indexer-host-keys.new devnet/indexer-host-keys; fi
+          jq -n --arg url "$INDEXER_URL" --arg host "$HOST" --arg commit "$GITHUB_SHA" '{url: $url, host: $host, commit: $commit}' > devnet/indexer.json
+          git config user.name "onair-devnet-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add devnet/indexer.json devnet/indexer-host-keys 2>/dev/null || git add devnet/indexer.json
+          git diff --cached --quiet && exit 0
+          git commit -m "devnet: indexer address"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Shred key
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/id" ] && shred -u "$RUNNER_TEMP/id" || true

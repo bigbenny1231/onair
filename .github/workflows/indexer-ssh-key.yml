@@ -1,0 +1,53 @@
+# Makes the SSH key that indexer-deploy uses to set up and update the indexer box, once.
+# The private key never leaves the runner unencrypted: it is encrypted with the DEVNET_KEY_PASSPHRASE secret (AES-256, PBKDF2 600k)
+# and committed as devnet/indexer-ssh.enc. The public key is committed as devnet/indexer-ssh.pub; it goes into the box's
+# /root/.ssh/authorized_keys once (Hetzner web console), after which indexer-deploy does everything else.
+#
+# Run: by hand only, from main: Actions > indexer-ssh-key > Run workflow (branch: main). Refuses to run if the key exists.
+name: indexer-ssh-key
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: indexer-ssh-key
+jobs:
+  keygen:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: devnet
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check preconditions
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          if [ "${#PASS}" -lt 12 ]; then echo "::error::DEVNET_KEY_PASSPHRASE secret is missing or shorter than 12 characters"; exit 1; fi
+          if [ -e devnet/indexer-ssh.enc ] || [ -n "$(git log --all --format=%H -- devnet/indexer-ssh.enc | head -1)" ]; then
+            echo "::error::devnet/indexer-ssh.enc exists (or existed); refusing to replace the key"; exit 1
+          fi
+      - name: Generate and encrypt the key
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh-keygen -q -t ed25519 -N "" -C "onair-indexer-deploy" -f "$RUNNER_TEMP/id"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass env:PASS -in "$RUNNER_TEMP/id" -out devnet/indexer-ssh.enc
+          # Prove it decrypts to the same key before anything is committed.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/indexer-ssh.enc | cmp - "$RUNNER_TEMP/id"
+          cp "$RUNNER_TEMP/id.pub" devnet/indexer-ssh.pub
+          echo "Public key:"; cat devnet/indexer-ssh.pub
+      - name: Shred key
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP/id" "$RUNNER_TEMP/id.pub"; do [ -f "$f" ] && shred -u "$f" || true; done
+      - name: Commit encrypted key and public key
+        run: |
+          git config user.name "onair-devnet-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add devnet/indexer-ssh.enc devnet/indexer-ssh.pub
+          git commit -m "devnet: encrypted indexer deploy key and its public key"
+          git pull --rebase origin main
+          git push origin HEAD:main
