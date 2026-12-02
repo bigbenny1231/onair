@@ -18,7 +18,8 @@ q() { printf '%q' "$1"; }
 ids=$(jq -c 'del(.deployer)' devnet/pubkeys.json)
 [ "$(jq 'length' <<<"$ids")" -eq 7 ] || { echo "devnet/pubkeys.json does not list the seven programs" >&2; exit 1; }
 
-git archive --format=tar HEAD | ssh_ 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new'
+# Only what the box builds and runs: the compose files and Caddy, and the indexer's build context.
+git archive --format=tar HEAD deploy services/indexer | ssh_ 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new'
 
 envs="ONAIR_PROGRAM_IDS=$(q "$ids")"
 for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL; do

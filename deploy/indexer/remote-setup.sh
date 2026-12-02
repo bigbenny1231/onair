@@ -24,24 +24,35 @@ log() { echo "== $*"; }
 : "${ONAIR_PROGRAM_IDS:?ONAIR_PROGRAM_IDS is required}"
 
 log "packages"
-apt-get update -qq
+# A fresh VM may still be running cloud-init and apt-daily, which hold the apt lock.
+cloud-init status --wait >/dev/null 2>&1 || true
+for i in 1 2 3 4 5; do apt-get -o DPkg::Lock::Timeout=600 update -qq && break; [ "$i" = 5 ] && exit 1; sleep 10; done
 pkgs="ufw curl ca-certificates openssl unattended-upgrades"
 # Docker from Ubuntu's own archive (works on 24.04 and 26.04 without a third-party apt source), unless a Docker with the compose
 # plugin is already there (GitHub's runners, where the rehearsal runs this script, ship Docker CE, which docker.io would replace).
 docker compose version >/dev/null 2>&1 || pkgs="docker.io docker-compose-v2 $pkgs"
 # shellcheck disable=SC2086
-apt-get install -y -qq $pkgs >/dev/null
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq $pkgs >/dev/null
 systemctl enable --now docker >/dev/null
 docker compose version
 
 log "swap"
 if ! swapon --show --noheadings | grep -q .; then
-  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+  [ -f /swapfile ] || fallocate -l 2G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile >/dev/null
+  swapon /swapfile
   grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
 log "firewall"
-ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw allow 443/udp >/dev/null
+# One command per line: under set -e a failed step inside an && chain would not stop the script, and enabling the firewall
+# without the SSH rule would lock every later login out.
+ufw allow 22/tcp >/dev/null
+ufw allow 80/tcp >/dev/null
+ufw allow 443/tcp >/dev/null
+ufw allow 443/udp >/dev/null
+ufw show added | grep -q 'allow 22/tcp' || { echo "no SSH rule in ufw, not enabling it" >&2; exit 1; }
 ufw --force enable >/dev/null
 
 log "ssh: keys only"
@@ -82,7 +93,10 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # Compose requires a value; the Caddyfile's email line is removed below when none was given.
   echo "ACME_EMAIL=${ACME_EMAIL:-unused@invalid}"
   echo "SOLANA_RPC_URL=${SOLANA_RPC_URL:-https://api.devnet.solana.com}"
-  echo "SOLANA_WS_URL=${SOLANA_WS_URL:-wss://api.devnet.solana.com}"
+  # With a custom RPC and no websocket given, leave SOLANA_WS_URL empty: the indexer derives it from the RPC URL.
+  if [ -n "${SOLANA_WS_URL:-}" ]; then echo "SOLANA_WS_URL=$SOLANA_WS_URL"
+  elif [ -z "${SOLANA_RPC_URL:-}" ]; then echo "SOLANA_WS_URL=wss://api.devnet.solana.com"
+  else echo "SOLANA_WS_URL="; fi
   echo "ONAIR_PROGRAM_IDS=$ONAIR_PROGRAM_IDS"
   echo "INDEXER_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-*}"
   echo "INDEXER_TRUST_PROXY=true"
@@ -95,6 +109,9 @@ fi
 log "start caddy, postgres, indexer (domain $DOMAIN)"
 cd "$APP/deploy"
 docker compose --env-file .env --profile wave2 up -d --build caddy postgres indexer
+# Caddy bind-mounts ./Caddyfile, and the app directory was just replaced: recreate it so it reads the new file (certificates live in
+# the caddy_data volume and are kept).
+docker compose --env-file .env --profile wave2 up -d --force-recreate --no-deps caddy
 for i in $(seq 1 60); do
   st=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose --env-file .env --profile wave2 ps -q indexer)" 2>/dev/null || echo starting)
   [ "$st" = healthy ] && break

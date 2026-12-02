@@ -78,6 +78,8 @@ jobs:
       - name: Ship the code, set up and start Caddy, Postgres and the indexer
         run: |
           set -euo pipefail
+          # The certificate name comes from the address the workflow was given, never from the box's own guess.
+          export ONAIR_DOMAIN="${ONAIR_DOMAIN:-${HOST//./-}.sslip.io}"
           deploy/indexer/ship.sh "$HOST" | tee "$RUNNER_TEMP/setup.log"
           url=$(grep -o 'ONAIR_INDEXER_URL=.*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2-)
           [ -n "$url" ] || { echo "::error::the setup script did not report the indexer URL"; exit 1; }
