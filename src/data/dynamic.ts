@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from "react";
 import type { Category, Coin, Creator, ProofGrade, Stream } from "./types";
 import { hueFor } from "./creatorProfile";
-import { tiers } from "./fixtures";
+import { coins as fxCoins, tiers } from "./fixtures";
 
 type PerMode = { play?: string; real?: string };
 export interface DynCatalog { streams: ({ id: string } & PerMode)[]; coins: ({ sym: string } & PerMode)[] }
@@ -39,6 +39,9 @@ export const bumpCatalog = () => { version++; subs.forEach((f) => f()); };
 export function useCatalogVersion(): number {
   return useSyncExternalStore((cb) => { subs.add(cb); return () => { subs.delete(cb); }; }, catalogVersion, catalogVersion);
 }
+
+/** The sample coins the static fixtures ship with (the house channels' demo coins), taken before any merge adds to the array. */
+const SAMPLE_SYMS = new Set(fxCoins.map((c) => c.sym));
 
 const dynamicIds = new Set<string>();
 const dynamicSyms = new Set<string>();
@@ -113,6 +116,17 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
       Object.assign(have, { name: next.name, hue: next.hue, pitch: next.pitch, creatorId: next.creatorId });
       if (JSON.stringify([have.name, have.hue, have.pitch, have.creatorId]) !== before) changed = true;
     } else { into.coins.push(next); dynamicSyms.add(e.sym); changed = true; }
+  }
+
+  // A stream the chain lists that still points at a sample coin the chain does not have (a house channel's demo coin): its coin strip
+  // would show sample holders and a price no pool backs (the buy quote never fills), so the stream and its creator drop the coin.
+  const listedSyms = new Set(catalog.coins.map((c) => c.sym));
+  for (const e of catalog.streams) {
+    const s = into.streams.find((x) => x.id === e.id);
+    if (!s?.coin || listedSyms.has(s.coin) || !SAMPLE_SYMS.has(s.coin)) continue;
+    const sym = s.coin; delete s.coin; changed = true;
+    const cr = into.creators.find((c) => c.id === s.creatorId);
+    if (cr?.coin === sym) delete cr.coin;
   }
   return changed;
 }
