@@ -81,7 +81,7 @@ describe("dry-run gateway output never reaches a real chain adapter (OFFAI-4)", 
 });
 
 describe("symbols come from the chain, not memory (OFFAI-7)", () => {
-  const coin = (mint: string, symbol: string) => ({ mint, name: "Robo Rally", symbol, creator: "Creator11111111111111111111111111111111111", creatorBonded: true });
+  const coin = (mint: string, symbol: string, creator = "Creator11111111111111111111111111111111111") => ({ mint, name: "Robo Rally", symbol, creator, creatorBonded: true });
   it("a symbol registered on chain by another mint is taken, and the list is re-read after a restart", async () => {
     const gw = new FakeGateway({ coin_screening: { output: { pass: true, reasons: [], riskFlags: [] } } });
     const mk = () => new Runner({ gateway: gw, chain: new LoggingChainAdapter(), keys: loadKeys(undefined, true), policies: defaultPolicies(), symbolSource: async () => [{ symbol: "RALLY", mint: "OtherMint" }] });
@@ -95,7 +95,7 @@ describe("symbols come from the chain, not memory (OFFAI-7)", () => {
     const gw = new FakeGateway({ coin_screening: { output: { pass: true, reasons: [], riskFlags: [] } } });
     const runner = new Runner({ gateway: gw, chain: new LoggingChainAdapter(), keys: loadKeys(undefined, true), policies: defaultPolicies() });
     expect(((await runner.handle({ type: "coin_created", coin: coin("MintA", "RALLY") })) as any).status).toBe("passed");
-    expect(((await runner.handle({ type: "coin_created", coin: coin("MintB", "RALLY") })) as any).status).toBe("failed");
+    expect(((await runner.handle({ type: "coin_created", coin: coin("MintB", "RALLY", "Creator22222222222222222222222222222222222") })) as any).status).toBe("failed");
     expect(((await runner.handle({ type: "coin_created", coin: coin("MintA", "RALLY") })) as any).status).toBe("passed");
   });
   it("fails closed when the symbol list cannot be read", async () => {

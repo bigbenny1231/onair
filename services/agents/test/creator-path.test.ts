@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { LoggingChainAdapter } from "../src/chain/logging.js";
-import { loadKeys } from "../src/keys.js";
 import { defaultPolicies } from "../src/policies.js";
-import { Runner } from "../src/runner.js";
+import { loadKeys, Runner } from "../src/runner.js";
 import { DailyCap } from "../src/studio.js";
 import { FakeGateway } from "./helpers.js";
 

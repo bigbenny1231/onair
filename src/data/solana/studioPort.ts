@@ -136,7 +136,7 @@ async function realGateCopy(read: Parameters<typeof realOpenReady>[0]): Promise<
 }
 
 export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number; connect(): Promise<string>; balances?(owner: string): Promise<Record<Mode, bigint>>; appBalances?(owner: string): Promise<Record<Mode, bigint>> }): StudioPort {
-  const onair = new Onair({ rpcUrl: cfg.rpcUrl });
+  const onair = new Onair({ rpcUrl: cfg.rpcUrl, retry429: 4 });
   const { read, list } = onair;
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const send = async (ixs: Instruction[], computeUnits = 400_000): Promise<TxResult> => {
