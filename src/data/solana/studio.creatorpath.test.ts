@@ -80,7 +80,7 @@ describe("creator meta (POST /v1/creator-meta)", () => {
     let n = 0;
     const r = rig();
     const orig = r.f as unknown as ReturnType<typeof vi.fn>;
-    const wrapped = vi.fn(async (url: string, init?: RequestInit) => { if (String(url).endsWith("/creator-meta") && n++ === 0) throw new TypeError("network"); return orig(url, init); });
+    const wrapped = vi.fn(async (url: string, init?: RequestInit) => { if (String(url).endsWith("/creator-meta") && n++ === 0) throw new TypeError("network"); return (orig as unknown as typeof fetch)(url, init); });
     const { studio } = createSolanaStudio({ port: r.port as unknown as StudioPort, mode: { get: () => "play", subscribe: () => () => undefined }, proofUrl: "https://proof.test", indexerUrl: "https://ix.test", fetch: wrapped as unknown as typeof fetch, storage: mem(), sleep: async () => undefined, now: () => 1_800_000_000_000 });
     await studio.saveProfile(profile);
     expect(r.posted.filter((b) => b.kind === "creator")).toHaveLength(1);
