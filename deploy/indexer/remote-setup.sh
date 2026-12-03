@@ -154,6 +154,8 @@ if [ ! -s "$SECRETS" ]; then
     done
   } > "$SECRETS"
 fi
+# HOUSE_VIEWERS_TOKEN (the relay's viewer heartbeat to the house runner) was added later: an older secrets.env gets it appended once and keeps it.
+grep -q '^HOUSE_VIEWERS_TOKEN=' "$SECRETS" || echo "HOUSE_VIEWERS_TOKEN=$(openssl rand -hex 32)" >> "$SECRETS"
 IP=$(curl -4 -fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')
 DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
 {

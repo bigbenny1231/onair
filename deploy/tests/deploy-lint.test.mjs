@@ -242,6 +242,21 @@ test("house-runner: its stop grace period outlasts the runner's drain cap, so a 
     assert.match(text, /HOUSE_IDLE_PAUSE_MS: \$\{HOUSE_IDLE_PAUSE_MS:-300000\}/, `${name}: idle pause default 300000 ms is passed to the runner`);
   }
 });
+test("the viewer heartbeat: the relay and the house runner share HOUSE_VIEWERS_TOKEN, generated once on the box and never printed", () => {
+  const box = read("deploy/indexer/compose.box.yml");
+  const relay = compose.slice(compose.indexOf("\n  relay:"));
+  assert.match(relay, /HOUSE_VIEWERS_TOKEN: \$\{HOUSE_VIEWERS_TOKEN:-\}/);
+  assert.match(relay, /HOUSE_HTTP_URL: http:\/\/house-runner:8090/);
+  for (const [name, text] of [["docker-compose.yml", compose], ["compose.box.yml", box]]) {
+    assert.match(text, /HOUSE_VIEWERS_TOKEN: \$\{HOUSE_VIEWERS_TOKEN:-\}/, `${name}: the token reaches the house runner`);
+    assert.match(text, /HOUSE_KEEPER_MIN_LAMPORTS: \$\{HOUSE_KEEPER_MIN_LAMPORTS:-\}/);
+    assert.match(text, /HOUSE_BUNDLE_RETENTION_HOURS: \$\{HOUSE_BUNDLE_RETENTION_HOURS:-\}/);
+  }
+  assert.match(box, /relay:\n    environment:\n      HOUSE_VIEWERS_TOKEN/);
+  const sh = read("deploy/indexer/remote-setup.sh");
+  assert.match(sh, /grep -q '\^HOUSE_VIEWERS_TOKEN=' "\$SECRETS" \|\| echo "HOUSE_VIEWERS_TOKEN=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
+  assert.ok(!/echo[^\n]*\$HOUSE_VIEWERS_TOKEN/.test(sh), "the token is never echoed to the log");
+});
 test("devnet box: the proof payer covers Play bonds (no minimum bond, no bond-weighted allowance)", () => {
   const sh = read("deploy/indexer/remote-setup.sh");
   assert.match(sh, /echo "PROOF_PAYER_MIN_BOND_LAMPORTS=0"\n\s+echo "PROOF_PAYER_BOND_MULTIPLE=0"/);

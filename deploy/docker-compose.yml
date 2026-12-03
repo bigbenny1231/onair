@@ -278,6 +278,10 @@ services:
       STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
       # A channel opens windows only while someone is watching: it pauses this long after the last viewer left (0 = always on) and resumes within one window.
       HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
+      # Bearer token of POST /viewers: the relay's heartbeat with the browsers watching each channel. Empty: only direct internal calls are accepted.
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
+      HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
       ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
@@ -434,6 +438,8 @@ services:
     environment:
       HOUSE_FEED_URL: ws://house-runner:8090/feed
       HOUSE_HTTP_URL: http://house-runner:8090
+      # The relay posts the per-channel viewer counts to the house runner's /viewers with this token every 10 s while a browser is connected.
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
       INDEXER_URL: http://indexer:8080
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
       INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}

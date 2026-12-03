@@ -11,6 +11,9 @@ services:
       STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
       # Windows open only while someone watches: a channel pauses 5 minutes after its last viewer left and resumes within one window.
       HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
+      HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       AI_GATEWAY_URL: ""
       AI_GATEWAY_TOKEN: ""
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}
@@ -21,6 +24,7 @@ services:
       KEEPER_POKE_MS: ${KEEPER_POKE_MS:-15000}
   relay:
     environment:
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
       RELAY_MODERATION: logging
   proof-worker:
     environment:
