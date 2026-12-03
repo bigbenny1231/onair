@@ -130,13 +130,21 @@ async function realGateCopy(read: Parameters<typeof realOpenReady>[0]): Promise<
   return r.staked < r.needed ? ERROR_COPY.TooFewResolvers! : ERROR_COPY.RealStakeTooLow!;
 }
 
-export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number }): StudioPort {
+export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number; connect(): Promise<string> }): StudioPort {
   const onair = new Onair({ rpcUrl: cfg.rpcUrl });
   const { read, list } = onair;
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const send = async (ixs: Instruction[], computeUnits = 400_000): Promise<TxResult> => {
-    const r = await onair.send(ixs, signer(), { computeUnits });
-    return { signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) };
+    const who = signer();
+    try {
+      const r = await onair.send(ixs, who, { computeUnits });
+      return { signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) };
+    } catch (e) {
+      // A preflight refusal with no program logs is almost always an empty fee payer: say that, not the raw RPC code.
+      if (/-32002/.test(e instanceof Error ? e.message : String(e)) && (await onair.client.lamports(who.address).catch(() => 1n)) < 5_000n)
+        throw new Error(cfg.cluster === "mainnet" ? "This wallet has no SOL for the network fee." : "This wallet has no devnet SOL for the network fee yet. Reconnect, or try again in a minute.");
+      throw e;
+    }
   };
   const creatorPda = (authority: string) => pda.core.creator(A(authority));
 
@@ -149,7 +157,9 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
   return {
     owner: () => wallet.owner,
     onOwner: (cb) => wallet.on(cb),
-    connect: () => wallet.connect(),
+    // The viewer port's connect: a Play burner gets its devnet fee SOL (airdrop, then the deployment's faucet) and the daily points there.
+    // wallet.connect() alone left a Studio burner empty, so its first transaction (register, bond) failed preflight with no SOL.
+    connect: () => viewer.connect(),
     nowSecs: () => viewer.nowSecs(),
     signMessage: (m) => wallet.signMessage(m),
     async sendLamports(to, lamports) { return (await send([transferLamports(signer(), A(to), lamports)], 50_000)).signature; },

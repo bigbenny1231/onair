@@ -101,7 +101,7 @@ describe.skipIf(!ENABLED)("Creator Studio on solana-test-validator", () => {
     await send([await actions.core.claimDailyIx(creatorKey)], creatorKey);
     const cfg = solanaConfig({ rpcUrl: RPC, cluster: "localnet" });
     const wm = new WalletManager(cfg, () => [testWallet(creatorKey) as unknown as Wallet]);
-    const port = sdkStudioPort(cfg, wm, { onAccount: () => () => undefined, nowSecs: () => clock });
+    const port = sdkStudioPort(cfg, wm, { onAccount: () => () => undefined, nowSecs: () => clock, connect: () => wm.connect() });
     const mem = new Map<string, string>();
     const { studio, shows } = createSolanaStudio({
       port, mode: { get: () => "play", subscribe: () => () => undefined }, proofUrl, pollMs: 60_000,
