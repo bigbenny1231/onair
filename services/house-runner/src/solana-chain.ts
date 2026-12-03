@@ -30,6 +30,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { AccountRole, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { bytesToHex, type ChannelName, type FeedSigner } from "@onair/house-sim";
+import { rpcStats, type RpcStats } from "./rpc-stats.ts";
 import { base58Encode, fromHex, pubkeyBytes, toHex } from "./chain/idl-codec.ts";
 import {
   CALL_PHASE,
@@ -106,6 +107,24 @@ export interface SolanaHouseChainOptions {
 
 type Step = () => Promise<void>;
 
+/**
+ * A @solana/kit error is "Solana error #-32002; Decode this error by running `npx @solana/errors decode -- -32002 '<base64>'`", the
+ * base64 holding the simulation's context (its program logs among it). Shows the error code and the last program log lines instead.
+ */
+export function explainRpcError(m: string): string {
+  const hit = /Solana error #(-?\d+); Decode this error by running `npx @solana\/errors decode -- -?\d+ '([A-Za-z0-9+/=]+)'`/.exec(m);
+  if (!hit) return m;
+  try {
+    const ctx = new URLSearchParams(Buffer.from(hit[2]!, "base64").toString("utf8"));
+    const logs = JSON.parse(ctx.get("logs") ?? "[]") as unknown;
+    const tail = Array.isArray(logs) ? logs.filter((l): l is string => typeof l === "string").slice(-4) : [];
+    const err = ctx.get("__code") ?? hit[1];
+    return `RPC error ${err}${tail.length ? `: ${tail.join(" | ")}` : " (no program logs)"}`;
+  } catch {
+    return m;
+  }
+}
+
 /** Config root commit errors that waiting cannot fix (a wrong key set or a conflicting commitment): the retry loop stops on these. */
 const PERMANENT_CONFIG_ERROR = /holds a different hash|is not registered|is not a house creator|feed key is .* but this runner signs/;
 
@@ -171,11 +190,13 @@ export class SolanaHouseChain implements ChainAdapter {
    * operator can see WHY windows void without shell access. Addresses in the error text stay (they are public); URLs and file paths do not (an RPC URL can carry an API key,
    * a path shows the box layout).
    */
-  health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[] } {
-    const clean = (m: string) => m.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").replace(/(^|[\s'"(=])\/[\w.\-/]{2,}/g, "$1<path>").slice(0, 300);
+  health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[]; recentOpens: SolanaHouseChain["recentOpens"]; rpc: RpcStats } {
+    const clean = (m: string) => explainRpcError(m).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").replace(/(^|[\s'"(=])\/[\w.\-/]{2,}/g, "$1<path>").slice(0, 600);
     return {
       configCommitted: !this.configRequested || this.configCommitted,
       recentFailures: this.failures.slice(-5).map((f) => ({ step: f.step, error: clean(f.error), at: f.at })),
+      recentOpens: [...this.recentOpens],
+      rpc: rpcStats(),
     };
   }
 
@@ -402,7 +423,30 @@ export class SolanaHouseChain implements ChainAdapter {
   openCall(a: OpenCallArgs): Promise<void | { lockAtMs: number }> {
     const secret = a.secret;
     // Own lane: opening the next window never waits behind the previous window's settle retries.
+    const asked = Date.now();
     return this.enqueueValue(`${a.channel}:open`, `openCall ${a.channel} #${a.windowId}`, async () => {
+      const started = Date.now();
+      try {
+        const r = await this.openCallStep(a, secret);
+        this.noteOpen(a, asked, started, true);
+        return r;
+      } catch (e) {
+        this.noteOpen(a, asked, started, false);
+        throw e;
+      }
+    });
+  }
+
+  /** The last few open_call timings, for /status: how long each waited for its lane and how long the chain took to answer. */
+  readonly recentOpens: { channel: ChannelName; windowId: number; waitedMs: number; tookMs: number; ok: boolean; at: number }[] = [];
+  private noteOpen(a: OpenCallArgs, asked: number, started: number, ok: boolean): void {
+    const now = Date.now();
+    this.recentOpens.push({ channel: a.channel, windowId: a.windowId, waitedMs: started - asked, tookMs: now - started, ok, at: now });
+    if (this.recentOpens.length > 6) this.recentOpens.shift();
+  }
+
+  private async openCallStep(a: OpenCallArgs, secret: Uint8Array | undefined): Promise<void | { lockAtMs: number }> {
+    {
       if (!secret) throw new Error("openCall needs the window secret to seal the on-chain commitment");
       // Wait a little for a commit in flight (the first window after start), never for the retry loop: the window voids and the next one tries again.
       if (this.configRequested && !this.configCommitted) {
@@ -442,7 +486,7 @@ export class SolanaHouseChain implements ChainAdapter {
       this.setPending(a.channel, a.windowId, null);
       this.log(`[chain] open ${a.channel} #${a.windowId} -> call ${call}${sig ? ` (${sig})` : ""}`);
       return this.lockOf(call);
-    });
+    }
   }
 
   /** Is the call on chain with our window commitment? Looks a few times (the account may need a moment to show). */
@@ -488,7 +532,9 @@ export class SolanaHouseChain implements ChainAdapter {
       const { keeper } = await this.ready();
       this.voided.add(call);
       this.persist();
-      await this.retry(() => this.voidNow(call, keeper));
+      // The void itself runs on the channel's lane, not this one: its retries must not hold up the next window's open_call (on a slow
+      // RPC that turned every late open into the next window's timeout). A call already past lock voids at its reveal deadline anyway.
+      void this.enqueue(a.channel, `void abandoned ${a.channel} #${a.windowId}`, () => this.retry(() => this.voidNow(call, keeper), 2));
     });
   }
 

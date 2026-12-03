@@ -8,6 +8,10 @@ services:
     environment:
       AI_GATEWAY_URL: ""
       AI_GATEWAY_TOKEN: ""
+      OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}
+  keeper:
+    environment:
+      KEEPER_POKE_MS: ${KEEPER_POKE_MS:-30000}
   relay:
     environment:
       RELAY_MODERATION: logging
