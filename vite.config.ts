@@ -2,10 +2,11 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "node:path";
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode, command }) => ({
   base: "./",
-  // @onair/sdk's generated clients read process.env.NODE_ENV; the browser has no `process`.
-  define: { "process.env.NODE_ENV": JSON.stringify(mode === "production" ? "production" : "development") },
+  // @onair/sdk's generated clients read process.env.NODE_ENV; the browser has no `process`. Every `vite build` is a
+  // production build, whatever --mode it names (the devnet preview uses --mode devnet); only the dev server is development.
+  define: { "process.env.NODE_ENV": JSON.stringify(command === "build" || mode === "production" ? "production" : "development") },
   plugins: [react()],
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   build: {

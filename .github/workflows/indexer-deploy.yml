@@ -1,5 +1,8 @@
-# Sets up (first run) or updates (every later run) the indexer box: Caddy with TLS, Postgres and the indexer, following the
-# seven devnet programs. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
+# Sets up (first run) or updates (every later run) the devnet box: Caddy with TLS, Postgres and the indexer, following the
+# seven devnet programs, plus the house runner, relay, keeper and settler with the service keys from devnet/ops-keys.enc, and (only
+# when the devnet environment secret ONAIR_SITE_ANTHROPIC_KEY is set) the AI gateway and agents for Studio coin screening.
+# ONAIR_SITE_ANTHROPIC_KEY is the site's own key: an environment secret of "devnet" only, read by this workflow alone and sent only
+# to the box's AI gateway. No other workflow (CI, reviews) may reference it. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
 # indexer-ssh-key; indexer-rehearsal runs the same two scripts on a GitHub runner on every pull request that touches them.
 #
 # Before the first run, once: the box's root password is changed in the Hetzner web console (Hetzner asks for it at the first
@@ -75,7 +78,19 @@ jobs:
             exit 1
           fi
           echo "$out"
-      - name: Ship the code, set up and start Caddy, Postgres and the indexer
+      - name: Stage the service keys (checked against devnet/bootstrap.json)
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+          ANTHROPIC_API_KEY: ${{ secrets.ONAIR_SITE_ANTHROPIC_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/ops-keys.enc | tar -x -C "$RUNNER_TEMP/ops"
+          node deploy/indexer/stage-keys.mjs "$RUNNER_TEMP/ops" devnet/bootstrap.json "$RUNNER_TEMP/boxkeys"
+          find "$RUNNER_TEMP/ops" -type f -exec shred -u {} +
+          echo "KEYS_DIR=$RUNNER_TEMP/boxkeys" >> "$GITHUB_ENV"
+      - name: Ship the code, set up and start the services
         run: |
           set -euo pipefail
           # The certificate name comes from the address the workflow was given, never from the box's own guess.
@@ -93,6 +108,31 @@ jobs:
             sleep 10
           done
           echo "::error::$INDEXER_URL/healthz did not answer over HTTPS"; exit 1
+      - name: Check the house streams, relay and house runner from the internet
+        run: |
+          set -euo pipefail
+          BASE=${INDEXER_URL%/api}
+          n=0
+          for i in $(seq 1 12); do
+            n=$(curl -fsS --max-time 10 "$INDEXER_URL/v1/catalog" | jq '.streams | length') && [ "$n" -ge 3 ] && break
+            sleep 10
+          done
+          [ "$n" -ge 3 ] || { echo "::error::the catalog lists $n house streams, expected 3"; exit 1; }
+          echo "catalog: $n house streams"
+          curl -fsS --max-time 10 "$BASE/relay/health" >/dev/null && echo "relay: ok" || { echo "::error::$BASE/relay/health did not answer"; exit 1; }
+          curl -fsS --max-time 10 "$BASE/live/health" >/dev/null && echo "house runner: ok" || { echo "::error::$BASE/live/health did not answer"; exit 1; }
+      - name: Service key balances (devnet SOL)
+        run: |
+          set -euo pipefail
+          RPC=${SOLANA_RPC_URL:-https://api.devnet.solana.com}
+          for role in keeper settler house houseFeed screening; do
+            a=$(jq -r --arg r "$role" '.[$r]' devnet/bootstrap.json)
+            lam=$(curl -fsS --max-time 15 -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"$a\"]}" "$RPC" | jq -r '.result.value // empty') || lam=""
+            if [ -z "$lam" ]; then echo "$role $a: balance unreadable"; continue; fi
+            sol=$(awk -v l="$lam" 'BEGIN{printf "%.4f", l/1e9}')
+            echo "$role $a: $sol SOL"
+            awk -v l="$lam" 'BEGIN{exit !(l < 100000000)}' && echo "::warning::$role has $sol SOL; top it up from the deployer before it runs dry"
+          done
       - name: Record the indexer address
         run: |
           set -euo pipefail
@@ -109,3 +149,4 @@ jobs:
         if: always()
         run: |
           [ -f "$RUNNER_TEMP/id" ] && shred -u "$RUNNER_TEMP/id" || true
+          for d in "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys"; do [ -d "$d" ] && find "$d" -type f -exec shred -u {} + || true; rm -rf "$d"; done

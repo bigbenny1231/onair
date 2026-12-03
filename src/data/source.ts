@@ -3,9 +3,54 @@
  * keeps its layout but says "demo" / "sample" instead of claiming a proof or a check that never ran.
  * In solana mode every claim below is backed: calls only pay after onair_proof holds a verdict, and
  * Verify clip re-hashes the frames against the on-chain frame root (src/data/solana/proofCheck.ts).
+ *
+ * A build made for solana (VITE_DATA=solana) with a VITE_INDEXER_URL first checks that the indexer answers. When it
+ * does not, the page runs on the demo data and `demoFallback` is true, so the UI can say so. Top-level await: the
+ * check runs once, before the first render.
  */
 export type DataSource = "mock" | "solana";
-export const DATA_SOURCE: DataSource = import.meta.env.VITE_DATA === "solana" ? "solana" : "mock";
+
+const WANT_SOLANA = import.meta.env.VITE_DATA === "solana";
+const INDEXER_URL = (import.meta.env.VITE_INDEXER_URL as string | undefined) || undefined;
+
+/**
+ * Whether the indexer answers GET `<url>/healthz` with a 2xx within `timeoutMs`. Any other outcome (network error,
+ * timeout, non-2xx) is false. An empty or missing url is false too: there is nothing to answer.
+ */
+export async function probeIndexer(url: string | undefined, fetchImpl: typeof fetch = fetch, timeoutMs = 4000): Promise<boolean> {
+  if (!url) return false;
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => { timer = setTimeout(() => { ctrl.abort(); resolve(false); }, timeoutMs); });
+  const answer = (async () => {
+    try {
+      const res = await fetchImpl(`${url.replace(/\/+$/, "")}/healthz`, { signal: ctrl.signal });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  })();
+  try {
+    return await Promise.race([answer, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The layer to run. Not solana when the build did not ask for it. Solana with no indexer URL (nothing to probe) or
+ * with the probe not yet made (`up` undefined) stays solana. Only a probe that failed (`up === false`) falls back to mock.
+ */
+export function pickSource(wantSolana: boolean, indexerUrl: string | undefined, up: boolean | undefined): DataSource {
+  if (!wantSolana) return "mock";
+  if (!indexerUrl) return "solana";
+  return up === false ? "mock" : "solana";
+}
+
+const indexerUp = WANT_SOLANA && INDEXER_URL ? await probeIndexer(INDEXER_URL) : undefined;
+/** True only when the build asked for solana, an indexer is set and it could not be reached: the page shows demo data. */
+export const demoFallback = WANT_SOLANA && !!INDEXER_URL && indexerUp === false;
+export const DATA_SOURCE: DataSource = pickSource(WANT_SOLANA, INDEXER_URL, indexerUp);
 export const onChain = DATA_SOURCE === "solana";
 /** Where solana mode runs (VITE_CLUSTER, default localnet), as copy says it. */
 const CLUSTER = (import.meta.env.VITE_CLUSTER as string | undefined) ?? "localnet";

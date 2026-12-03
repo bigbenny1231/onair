@@ -17,7 +17,7 @@ export { validateProfile, hueFor, streamCategory, profileToCreator, profileToStr
 export * from "./timing";
 export * from "./fixtures";
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
-export { DATA_SOURCE, onChain, copy, realFunds, realModeLine } from "./source";
+export { DATA_SOURCE, demoFallback, onChain, copy, realFunds, realModeLine } from "./source";
 export type * from "./types";
 
 // Only the layer that runs is loaded: the mock (and its engine timers) never ships in or runs from a chain build.

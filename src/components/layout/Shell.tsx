@@ -5,7 +5,7 @@ import { Icon } from "@/components/icons";
 import { Logo } from "../brand/Logo";
 import { Kbd } from "../ui";
 import { Ticker } from "../ui/Ticker";
-import { api, money, onChain, useWallet } from "@/data";
+import { api, demoFallback, money, onChain, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
@@ -50,12 +50,24 @@ function Balance() {
   );
 }
 
+/** Shown above the header only when the solana build could not reach its indexer and runs on demo data. */
+export function DemoNotice() {
+  if (!demoFallback) return null;
+  return (
+    <div role="status" className="border-b border-line-1 bg-white/[.04] px-4 py-2 text-center text-[13px] leading-snug text-fg-2 md:px-8">
+      Devnet servers can't be reached right now, so you're seeing demo data. Nothing here is on chain.
+    </div>
+  );
+}
+
 export function Header() {
   const { pathname } = useLocation();
   const studio = pathname.startsWith("/studio");
   const setPalette = useUI((s) => s.setPalette);
   const nav = useNavigate();
   return (
+    <>
+    <DemoNotice />
     <header className="sticky top-0 z-50 pt-[var(--safe-t)]">
       <div className="absolute inset-0 border-b border-line-1 bg-ink-0/90 backdrop-blur-2xl md:bg-ink-0/70 backdrop-saturate-150" />
       <div className="relative mx-auto flex h-16 max-w-[1440px] items-center gap-3 px-4 md:gap-3 xl:gap-6 md:px-8">
@@ -79,6 +91,7 @@ export function Header() {
         </div>
       </div>
     </header>
+    </>
   );
 }
 
