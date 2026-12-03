@@ -1,0 +1,1 @@
+import{S as e}from"./marks-BO23_Xi5.js";async function t(t){let n=e.wallet.connect;if(!n)return;let r=e.wallet.get().balance.play;try{await n()}catch(e){t({title:`Couldn't get points`,body:e.message,tone:`no`});return}e.wallet.get().balance.play<=r&&t({title:`No new points yet: the free 1,000 refill comes once a day.`,tone:`neutral`})}export{t};
