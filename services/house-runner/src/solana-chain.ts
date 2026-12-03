@@ -99,6 +99,8 @@ export interface SolanaHouseChainOptions {
   /** How long to keep retrying a step the chain answers "too early" for, ms. */
   earlyRetryMs?: number;
   pollMs?: number;
+  /** Retry rate-limited (429) and briefly failing RPC requests a few times, quickly (a shared public RPC such as devnet's). */
+  rpcRetry?: boolean;
   log?: (m: string) => void;
 }
 
@@ -130,7 +132,7 @@ export class SolanaHouseChain implements ChainAdapter {
   constructor(o: SolanaHouseChainOptions) {
     this.o = o;
     this.log = o.log ?? (() => undefined);
-    this.client = new OnairClient({ rpcUrl: o.rpcUrl, commitment: o.commitment ?? "confirmed", programIds: o.programIds, pollMs: o.pollMs });
+    this.client = new OnairClient({ rpcUrl: o.rpcUrl, commitment: o.commitment ?? "confirmed", programIds: o.programIds, pollMs: o.pollMs, rpcRetry: o.rpcRetry });
     this.ixs = new OnairIx(this.client);
     this.feedAddress = base58Encode(o.feed.publicKey);
     this.feedSigner = signerFromEd25519(this.feedAddress, (m) => o.feed.sign(m));
@@ -159,6 +161,19 @@ export class SolanaHouseChain implements ChainAdapter {
     }
     this.bond = out;
     return out;
+  }
+
+  /**
+   * For /status: whether the house config root is on chain (no window opens before it) and the last few failed chain steps, so an
+   * operator can see WHY windows void without shell access. Addresses in the error text stay (they are public); URLs do not, since an
+   * RPC URL can carry an API key.
+   */
+  health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[] } {
+    const clean = (m: string) => m.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").slice(0, 300);
+    return {
+      configCommitted: !this.configRequested || this.configCommitted,
+      recentFailures: this.failures.slice(-5).map((f) => ({ step: f.step, error: clean(f.error), at: f.at })),
+    };
   }
 
   /** The call account a window was opened as, if it was. */
@@ -330,9 +345,22 @@ export class SolanaHouseChain implements ChainAdapter {
 
   commitHouseConfig(a: { configRoot: string }): Promise<void> {
     this.configRequested = true;
+    // Keeps trying until it lands: one failed send (a rate-limited public RPC, a dropped connection) must not leave the runner
+    // unable to open any window until it is restarted. Each failure is still logged and listed on /status.
     return this.enqueue("config", "commitHouseConfig", async () => {
-      await this.commitRoot(a.configRoot, "house config root");
-      this.configCommitted = true;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await this.commitRoot(a.configRoot, "house config root");
+          this.configCommitted = true;
+          return;
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.failures.push({ step: `commitHouseConfig (try ${attempt})`, error: msg, at: Date.now() });
+          if (this.failures.length > 200) this.failures.shift();
+          this.log(`[chain] house config root commit failed (try ${attempt}): ${msg}; retrying`);
+          await new Promise((r) => setTimeout(r, Math.min(60_000, (this.o.pollMs ?? 700) * 2 ** Math.min(attempt, 7))));
+        }
+      }
     });
   }
 
@@ -355,7 +383,8 @@ export class SolanaHouseChain implements ChainAdapter {
     // Own lane: opening the next window never waits behind the previous window's settle retries.
     return this.enqueueValue(`${a.channel}:open`, `openCall ${a.channel} #${a.windowId}`, async () => {
       if (!secret) throw new Error("openCall needs the window secret to seal the on-chain commitment");
-      if (this.configRequested && !this.configCommitted) await this.queues.get("config");
+      // Wait a little for a commit in flight (the first window after start), never for the retry loop: the window voids and the next one tries again.
+      if (this.configRequested && !this.configCommitted) await Promise.race([this.queues.get("config"), new Promise((r) => setTimeout(r, 8_000))]);
       if (this.configRequested && !this.configCommitted) throw new Error("the house config root is not committed on chain yet; no window opens before it");
       const known = this.callFor(a.channel, a.windowId);
       if (known) return this.lockOf(known);
@@ -609,6 +638,8 @@ export function solanaHouseOptionsFromEnv(env: NodeJS.ProcessEnv, feed: FeedSign
     programIds: env.ONAIR_PROGRAM_IDS ? (JSON.parse(env.ONAIR_PROGRAM_IDS) as ProgramIds) : undefined,
     commitment: env.SOLANA_COMMITMENT === "finalized" ? "finalized" : "confirmed",
     stateFile: `${dataDir}/solana-calls.json`,
+    // On by default: every service on the devnet box shares one public RPC from one address, so a 429 is routine there.
+    rpcRetry: env.SOLANA_RPC_RETRY !== "false",
     log,
   };
 }

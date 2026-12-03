@@ -205,6 +205,7 @@ export class HouseRunner {
       trust: Object.fromEntries(this.channels.map((c) => [c.name, (c.status() as { trust: unknown }).trust])),
       gateway: { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null },
       ...(this.chain instanceof SolanaHouseChain && this.chain.bond.length ? { bond: this.chain.bond } : {}),
+      ...(this.chain instanceof SolanaHouseChain ? { chain: this.chain.health() } : {}),
       ...(this.digest ? { archiveDigest: this.digest.status() } : {}),
     };
   }
