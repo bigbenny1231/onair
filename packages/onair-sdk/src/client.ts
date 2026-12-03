@@ -120,11 +120,10 @@ export class OnairClient {
     }
     const deadline = Date.now() + (opts.timeoutMs ?? 60_000);
     const wait = () => new Promise((r) => setTimeout(r, this.pollMs));
-    let lastErr: unknown;
     for (;;) {
       // The transaction is already sent: a failing status read (a 429, a dropped connection) must not look like a failed send. Keep asking until the deadline.
       let st: Awaited<ReturnType<ReturnType<Rpc<SolanaRpcApi>["getSignatureStatuses"]>["send"]>>["value"][number] | undefined;
-      try { st = (await this.rpc.getSignatureStatuses([signature]).send()).value[0]; lastErr = undefined; } catch (e) { lastErr = e; }
+      try { st = (await this.rpc.getSignatureStatuses([signature]).send()).value[0]; } catch { /* read again */ }
       if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized" || st.err)) {
         const logs = await this.logs(signature).catch(() => [] as string[]);
         if (st.err) { const ae = anchorError(logs); throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
