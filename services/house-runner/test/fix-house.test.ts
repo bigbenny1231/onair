@@ -105,6 +105,24 @@ describe("chain adapter: config root retry stops on a permanent error and on clo
   });
 });
 
+describe("chain adapter: an abandoned open is voided on its own lane (devnet: late opens chained into timeouts)", () => {
+  it("frees the open lane at once but settles abandonOpen only after the void ran", async () => {
+    const t = await mk();
+    const orphan = (await generateKeyPairSigner()).address;
+    (t.chain as any).setPending("botball", 5, orphan);
+    let voided = false;
+    (t.chain as any).voidNow = () => new Promise<void>((r) => setTimeout(() => { voided = true; r(); }, 300));
+    let settled = false;
+    const p = t.chain.abandonOpen({ channel: "botball", windowId: 5, reason: "late" }).then(() => { settled = true; });
+    const r = await t.chain.openCall({ channel: "botball", windowId: 6, questionId: 101, question: "q", secretHash: "00", openAtMs: 1, lockAtMs: 2, secret: new Uint8Array(32) });
+    expect(r).toEqual({ lockAtMs: Number(t.lockAt) * 1000 });
+    expect(voided).toBe(false);
+    expect(settled).toBe(false);
+    await p;
+    expect(voided).toBe(true);
+  });
+});
+
 describe("chain adapter: a voided window never gets a verdict (finding 13)", () => {
   it("settle() after voidCall() writes nothing, and the marker survives a restart", async () => {
     const dir = mkdtempSync(join(tmpdir(), "house-void-"));

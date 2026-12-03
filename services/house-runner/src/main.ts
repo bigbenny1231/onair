@@ -3,8 +3,10 @@ import { loadConfig } from "./config.ts";
 import { installProcessGuards } from "./feed-server.ts";
 import { ChainClock } from "./infra.ts";
 import { HouseRunner } from "./runner.ts";
+import { installRpcStats } from "./rpc-stats.ts";
 
 const cfg = loadConfig();
+if (cfg.chainAdapter === "solana" && process.env.SOLANA_RPC_URL) installRpcStats(process.env.SOLANA_RPC_URL);
 // RT-D-1: one bad request must not kill the process (every crash voids the open window and loses its in-memory secret).
 installProcessGuards((m) => console.error(`${new Date().toISOString()} ${m}`));
 let clock: ChainClock | undefined;

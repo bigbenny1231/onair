@@ -137,7 +137,7 @@ HAVE_AI=0
 
 log "settings"
 # Every value below lands in deploy/.env unquoted: refuse a newline, a single quote, a backtick or a $ (compose would read it as more than one value).
-for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID; do
+for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL HOUSE_RPC_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID; do
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
@@ -176,7 +176,16 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "HOUSE_AUTHORITY=${HOUSE_AUTHORITY:-}"
   echo "HOUSE_STREAMS=${HOUSE_STREAMS:-}"
   # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
-  echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-5000}"
+  # The keeper's pass lists program accounts (getProgramAccounts, the most rate-limited call on the public RPC), so it runs every 20 s,
+  # its perp mark pokes every 15 s and the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL)
+  # lifts this; the house runner also gets 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 12 s betting + 18 s).
+  echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-20000}"
+  echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-15000}"
+  echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
+  echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-30000}"
+  # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set
+  # (the DEVNET_HOUSE_RPC_URL secret), so the other services' polling stays on the public RPC and off its credit budget.
+  echo "HOUSE_SOLANA_RPC_URL=${HOUSE_RPC_URL:-${SOLANA_RPC_URL:-https://api.devnet.solana.com}}"
   # Browsers on the web app's origin open the relay's sockets and post coin screenings to the agents.
   echo "RELAY_CORS_ORIGIN=${INDEXER_CORS_ORIGIN:-}"
   echo "AGENTS_STUDIO_ORIGINS=${INDEXER_CORS_ORIGIN:-}"

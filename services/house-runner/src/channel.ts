@@ -48,6 +48,7 @@ import {
   type WindowRun,
 } from "@onair/house-sim";
 import type { BeaconSource, ChainAdapter, Clock, DiskStore } from "./infra.ts";
+import { explainRpcError } from "./rpc-stats.ts";
 
 /** "opening": open_call is in flight (the sim and the checkpoint stream keep running meanwhile). */
 export type Phase = "idle" | "opening" | "anchoring" | "open" | "beacon" | "watch" | "verdict";
@@ -291,13 +292,22 @@ export abstract class HouseChannel<S> {
     return this.epochMs + ((tick - this.baseTick) * 1000) / this.hz;
   }
 
+  /**
+   * How long open_call may take before the window is skipped: the committed open timeout less the betting phase (OPEN_TIMEOUT_MS=30000
+   * gives a slow shared RPC 18 s), so a call that confirms in time also passes the lock_at bound in finishOpen. Default 10 s.
+   */
+  private openCallTimeoutMs(): number {
+    const t = this.deps.openTimeoutMs;
+    return t && t - OPEN_MS > OPEN_CALL_TIMEOUT_MS ? t - OPEN_MS : OPEN_CALL_TIMEOUT_MS;
+  }
+
   private nextEventAt(): number {
     switch (this.phase) {
       case "open":
       case "verdict":
         return this.phaseEndsAt;
       case "opening":
-        return this.opening!.openAtMs + OPEN_CALL_TIMEOUT_MS;
+        return this.opening!.openAtMs + this.openCallTimeoutMs();
       case "anchoring":
         return this.anchor!.startedAt + ANCHOR_TIMEOUT_MS;
       case "beacon": {
@@ -357,7 +367,7 @@ export abstract class HouseChannel<S> {
       const o = this.opening!;
       if (o.res) return this.finishOpen();
       this.opening = null;
-      return this.skipOpen(o, `open_call did not answer within ${OPEN_CALL_TIMEOUT_MS / 1000} s`, at);
+      return this.skipOpen(o, `open_call did not answer within ${this.openCallTimeoutMs() / 1000} s`, at);
     }
     if (this.phase === "anchoring") {
       const a = this.anchor!;
@@ -516,7 +526,7 @@ export abstract class HouseChannel<S> {
     this.opening = null;
     const at = o.openAtMs;
     const res = o.res!;
-    if (!res.ok) return this.skipOpen(o, `open_call failed (${res.error})`, at);
+    if (!res.ok) return this.skipOpen(o, `open_call failed (${explainRpcError(res.error).slice(0, 300)})`, at);
     const chain = this.deps.chain;
     const onChain = !!chain.callFor; // adapters that write to a chain can tell whether the call exists
     if (onChain && !chain.callFor!(this.name, o.windowId)) return this.skipOpen(o, "the call could not be opened on chain", at);
