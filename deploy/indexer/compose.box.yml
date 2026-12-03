@@ -22,6 +22,8 @@ services:
       AI_GATEWAY_URL: ${HOUSE_AI_GATEWAY_URL:-}
       AI_GATEWAY_TOKEN: ${HOUSE_AI_GATEWAY_TOKEN:-}
       # The AI game runs all day (from 00:00 UTC for 24 h), both sides played by the gateway's own model; the viewer gate keeps it to watched hours.
+      # This box's house streams are Play mode: an Engine Room window may take calls on the AI game there (operator-trusted). A Real-mode
+      # stream without gateway attestations would open no Engine Room window while the AI game runs, so keep this short if one ever is.
       ENGINE_HEADLINE_UTC: ${ENGINE_HEADLINE_UTC:-00:00}
       HEADLINE_DURATION_MS: ${HEADLINE_DURATION_MS:-86400000}
       HEADLINE_WHITE_MODEL: ${HEADLINE_WHITE_MODEL:-claude-haiku-5-5}

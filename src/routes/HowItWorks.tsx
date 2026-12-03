@@ -33,8 +33,8 @@ export default function HowItWorks() {
           <li>Play mode uses free points with no cash value. New wallets can get 1,000 free points, and there is a daily refill of 1,000 points.</li>
           <li>Calls are pooled. Winners split the losing side's pool in proportion to their calls.</li>
           <li>A 2% fee comes out of the losing pool only.</li>
-          <li>If nobody takes the other side, or a round cannot be decided, the round is void and every call is refunded in full.</li>
-          <li>Real mode (real money) is not live yet.</li>
+          <li>If nobody called, or nobody called the winning side, the round is void. A round that cannot be decided in time is also void. Every call in a void round is refunded in full.</li>
+          <li>Real mode uses SOL. Until Onair opens on mainnet, it runs on test SOL with no value.</li>
         </ul>
       </Section>
 
@@ -47,7 +47,7 @@ export default function HowItWorks() {
         </Room>
         <Room name="Engine Room">
           A live chess game. Questions are about the next 30 seconds of play.
-          Chess engines play most games. While someone is watching, two AI models can play each other move by move.
+          Chess engines play most games. A daily game can be played by two AI models, move by move, while someone is watching.
           Every AI move is checked for legality. If the AI is slow or out of budget, the engine plays that move instead.
         </Room>
         <Room name="Higher or Lower">
@@ -79,9 +79,9 @@ export default function HowItWorks() {
           <li>Before a round airs, the answer or the room's secret is sealed and its hash is posted on chain.</li>
           <li>The window's start is fixed by the public drand beacon, not by Onair.</li>
           <li>The room signs a checkpoint of the game every 2 seconds.</li>
-          <li>Anyone can replay a round from its record and get the same result. Tap Proof on any round to check it in your browser.</li>
+          <li>Anyone can replay a round from its record and get the same result. Open Proof on a house round and tap Verify replay: it re-runs the round in your browser.</li>
           <li>Every AI move is recorded as a signed input, so a replay never calls the AI and always matches.</li>
-          <li>Because Onair's own server asked the AI for those moves, rounds with AI moves are labelled "operator-trusted" in the proof.</li>
+          <li>Because Onair's own server asked the AI for those moves, rounds with AI moves are labelled Operator-trusted moves in the proof.</li>
         </ul>
       </Section>
 
