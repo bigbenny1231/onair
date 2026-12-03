@@ -62,6 +62,49 @@ describe("chain adapter: no window before the config root is on chain (finding 1
   });
 });
 
+describe("chain adapter: a failed config root commit is retried (devnet: every window voided after one failed send)", () => {
+  it("keeps trying, lists each failure on health(), and windows open once it lands", async () => {
+    const t = await mk();
+    (t.chain as any).o.pollMs = 1;
+    let tries = 0;
+    (t.chain as any).commitRoot = async () => { tries++; if (tries < 3) throw new Error("429 Too Many Requests from https://rpc.example/?api-key=SECRET"); };
+    await t.chain.commitHouseConfig({ configRoot: "ab".repeat(32) } as never);
+    await t.chain.drain();
+    expect(tries).toBe(3);
+    const h = t.chain.health();
+    expect(h.configCommitted).toBe(true);
+    expect(h.recentFailures.length).toBe(1); // repeats of the same step replace each other
+    expect(h.recentFailures[0]!.step).toBe("commitHouseConfig (try 2)");
+    expect(h.recentFailures[0]!.error).not.toMatch(/SECRET|https:/);
+    const r = await t.chain.openCall({ channel: "botball", windowId: 1, questionId: 101, question: "q", secretHash: "00", openAtMs: 1, lockAtMs: 2, secret: new Uint8Array(32) });
+    expect(r).toEqual({ lockAtMs: Number(t.lockAt) * 1000 });
+  });
+});
+
+describe("chain adapter: config root retry stops on a permanent error and on close()", () => {
+  it("does not retry an error waiting cannot fix", async () => {
+    const t = await mk();
+    (t.chain as any).o.pollMs = 1;
+    let tries = 0;
+    (t.chain as any).commitRoot = async () => { tries++; throw new Error("house config root commitment X holds a different hash"); };
+    await t.chain.commitHouseConfig({ configRoot: "ab".repeat(32) } as never);
+    await t.chain.drain();
+    expect(tries).toBe(1);
+    expect(t.chain.health().configCommitted).toBe(false);
+  });
+  it("close() ends the loop so drain() returns during an outage, and failure text hides paths", async () => {
+    const t = await mk();
+    let tries = 0;
+    (t.chain as any).commitRoot = async () => { tries++; throw new Error("ENOENT: no such file '/opt/onair/keys/house/house-keeper.json'"); };
+    await t.chain.commitHouseConfig({ configRoot: "ab".repeat(32) } as never);
+    await new Promise((r) => setTimeout(r, 50));
+    t.chain.close();
+    await t.chain.drain();
+    expect(tries).toBeGreaterThanOrEqual(1);
+    expect(t.chain.health().recentFailures[0]!.error).not.toMatch(/opt\/onair/);
+  });
+});
+
 describe("chain adapter: a voided window never gets a verdict (finding 13)", () => {
   it("settle() after voidCall() writes nothing, and the marker survives a restart", async () => {
     const dir = mkdtempSync(join(tmpdir(), "house-void-"));

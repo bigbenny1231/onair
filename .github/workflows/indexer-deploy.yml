@@ -166,7 +166,7 @@ jobs:
             if [ -z "$lam" ]; then echo "$role $a: balance unreadable"; continue; fi
             sol=$(awk -v l="$lam" 'BEGIN{printf "%.4f", l/1e9}')
             echo "$role $a: $sol SOL"
-            awk -v l="$lam" 'BEGIN{exit !(l < 100000000)}' && echo "::warning::$role has $sol SOL; top it up from the deployer before it runs dry"
+            if awk -v l="$lam" 'BEGIN{exit !(l < 100000000)}'; then echo "::warning::$role has $sol SOL; top it up from the deployer before it runs dry"; fi
           done
       - name: Record the indexer address
         run: |
