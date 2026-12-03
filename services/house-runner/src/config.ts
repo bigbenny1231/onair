@@ -74,9 +74,9 @@ function intIn(v: string | undefined, dflt: number, min: number, max: number, na
  * STOP_DRAIN_MS: how long a stop (SIGTERM from a deploy) waits for the open windows to settle before it shuts down. Kept below the
  * container's stop grace period (deploy/docker-compose.yml: 90 s), so Docker never kills the runner mid-window.
  */
-export const DEFAULT_STOP_DRAIN_MS = 75_000;
+export const DEFAULT_STOP_DRAIN_MS = 70_000;
 export function stopDrainMs(v: string | undefined): number {
-  return intIn(v, DEFAULT_STOP_DRAIN_MS, 1_000, 85_000, "STOP_DRAIN_MS");
+  return intIn(v, DEFAULT_STOP_DRAIN_MS, 1_000, 70_000, "STOP_DRAIN_MS");
 }
 
 function realStreamsOf(v: string | undefined): RunnerConfig["headlineRealStreams"] {

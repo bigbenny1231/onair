@@ -52,9 +52,10 @@ describe("graceful stop: the open windows settle, no new window opens", () => {
     await pending;
   });
 
-  it("STOP_DRAIN_MS defaults to 75 s and must be a sane number of milliseconds", () => {
-    expect(stopDrainMs(undefined)).toBe(75_000);
-    expect(stopDrainMs("80000")).toBe(80_000);
+  it("STOP_DRAIN_MS defaults to 70 s and must be a sane number of milliseconds", () => {
+    expect(stopDrainMs(undefined)).toBe(70_000);
+    expect(stopDrainMs("60000")).toBe(60_000);
+    expect(() => stopDrainMs("80000")).toThrow(/STOP_DRAIN_MS/);
     expect(() => stopDrainMs("soon")).toThrow(/STOP_DRAIN_MS/);
   });
 });

@@ -57,7 +57,7 @@ export default function Portfolio() {
               ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.eligible ? " · eligibility pass active" : ""}`)
               : (mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`)}</p>
             {/* The header balance already counts the app wallet, so an empty balance means no points in either. */}
-            {onChain && mode === "play" && (!w.address || w.balance.play <= 0) && <div className="mt-4"><FreePoints /></div>}
+            {onChain && mode === "play" && w.freePoints !== false && (!w.address || w.balance.play <= 0) && <div className="mt-4"><FreePoints /></div>}
           </div>
           <ModeSwitch />
         </div>

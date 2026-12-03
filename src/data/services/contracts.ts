@@ -347,6 +347,8 @@ export interface WalletState {
   appWallet?: Record<Mode, number>;
   /** Solana mode, Real: wrapped SOL in the owner's own token account (a sale whose unwrap did not go through); Withdraw turns it into SOL. */
   wrappedSol?: number;
+  /** Solana mode: false when a real wallet (not the devnet Play burner) is connected, so the free points button is not offered; unset = not connected yet. */
+  freePoints?: boolean;
 }
 export interface WalletService {
   get(): WalletState;

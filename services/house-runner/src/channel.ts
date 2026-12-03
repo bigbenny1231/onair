@@ -629,9 +629,17 @@ export abstract class HouseChannel<S> {
    */
   private async pauseOnVoidRate(): Promise<void> {
     const now = this.deps.clock.now();
-    const rec = (await this.deps.chain.voidRecord?.(this.name).catch(() => null)) ?? null;
+    // The read runs inside advance(): bounded, so a hung RPC can never stall the tick loop and the heartbeat behind it.
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const rec = (await Promise.race([
+      this.deps.chain.voidRecord?.(this.name).catch(() => null) ?? Promise.resolve(null),
+      new Promise<null>((r) => { t = setTimeout(() => r(null), 5_000); }),
+    ])) ?? null;
+    clearTimeout(t);
     const limitReached = !!rec && popcount(rec.voidBits & ((1 << HOUSE_VOID_WINDOW) - 1)) >= HOUSE_VOID_CAP && rec.lastVoidAt > 0;
-    this.pausedUntil = limitReached ? rec!.lastVoidAt * 1000 + HOUSE_VOID_COOLOFF_MS : now + VOID_RATE_RETRY_MS;
+    // At least a minute ahead: the chain's clock decides the cooloff, and a local clock a few seconds fast would otherwise reopen, get
+    // refused again and void a window every few seconds until the cluster caught up.
+    this.pausedUntil = Math.max(limitReached ? rec!.lastVoidAt * 1000 + HOUSE_VOID_COOLOFF_MS : now + VOID_RATE_RETRY_MS, now + 60_000);
     this.deps.log(`[${this.name}] opening paused: chain void limit (HouseVoidRate) until ${new Date(this.pausedUntil).toISOString()}`);
   }
 

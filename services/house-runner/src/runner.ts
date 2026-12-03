@@ -350,7 +350,10 @@ export class HouseRunner {
       await sleep(100);
     }
     this.log(outcome === "drained" ? "stop: every open window has settled" : `stop: windows still open after ${capMs} ms; stopping anyway`);
-    await this.stop();
+    // stop() still drains the chain lanes: bounded too, so the whole stop stays inside docker's 90 s grace (70 s cap + 10 s).
+    let t: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.stop(), new Promise<void>((r) => { t = setTimeout(r, 10_000); t.unref?.(); })]);
+    clearTimeout(t);
     return outcome;
   }
 

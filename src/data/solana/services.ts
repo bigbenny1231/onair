@@ -131,7 +131,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (!owner) return;
     const md = mode.get();
     const [bal, eligible, ix, board, app, wsol] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500), port.appBalances(owner).catch(() => undefined), port.wrappedSol?.(owner).catch(() => undefined)]);
-    const patch: Partial<WalletState> = { wrappedSol: wsol !== undefined ? ui("real", wsol) : undefined, address: shortAddr(owner), eligible, balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
+    const patch: Partial<WalletState> = { wrappedSol: wsol !== undefined ? ui("real", wsol) : undefined, address: shortAddr(owner), eligible, freePoints: port.walletKind?.() !== "standard", balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
     if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
     if (ix) {
       patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };

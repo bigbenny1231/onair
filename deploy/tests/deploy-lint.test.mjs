@@ -229,7 +229,7 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/calls", "proof-worker:8791"],
   ["POST", "/proof/studio/streams/stop", "proof-worker:8791"],
 ];
-test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 75 s)", () => {
+test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 70 s)", () => {
   const m = /\n  house-runner:[\s\S]*?stop_grace_period: (\d+)s/.exec(compose);
   assert.ok(m, "house-runner sets stop_grace_period");
   assert.ok(Number(m[1]) >= 90, `stop_grace_period ${m[1]}s must be at least 90 s`);

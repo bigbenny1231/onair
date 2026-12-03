@@ -270,7 +270,7 @@ services:
     image: onair/house-runner:local
     restart: unless-stopped
     # A deploy restarts this service with SIGTERM. The runner drains (no new windows; open ones settle) for up to STOP_DRAIN_MS
-    # (75 s by default), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
+    # (70 s by default, then at most 10 s to close), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
     stop_grace_period: 90s
     environment:
       # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.

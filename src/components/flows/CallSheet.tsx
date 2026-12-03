@@ -89,7 +89,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
       </div>
       <div className="mt-5">
         {/* On chain in Play, a short balance gets the free refill here: the header balance is hidden on phones. Real mode keeps the disabled hold. */}
-        {insufficient && onChain && mode === "play" && call.status === "open" ? (
+        {insufficient && onChain && mode === "play" && w.freePoints !== false && call.status === "open" ? (
           <Button variant="primary" size="xl" className="w-full" disabled={getting} onClick={async () => { setGetting(true); try { await getFreePoints(toast); } finally { setGetting(false); } }}>
             {getting ? "Getting points…" : "Get 1,000 free points"}
           </Button>
@@ -98,7 +98,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
             {call.status !== "open" ? "Call is locked" : insufficient ? "Not enough balance" : `Hold to call ${side} · ${money(amt, mode)}`}
           </HoldButton>
         )}
-        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}<span>Press Enter to confirm</span></div>
+        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}{!insufficient && <span>Press Enter to confirm</span>}</div>
       </div>
     </div>
   );
