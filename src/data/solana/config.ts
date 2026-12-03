@@ -22,7 +22,7 @@ export interface SolanaConfig {
   /** True when the cluster was set (VITE_CLUSTER or an override) rather than defaulted. Only an explicit localnet trusts local test keys. */
   clusterExplicit: boolean;
   indexerUrl?: string; relayUrl?: string;
-  /** The house runner's public base (its /watch and /status): VITE_LIVE_URL, else <relay origin>/live. */
+  /** The house runner's public base (its /status): VITE_LIVE_URL, else <relay origin>/live. */
   liveUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;

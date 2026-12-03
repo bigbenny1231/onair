@@ -31,7 +31,7 @@ export interface HouseDeps {
   /** Kept for callers that still pass the in-browser sim; it is never used on chain. */
   base?: HouseService;
   relayUrl?: string;
-  /** The house runner's base (GET /watch?channel=, GET /status). */
+  /** The house runner's base (GET /status). */
   liveUrl?: string;
   port: ChainPort;
   indexer: Indexer;
@@ -82,7 +82,7 @@ export function solanaHouse(d: HouseDeps): HouseService {
     return p;
   };
 
-  // The runner pauses a channel nobody watches: tell it someone does (about every 60 s, and once on open), and read why a channel has no call.
+  // The runner pauses a channel nobody watches (its demand gate sees the relay and the feed socket); the page only reads why a channel has no call.
   const note = new Map<string, string | undefined>();
   const live = d.liveUrl?.replace(/\/$/, "");
   const safeFetch = async (u: string) => { try { return await f(u); } catch { return undefined; } };
@@ -102,15 +102,11 @@ export function solanaHouse(d: HouseDeps): HouseService {
       const ch = CHANNEL_OF[streamId];
       if (!live || !ch) return () => undefined;
       let on = true;
-      const ping = async () => {
-        if (!on || (typeof document !== "undefined" && document.hidden)) return;
-        await safeFetch(`${live}/watch?channel=${encodeURIComponent(ch)}`);
-        await readStatus(ch);
-      };
-      void ping();
-      const t = setInterval(() => void ping(), 60_000);
-      // Until the first call opens the status is read faster, so "starting up" clears as soon as it is true.
-      const quick = setInterval(() => { if (note.get(ch)) void readStatus(ch); }, 8_000);
+      const read = async () => { if (on && !(typeof document !== "undefined" && document.hidden)) await readStatus(ch); };
+      void read();
+      // 60 s normally; 8 s while a "starting up" / "topped up" note shows, so it clears as soon as it is true.
+      const t = setInterval(() => void read(), 60_000);
+      const quick = setInterval(() => { if (note.get(ch)) void read(); }, 8_000);
       return () => { on = false; clearInterval(t); clearInterval(quick); };
     },
     note(streamId) { const ch = CHANNEL_OF[streamId]; return ch ? note.get(ch) : undefined; },

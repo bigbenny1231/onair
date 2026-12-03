@@ -3,7 +3,7 @@ import { solanaHouse } from "./house";
 
 afterEach(() => vi.useRealTimers());
 describe("house watch", () => {
-  it("pings /watch on open and every 60 s, and turns the runner's status into a note", async () => {
+  it("reads /status on open and every 60 s (never /watch), and turns the status into a note", async () => {
     vi.useFakeTimers();
     const urls: string[] = [];
     const f = (async (u: string) => {
@@ -14,10 +14,11 @@ describe("house watch", () => {
     const h = solanaHouse({ liveUrl: "https://x/live/", port: {} as never, indexer: {} as never, cluster: "devnet", resolve: () => undefined, fetch: f });
     const stop = h.watch!("hilo");
     await vi.advanceTimersByTimeAsync(10);
-    expect(urls[0]).toBe("https://x/live/watch?channel=hilo");
+    expect(urls[0]).toBe("https://x/live/status");
     expect(h.note!("hilo")).toBe("Starting up, first call in a few seconds");
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(urls.filter((u) => u.includes("/watch")).length).toBe(2);
+    expect(urls.filter((u) => u.endsWith("/status")).length).toBeGreaterThanOrEqual(2);
+    expect(urls.some((u) => u.includes("/watch"))).toBe(false);
     stop();
     const stop2 = h.watch!("botball"); await vi.advanceTimersByTimeAsync(10); stop2();
     expect(h.note!("botball")).toBe("Paused: house wallet is being topped up");

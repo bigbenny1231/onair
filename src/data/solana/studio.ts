@@ -279,7 +279,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     return false;
   }
   const metaOf = (p: CreatorProfile) => ({ name: p.name, handle: p.handle, ...(p.avatar && /^[A-Za-z0-9_-]{1,32}$/.test(p.avatar) ? { avatar: p.avatar } : {}) });
-  const streamMetaOf = (p: CreatorProfile) => ({ slug: streamIdFor(p.handle), title: `${p.name} live`, category: streamCategory(p.kind) });
+  const streamMetaOf = (p: CreatorProfile) => ({ slug: streamIdFor(p.handle), title: `${p.name} live`.slice(0, 60), category: streamCategory(p.kind) });
   /** The creator row and the stream row (when the stream exists) for the saved profile. `strict` lets a taken handle throw (a profile save). */
   async function syncMeta(strict: boolean, force = false) {
     const p = st.profile; const owner = port.owner();
