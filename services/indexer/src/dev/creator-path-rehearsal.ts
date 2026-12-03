@@ -37,7 +37,7 @@ async function mustFail(what: string, re: RegExp, f: () => Promise<unknown>) {
   try { await f(); } catch (e) {
     const t = `${(e as Error).message} ${(e as { logs?: string[] }).logs?.join(" ") ?? ""}`;
     if (re.test(t)) { ok(`${what} fails as expected`); return; }
-    fail(`${what} failed with an unexpected error: ${t.slice(0, 300)}`);
+    fail(`${what} failed with an unexpected error: ${t.length > 900 ? `${t.slice(0, 300)} ... ${t.slice(-600)}` : t}`);
   }
   fail(`${what} should have failed`);
 }
