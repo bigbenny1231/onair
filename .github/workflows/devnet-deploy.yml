@@ -42,12 +42,28 @@ jobs:
       - name: Check program IDs match devnet/pubkeys.json
         # declare_id!, Anchor.toml [programs.devnet] and every hard-coded cross-program id.
         run: scripts/chain/check-ids.sh devnet/pubkeys.json
-      - name: Build programs
+      - name: Build programs (the older format, only to spot programs whose code did not change)
+        # devnet holds the programs as the pinned image builds them (SBPF v0). A program whose v0 build still matches the chain has
+        # no code change, so it is not upgraded (no buffer rent, no fees); every other program is upgraded with the v3 build below.
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD":/w -w /w "$IMAGE" bash -lc './scripts/chain/build.sh'
+          docker run --rm -v "$PWD":/w -w /w -e SBF_OUT=target/deploy-v0 "$IMAGE" bash -lc './scripts/chain/build.sh'
           # The container builds as root; hand target/ back to the runner user (run 1 failed every test on "Permission denied").
           sudo chown -R "$(id -u):$(id -g)" target
+          ( cd target/deploy-v0 && sha256sum *.so > so.sha256 && cat so.sha256 )
+      - name: Build programs (SBPF v3, what is deployed)
+        # SIMD-0500 is active on devnet: a deploy or upgrade of an SBPF v0, v1 or v2 binary fails on chain with "invalid account data
+        # for instruction" (run of Dec 3). cargo-build-sbf 4.6.0 with platform-tools v1.58 builds SBPF v3 and checks the binary itself.
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo install cargo-build-sbf --version 4.6.0 --locked --root "$RUNNER_TEMP/cbs"
+          SBF="$RUNNER_TEMP/cbs/bin/cargo-build-sbf --arch v3 --tools-version v1.58" scripts/chain/build.sh
+          for p in $PROGRAMS; do
+            f=$(readelf -h "target/deploy/$p.so" | awk '/Flags:/{sub(",$","",$2); print $2}')
+            [ "$f" = "0x3" ] || { echo "::error::$p.so is not SBPF v3 (ELF flags $f)"; exit 1; }
+          done
+          echo "all programs are SBPF v3"
           ls -l target/deploy/*.so
           ( cd target/deploy && sha256sum *.so ) | tee "$RUNNER_TEMP/so.sha256"
           cp "$RUNNER_TEMP/so.sha256" target/deploy/so.sha256
@@ -58,6 +74,8 @@ jobs:
           path: |
             target/deploy/*.so
             target/deploy/so.sha256
+            target/deploy-v0/*.so
+            target/deploy-v0/so.sha256
           if-no-files-found: error
           retention-days: 7
       - name: Run every program test before deploying
@@ -65,7 +83,6 @@ jobs:
         # No key exists in this job.
         run: |
           set -euo pipefail
-          rustup toolchain install stable --profile minimal && rustup default stable
           NO_BUILD= scripts/chain/test-all.sh
           # The tests must not have changed the binaries that were saved.
           ( cd target/deploy && sha256sum -c --quiet so.sha256 )
@@ -93,11 +110,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: onair-programs
-          path: target/deploy
+          path: target
       - name: Check the binaries and program IDs
         run: |
           set -euo pipefail
           ( cd target/deploy && sha256sum -c --quiet so.sha256 )
+          ( cd target/deploy-v0 && sha256sum -c --quiet so.sha256 )
           scripts/chain/check-ids.sh devnet/pubkeys.json
           ls -l target/deploy/*.so
       - name: Preflight, devnet RPC (fails in seconds, before any key is decrypted)
@@ -160,95 +178,11 @@ jobs:
             exit 1
           fi
           echo "test transaction confirmed"
+      - name: Install the Agave CLI that deploys (pinned release, sha256 checked)
+        run: scripts/ci/install-agave.sh "$RUNNER_TEMP/agave"
       - name: Deploy or upgrade
-        run: |
-          set -euo pipefail
-          sol() { docker run --rm --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
-          # A failed upload must not leave its buffer rent locked: close leftover buffers on any exit.
-          trap 'sol program close --buffers --bypass-warning >/dev/null 2>&1 || true' EXIT
-          rent() { echo $(( (128 + $1) * 6960 )); }
-          # One upload, resumable: each program has its own buffer keypair, so a retry with the same buffer writes only the chunks
-          # still missing. Attempts alternate between sending straight to the validators (TPU) and through the RPC (--use-rpc), each
-          # capped at 20 minutes, so a stall costs one attempt, not the run (run 3 spent 58 min on one --use-rpc upload, then failed).
-          onchain_matches() { # program: true when the program on chain holds exactly target/deploy/<program>.so
-            local p=$1 id size want
-            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json); size=$(stat -c %s "target/deploy/$p.so"); want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
-            rm -f "target/onchain-$p.so"
-            sol program dump "$id" "target/onchain-$p.so" >/dev/null 2>&1 && [ "$(stat -c %s "target/onchain-$p.so")" -ge "$size" ] \
-              && [ "$(head -c "$size" "target/onchain-$p.so" | sha256sum | cut -d' ' -f1)" = "$want" ]
-          }
-          exists() { # program id: 0 if a program account is there; asks up to 3 times so one RPC hiccup is not read as "not deployed"
-            local i out
-            for i in 1 2 3; do
-              sol program show "$1" >/dev/null 2>&1 && return 0
-              out=$(sol account "$1" 2>&1 || true)  # captured first: under pipefail a failing `sol | grep` would hide grep's match
-              printf '%s' "$out" | grep -qiE "not ?found" && return 1
-              sleep 5
-            done
-            return 1
-          }
-          upload() { # program, extra deploy args...
-            local p=$1; shift
-            local buf="$RUNNER_TEMP/k/buffer-$p.json"
-            [ -f "$buf" ] || docker run --rm -v "$RUNNER_TEMP/k:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force -o "/k/buffer-$p.json" >/dev/null
-            local a mode name
-            for a in 1 2 3 4 5 6; do
-              if [ "$a" -gt 1 ] && onchain_matches "$p"; then echo "== $p is on chain with this build (the last attempt landed)"; return 0; fi
-              if [ $((a % 2)) -eq 1 ]; then mode=""; else mode="--use-rpc"; fi
-              name="deploy-$p-$a"
-              echo "== $p attempt $a ${mode:-(TPU)}"
-              if timeout -k 20s 20m docker run --rm --name "$name" --network host -v "$RUNNER_TEMP/k:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
-                   solana --url "$RPC" --keypair /k/deployer.json program deploy "target/deploy/$p.so" --program-id "/k/$p.json" \
-                   --buffer "/k/buffer-$p.json" --upgrade-authority /k/deployer.json --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
-                return 0
-              fi
-              docker rm -f "$name" >/dev/null 2>&1 || true
-              echo "::warning::$p attempt $a did not finish; resuming with the same buffer"
-              sleep 10
-            done
-            return 1
-          }
-          echo "{" > devnet/deployed.json; first=1; partial=""; failed=""
-          for p in $PROGRAMS; do
-            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
-            size=$(stat -c %s "target/deploy/$p.so")
-            want=$(sha256sum "target/deploy/$p.so" | cut -d' ' -f1)
-            ok=1
-            if exists "$id"; then
-              # Same bytes already on chain (a re-run after a partial batch): skip, no buffer, no fees.
-              if onchain_matches "$p"; then
-                echo "== $p ($id) already deployed with this build, skipped"
-              else
-                cur=$(sol program show "$id" --output json | jq -r .dataLen)
-                case "$cur" in ''|*[!0-9]*) echo "::error::could not read the data length of $p"; exit 1;; esac
-                if [ "$size" -gt "$cur" ]; then echo "== extending $p by $((size - cur)) bytes"; sol program extend "$id" $((size - cur)); fi
-                echo "== upgrading $p ($id)"
-                upload "$p" || ok=0
-              fi
-            else
-              maxlen=$((size * HEADROOM_PCT / 100))
-              # Program + ProgramData rent stays locked; the upload buffer is refunded after; 0.05 SOL covers the upload fees.
-              need=$(( $(rent $((45 + maxlen))) + $(rent 36) + $(rent $((37 + size))) + 50000000 ))
-              have=$(sol balance --lamports | awk '{print $1}')
-              case "$have" in ''|*[!0-9]*) echo "::error::could not read the deployer balance"; exit 1;; esac
-              if [ "$have" -lt "$need" ]; then
-                partial="$partial $p"
-                echo "::warning::Skipped $p for now: the deployer has $(awk "BEGIN{printf \"%.2f\", $have/1e9}") SOL and $p needs about $(awk "BEGIN{printf \"%.2f\", $need/1e9}") SOL at once. Add devnet SOL and run devnet-deploy again: it skips what is already on chain."
-                continue
-              fi
-              echo "== deploying $p ($id)"
-              upload "$p" --max-len "$maxlen" || ok=0
-            fi
-            if [ $ok -eq 0 ]; then failed="$failed $p"; echo "::error::$p did not deploy after 6 attempts"; continue; fi
-            [ $first -eq 1 ] || echo "," >> devnet/deployed.json
-            printf '  "%s": {"id": "%s", "sha256": "%s"}' "$p" "$id" "$want" >> devnet/deployed.json
-            first=0
-          done
-          printf '\n}\n' >> devnet/deployed.json
-          sol program close --buffers --bypass-warning >/dev/null 2>&1 || true
-          echo "deployer balance after: $(sol balance)"
-          if [ -n "$partial" ]; then echo "### Partial deploy: not yet deployed for lack of SOL:$partial. Fund the deployer and run devnet-deploy again." >> "$GITHUB_STEP_SUMMARY"; fi
-          if [ -n "$failed" ]; then echo "### Upload failed for:$failed. Use Re-run failed jobs: it skips what is already on chain." >> "$GITHUB_STEP_SUMMARY"; echo "deployed_ok=0" >> "$GITHUB_ENV"; fi
+        # scripts/chain/deploy-programs.sh: the same script devnet-rehearsal runs against a local validator that enforces SIMD-0500.
+        run: SOLANA_BIN="$RUNNER_TEMP/agave/solana-release/bin" KDIR="$RUNNER_TEMP/k" scripts/chain/deploy-programs.sh
       - name: Shred keys
         if: always()
         run: |

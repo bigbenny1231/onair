@@ -7,6 +7,11 @@ name: devnet-rehearsal
 #   4. the house runner on chain, then the creator path (services/indexer/src/dev/creator-path-rehearsal.ts): two fresh creator wallets claim points,
 #      register with the proof worker's derived feed key, post a 1,000 pt play bond, go live and launch a Show Coin (only the screening
 #      attestation is stubbed, with the setup run's throwaway screening key: no gateway, no API key, no secrets).
+#   0. before 3 and 4: the programs are built exactly as devnet-deploy builds them and upgraded on that validator by the same script
+#      devnet-deploy runs (scripts/chain/deploy-programs.sh). The validator is Agave 4.4.1, which refuses older-format (SBPF v0-v2)
+#      deploys and upgrades like devnet does since SIMD-0500 (checked here: an older-format upgrade must fail). Programs whose code
+#      did not change stay as they are on devnet; changed ones are upgraded in SBPF v3. It also fails when the devnet deployer's
+#      balance would not cover that upgrade.
 # A pass means the setup run's account creation works against devnet's programs; only devnet's own state (SOL, RPC) can still differ.
 on:
   workflow_dispatch:
@@ -27,6 +32,12 @@ on:
       - deploy/indexer/stage-keys.mjs
       - devnet/pubkeys.json
       - .github/workflows/devnet-rehearsal.yml
+      - .github/workflows/devnet-deploy.yml
+      - programs/**
+      - crates/**
+      - scripts/chain/build.sh
+      - scripts/chain/deploy-programs.sh
+      - scripts/ci/install-agave.sh
 permissions:
   contents: read
 concurrency:
@@ -40,9 +51,29 @@ env:
 jobs:
   rehearse:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 110
     steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h /
       - uses: actions/checkout@v4
+      - name: Build the programs as devnet-deploy does (older format to compare, SBPF v3 to deploy)
+        run: |
+          set -euo pipefail
+          docker pull -q "$IMAGE" >/dev/null
+          docker run --rm -v "$PWD":/w -w /w -e SBF_OUT=target/deploy-v0 "$IMAGE" bash -lc './scripts/chain/build.sh'
+          sudo chown -R "$(id -u):$(id -g)" target
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo install cargo-build-sbf --version 4.6.0 --locked --root "$RUNNER_TEMP/cbs"
+          SBF="$RUNNER_TEMP/cbs/bin/cargo-build-sbf --arch v3 --tools-version v1.58" scripts/chain/build.sh
+          for p in $PROGRAMS; do
+            f=$(readelf -h "target/deploy/$p.so" | awk '/Flags:/{sub(",$","",$2); print $2}')
+            [ "$f" = "0x3" ] || { echo "::error::$p.so is not SBPF v3 (ELF flags $f)"; exit 1; }
+          done
+          ls -l target/deploy/*.so target/deploy-v0/*.so
+      - name: Install the Agave release (validator and the CLI devnet-deploy deploys with)
+        run: scripts/ci/install-agave.sh "$RUNNER_TEMP/agave"
       - uses: actions/setup-node@v4
         with:
           node-version: 22.18.0
@@ -67,16 +98,60 @@ jobs:
           set -euo pipefail
           admin=$(docker run --rm -v "$RUNNER_TEMP:/t" -e HOME=/tmp "$IMAGE" solana-keygen pubkey /t/admin.json)
           args=""
-          for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) /so/$p.so $admin"; done
-          # Agave's accounts-db needs io_uring, which Docker's default seccomp profile blocks.
-          docker run -d --rm --name rehearsal-validator --security-opt seccomp=unconfined --network host -v "$RUNNER_TEMP/so:/so:ro" "$IMAGE" \
-            bash -lc "solana-test-validator --reset --quiet --ledger /tmp/ledger --rpc-port 8899 --mint $admin --bpf-program $DBC /so/dynamic_bonding_curve.so $args"
+          for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) $RUNNER_TEMP/so/$p.so $admin"; done
+          # --clone-feature-set: devnet's own feature set (SIMD-0500 included), so the programs run and upgrade here as they do on devnet.
+          # shellcheck disable=SC2086
+          nohup "$RUNNER_TEMP/agave/solana-release/bin/solana-test-validator" --reset --quiet --ledger "$RUNNER_TEMP/ledger" --rpc-port 8899 --mint "$admin" \
+            --url "$RPC" --clone-feature-set --bpf-program "$DBC" "$RUNNER_TEMP/so/dynamic_bonding_curve.so" $args > "$RUNNER_TEMP/validator.log" 2>&1 &
           for i in $(seq 1 90); do
             h=$(curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' http://127.0.0.1:8899 | jq -r '.result // 0' 2>/dev/null || echo 0)
             [ "${h:-0}" -gt 2 ] && { echo "validator up at block $h"; exit 0; }
             sleep 2
           done
-          docker logs rehearsal-validator | tail -50; echo "::error::local validator did not start"; exit 1
+          tail -50 "$RUNNER_TEMP/validator.log"; echo "::error::local validator did not start"; exit 1
+      - name: Upgrade the programs on it with devnet-deploy's own script
+        run: |
+          set -euo pipefail
+          sol() { local u=$1; shift; docker run --rm --network host -v "$RUNNER_TEMP:/t" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$u" --keypair /t/admin.json "$@"; }
+          L=http://127.0.0.1:8899
+          "$RUNNER_TEMP/agave/solana-release/bin/solana" --url "$L" feature status B8JJXCy5amZyWG9r7EnUYLwzXSXTxG7GZ1qZ1qggo83g || true
+          calls=$(jq -r .onair_calls devnet/pubkeys.json)
+          # 1. Like devnet: an older-format upgrade must be refused (sent with the image's older CLI, which does not check the format first).
+          if out=$(sol "$L" program deploy target/deploy-v0/onair_calls.so --program-id "$calls" --upgrade-authority /t/admin.json 2>&1); then
+            echo "$out"; echo "::error::this validator took an SBPF v0 upgrade, so it does not rehearse devnet (SIMD-0500)"; exit 1
+          fi
+          echo "$out" | tail -3
+          echo "$out" | grep -q "invalid account data" || { echo "::error::the older-format upgrade failed for another reason than devnet's"; exit 1; }
+          sol "$L" program close --buffers --bypass-warning >/dev/null 2>&1 || true
+          echo "an older-format upgrade is refused here, as on devnet"
+          # 2. The deploy, step for step (the throwaway admin is the deployer and upgrade authority, as in the setup steps below).
+          mkdir -p "$RUNNER_TEMP/kr" && cp "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/kr/deployer.json"
+          RPC=$L SOLANA_BIN="$RUNNER_TEMP/agave/solana-release/bin" KDIR="$RUNNER_TEMP/kr" OUT_JSON="$RUNNER_TEMP/deployed.json" STRICT=1 scripts/chain/deploy-programs.sh
+          cat "$RUNNER_TEMP/deployed.json"
+          # 3. What is on chain now: every program either the new v3 build (changed code) or exactly what devnet runs (unchanged).
+          upgraded=""
+          for p in $PROGRAMS; do
+            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json); sol "$L" program dump "$id" "/t/after-$p.so" >/dev/null
+            n=$(stat -c %s "target/deploy/$p.so")
+            if [ "$(head -c "$n" "$RUNNER_TEMP/after-$p.so" | sha256sum | cut -d' ' -f1)" = "$(sha256sum < "target/deploy/$p.so" | cut -d' ' -f1)" ]; then upgraded="$upgraded $p"
+            elif cmp -s "$RUNNER_TEMP/after-$p.so" "$RUNNER_TEMP/so/$p.so"; then :
+            else echo "::error::$p on chain is neither the new build nor what devnet runs"; exit 1; fi
+          done
+          echo "upgraded to SBPF v3:${upgraded:- none}"
+          echo "UPGRADED=$upgraded" >> "$GITHUB_ENV"
+          # 4. Would devnet's deployer cover the same upgrades now? (public balance and program sizes, read only)
+          dep=$(jq -r .deployer devnet/pubkeys.json)
+          have=$(sol "$RPC" balance "$dep" --lamports | awk '{print $1}')
+          need=0
+          for p in $upgraded; do
+            id=$(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json)
+            cur=$(sol "$RPC" program show "$id" --output json | jq -r .dataLen); size=$(stat -c %s "target/deploy/$p.so")
+            grow=0; [ "$size" -gt "$cur" ] && grow=$((size - cur))
+            n=$(( (128 + 37 + size) * 6960 + grow * 6960 + 50000000 )); [ "$n" -gt "$need" ] && need=$n
+            echo "$p: devnet size $cur, new size $size, needs about $(awk "BEGIN{printf \"%.2f\", $n/1e9}") SOL at once"
+          done
+          echo "devnet deployer has $(awk "BEGIN{printf \"%.2f\", $have/1e9}") SOL"
+          [ "$have" -ge "$need" ] || { echo "::error::devnet's deployer has too little SOL for this upgrade; add devnet SOL first"; exit 1; }
       - name: Run the setup (bootstrap-devnet.ts) twice against it
         working-directory: services/indexer
         run: |
@@ -123,6 +198,13 @@ jobs:
           echo "---- last log lines"; tail -40 "$RUNNER_TEMP/house.log" || true
           [ "$ok" = 1 ] || { echo "::error::the house runner played no window on chain in 5 minutes (see the chain lines above)"; exit 1; }
           echo "house runner: windows open and play on chain"
+          # Calls must stay open 20 s on chain (onair_calls lock_at - opened_at), the window the runner and the app expect.
+          call=$(grep -oE "open [a-z-]+ #[0-9]+ -> call [1-9A-HJ-NP-Za-km-z]+" "$RUNNER_TEMP/house.log" | head -1 | awk '{print $NF}')
+          [ -n "$call" ] || { echo "::error::no opened call in the house log"; exit 1; }
+          d=$(curl -s -X POST -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getAccountInfo\",\"params\":[\"$call\",{\"encoding\":\"base64\"}]}" http://127.0.0.1:8899 \
+            | jq -r '.result.value.data[0]' | python3 -c "import sys,base64,struct;b=base64.b64decode(sys.stdin.read());o,l=struct.unpack_from('<qq',b,81);print(l-o)")
+          echo "call $call: open for $d s"
+          [ "$d" = "20" ] || { echo "::error::calls stay open $d s on chain, not 20 s"; exit 1; }
       - name: "Creator path against it (two fresh creators, derived feed keys, bond, stream, Show Coin)"
         run: |
           set -euo pipefail
@@ -133,10 +215,10 @@ jobs:
           node src/dev/creator-path-rehearsal.ts
       - name: Validator log on failure
         if: failure()
-        run: docker logs rehearsal-validator 2>&1 | tail -80 || true
+        run: tail -80 "$RUNNER_TEMP/validator.log" || true
       - name: Clean up
         if: always()
         run: |
-          docker rm -f rehearsal-validator >/dev/null 2>&1 || true
+          pkill -f solana-test-validator || true
           pkill -f "node src/main.ts" || true
-          rm -rf "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys" "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/so"
+          rm -rf "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys" "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/kr" "$RUNNER_TEMP/so"
