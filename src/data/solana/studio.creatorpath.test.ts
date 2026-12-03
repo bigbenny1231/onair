@@ -86,7 +86,7 @@ describe("creator meta (POST /v1/creator-meta)", () => {
     expect(r.posted.filter((b) => b.kind === "creator")).toHaveLength(1);
   });
   it("brings the profile back from the indexer when this browser has none", async () => {
-    const r = rig({ indexer: (u) => (u.endsWith(`/v1/creators/${CREATOR_PDA}`) ? { status: 200, body: { authority: OWNER, name: "Night Market", handle: "nightmkt" } } : u.includes("/v1/streams/") ? { status: 200, body: { category: "Game Shows" } } : undefined) });
+    const r = rig({ indexer: (u) => (u.endsWith(`/v1/creators/${CREATOR_PDA}`) ? { status: 200, body: { authority: OWNER, name: "Night Market", handle: "@nightmkt" } } : u.includes("/v1/streams/") ? { status: 200, body: { category: "Game Shows" } } : undefined) });
     r.studio.subscribe(() => undefined);
     await new Promise((x) => setTimeout(x, 30));
     expect(r.studio.profile()).toMatchObject({ handle: "nightmkt", name: "Night Market", kind: "Game show" });

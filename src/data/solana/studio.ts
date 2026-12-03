@@ -314,6 +314,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (!r.ok) return;
       const j = (await r.json().catch(() => ({}))) as { authority?: string; name?: string; handle?: string; avatar?: string };
       hydrated.set(owner, 0);
+      // the indexer shows a handle with a leading "@"; the profile keeps it bare
+      if (typeof j.handle === "string") j.handle = j.handle.replace(/^@/, "");
       if (j.authority !== owner || typeof j.handle !== "string" || !HANDLE_RE.test(j.handle) || typeof j.name !== "string" || j.name.trim().length < 2) return;
       if (port.owner() !== owner || st.profile) return;
       let kind: CreatorKind = "IRL";
