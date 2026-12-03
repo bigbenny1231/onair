@@ -115,7 +115,9 @@ jobs:
           set -euo pipefail
           umask 077
           keeper_target="${KEEPER_TARGET_SOL:-5}"
-          case "$keeper_target" in ''|*[!0-9.]*) echo "::warning::KEEPER_TARGET_SOL '$keeper_target' is not a number; using 5"; keeper_target=5;; esac
+          if ! printf '%s' "$keeper_target" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || ! awk -v t="$keeper_target" 'BEGIN{exit !(t > 0 && t <= 10)}'; then
+            echo "::error::KEEPER_TARGET_SOL must be a number above 0 and at most 10 (got '$keeper_target'); nothing was sent"; exit 1
+          fi
           faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
           [ -n "$faucet" ] || { echo "::error::the setup script did not report the faucet address"; exit 1; }
           mkdir -m 700 "$RUNNER_TEMP/dk"

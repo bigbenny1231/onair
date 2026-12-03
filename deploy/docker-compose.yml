@@ -32,7 +32,7 @@ services:
       RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
       RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
       RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
-      RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-30}
+      RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-300}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -280,6 +280,8 @@ services:
       HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
       # Bearer token of POST /viewers: the relay's heartbeat with the browsers watching each channel. Empty: only direct internal calls are accepted.
       HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_STAGGER_MS: ${HOUSE_STAGGER_MS:-}
+      HOUSE_SETTLE_PRIORITY_FEE: ${HOUSE_SETTLE_PRIORITY_FEE:-}
       HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
       HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
@@ -351,7 +353,7 @@ services:
       INDEXER_RL_BOARD: ${INDEXER_RL_BOARD:-300}
       INDEXER_RL_EVENTS: ${INDEXER_RL_EVENTS:-600}
       INDEXER_RL_READS: ${INDEXER_RL_READS:-3000}
-      INDEXER_RL_CREATOR_META: ${INDEXER_RL_CREATOR_META:-60}
+      INDEXER_RL_CREATOR_META: ${INDEXER_RL_CREATOR_META:-600}
       HOST: 0.0.0.0
       PORT: "8080"
     networks: [internal, egress]

@@ -249,9 +249,12 @@ test("the viewer heartbeat: the relay and the house runner share HOUSE_VIEWERS_T
   assert.match(relay, /HOUSE_HTTP_URL: http:\/\/house-runner:8090/);
   for (const [name, text] of [["docker-compose.yml", compose], ["compose.box.yml", box]]) {
     assert.match(text, /HOUSE_VIEWERS_TOKEN: \$\{HOUSE_VIEWERS_TOKEN:-\}/, `${name}: the token reaches the house runner`);
+    assert.match(text, /HOUSE_STAGGER_MS: \$\{HOUSE_STAGGER_MS:-\}/);
+    assert.match(text, /HOUSE_SETTLE_PRIORITY_FEE: \$\{HOUSE_SETTLE_PRIORITY_FEE:-\}/);
     assert.match(text, /HOUSE_KEEPER_MIN_LAMPORTS: \$\{HOUSE_KEEPER_MIN_LAMPORTS:-\}/);
     assert.match(text, /HOUSE_BUNDLE_RETENTION_HOURS: \$\{HOUSE_BUNDLE_RETENTION_HOURS:-\}/);
   }
+  assert.match(envExample, /^HOUSE_VIEWERS_TOKEN=$/m);
   assert.match(box, /relay:\n    environment:\n      HOUSE_VIEWERS_TOKEN/);
   const sh = read("deploy/indexer/remote-setup.sh");
   assert.match(sh, /grep -q '\^HOUSE_VIEWERS_TOKEN=' "\$SECRETS" \|\| echo "HOUSE_VIEWERS_TOKEN=\$\(openssl rand -hex 32\)" >> "\$SECRETS"/);
@@ -266,11 +269,11 @@ test("Caddy: POST /api/v1/creator-meta has its own tight zone and body cap; /stu
   const cm = /@creatormeta \{[\s\S]*?\n\t\}\n\thandle @creatormeta \{([\s\S]*?)\n\t\}/.exec(caddy);
   assert.ok(cm, "creator-meta matcher and handle");
   assert.match(cm[1], /zone creatormeta/);
-  assert.match(cm[1], /RL_CREATOR_META_EVENTS:30/);
+  assert.match(cm[1], /RL_CREATOR_META_EVENTS:300/);
   assert.match(cm[1], /max_size 8KB/);
   assert.match(cm[1], /uri strip_prefix \/api/);
-  assert.match(compose, /RL_CREATOR_META_EVENTS: \$\{RL_CREATOR_META_EVENTS:-30\}/);
-  assert.match(envExample, /^RL_CREATOR_META_EVENTS=30$/m);
+  assert.match(compose, /RL_CREATOR_META_EVENTS: \$\{RL_CREATOR_META_EVENTS:-300\}/);
+  assert.match(envExample, /^RL_CREATOR_META_EVENTS=300$/m);
   assert.ok(caddy.indexOf("handle @creatormeta") < caddy.indexOf("handle_path /api/*"), "the creator-meta handle comes before the /api read handle");
   const zones = [...caddy.matchAll(/zone (\w+)/g)].map((m) => m[1]);
   assert.equal(new Set(zones).size, zones.length, "no two routes share a rate-limit zone");

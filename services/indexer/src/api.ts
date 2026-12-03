@@ -552,7 +552,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // A creator names their own stream, Show Coin and profile. Signed by the wallet that owns the account on chain; the chain, not
   // the body, says who that is. First claim wins for a slug, symbol or handle. Writes the same offchain_meta rows the admin path
   // writes, so the catalog and the views list it.
-  const creatorMetaByIp = new RateLimit(o.creatorMetaPerMin ?? 60, 60_000);
+  const creatorMetaByIp = new RateLimit(o.creatorMetaPerMin ?? 600, 60_000);
   const creatorMetaByWallet = new RateLimit(20, 60_000);
   const metaSigSeen = new Map<string, number>();
   route("POST", "/v1/creator-meta", async (_p, _q, req) => {
@@ -591,6 +591,12 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       if (st.data.is_house === true || st.data.is_house === "true") throw new HttpError(403, "house channels are named by the operator");
       if (authority !== st.data.authority && authority !== st.data.operator) throw new HttpError(403, "only the stream's authority or operator may name it");
       creatorOf = String(st.data.creator);
+      // A "me-" slug belongs to the creator whose handle it spells: it must be "me-" + the handle this authority's profile already holds, so the
+      // profile is published first and nobody can squat another creator's me-<handle> before they arrive.
+      if (typeof doc.slug === "string" && doc.slug.startsWith("me-")) {
+        const handle = (await o.db.meta("creator", [creatorOf])).get(creatorOf)?.handle;
+        if (typeof handle !== "string" || doc.slug !== `me-${handle}`) throw new HttpError(403, "a me- slug must be me- plus your own handle (publish your profile first)");
+      }
       // One creator's play and real stream share a slug (the catalog pairs them); nobody else may take it.
       exempt = async (holder) => { const h = await o.db.account(holder); return !!h && h.name === "Stream" && String(h.data.creator) === creatorOf && String(h.data.mode) !== String(st.data.mode); };
     } else if (kind === "coin") {

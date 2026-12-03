@@ -44,6 +44,9 @@ const db = {
     const m = /data->>'(\w+)' = \$2/.exec(where);
     return rows.filter((r) => r.name === name && (!m || String(r.data[m[1]!]) === String(params[0])));
   },
+  async meta(kind: string, ids?: string[]) {
+    return new Map([...store].filter(([k]) => k.startsWith(`${kind}:`) && (!ids || ids.includes(k.slice(kind.length + 1)))).map(([k, v]) => [k.slice(kind.length + 1), v]));
+  },
   async claimMeta(kind: string, id: string, data: Json, unique: string[], exempt?: (h: string) => Promise<boolean>) {
     for (const f of unique) {
       for (const [k, v] of store) {
@@ -102,6 +105,8 @@ describe("normalizeMeta", () => {
 
 describe("POST /v1/creator-meta", () => {
   it("accepts a valid signature from the stream's authority (and its operator) and stores the meta", async () => {
+    expect((await post(signed(A, "creator", PDA_A, { handle: "ana", name: "Ana" }))).status).toBe(200); // the profile comes first
+    expect((await post(signed(B, "creator", PDA_B, { handle: "ben_1", name: "Ben" }))).status).toBe(200);
     const meta = { slug: "me-ana", title: "Ana plays", category: "Gaming" };
     const r = await post(signed(A, "stream", STREAM_A, meta));
     expect(r.status).toBe(200);
@@ -134,12 +139,15 @@ describe("POST /v1/creator-meta", () => {
   });
 
   it("first claim wins for a slug, a symbol and a handle (409), the same address may update its own", async () => {
-    expect((await post(signed(A, "stream", STREAM_A, { slug: "me-first" }))).status).toBe(200);
-    expect((await post(signed(B, "stream", STREAM_B, { slug: "me-first" }))).status).toBe(409);
-    expect((await post(signed(B, "stream", STREAM_B, { slug: "ME-FIRST" })).then((x) => x.status))).toBe(400); // slugs are lower case
-    expect((await post(signed(A, "stream", STREAM_A, { slug: "me-first", title: "again" }))).status).toBe(200); // own claim, updated
+    expect((await post(signed(A, "stream", STREAM_A, { slug: "me-ana" }))).status).toBe(200);
+    expect((await post(signed(B, "stream", STREAM_B, { slug: "me-ana" }))).status).toBe(403); // not Ben's handle: no squatting
+    expect((await post(signed(B, "stream", STREAM_B, { slug: "ME-ANA" })).then((x) => x.status))).toBe(400); // slugs are lower case
+    expect((await post(signed(A, "stream", STREAM_A, { slug: "me-ana", title: "again" }))).status).toBe(200); // own claim, updated
     // one creator's play and real streams share a slug (the catalog pairs them)
-    expect((await post(signed(A, "stream", STREAM_A_REAL, { slug: "me-first" }))).status).toBe(200);
+    expect((await post(signed(A, "stream", STREAM_A_REAL, { slug: "me-ana" }))).status).toBe(200);
+    // a plain slug that someone holds is a 409
+    expect((await post(signed(A, "stream", STREAM_A, { slug: "plainslug" }))).status).toBe(200);
+    expect((await post(signed(B, "stream", STREAM_B, { slug: "plainslug" }))).status).toBe(409);
     // the house slugs are reserved
     expect((await post(signed(A, "stream", STREAM_A, { slug: "botball" }))).status).toBe(400);
 
@@ -147,9 +155,10 @@ describe("POST /v1/creator-meta", () => {
     expect(store.get(`coin:${MINT_A}`)).toEqual({ sym: "ANA", name: "Ana Coin", pitch: "Hi", hue: "120" });
     expect((await post(signed(A, "coin", COIN_A, { pitch: "By coin account address too" }))).status).toBe(200); // the Coin account resolves to its mint
 
-    expect((await post(signed(A, "creator", PDA_A, { handle: "ana_1", name: "Ana", avatar: "p3" }))).status).toBe(200);
-    expect((await post(signed(B, "creator", PDA_B, { handle: "ANA_1".toLowerCase() }))).status).toBe(409);
-    expect((await post(signed(B, "creator", PDA_B, { handle: "ben_1", name: "Ben" }))).status).toBe(200);
+    expect((await post(signed(A, "creator", PDA_A, { handle: "ana", name: "Ana", avatar: "p3" }))).status).toBe(200);
+    expect((await post(signed(B, "creator", PDA_B, { handle: "ana" }))).status).toBe(409);
+    expect((await post(signed(B, "creator", PDA_B, { handle: "onair" }))).status).toBe(400); // house names are reserved as handles
+    expect((await post(signed(B, "creator", PDA_B, { handle: "hilo" }))).status).toBe(400);
   });
 
   it("answers a repeated signed message with a no-op, and refuses unknown keys and over-long values", async () => {

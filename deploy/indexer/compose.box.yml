@@ -12,6 +12,8 @@ services:
       # Windows open only while someone watches: a channel pauses 5 minutes after its last viewer left and resumes within one window.
       HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
       HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_STAGGER_MS: ${HOUSE_STAGGER_MS:-}
+      HOUSE_SETTLE_PRIORITY_FEE: ${HOUSE_SETTLE_PRIORITY_FEE:-}
       HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
       HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       AI_GATEWAY_URL: ""

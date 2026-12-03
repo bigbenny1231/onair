@@ -29,7 +29,7 @@ export function creatorMetaMessage(kind: string, address: string, meta: unknown,
 export class MetaError extends Error {}
 
 /** Slugs the house channels use: a creator can never claim them, even before the operator seeds their meta. */
-export const RESERVED_SLUGS = new Set(["botball", "engine-room", "hilo", "house"]);
+export const RESERVED_SLUGS = new Set(["botball", "engine-room", "hilo", "house", "onair"]);
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,22}$/; // "me-" + a 3-20 character handle fits
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
@@ -98,6 +98,7 @@ export function normalizeMeta(kind: CreatorMetaKind, meta: unknown): Record<stri
       case "creator.handle": {
         const t = text(v, k, 20);
         if (!HANDLE_RE.test(t)) throw new MetaError("handle must be 3 to 20 characters of a-z, 0-9 or _");
+        if (RESERVED_SLUGS.has(t)) throw new MetaError("that handle is reserved");
         out[k] = t;
         break;
       }

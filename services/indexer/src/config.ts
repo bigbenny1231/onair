@@ -66,7 +66,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     followsPublic: env.INDEXER_FOLLOWS_PUBLIC === "true",
     followSessionTtlS: Number(env.INDEXER_FOLLOW_SESSION_TTL_S ?? 7200) || 7200,
     limits: { scan: posInt(env.INDEXER_RL_SCAN, 1200), board: posInt(env.INDEXER_RL_BOARD, 300), events: posInt(env.INDEXER_RL_EVENTS, 600), reads: posInt(env.INDEXER_RL_READS, 3000) },
-    creatorMetaPerMin: posInt(env.INDEXER_RL_CREATOR_META, 60),
+    creatorMetaPerMin: posInt(env.INDEXER_RL_CREATOR_META, 600),
   };
 }
 
