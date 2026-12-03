@@ -333,6 +333,10 @@ export interface HouseService {
   online?(streamId: string): boolean;
   /** Solana mode: what the live window's play depends on ("gateway-attested" or "operator-trusted"), from the feed's own events, so a call shows it while it is open. */
   trust?(streamId: string): string | undefined;
+  /** Solana mode: tell the house runner someone watches this channel (it pauses an unwatched one); about every 60 s and once now, errors ignored. Returns the stop. */
+  watch?(streamId: string): Unsub;
+  /** Solana mode: why a channel with no call has none: "Starting up, first call in a few seconds" or "Paused: house wallet is being topped up". */
+  note?(streamId: string): string | undefined;
   /** Replay bundle for a settled house window. */
   replay(callId: string): Promise<ReplayBundle | undefined>;
   /** Re-run the window in the browser and compare with the posted state hash. */

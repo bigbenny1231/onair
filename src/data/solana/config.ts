@@ -21,7 +21,9 @@ export interface SolanaConfig {
   rpcUrl: string; wsUrl: string; cluster: "devnet" | "localnet" | "mainnet";
   /** True when the cluster was set (VITE_CLUSTER or an override) rather than defaulted. Only an explicit localnet trusts local test keys. */
   clusterExplicit: boolean;
-  indexerUrl?: string; relayUrl?: string; catalogUrl: string; proofUrl: string;
+  indexerUrl?: string; relayUrl?: string;
+  /** The house runner's public base (its /watch and /status): VITE_LIVE_URL, else <relay origin>/live. */
+  liveUrl?: string; catalogUrl: string; proofUrl: string;
   sessionKeys: boolean; sessionCap: bigint; sessionTtlSecs: number;
   agentsUrl?: string; coinUriBase?: string;
   /** Devnet fee faucet for Play burners (VITE_FAUCET_URL); never used on mainnet. */
@@ -60,6 +62,7 @@ export function solanaConfig(over: Partial<SolanaConfig> = {}): SolanaConfig {
     wsUrl: over.wsUrl ?? env.VITE_RPC_WS ?? wsFor(rpcUrl),
     indexerUrl: over.indexerUrl ?? (env.VITE_INDEXER_URL || undefined),
     relayUrl: over.relayUrl ?? (env.VITE_RELAY_URL || undefined),
+    liveUrl: over.liveUrl ?? (env.VITE_LIVE_URL || (() => { try { const r = over.relayUrl ?? env.VITE_RELAY_URL; return r ? `${new URL(r.replace(/^ws/, "http")).origin}/live` : undefined; } catch { return undefined; } })()),
     catalogUrl: over.catalogUrl ?? env.VITE_CATALOG_URL ?? "./catalog.json",
     proofUrl: over.proofUrl ?? env.VITE_PROOF_URL ?? "/proof",
     sessionKeys: over.sessionKeys ?? env.VITE_SESSION_KEYS !== "off",

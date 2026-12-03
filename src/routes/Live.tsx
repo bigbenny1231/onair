@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, useCatalogVersion, compact, money, multiplier, onChain, realModeLine, listedStreams as streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, useHouseWatch, useCatalogVersion, compact, money, multiplier, onChain, realModeLine, listedStreams as streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";
@@ -66,6 +66,7 @@ function Feed() {
 function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boolean }) {
   const c = api.streams.creator(s.creatorId)!;
   const call = useLiveCall(s.id, near);
+  const houseNote = useHouseWatch(s.kind === "house" ? s.id : undefined, active);
   const { open, mode, toast } = useUI();
   const w = useWallet();
   const mine = call ? w.positions.find((p) => p.callId === call.id) : undefined;
@@ -95,7 +96,7 @@ function FeedItem({ s, active, near }: { s: Stream; active: boolean; near: boole
             <RailBtn icon={<Icon name="share" size={22} />} label="Share" onClick={() => { navigator.clipboard?.writeText(`${location.origin}${location.pathname.replace(/\/live.*$/, "")}/live/${s.id}`).catch(() => {}); toast({ title: "Link copied", ...(onChain ? {} : { body: "Demo · nothing was posted" }), tone: "neutral" }); }} />
           </div>
         </div>
-        {!call && onChain && <div className="pointer-events-auto mt-3 rounded-[16px] bg-black/50 px-4 py-3 text-[13.5px] font-semibold text-white/80 ring-1 ring-white/10 backdrop-blur-2xl">{pausedNote(s.voidGateUntil) ?? (s.kind === "house" ? "Waiting for viewers, starting soon" : "No call is open yet")}</div>}
+        {!call && onChain && <div className="pointer-events-auto mt-3 rounded-[16px] bg-black/50 px-4 py-3 text-[13.5px] font-semibold text-white/80 ring-1 ring-white/10 backdrop-blur-2xl">{pausedNote(s.voidGateUntil) ?? houseNote ?? (s.kind === "house" ? "Waiting for viewers, starting soon" : "No call is open yet")}</div>}
         {call && (
           <motion.div initial={{ y: 20, opacity: 0 }} animate={active ? { y: 0, opacity: 1 } : {}} transition={{ ...spring.smooth, delay: 0.15 }} className="pointer-events-auto mt-3 rounded-[22px] bg-black/50 p-3.5 ring-1 ring-white/10 backdrop-blur-2xl">
             <div className="flex items-center gap-3">

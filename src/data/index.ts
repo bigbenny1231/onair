@@ -172,6 +172,18 @@ export function useHouseOnline(streamId: string | undefined) {
   return on;
 }
 
+/** While a house stream is on screen: ping the runner that someone watches, and return why it has no call yet (if it says). */
+export function useHouseWatch(streamId: string | undefined, active = true): string | undefined {
+  const [note, set] = useState<string | undefined>();
+  useEffect(() => {
+    if (!streamId || !active || !api.house.watch) return;
+    const stop = api.house.watch(streamId);
+    const t = setInterval(() => set(api.house.note?.(streamId)), 1000);
+    return () => { stop(); clearInterval(t); set(undefined); };
+  }, [streamId, active]);
+  return note;
+}
+
 export function useCoaches(streamId: string | undefined) {
   const [c, set] = useState<CoachCard[]>(() => (streamId ? api.house.coaches(streamId) : []));
   useEffect(() => { if (!streamId) return; set(api.house.coaches(streamId)); return api.house.subscribeCoaches(streamId, set); }, [streamId]);

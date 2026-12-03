@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { useCatalogVersion, compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
+import { useHouseWatch, useCatalogVersion, compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -23,12 +23,13 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const pick = (side: Side) => { if (call && call.status === "open" && !mine && feedUp) open({ k: "call", streamId, callId: call.id, side }); };
   useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys, feedUp]);
   const stream = streams.find((x) => x.id === streamId);
+  const houseNote = useHouseWatch(stream?.kind === "house" ? streamId : undefined);
   const paused = pausedNote(stream?.voidGateUntil);
   if (!call) {
     if (!onChain) return <div className="skeleton h-[260px] rounded-xl" />;
     return (
       <div className="surface rounded-xl p-5 md:p-6" data-testid="no-call">
-        <div className="flex items-center gap-2 text-[14px] font-semibold"><Icon name={paused ? "lock" : "info"} size={15} className="text-fg-2" />{paused ?? (stream?.kind === "house" ? "Waiting for viewers, starting soon" : "No call is open yet")}</div>
+        <div className="flex items-center gap-2 text-[14px] font-semibold"><Icon name={paused ? "lock" : "info"} size={15} className="text-fg-2" />{paused ?? houseNote ?? (stream?.kind === "house" ? "Waiting for viewers, starting soon" : "No call is open yet")}</div>
         <p className="mt-1 text-[12.5px] text-fg-3">{paused ? "Too many calls ended without a result, so this channel rests. It opens again on its own." : stream?.kind === "house" ? "This channel runs its calls while someone is watching. The next one opens in a moment." : "The next call opens when the creator starts one."}</p>
       </div>
     );

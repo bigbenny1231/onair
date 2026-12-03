@@ -34,7 +34,7 @@ export function createSolanaApi(base: BaseServices = staticBase): Services {
   const services = createSolanaServices({
     studio,
     coinSymbolOf: async (owner) => (await studioPort.coinOf(owner))?.symbol,
-    port, indexer, base, proofUrl: cfg.proofUrl, textUrl: cfg.agentsUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
+    port, indexer, base, proofUrl: cfg.proofUrl, textUrl: cfg.agentsUrl, feed, chat, relayUrl: cfg.relayUrl, liveUrl: cfg.liveUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
     catalog: loadCatalog(indexer, cfg.catalogUrl), reloadCatalog: () => loadCatalog(indexer, cfg.catalogUrl),
     mode, notify: (t) => useUI.getState().toast(t),
   });

@@ -35,7 +35,7 @@ export interface SolanaDeps {
   port: ChainPort; indexer: Indexer; catalog: Promise<Catalog>; base: BaseServices; mode: ModeSource;
   proofUrl: string; fetch?: ProofFetch; now?: () => number;
   /** services/relay: live house feed and room chat (absent: local sim, no chat). */
-  feed?: HouseFeed; chat?: ChatClient; relayUrl?: string; cluster?: "devnet" | "localnet" | "mainnet";
+  feed?: HouseFeed; chat?: ChatClient; relayUrl?: string; liveUrl?: string; cluster?: "devnet" | "localnet" | "mainnet";
   /** Trust the relay-supplied drand chain key (explicit localnet on a loopback RPC only; see HouseDeps.trustRelayDrand). */
   trustRelayDrand?: boolean;
   /** Poll interval for things with no account to subscribe to (ms). */
@@ -835,7 +835,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
 
   const houseSvc = solanaHouse({
-    feed: d.feed, relayUrl: d.relayUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
+    feed: d.feed, relayUrl: d.relayUrl, liveUrl: d.liveUrl, port, indexer, cluster: d.cluster ?? "mainnet", trustRelayDrand: d.trustRelayDrand === true, fetch: d.fetch as typeof fetch | undefined,
     resolve: (callId) => { const c = calls.get(callId); return c ? { address: c.address, streamId: c.streamId } : undefined; },
   });
 
