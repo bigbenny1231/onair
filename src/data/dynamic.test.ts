@@ -27,6 +27,26 @@ describe("mergeIndexed", () => {
   });
 });
 
+describe("mergeIndexed: a coin launched before its creator went live", () => {
+  it("gets its creator from /v1/creators, keyed like the creator's stream, and the Studio holder levels", () => {
+    const f = base();
+    const c2 = { streams: [{ id: "botball", play: "H" }], coins: [{ sym: "RTX", play: "M2" }] };
+    mergeIndexed(f, c2, [{ id: "H", kind: "house" }], [{ mint: "M2", name: "Retest", creatorId: "CR1" }], [{ id: "CR1", name: "Retest Dec3", handle: "@rt1313x" }]);
+    expect(f.coins[0]).toMatchObject({ sym: "RTX", creatorId: "me-rt1313x" });
+    expect(f.coins[0]!.perks.map((p) => p.hold)).toEqual([1000, 10000, 100000]);
+    expect(f.creators.find((c) => c.id === "me-rt1313x")).toMatchObject({ name: "Retest Dec3", handle: "rt1313x", coin: "RTX" });
+    // the creator goes live later: the stream merges under the same creator id
+    mergeIndexed(f, { streams: [...c2.streams, { id: "me-rt1313x", play: "S2" }], coins: c2.coins }, [{ id: "H", kind: "house" }, { id: "S2", title: "Retest live", coin: "M2" }], [{ mint: "M2", name: "Retest", creatorId: "CR1" }]);
+    expect(f.streams.find((s) => s.id === "me-rt1313x")).toMatchObject({ creatorId: "me-rt1313x", coin: "RTX" });
+    expect(f.creators.filter((c) => c.id === "me-rt1313x")).toHaveLength(1);
+  });
+  it("with no creator row yet, still lists a creator for the coin", () => {
+    const f = base();
+    mergeIndexed(f, { streams: [{ id: "botball", play: "H" }], coins: [{ sym: "ZZZ", play: "M3" }] }, [{ id: "H", kind: "house" }], [{ mint: "M3", creatorId: "4Py7vFaasUnxu9K22itK73yAVZr32bTfZfUq5kK5PLEk" }]);
+    expect(f.creators.find((c) => c.id === f.coins[0]!.creatorId)).toBeTruthy();
+  });
+});
+
 describe("applyGates", () => {
   it("copies the gate onto the stream and clears it", () => {
     const f = base();
