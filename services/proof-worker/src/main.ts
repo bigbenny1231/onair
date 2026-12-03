@@ -1,6 +1,7 @@
 import { address } from "@solana/kit";
 import type { ChainAdapter } from "./chain/adapter.js";
 import { LoggingChainAdapter } from "./chain/logging.js";
+import { FeedKeyDeriver, loadMasterSeedFromKeypairFile } from "./feedkey.js";
 import { loadKeypairFile, SolanaChainAdapter } from "./chain/solana.js";
 import { solanaChainReader } from "./chain/calls.js";
 import { randomBytes } from "node:crypto";
@@ -82,12 +83,15 @@ async function main() {
     logger.log("error", "PROOF_STORE=s3 is not available yet; use local");
     process.exit(1);
   }
+  // per-creator feed keys derive from the first static feed keypair's private seed (feedkey.ts)
+  const feedDeriver = cfg.chain === "solana" ? new FeedKeyDeriver(loadMasterSeedFromKeypairFile(cfg.feedKeypairs[0]!)) : undefined;
   let chain: ChainAdapter;
   if (cfg.chain === "solana") {
     const feedSigners = await Promise.all(cfg.feedKeypairs.map(loadKeypairFile));
     chain = new SolanaChainAdapter({
       rpcUrl: cfg.rpcUrl!,
       feedSigners,
+      feedDeriver,
       payer: cfg.payerKeypair ? await loadKeypairFile(cfg.payerKeypair) : undefined,
       defaultCreator: cfg.defaultCreator ?? undefined,
       proofProgramId: cfg.proofProgramId ? address(cfg.proofProgramId) : undefined,
@@ -131,7 +135,7 @@ async function main() {
     } else ingress = rtmpIngress(cfg.studio.rtmp);
     const feedKeys = cfg.chain === "solana" ? (await Promise.all(cfg.feedKeypairs.map(loadKeypairFile))).map((k) => k.address as string) : [];
     studio = new StudioSessions({
-      worker, ingress, feedKeys, coreProgram: address(cfg.studio.coreProgramId),
+      worker, ingress, feedKeys, feedDeriver, coreProgram: address(cfg.studio.coreProgramId),
       audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits,
       budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays

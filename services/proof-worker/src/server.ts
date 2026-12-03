@@ -6,6 +6,7 @@ import type { BlobStore, CallRecord } from "./store.js";
 import type { StudioSessions } from "./studio.js";
 import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
+import { isAuthorityAddress } from "./feedkey.js";
 
 function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   const text = JSON.stringify(body ?? null);
@@ -141,7 +142,11 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
           const wait = ipBucket.take(clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], opts.trustProxy ?? false), opts.now?.() ?? Date.now());
           if (wait) return json(res, 429, { error: "too many requests" }, { "retry-after": String(wait) });
         }
-        if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
+        if (method === "GET" && path === "/studio/config") {
+          const who = url.searchParams.get("authority");
+          if (who !== null && !isAuthorityAddress(who)) throw new InputError("authority must be a base58 wallet address");
+          return json(res, 200, await st.config(who ?? undefined));
+        }
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
         if (method === "POST" && path === "/studio/credit") return json(res, 200, await st.addCredit(await body(req)));

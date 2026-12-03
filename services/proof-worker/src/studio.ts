@@ -241,6 +241,7 @@ export interface StudioLimits {
 export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
 
 import { BudgetError, type PayerBudget } from "./budget.js";
+import type { FeedKeyDeriver } from "./feedkey.js";
 
 export interface StudioOptions {
   /** daily spend cap of the worker payer (P6-15); absent = unlimited */
@@ -248,6 +249,8 @@ export interface StudioOptions {
   worker: StudioWorker;
   ingress: StudioIngress;
   feedKeys: string[];
+  /** derives a feed key per creator authority (see feedkey.ts); absent = only the static feedKeys are offered */
+  feedDeriver?: FeedKeyDeriver;
   coreProgram: Address;
   now?: () => number;
   /** the worker's own name in signed messages (PROOF_STUDIO_AUDIENCE); signed requests must carry it as "aud" */
@@ -283,8 +286,10 @@ export class StudioSessions {
   private nowS() { return Math.floor(this.nowMs() / 1000); }
   private verify<P>(body: unknown, action: string) { return verifyStudioRequest<P>(body, action, this.nowS(), this.guard, 300, this.o.audience); }
 
-  config() {
-    return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
+  /** With an authority the derived feed key for that wallet comes first, then the static keys (older creators still hold those). */
+  async config(authority?: string) {
+    const derived = authority && this.o.feedDeriver ? [await this.o.feedDeriver.addressFor(authority)] : [];
+    return { feedKeys: [...derived, ...this.o.feedKeys], ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
   }
 
   /**
@@ -322,6 +327,11 @@ export class StudioSessions {
     return n;
   }
 
+  private async isDerivedFeedKey(authority: string, feedKey: string): Promise<boolean> {
+    if (!this.o.feedDeriver) return false;
+    try { return (await this.o.feedDeriver.addressFor(authority)) === feedKey; } catch { return false; }
+  }
+
   async start(body: unknown) {
     await this.sweep();
     const r = this.verify<{ stream?: unknown; mode?: unknown; allowScreenShare?: unknown }>(body, "start_stream");
@@ -342,7 +352,7 @@ export class StudioSessions {
       if (st.authority !== r.authority && st.operator !== r.authority) throw new InputError("that stream does not belong to this wallet");
       const cr = await this.o.chain.readCreator(st.creator);
       if (!cr) throw new InputError("register your creator account before you start a session");
-      if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey)) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
+      if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey) && !(await this.isDerivedFeedKey(cr.authority, cr.feedKey))) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
       creator = st.creator;
       // the payer covers a creator only against REAL stake: the creator's real bond must reach the configured minimum
       tier = (this.o.minBondLamports ?? 0) <= 0 || (cr.bond?.real ?? 0n) >= BigInt(this.o.minBondLamports!) ? "bonded" : "credit";
