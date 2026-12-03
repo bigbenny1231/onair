@@ -47,7 +47,7 @@ export interface Config {
     /** the worker's name in signed Studio messages (aud); required with PROOF_CHAIN=solana */
     audience?: string;
     replayFile: string;
-    limits: { minStartIntervalMs: number; maxStartsPerHour: number; idleMs: number; maxSessionMs: number; maxCallsPerSession: number };
+    limits: { minStartIntervalMs: number; maxStartsPerHour: number; idleMs: number; noFrameIdleMs: number; maxSessionMs: number; maxCallsPerSession: number };
   } | null;
 }
 
@@ -139,6 +139,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             minStartIntervalMs: num(env.PROOF_STUDIO_MIN_START_INTERVAL_MS, 10_000, "PROOF_STUDIO_MIN_START_INTERVAL_MS"),
             maxStartsPerHour: num(env.PROOF_STUDIO_MAX_STARTS_PER_HOUR, 20, "PROOF_STUDIO_MAX_STARTS_PER_HOUR", 1),
             idleMs: num(env.PROOF_STUDIO_IDLE_MS, 15 * 60_000, "PROOF_STUDIO_IDLE_MS", 1000),
+            // a session that never received a frame: closed after 3 minutes so a stale burner wallet does not hold an ingest port for 15
+            noFrameIdleMs: num(env.PROOF_STUDIO_NO_FRAME_IDLE_MS, 3 * 60_000, "PROOF_STUDIO_NO_FRAME_IDLE_MS", 1000),
             maxSessionMs: num(env.PROOF_STUDIO_MAX_SESSION_MS, 12 * 3_600_000, "PROOF_STUDIO_MAX_SESSION_MS", 1000),
             maxCallsPerSession: num(env.PROOF_STUDIO_MAX_CALLS, 200, "PROOF_STUDIO_MAX_CALLS", 1),
           },

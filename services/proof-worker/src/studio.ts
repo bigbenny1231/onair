@@ -233,12 +233,14 @@ export interface StudioLimits {
   maxStartsPerHour: number;
   /** a session with no frame for this long (counted from its start) is closed, ms */
   idleMs: number;
+  /** a session that never got a single frame is closed this long after its start, ms (frees its RTMP port from a stale burner wallet) */
+  noFrameIdleMs: number;
   /** a session never lives longer than this, ms */
   maxSessionMs: number;
   /** calls one session may register */
   maxCallsPerSession: number;
 }
-export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
+export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, noFrameIdleMs: 3 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
 
 import { BudgetError, type PayerBudget } from "./budget.js";
 import type { FeedKeyDeriver } from "./feedkey.js";
@@ -262,6 +264,8 @@ export interface StudioOptions {
   limits?: Partial<StudioLimits>;
   /** the real bond (lamports) that makes a creator covered by the payer; 0 = every creator is covered */
   minBondLamports?: number;
+  /** a posted Play bond counts as stake for coverage and the bond-weighted allowance is off (PROOF_PAYER_BOND_MULTIPLE=0): free Play creators are covered by the payer */
+  coverPlayBonds?: boolean;
   /** the payer's address, where an uncovered creator sends its prepayment (published in GET /studio/config) */
   payerAddress?: string;
   /** what one call costs the payer, published so the app can prepay exactly that */
@@ -320,8 +324,10 @@ export class StudioSessions {
     const now = this.nowMs();
     let n = 0;
     for (const s of [...this.byKey.values()]) {
-      const last = this.o.worker.streamInfo(s.streamId)?.lastFrameAt ?? 0;
-      const idle = now - Math.max(s.startedAt, last) > this.limits.idleMs;
+      const info = this.o.worker.streamInfo(s.streamId);
+      const last = info?.lastFrameAt ?? 0;
+      const noFrames = !info?.frames && !last && now - s.startedAt > this.limits.noFrameIdleMs;
+      const idle = noFrames || now - Math.max(s.startedAt, last) > this.limits.idleMs;
       if (idle || now - s.startedAt > this.limits.maxSessionMs) {
         await this.end(s).catch(() => undefined);
         n++;
@@ -358,8 +364,12 @@ export class StudioSessions {
       if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey) && !(await this.isDerivedFeedKey(cr.authority, cr.feedKey))) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
       creator = st.creator;
       // the payer covers a creator only against REAL stake: the creator's real bond must reach the configured minimum
-      tier = (this.o.minBondLamports ?? 0) <= 0 || (cr.bond?.real ?? 0n) >= BigInt(this.o.minBondLamports!) ? "bonded" : "credit";
-      bond = Number(cr.bond?.real ?? 0n);
+      const minBond = this.o.minBondLamports ?? 0;
+      // A Play creator has a Play bond and no real one. With the bond-weighted allowance off (coverPlayBonds, i.e. PROOF_PAYER_BOND_MULTIPLE=0) a posted Play bond counts as stake too.
+      const staked = (minBond > 0 && (cr.bond?.real ?? 0n) >= BigInt(minBond)) || (!!this.o.coverPlayBonds && (cr.bond?.play ?? 0n) > 0n);
+      tier = minBond <= 0 || staked ? "bonded" : "credit";
+      // With no minimum every creator is covered, so there is no real bond to weigh the allowance by (a Play creator's real bond is 0, which would give a 0 allowance).
+      bond = minBond <= 0 || this.o.coverPlayBonds ? undefined : Number(cr.bond?.real ?? 0n);
     } else creator = await creatorPda(r.authority, this.o.coreProgram); // no chain reader (a logging worker): nothing is paid, so nothing is gated
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);

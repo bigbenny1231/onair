@@ -105,3 +105,17 @@ export function savePerkEdit(sym: string, base: PerkTier[], i: { index?: number;
   try { writeJson(storage, PERKS_KEY(sym), list); } catch (e) { throw new Error(`This browser would not keep the perk (${reason(e)}). Nothing was saved.`); }
   return list;
 }
+
+export const OWN_COIN_KEY = (wallet: string) => `onair.creator.coin.v1:${wallet}`;
+export interface OwnCoinRecord { sym: string; name: string; pitch: string }
+
+/** The Show Coin this wallet launched from this browser (its name and pitch; the chain keeps only the ticker), so a reload still shows it. */
+export function loadOwnCoin(wallet: string, storage: ProfileStorage | null | undefined): OwnCoinRecord | undefined {
+  const c = readJson<OwnCoinRecord>(storage, OWN_COIN_KEY(wallet));
+  return c && typeof c.sym === "string" && typeof c.name === "string" ? { sym: c.sym, name: c.name, pitch: typeof c.pitch === "string" ? c.pitch : "" } : undefined;
+}
+
+/** Remembers the launched coin's words. Never throws: the coin is on chain either way. */
+export function storeOwnCoin(wallet: string, c: OwnCoinRecord, storage: ProfileStorage | null | undefined): void {
+  try { if (storage) writeJson(storage, OWN_COIN_KEY(wallet), c); } catch { /* storage blocked */ }
+}

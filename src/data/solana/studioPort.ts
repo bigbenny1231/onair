@@ -68,6 +68,8 @@ export interface StudioPort {
 
   coreParams(): Promise<CoreParams | undefined>;
   creator(authority: string): Promise<CreatorAccount | undefined>;
+  /** The Creator account's address (its PDA) for a wallet: the address the indexer's creator metadata is kept under. Optional: absent = no creator metadata. */
+  creatorAddress?(authority: string): Promise<string>;
   registerCreator(feedKey: string): Promise<TxResult>;
   setFeedKey(feedKey: string): Promise<TxResult>;
   postBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
@@ -182,6 +184,7 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       const pair = (x: readonly bigint[] | bigint[]) => ({ play: x[0] ?? 0n, real: x[1] ?? 0n });
       return { authority: c.authority, feedKey: c.feedKey, bond: pair(c.bond), exposure: pair(c.exposure), slashed: pair(c.slashed), lastExposureAt: Number(c.lastExposureAt), disputesOpen: c.disputesOpen };
     },
+    async creatorAddress(authority) { return String(await creatorPda(authority)); },
     async registerCreator(feedKey) { return send([await actions.core.registerCreatorIx(signer(), A(feedKey))]); },
     async setFeedKey(feedKey) {
       // the creator's present key: its claim is closed by the rotation (a feed key belongs to one creator)
@@ -300,7 +303,8 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return Promise.all(rows.map(async ({ address, data }) => ({ call: address, questionHash: hex(data.questionHash), committed: !!(await read.commitment(await pda.proof.commit(await creatorPda(s.address), address, COMMIT_KIND.QUESTION))) })));
     },
     async coinOf(authority) {
-      const all = await list.coins();
+      // a read over every coin account: retried on a rate limit, never sent twice
+      const all = await withBackoff(() => list.coins());
       const mine = all.find((c) => c.data.creator === authority);
       return mine ? { mint: mine.data.baseMint, symbol: mine.data.symbol || undefined, coin: mine.address, mode: modeName(mine.data.mode as 0 | 1), quoteMint: mine.data.quoteMint } : undefined;
     },

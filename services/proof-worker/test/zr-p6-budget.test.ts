@@ -275,3 +275,46 @@ describe("ZR5 L9: a repeated open_call of a registered call burns no further cre
     expect(budget.creditOf(w.address)).toBe(80);
   });
 });
+
+describe("creator path: Play creators and idle sessions", () => {
+  const A = (n: number) => getAddressDecoder().decode(new Uint8Array(32).fill(n));
+  const STREAM = A(10), CALL = A(11), CREATOR = A(12), PAYER = A(13);
+  function rig(o: { minBond: number; coverPlay?: boolean; play?: bigint }) {
+    const w = wallet(); const opened: unknown[] = [];
+    let t = Date.now();
+    const budget = new PayerBudget({ dailyLamports: 1000, perWalletCalls: 0, lamportsPerCall: 10 });
+    const sessions = new StudioSessions({
+      ingress: rtmpIngress({ listenUrl: "rtmp://127.0.0.1:{port}/live/{streamKey}", publicUrl: "rtmp://x:{port}/live", portBase: 40300, ports: 2 }),
+      worker: { startStream: () => undefined, stopStream: async () => true, streamInfo: () => ({ running: true, frames: 0, lastFrameAt: null, error: null }), openCall: (c: unknown) => { opened.push(c); return { ok: true }; } } as never,
+      feedKeys: ["Feed"], coreProgram: address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79"), now: () => t,
+      budget, minBondLamports: o.minBond, coverPlayBonds: o.coverPlay, payerAddress: PAYER, callFeeLamports: 10,
+      chain: {
+        readStream: async () => ({ authority: w.address, operator: A(0), creator: CREATOR, mode: 0, isHouse: false }),
+        readCreator: async () => ({ authority: w.address, feedKey: "Feed", bond: { play: o.play ?? 0n, real: 0n } }),
+        readCall: async () => ({ stream: STREAM, openedAt: 1000, lockAt: 1012, watchStartsAt: 1012, watchEndsAt: 1042, outcome: 0 }),
+      },
+    });
+    return { w, sessions, opened, advance: (ms: number) => { t += ms; } };
+  }
+  const open = (r: ReturnType<typeof rig>, key: string) => r.sessions.openCall(signed(r.w, "open_call", { streamKey: key, callId: CALL }));
+  it("with no minimum bond the payer covers a Play creator (real bond 0) despite the bond-weighted allowance", async () => {
+    const r = rig({ minBond: 0 });
+    const s = await r.sessions.start(signed(r.w, "start_stream", { stream: STREAM }));
+    await open(r, s.streamKey);
+    expect(r.opened).toHaveLength(1);
+  });
+  it("with coverPlayBonds a posted Play bond counts as stake", async () => {
+    const r = rig({ minBond: 100, coverPlay: true, play: 5n });
+    const s = await r.sessions.start(signed(r.w, "start_stream", { stream: STREAM }));
+    await open(r, s.streamKey);
+    expect(r.opened).toHaveLength(1);
+  });
+  it("a session that never got a frame is closed after 3 minutes", async () => {
+    const r = rig({ minBond: 0 });
+    await r.sessions.start(signed(r.w, "start_stream", { stream: STREAM }));
+    r.advance(2 * 60_000);
+    expect(await r.sessions.sweep()).toBe(0);
+    r.advance(90_000);
+    expect(await r.sessions.sweep()).toBe(1);
+  });
+});

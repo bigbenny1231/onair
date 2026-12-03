@@ -129,18 +129,21 @@ export class Runner {
         (["sentinel", "oracle", "tempo", "herald"] as const).map((k) => [k, new VaultAgent(k, keys[k], gateway, chain, policies[m][k], this.logger)]),
       ) as Record<VaultKind, VaultAgent>;
     this.agents = { play: mk("play"), real: mk("real") };
-    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime() });
+    this.swarm = new ScreeningSwarm(keys.screening, gateway, chain, (c) => this.symbolsTakenByOthers(c.mint, c.creator), deps.extraTerms ?? [], this.logger, deps.metaFetcher, { persistFile: deps.screeningFile, now: () => this.now().getTime() });
     this.verdict = new VerdictService(keys.verdict, gateway, chain, deps.verdict ?? DEFAULT_VERDICT_OPTIONS, this.logger);
     this.host = new HiloHost(gateway, { concurrency: deps.hostConcurrency ?? 1 }, this.logger);
   }
 
-  /** Symbols held by a coin other than `mint`: registered ones, and unexpired reservations of other mints. */
-  private symbolsTakenByOthers(mint: string): Set<string> {
+  /**
+   * Symbols held by a coin other than `mint`: registered ones, and unexpired reservations of other mints. A reservation made by the same creator
+   * (`creator`) does not count: a pass whose register_coin then failed must not lock the ticker for the creator who tries again with a new mint.
+   */
+  private symbolsTakenByOthers(mint: string, creator?: string): Set<string> {
     const now = this.now().getTime();
     const out = new Set<string>();
     for (const [sym, t] of this.taken) {
       if (t.until !== null && t.until <= now) this.taken.delete(sym);
-      else if (t.mint !== mint) out.add(sym);
+      else if (t.mint !== mint && !(creator && t.until !== null && t.creator === creator)) out.add(sym);
     }
     return out;
   }

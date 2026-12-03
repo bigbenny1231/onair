@@ -148,6 +148,12 @@ export class DailyCap {
     this.counts.set(key, n + 1);
     return true;
   }
+  /** Gives one take back (a screening that came back held did no verdict, so it does not use the wallet's allowance). */
+  refund(key: string, nowMs: number): void {
+    if (new Date(nowMs).toISOString().slice(0, 10) !== this.day) return;
+    const n = this.counts.get(key) ?? 0;
+    if (n > 0) this.counts.set(key, n - 1);
+  }
 }
 
 export function verifyStudioRequest<P>(body: unknown, action: string, nowS: number, guard: ReplayGuard, windowS = 300, audience?: string): StudioRequest<P> {

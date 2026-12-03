@@ -326,7 +326,7 @@ describe("Launch coin", () => {
     await failed.studio.goLive(); await failed.studio.postBond({ amount: 1000, mode: "play" });
     const a = failed.studio.launchCoin({ sym: "BOTS", name: "Bots", pitch: "", mode: "play" });
     await a.next();
-    await expect(a.next()).rejects.toThrow(/ticker already used/);
+    await expect(a.next()).rejects.toThrow(/That ticker is already taken/);
     expect(failed.port.registerCoin).not.toHaveBeenCalled();
     expect(failed.studio.state().screening).toMatchObject({ status: "failed" });
 

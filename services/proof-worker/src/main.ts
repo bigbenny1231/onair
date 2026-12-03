@@ -139,7 +139,7 @@ async function main() {
       audience: cfg.studio.audience, replayFile: cfg.studio.replayFile, limits: cfg.studio.limits,
       budget: cfg.chain === "solana" ? new PayerBudget({ ...cfg.studio.budget, alert: (m) => logger.log("warn", m) }) : undefined,
       // the payer's address is where a creator without a bond prepays its frame fees; with no separate payer the first feed key pays
-      ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),
+      ...(cfg.chain === "solana" ? { minBondLamports: cfg.studio.budget.minBondLamports, coverPlayBonds: cfg.studio.budget.bondMultiple === 0, callFeeLamports: cfg.studio.budget.lamportsPerCall, payerAddress: cfg.payerKeypair ? (await loadKeypairFile(cfg.payerKeypair)).address as string : feedKeys[0] } : {}),
       chain: cfg.chain === "solana" ? solanaChainReader({ rpcUrl: cfg.rpcUrl!, coreProgramId: cfg.studio.coreProgramId, callsProgramId: cfg.studio.callsProgramId, commitment: cfg.commitment }) : undefined,
     });
   }
