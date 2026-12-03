@@ -15,6 +15,9 @@ on:
       - scripts/chain/devnet-preflight.mjs
       - scripts/chain/dbc-config.json
       - idls/**
+      - services/house-runner/**
+      - packages/house-sim/**
+      - deploy/indexer/stage-keys.mjs
       - devnet/pubkeys.json
       - .github/workflows/devnet-rehearsal.yml
 permissions:
@@ -82,6 +85,36 @@ jobs:
           echo "first run: $c1 created, $s1 skipped; second run: $c2 created"
           [ "$c1" -ge 24 ] && [ "$s1" -eq 0 ] || { echo "::error::the first run should create every account"; exit 1; }
           [ "$c2" -eq 0 ] || { echo "::error::the second run should create nothing"; exit 1; }
+      - name: Run the house runner on chain against it (windows must open on chain and play)
+        run: |
+          set -euo pipefail
+          (cd packages/house-sim && npm ci --omit=dev --ignore-scripts) >/dev/null
+          (cd services/house-runner && npm ci --omit=dev --ignore-scripts) >/dev/null
+          K="$RUNNER_TEMP/boxkeys"
+          node deploy/indexer/stage-keys.mjs "$RUNNER_TEMP/ops" "$RUNNER_TEMP/run1.json" "$K"
+          B="$RUNNER_TEMP/run1.json"
+          streams=$(jq -r '.houseStreams | "botball:\(.botball),engine-room:\(.["engine-room"]),hilo:\(.hilo)"' "$B")
+          ids=$(jq -c 'del(.deployer)' devnet/pubkeys.json)
+          mkdir -p "$RUNNER_TEMP/house-data"
+          (cd services/house-runner && SOLANA_RPC_URL=http://127.0.0.1:8899 CHAIN_ADAPTER=solana \
+            HOUSE_KEEPER_KEYPAIR="$K/house/house-keeper.json" HOUSE_FEED_KEY_FILE="$K/house/house-feed.hex" \
+            HOUSE_AUTHORITY="$(jq -r .house "$B")" HOUSE_STREAMS="$streams" ONAIR_PROGRAM_IDS="$ids" \
+            DATA_DIR="$RUNNER_TEMP/house-data" PORT=8790 PUBLIC_BASE_URL=http://127.0.0.1:8790 AI_GATEWAY_URL= \
+            nohup node src/main.ts > "$RUNNER_TEMP/house.log" 2>&1 &)
+          ok=0
+          for i in $(seq 1 60); do
+            sleep 5
+            st=$(curl -s --max-time 5 http://127.0.0.1:8790/status || true)
+            played=$(echo "$st" | jq '[.status[]?.playedWindows] | add // 0' 2>/dev/null || echo 0)
+            voided=$(echo "$st" | jq '[.status[]?.voidedWindows] | add // 0' 2>/dev/null || echo 0)
+            echo "t=$((i*5))s played=$played voided=$voided"
+            if [ "${played:-0}" -gt 0 ]; then ok=1; break; fi
+          done
+          echo "---- house runner chain lines"
+          grep -E "\[chain\]|skip #|void #|FAULT|fatal|bond" "$RUNNER_TEMP/house.log" | head -60 || true
+          echo "---- last log lines"; tail -40 "$RUNNER_TEMP/house.log" || true
+          [ "$ok" = 1 ] || { echo "::error::the house runner played no window on chain in 5 minutes (see the chain lines above)"; exit 1; }
+          echo "house runner: windows open and play on chain"
       - name: Validator log on failure
         if: failure()
         run: docker logs rehearsal-validator 2>&1 | tail -80 || true
@@ -89,4 +122,5 @@ jobs:
         if: always()
         run: |
           docker rm -f rehearsal-validator >/dev/null 2>&1 || true
-          rm -rf "$RUNNER_TEMP/ops" "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/so"
+          pkill -f "node src/main.ts" || true
+          rm -rf "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys" "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/so"
