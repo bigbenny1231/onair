@@ -3,13 +3,14 @@ import { Command } from "cmdk";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { coins, perps, listedStreams as streams } from "@/data";
+import { useCatalogVersion, coins, perps, listedStreams as streams } from "@/data";
 import { useUI } from "@/state/ui";
 import { spring } from "@/design/tokens";
 import { IconTile } from "@/components/marks";
 import { Coin, Creator } from "@/components/marks/bound";
 
 export function Palette() {
+  useCatalogVersion();
   const { palette, setPalette, setMode, open, mode } = useUI();
   const nav = useNavigate();
   const go = (to: string) => { setPalette(false); nav(to); };

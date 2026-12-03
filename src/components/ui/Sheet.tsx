@@ -10,15 +10,15 @@ import { spring } from "@/design/tokens";
 /**
  * One sheet API: a draggable bottom drawer on mobile (vaul), a centred spring-animated dialog on desktop.
  */
-export function Sheet({ open, onClose, title, children, wide, className, hideClose }: { open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; className?: string; hideClose?: boolean }) {
+export function Sheet({ open, onClose, title, children, wide, className, hideClose, handleOnly }: { handleOnly?: boolean; open: boolean; onClose: () => void; title: string; children: ReactNode; wide?: boolean; className?: string; hideClose?: boolean }) {
   const mobile = useIsMobile();
   if (mobile) {
     return (
-      <Drawer.Root open={open} onOpenChange={(o) => !o && onClose()} shouldScaleBackground={false}>
+      <Drawer.Root open={open} onOpenChange={(o) => !o && onClose()} shouldScaleBackground={false} handleOnly={handleOnly}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-[2px]" />
           <Drawer.Content aria-describedby={undefined} className={cn("glass-strong fixed inset-x-0 bottom-0 z-[81] flex max-h-[92dvh] flex-col rounded-t-[28px] border-b-0 outline-none", className)}>
-            <div className="mx-auto mb-1 mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-white/20" />
+            {handleOnly ? <Drawer.Handle className="!mx-auto !mb-1 !mt-2.5 !h-1.5 !w-10 shrink-0 !rounded-full !bg-white/20" /> : <div className="mx-auto mb-1 mt-2.5 h-1.5 w-10 shrink-0 rounded-full bg-white/20" />}
             <Drawer.Title className="sr-only">{title}</Drawer.Title>
             <div className="thin-scroll overflow-y-auto px-5 pb-[calc(20px+var(--safe-b))] pt-2">{children}</div>
           </Drawer.Content>

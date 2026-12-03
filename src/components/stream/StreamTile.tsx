@@ -7,7 +7,7 @@ import { api, compact, useLiveCall, yesShare } from "@/data";
 import { StreamVideo } from "../media/StreamVideo";
 import { LiveBadge } from "../ui";
 import { CountdownRing, phaseLine } from "../broadcast";
-import { useIsMobile } from "@/hooks";
+import { useOnScreen, useIsMobile } from "@/hooks";
 import { cn } from "@/lib/cn";
 import { spring } from "@/design/tokens";
 import { CreatorMark } from "@/components/marks";
@@ -16,11 +16,12 @@ import { CreatorMark } from "@/components/marks";
 export function StreamTile({ s, size = "md", className }: { s: Stream; size?: "md" | "lg"; className?: string }) {
   const [hover, setHover] = useState(false);
   const mobile = useIsMobile();
-  const call = useLiveCall(s.id);
+  const [box, seen] = useOnScreen<HTMLAnchorElement>();
+  const call = useLiveCall(s.id, seen);
   const c = api.streams.creator(s.creatorId)!;
   const yes = call ? yesShare(call) : 50;
   return (
-    <Link to={`/live/${s.id}`} className={cn("group block focus-visible:outline-none", className)} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
+    <Link ref={box} to={`/live/${s.id}`} className={cn("group block focus-visible:outline-none", className)} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setHover(true)} onBlur={() => setHover(false)}>
       <motion.div layoutId={`media-${s.id}`} transition={spring.layout} className="vid-shade relative aspect-video overflow-hidden rounded-[18px] bg-ink-2 ring-1 ring-white/[.06] transition-shadow duration-300 group-hover:ring-white/20 group-focus-visible:ring-2 group-focus-visible:ring-tally">
         <motion.div className="h-full w-full" animate={{ scale: hover ? 1.04 : 1 }} transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}>
           <StreamVideo src={s.video} poster={s.poster} play={mobile ? true : hover} />

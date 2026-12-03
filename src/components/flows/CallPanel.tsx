@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { Icon } from "@/components/icons";
 import type { LiveCall, Side } from "@/data/types";
-import { compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
+import { useCatalogVersion, compact, copy, money, multiplier, onChain, realFunds, streams, toUnit, useHouseOnline, useWallet, yesShare } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { CountdownRing, SplitBar } from "../broadcast";
@@ -9,9 +9,11 @@ import { Button, Chip, Kbd } from "../ui";
 import { Ticker } from "../ui/Ticker";
 import { spring } from "@/design/tokens";
 import { useHotkeys } from "@/hooks";
+import { pausedNote } from "@/lib/channel";
 
 /** The heart of the product: one live call, two buttons. */
 export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: LiveCall; streamId: string; hotkeys?: boolean; dense?: boolean }) {
+  useCatalogVersion();
   const open = useUI((s) => s.open);
   const mode = useUI((s) => s.mode);
   const w = useWallet();
@@ -20,7 +22,17 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
   const feedUp = useHouseOnline(streams.find((x) => x.id === streamId)?.kind === "house" ? streamId : undefined);
   const pick = (side: Side) => { if (call && call.status === "open" && !mine && feedUp) open({ k: "call", streamId, callId: call.id, side }); };
   useHotkeys(hotkeys ? { y: () => pick("YES"), n: () => pick("NO") } : {}, [call?.id, call?.status, mine?.id, hotkeys, feedUp]);
-  if (!call) return <div className="skeleton h-[260px] rounded-xl" />;
+  const stream = streams.find((x) => x.id === streamId);
+  const paused = pausedNote(stream?.voidGateUntil);
+  if (!call) {
+    if (!onChain) return <div className="skeleton h-[260px] rounded-xl" />;
+    return (
+      <div className="surface rounded-xl p-5 md:p-6" data-testid="no-call">
+        <div className="flex items-center gap-2 text-[14px] font-semibold"><Icon name={paused ? "lock" : "info"} size={15} className="text-fg-2" />{paused ?? (stream?.kind === "house" ? "Waiting for viewers, starting soon" : "No call is open yet")}</div>
+        <p className="mt-1 text-[12.5px] text-fg-3">{paused ? "Too many calls ended without a result, so this channel rests. It opens again on its own." : stream?.kind === "house" ? "This channel runs its calls while someone is watching. The next one opens in a moment." : "The next call opens when the creator starts one."}</p>
+      </div>
+    );
+  }
   const yes = yesShare(call);
   const ptsOnly = !onChain || mode === "play"; // the demo always showed points
   const pool = (v: number) => (ptsOnly ? `${compact(toUnit(v, "play"))} pts` : `${v.toFixed(2)} SOL`);
@@ -73,7 +85,7 @@ export function CallPanel({ call, streamId, hotkeys = true, dense }: { call?: Li
       <ResolveStamp call={call} mine={mine?.side as Side | undefined} />
       {!dense && <div className="mt-4 flex items-center justify-between">
         <div className="flex items-center gap-1" aria-label="Last 10 results"><AnimatePresence initial={false} mode="popLayout">{call.history.map((h, i) => <motion.span layout key={`${call.id}-${call.history.length - i}`} initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={spring.snappy} className={cn("grid h-5 w-5 place-items-center rounded-[5px] text-[9.5px] font-bold", h === "YES" ? "bg-yes-soft text-yes" : "bg-no-soft text-no")}>{h[0]}</motion.span>)}</AnimatePresence></div>
-        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at lock · ${mode === "play" ? "free points" : realFunds}` : call.status === "watch" ? "Calls locked · the window decides" : "Next call in a few seconds"}</span>
+        <span className="flex items-center gap-1 text-[11.5px] text-fg-3"><Icon name="info" size={12} />{isOpen ? `Payout set at lock · ${mode === "play" ? "free points" : realFunds}` : call.status === "watch" ? "Calls locked · the window decides" : paused ?? "Next call in a few seconds"}</span>
       </div>}
     </div>
   );

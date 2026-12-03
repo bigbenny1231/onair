@@ -21,6 +21,8 @@ export type Unsub = () => void;
 
 export interface StreamService {
   list(): Promise<Stream[]>;
+  /** Solana mode: pick up streams and Show Coins published since the page loaded (a creator's own). */
+  refreshCatalog?(): Promise<void>;
   get(id: string): Promise<Stream | undefined>;
   creator(id: string): Creator | undefined;
   segmentMarkets(streamId?: string): Promise<SegmentMarket[]>;
@@ -349,13 +351,19 @@ export interface WalletState {
   wrappedSol?: number;
   /** Solana mode: false when a real wallet (not the devnet Play burner) is connected, so the free points button is not offered; unset = not connected yet. */
   freePoints?: boolean;
+  /** Solana mode, Play burner: the fee SOL it holds (devnet SOL). Below ~0.01 a send is refused, and the call sheet offers "Get fee SOL". */
+  feeSol?: number;
 }
+/** What "Get free points" did (Solana mode, Play burner). `points: "already"` only when today's claim was really made earlier. */
+export interface FreePointsResult { sol: "ok" | "funded" | "failed" | "skipped"; points: "claimed" | "already" | "failed" | "skipped"; error?: string }
 export interface WalletService {
   get(): WalletState;
   subscribe(cb: () => void): Unsub;
   checkEligibility(): AsyncGenerator<{ step: string; ok: boolean }, boolean>;
   /** Solana mode: connect a Wallet Standard wallet (or the devnet Play burner). Mock has no wallet to connect. */
   connect?(): Promise<string>;
+  /** Solana mode, Play burner: top up fee SOL and claim today's points; says what happened (never throws for a faucet or claim refusal). */
+  freePoints?(): Promise<FreePointsResult>;
   /** Solana mode: send the app wallet balance in `mode` back to the owner's own wallet (Real: as SOL) and end any session key. */
   withdraw?(input: { mode: Mode }): Promise<{ tx: string; amount: number }>;
   /** Solana mode: claim settled wins and overturned-verdict dispute payouts into the app wallet (one approval each when no session key is live). */

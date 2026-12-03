@@ -54,3 +54,17 @@ export function useHotkeys(map: Record<string, (e: KeyboardEvent) => void>, deps
 }
 
 export const haptic = (p: number | number[] = 8) => { try { navigator.vibrate?.(p); } catch { /* unsupported */ } };
+
+/** True while the element is on (or within `margin` px of) the screen; true without IntersectionObserver. Used to poll only what can be seen. */
+export function useOnScreen<T extends Element>(margin = 240): [RefObject<T>, boolean] {
+  const ref = useRef<T>(null);
+  const [seen, setSeen] = useState(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((es) => setSeen(es.some((e) => e.isIntersecting)), { rootMargin: `${margin}px` });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [margin]);
+  return [ref, seen];
+}

@@ -31,6 +31,8 @@ export interface Stream {
   notCleared?: boolean;
   /** Streams with a Ride: the bust question each rung asks. */
   bust?: string;
+  /** Solana mode: unix seconds until which the void-rate gate keeps this channel closed (set only while it is in the future). */
+  voidGateUntil?: number;
 }
 
 /**

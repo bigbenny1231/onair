@@ -10,12 +10,16 @@ import type { Coin, Dispute, LiveCall, Mode, Perp, Position, Proof, Resolver, Ri
 export type PerMode = Partial<Record<Mode, string>>;
 export interface Catalog {
   cluster?: string;
-  streams: ({ id: string } & PerMode)[];
+  /** `meta` is what a creator published for their own stream or coin (slug, title, sym, name, pitch, hue); absent for the house streams. */
+  streams: ({ id: string; meta?: StreamMeta } & PerMode)[];
   markets: ({ id: string } & PerMode)[];
   perps: ({ sym: string } & PerMode)[];
-  coins: ({ sym: string } & PerMode)[];
+  coins: ({ sym: string; meta?: CoinMeta; mint?: string } & PerMode)[];
   vaults: { id: string; kind: number }[];
 }
+/** Creator-published meta (indexer POST /v1/creator-meta, contract 2). */
+export interface StreamMeta { slug?: string; title?: string; category?: string }
+export interface CoinMeta { sym?: string; name?: string; pitch?: string; hue?: number }
 export const emptyCatalog = (): Catalog => ({ streams: [], markets: [], perps: [], coins: [], vaults: [] });
 
 /** `GET /v1/streams/:id/calls`, `/v1/calls/:id`: a LiveCall whose id and streamId are addresses. */
@@ -31,6 +35,8 @@ export type IxMarket = SegmentMarket & { resolved: boolean };
 /** Perp keyed by PerpMarket address; `mark` and series values in cents (YES scale), change24h a fraction. */
 export type IxPerp = Perp & { id: string; settled: boolean };
 export type IxCoin = Coin & { mint: string };
+/** A row of `GET /v1/streams`: `voidGateUntil` (unix s) is set while the void-rate gate closes the channel, else null. */
+export interface IxStream { id: string; markets?: number; voidGateUntil?: number | null; authority?: string; isHouse?: boolean; nextCall?: number; live?: boolean; [k: string]: unknown }
 /** Vault keyed by address; navChange30d and drawdown are fractions; `kind` is the vault kind. */
 export type IxVault = Vault & { kind: number; mode: Mode; paused: boolean };
 /** Vault log entry; `vault` is the vault address. */
@@ -50,10 +56,11 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<{ ok: boolean; 
 export class Indexer {
   constructor(readonly base: string | undefined, private readonly f: Fetch = (u, i) => fetch(u, i)) {}
   get enabled() { return !!this.base; }
-  /** R2 (RT-D-7): identical reads in flight share one request (a markets call per row is one call), and a read the indexer refuses with 429 keeps showing the last good answer instead of dropping the data. */
+  /** R2 (RT-D-7): identical reads in flight share one request (a markets call per row is one call), and a read the indexer refuses with 429 or 5xx, or that fails on the network or times out (6 s), keeps showing the last good answer instead of dropping the data. */
   private flights = new Map<string, Promise<unknown>>();
   private last = new Map<string, { at: number; v: unknown }>();
   private static readonly STALE_MS = 5 * 60_000;
+  private static readonly TIMEOUT_MS = 6_000;
   private get<T>(path: string): Promise<T | undefined> {
     if (!this.base) return Promise.resolve(undefined);
     const live = this.flights.get(path);
@@ -63,17 +70,19 @@ export class Indexer {
     return p;
   }
   private async fetchOnce<T>(path: string): Promise<T | undefined> {
+    const stale = () => { const old = this.last.get(path); return old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined; };
     try {
-      const r = await this.f(`${this.base!.replace(/\/$/, "")}${path}`);
+      // A request that hangs must not freeze its path (identical reads share one flight): give up after 6 s.
+      const r = await this.f(`${this.base!.replace(/\/$/, "")}${path}`, { signal: typeof AbortSignal !== "undefined" && "timeout" in AbortSignal ? AbortSignal.timeout(Indexer.TIMEOUT_MS) : undefined });
       if (r.ok) {
         const v = (await r.json()) as T;
         this.last.set(path, { at: Date.now(), v });
         if (this.last.size > 200) this.last.delete(this.last.keys().next().value!);
         return v;
       }
-      const old = this.last.get(path);
-      return r.status === 429 && old && Date.now() - old.at < Indexer.STALE_MS ? (old.v as T) : undefined;
-    } catch { return undefined; }
+      // Rate limited, or the server is having a bad moment (5xx): keep showing the last good answer for a while. A 404 or 400 is a real answer.
+      return r.status === 429 || r.status >= 500 ? stale() : undefined;
+    } catch { return stale(); }
   }
   /** A creator's commitments of one kind in a time range (unix s), oldest first: the house's open-anchor commitments of a call. Untrusted: each is checked on chain by the caller. */
   commitments(creator: string, kind: number, from: number, to: number): Promise<{ address: string; subject: string; hash: string; committedAt: number }[] | undefined> {
@@ -98,6 +107,7 @@ export class Indexer {
   }
   /** The push socket: the same host, ws or wss. */
   get wsUrl() { return this.base ? this.base.replace(/^http/, "ws").replace(/\/$/, "") : undefined; }
+  streams = () => this.get<IxStream[]>("/v1/streams");
   catalog = () => this.get<Catalog>("/v1/catalog");
   /** Newest first. */
   events = (name: string, sinceSlot?: number, limit = 100) => this.get<IxEvent[]>(`/v1/events?name=${encodeURIComponent(name)}${sinceSlot !== undefined ? `&sinceSlot=${sinceSlot}` : ""}&limit=${limit}`);

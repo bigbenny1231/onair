@@ -3,8 +3,9 @@
  *  - Wallet Standard: Phantom, Solflare, Backpack and any wallet that registers standard:connect and
  *    solana:signTransaction. Its signTransaction feature becomes a @solana/kit TransactionModifyingSigner,
  *    so the SDK's send() signs through the extension.
- *  - Play burner (devnet / localnet only): a fresh in-memory key, funded by airdrop for fees, that plays
- *    with free points from claim_daily. It is never written to storage and is gone on reload.
+ *  - Play burner (devnet / localnet only): a key funded by faucet / airdrop for fees that plays with free points from claim_daily.
+ *    Its 32-byte seed is kept in this browser's localStorage (devnet / localnet Play only, never mainnet, never a Wallet Standard
+ *    wallet) so a reload keeps the points and positions. It holds play points and devnet SOL only; clearing site data drops it.
  *  - Session keys: after one approval (create_session, which also funds the key's fees), place_call,
  *    join_ride and cash_out are signed by an in-memory session key up to a spend cap and an expiry.
  */
@@ -12,7 +13,7 @@ import { getWallets } from "@wallet-standard/app";
 import type { Wallet, WalletAccount } from "@wallet-standard/base";
 import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/features";
 import { SolanaSignTransaction, type SolanaSignTransactionFeature } from "@solana/wallet-standard-features";
-import { address, generateKeyPairSigner, signBytes, getTransactionDecoder, getTransactionEncoder, type Address, type KeyPairSigner, type Transaction, type TransactionModifyingSigner, type TransactionSigner } from "@solana/kit";
+import { address, createKeyPairSignerFromPrivateKeyBytes, signBytes, getTransactionDecoder, getTransactionEncoder, type Address, type KeyPairSigner, type Transaction, type TransactionModifyingSigner, type TransactionSigner } from "@solana/kit";
 import type { SolanaConfig } from "./config";
 
 export const PREFERRED_WALLETS = ["Phantom", "Solflare", "Backpack"];
@@ -41,6 +42,24 @@ export function walletStandardSigner(wallet: Wallet, account: WalletAccount, cha
   };
   return signer;
 }
+
+const BURNER_KEY = "onair.play.burner.v1.";
+const store = (): Storage | undefined => { try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; } };
+const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+/** The stored Play burner for this cluster, else a new one that is stored (storage blocked: a session-only key, as before). Devnet / localnet only. */
+export async function playBurner(cluster: SolanaConfig["cluster"]): Promise<KeyPairSigner> {
+  const ls = cluster === "mainnet" ? undefined : store();
+  try {
+    const hex = ls?.getItem(BURNER_KEY + cluster);
+    if (hex && /^[0-9a-f]{64}$/.test(hex)) return await createKeyPairSignerFromPrivateKeyBytes(Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16))));
+  } catch { /* unreadable: make a new one */ }
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  const signer = await createKeyPairSignerFromPrivateKeyBytes(seed);
+  try { ls?.setItem(BURNER_KEY + cluster, toHex(seed)); } catch { /* storage blocked: this tab only */ }
+  return signer;
+}
+/** Forget the stored Play burner (a fresh one on the next connect). */
+export function forgetPlayBurner(cluster: SolanaConfig["cluster"]) { try { store()?.removeItem(BURNER_KEY + cluster); } catch { /* storage blocked */ } }
 
 export interface Session { key: KeyPairSigner; expiresAt: number; cap: bigint; spent: bigint }
 
@@ -71,7 +90,7 @@ export class WalletManager {
       this.kind = "standard"; this.name = w.name; this.std = { wallet: w, account };
     } else {
       if (this.cfg.cluster === "mainnet") throw new Error("No Solana wallet found. Install Phantom, Solflare or Backpack.");
-      this.signer = await generateKeyPairSigner();
+      this.signer = await playBurner(this.cfg.cluster);
       this.kind = "burner"; this.name = "Play burner"; this.std = undefined;
     }
     this.session = undefined;

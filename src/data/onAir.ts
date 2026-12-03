@@ -6,21 +6,23 @@
  * box runs).
  */
 import type { Stream } from "./types";
+import type { DynCatalog, DynCoinRow, DynStreamRow } from "./dynamic";
 
-export interface OnAir { ids: Set<string>; markets: Map<string, number> }
+export interface OnAir { ids: Set<string>; markets: Map<string, number>; /** What the indexer said, for dynamic.ts (streams and coins that exist only there). */ catalog?: DynCatalog; rows?: DynStreamRow[]; coinRows?: DynCoinRow[] }
 
 /** The streams to list in solana mode (the same objects, so live updates that mutate them still land). */
-export function onAirStreams(all: Stream[], info: OnAir): Stream[] {
+export function onAirStreams(all: Stream[], info: OnAir, resetViewers = true): Stream[] {
   const named = all.filter((s) => info.ids.has(s.id));
   const keep = named.length ? named : all.filter((s) => s.kind === "house");
-  for (const s of keep) { s.viewers = 0; s.markets = info.markets.get(s.id) ?? 0; }
+  for (const s of keep) { if (resetViewers) s.viewers = 0; s.markets = info.markets.get(s.id) ?? 0; }
   return keep;
 }
 
 type CatalogStream = { id: string; play?: string; real?: string };
-type IndexedStream = { id: string; markets?: number };
+type CatalogCoin = { sym: string; play?: string; real?: string };
+type IndexedStream = DynStreamRow & { markets?: number };
 
-/** Reads /v1/catalog and /v1/streams once at load (4 s each). A failure gives an empty catalog: house streams only. */
+/** Reads /v1/catalog, /v1/streams and /v1/coins (4 s each; data/index.ts repeats it about every 10 s). A failure gives an empty catalog: house streams only. */
 export async function loadOnAir(indexerUrl: string | undefined, fetchImpl: typeof fetch = fetch, timeoutMs = 4000): Promise<OnAir> {
   const empty: OnAir = { ids: new Set(), markets: new Map() };
   if (!indexerUrl) return empty;
@@ -32,7 +34,7 @@ export async function loadOnAir(indexerUrl: string | undefined, fetchImpl: typeo
     catch { return undefined; }
     finally { clearTimeout(t); }
   };
-  const [cat, rows] = await Promise.all([get<{ streams?: CatalogStream[] }>("/v1/catalog"), get<IndexedStream[]>("/v1/streams")]);
+  const [cat, rows, coinRows] = await Promise.all([get<{ streams?: CatalogStream[]; coins?: CatalogCoin[] }>("/v1/catalog"), get<IndexedStream[]>("/v1/streams"), get<DynCoinRow[]>("/v1/coins")]);
   const list = Array.isArray(cat?.streams) ? cat!.streams : [];
   const byAddr = new Map((Array.isArray(rows) ? rows : []).map((r) => [r.id, Number(r.markets) || 0]));
   const markets = new Map<string, number>();
@@ -40,5 +42,9 @@ export async function loadOnAir(indexerUrl: string | undefined, fetchImpl: typeo
     if (typeof c?.id !== "string") continue;
     markets.set(c.id, (c.play ? byAddr.get(c.play) ?? 0 : 0) + (c.real ? byAddr.get(c.real) ?? 0 : 0));
   }
-  return { ids: new Set(list.map((c) => c.id).filter((x): x is string => typeof x === "string")), markets };
+  return {
+    ids: new Set(list.map((c) => c.id).filter((x): x is string => typeof x === "string")), markets,
+    catalog: { streams: list.filter((c) => typeof c?.id === "string"), coins: (Array.isArray(cat?.coins) ? cat!.coins : []).filter((c) => typeof c?.sym === "string") },
+    rows: Array.isArray(rows) ? rows : [], coinRows: Array.isArray(coinRows) ? coinRows : [],
+  };
 }

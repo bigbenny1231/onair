@@ -24,7 +24,7 @@ export default function Markets() {
   // Mock: the sample lists. On chain: only what the indexer catalogs, with live marks, odds and volume.
   const perpList = useApiList(`perps:${mode}`, () => api.perps.list(), perps);
   const marketList = useApiList(`markets:${mode}`, () => api.markets.list(), segmentMarkets);
-  const empty = (what: string) => <div className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{perpList.loading || marketList.loading ? "Loading…" : `No ${what} on chain in this mode yet.`}</div>;
+  const empty = (what: string) => <div className="grid place-items-center px-5 py-12 text-center text-[13.5px] text-fg-3">{perpList.loading || marketList.loading ? "Loading…" : perpList.error || marketList.error ? "Couldn't load, retrying…" : `No ${what} on chain in this mode yet.`}</div>;
   return (
     <Page className="pt-10">
       <PageHead kicker="Markets" title="Trade the odds." sub="Long if the chance rises, short if it falls. Every perp settles at 0 or 100¢." right={<Segmented value={tab} onChange={setTab} options={[{ v: "perps", l: "Odds Perps" }, { v: "all", l: "All markets" }]} />} />

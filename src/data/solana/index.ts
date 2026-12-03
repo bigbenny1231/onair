@@ -13,7 +13,7 @@ import { ChatClient, HouseFeed, presence } from "./relay";
 import { createSolanaServices } from "./services";
 import { createSolanaStudio } from "./studio";
 import { sdkStudioPort } from "./studioPort";
-import { WalletManager } from "./wallet";
+import { WalletManager, standardWallets } from "./wallet";
 import { coins, streams } from "../fixtures";
 import { browserStorage, withSavedPerks } from "./profileStore";
 
@@ -31,13 +31,15 @@ export function createSolanaApi(base: BaseServices = staticBase): Services {
   const studioPort = sdkStudioPort(cfg, wallet, port);
   const studio = createSolanaStudio({ port: studioPort, mode, proofUrl: cfg.proofUrl, feedKeyPins: cfg.proofFeedKeys, audience: cfg.studioAudience, agentsAudience: cfg.agentsAudience, indexerUrl: cfg.indexerUrl, agentsUrl: cfg.agentsUrl, relayUrl: cfg.relayUrl?.replace(/^ws/, "http").replace(/\/$/, ""), coinUriBase: cfg.coinUriBase, packAppId: cfg.packAppId, packOrigins: cfg.packOrigins,
     requireProfile: true, coinLookup: (sym) => { const c = coins.find((x) => x.sym === sym); return c && withSavedPerks(c, browserStorage()); } });
-  return createSolanaServices({
+  const services = createSolanaServices({
     studio,
     coinSymbolOf: async (owner) => (await studioPort.coinOf(owner))?.symbol,
     port, indexer, base, proofUrl: cfg.proofUrl, textUrl: cfg.agentsUrl, feed, chat, relayUrl: cfg.relayUrl, cluster: cfg.cluster, trustRelayDrand: cfg.clusterExplicit && cfg.cluster === "localnet" && isLoopback(cfg.rpcUrl),
-    catalog: loadCatalog(indexer, cfg.catalogUrl),
-    mode,
+    catalog: loadCatalog(indexer, cfg.catalogUrl), reloadCatalog: () => loadCatalog(indexer, cfg.catalogUrl),
+    mode, notify: (t) => useUI.getState().toast(t),
   });
+  autoFundPlay(services, wallet, cfg);
+  return services;
 }
 export { createSolanaServices } from "./services";
 
@@ -52,4 +54,17 @@ function watchViewers(relayUrl?: string) {
   const poll = async () => { const p = await presence(relayUrl); if (p) for (const s of streams) s.viewers = p[s.id] ?? 0; };
   void poll();
   setInterval(() => void poll(), 10_000);
+}
+
+/**
+ * A first visit in Play: once the page has loaded and no browser wallet registered, make the Play burner and fund it (fee SOL, today's points)
+ * so the points are there before the first call. Devnet / localnet only; a Wallet Standard wallet is never replaced by it; a failure is silent
+ * (the call sheet's Get points button tells what went wrong).
+ */
+function autoFundPlay(api: Services, wallet: WalletManager, cfg: ReturnType<typeof solanaConfig>) {
+  if (typeof window === "undefined" || cfg.cluster === "mainnet" || !api.wallet.connect) return;
+  setTimeout(() => {
+    if (wallet.signer || standardWallets().length > 0 || useUI.getState().mode !== "play") return;
+    void api.wallet.connect?.().catch(() => undefined);
+  }, 1500);
 }

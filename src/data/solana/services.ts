@@ -20,7 +20,8 @@ import type { CallStatus, ChainFundState, Coin, Dispute, LiveCall, Mode, Perp, P
 import type { Catalog, Indexer, IxPosition } from "./indexer";
 import { solanaHouse } from "./house";
 import { CHANNEL_OF, type ChatClient, type HouseFeed } from "./relay";
-import type { CallView, ChainPort, RideView, TxResult } from "./port";
+import type { CallView, ChainPort, FundStatus, RideView, TxResult } from "./port";
+import { plainError } from "@/lib/rpcErrors";
 import { verifyClip as runVerifyClip, type ProofFetch } from "./proofCheck";
 
 const MARKET_VOID = MARKET_STATUS.VOID, MARKET_COLLECTED = MARKET_STATUS.COLLECTED;
@@ -43,12 +44,17 @@ export interface SolanaDeps {
   textUrl?: string;
   /** Studio + Show services on chain (studio.ts); without it they fall back to `base`. */
   studio?: { studio: Services["studio"]; shows: Services["shows"] };
+  /** Loads the catalog again (the indexer, else the catalog file): streams and coins a creator published after this page loaded. */
+  reloadCatalog?: () => Promise<Catalog>;
+  /** Tell the person something (toast): claimed wins and refunds, a payout that is waiting. */
+  notify?: (t: { title: string; body?: string; tone?: "yes" | "no" | "tally" | "neutral" }) => void;
   /** The Show Coin ticker a wallet created (its StudioPort coinOf); used to refuse perk edits by anyone else. */
   coinSymbolOf?: (owner: string) => Promise<string | undefined>;
 }
 
 /** DBC Show Coin base mints use 6 decimals. */
 const COIN_DECIMALS = 6;
+const money = (v: number, m: Mode) => (m === "play" ? `${Math.round(v).toLocaleString("en-US")} pts` : `${v.toFixed(3)} SOL`);
 const shortAddr = (a: string) => (a.length > 8 ? `${a.slice(0, 4)}…${a.slice(-3)}` : a);
 const sideOf = (o: number): Side | undefined => (o === OUTCOME.YES ? "YES" : o === OUTCOME.NO ? "NO" : undefined);
 const sideCode = (s: Side) => (s === "YES" ? OUTCOME.YES : OUTCOME.NO);
@@ -84,9 +90,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
    * The catalog (from the indexer or a catalog file) only NAMES accounts: every address is pinned to the program-owned account it must be
    * before it is used for a transaction (RT-E-3). An entry that fails is dropped, so nothing is built for it.
    */
+  const pinnedOk = new Set<string>();
   async function pinCatalog(c: Catalog): Promise<Catalog> {
     if (!port.pinCatalogAddress) return c;
-    const pin = port.pinCatalogAddress.bind(port);
+    const raw = port.pinCatalogAddress.bind(port);
+    // Only a pass is remembered: a refreshed catalog pins just the accounts it did not have before (the public RPC is shared).
+    const pin = async (...a: Parameters<typeof raw>) => { const k = JSON.stringify(a); if (pinnedOk.has(k)) return true; const r = await raw(...a); if (r !== false) pinnedOk.add(k); return r; };
     type Opts = { house?: boolean; stream?: string; streams?: string[]; label?: string; sym?: string };
     const keep = async <T extends Partial<Record<Mode, string>>>(items: T[], kind: "stream" | "market" | "perp" | "coin", opts: (x: T, m: Mode) => Opts | null = () => ({})): Promise<T[]> =>
       Promise.all(items.map(async (x) => {
@@ -114,6 +123,19 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   const ready = d.catalog.then(async (c) => { catalog = await pinCatalog(c).catch(() => ({ ...c, streams: [], markets: [], perps: [], coins: [] })); return catalog; });
 
+  /** Pick up streams and coins published since the last look (data/index.ts calls this when the indexer's lists changed). */
+  let lastCatalog = "";
+  async function refreshCatalog() {
+    await ready;
+    if (!d.reloadCatalog) return;
+    const c = await d.reloadCatalog();
+    const sig = JSON.stringify(c);
+    if (sig === lastCatalog || !c.streams.length) return;
+    const pinned = await pinCatalog(c).catch(() => undefined);
+    if (!pinned) return;
+    lastCatalog = sig; catalog = pinned;
+  }
+
   const addrOf = (list: ({ [k: string]: unknown } & Partial<Record<Mode, string>>)[], key: string, k: string, m: Mode) => list.find((x) => x[key] === k)?.[m];
   const streamAddr = (id: string, m: Mode) => addrOf(catalog.streams, "id", id, m);
   const streamIdOf = (addr: string) => catalog.streams.find((s) => s.play === addr || s.real === addr)?.id;
@@ -130,8 +152,15 @@ export function createSolanaServices(d: SolanaDeps): Services {
     const owner = port.owner();
     if (!owner) return;
     const md = mode.get();
-    const [bal, eligible, ix, board, app, wsol] = await Promise.all([port.balances(owner), port.eligible(owner), indexer.wallet(owner), indexer.leaderboard(md, 30, 500), port.appBalances(owner).catch(() => undefined), port.wrappedSol?.(owner).catch(() => undefined)]);
-    const patch: Partial<WalletState> = { wrappedSol: wsol !== undefined ? ui("real", wsol) : undefined, address: shortAddr(owner), eligible, freePoints: port.walletKind?.() !== "standard", balance: { play: ui("play", bal.play), real: ui("real", bal.real) }, ...(app ? { appWallet: { play: ui("play", app.play), real: ui("real", app.real) } } : {}) };
+    // Best effort: a 429 on one read must not drop the rest, nor fail the connect that just minted the points. A read that fails keeps the last value.
+    const ok = <T,>(p: Promise<T> | undefined): Promise<T | undefined> => (p ?? Promise.resolve(undefined)).then((v) => v, () => undefined);
+    const [bal, eligible, ix, board, app, wsol, fee] = await Promise.all([ok(port.balances(owner)), ok(port.eligible(owner)), ok(indexer.wallet(owner)), ok(indexer.leaderboard(md, 30, 500)), ok(port.appBalances(owner)), ok(port.wrappedSol?.(owner)), ok(port.walletKind?.() === "burner" ? port.lamports?.(owner) : undefined)]);
+    const patch: Partial<WalletState> = { address: shortAddr(owner), freePoints: port.walletKind?.() !== "standard" };
+    if (bal) patch.balance = { play: ui("play", bal.play), real: ui("real", bal.real) };
+    if (eligible !== undefined) patch.eligible = eligible;
+    if (wsol !== undefined) patch.wrappedSol = ui("real", wsol);
+    if (app) patch.appWallet = { play: ui("play", app.play), real: ui("real", app.real) };
+    if (fee !== undefined) patch.feeSol = Number(fee) / 1e9;
     if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
     if (ix) {
       patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };
@@ -141,7 +170,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const addrOfKey = (k?: string) => calls.get(k ?? "")?.address ?? k;
       const callsSeen = new Set(served.filter((p) => p.kind === "call").map((p) => addrOfKey(p.callId)));
       const ridesSeen = new Set(served.filter((p) => p.kind === "ride").map((p) => p.rideId));
-      const keep = wallet.positions.filter((p) => !ids.has(p.id) && !(p.kind === "call" && callsSeen.has(addrOfKey(p.callId))) && !(p.kind === "ride" && ridesSeen.has(p.rideId)));
+      const keep = wallet.positions.filter((p) => !(p.status === "pending" && now() - p.at > 10 * 60_000) && !ids.has(p.id) && !(p.kind === "call" && callsSeen.has(addrOfKey(p.callId))) && !(p.kind === "ride" && ridesSeen.has(p.rideId)));
       const merged = served.map((p) => {
         const mine = wallet.positions.find((x) => x.id === p.id) ?? wallet.positions.find((x) => x.kind === p.kind && ((p.kind === "call" && addrOfKey(x.callId) === addrOfKey(p.callId)) || (p.kind === "ride" && x.rideId === p.rideId)));
         if (!mine) return p;
@@ -156,6 +185,8 @@ export function createSolanaServices(d: SolanaDeps): Services {
   // ---- claims: settled wins pay into the app wallet on claim, and an overturned verdict owes wronged positions a share of the dispute pool.
   const doneClaims = new Set<string>();
   const dueWins = new Set<string>();
+  const dueInfo = new Map<string, { refund: boolean; amount: number; mode: Mode }>();
+  const said = new Set<string>();
   const dueDisputes = new Map<string, { call: string; ride?: string }>();
   async function scanClaims(owner: string, served: Position[], addrOfKey: (k?: string) => string | undefined) {
     for (const p of served.slice(0, 20)) {
@@ -164,7 +195,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         if (doneClaims.has(call)) continue;
         const [pos, v] = await Promise.all([port.callPosition(call, owner), port.verdict(call)]);
         if (!pos) continue;
-        if (p.status !== "lost" && !pos.claimed) dueWins.add(call); else dueWins.delete(call);
+        if (p.status !== "lost" && !pos.claimed) { dueWins.add(call); dueInfo.set(call, { refund: p.status === "closed", amount: p.payout ?? p.size, mode: p.mode }); } else dueWins.delete(call);
         const overturned = !!v && v.status === VERDICT_STATUS.OVERTURNED && v.originalOutcome !== undefined && v.outcome !== v.originalOutcome;
         if (overturned && !pos.disputeClaimed) dueDisputes.set(call, { call }); else dueDisputes.delete(call);
         if ((pos.claimed || p.status === "lost") && (!v || v.status === VERDICT_STATUS.FINAL)) doneClaims.add(call);
@@ -183,6 +214,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
   }
   const claimTries = new Map<string, number>(); // call → attempts (at most 3)
   const claiming = new Set<string>();
+  const claimedToast = (call: string) => {
+    const i = dueInfo.get(call);
+    d.notify?.(i?.refund
+      ? { title: "Refunded", body: `${money(i.amount, i.mode)} is back in your balance`, tone: "neutral" }
+      : { title: "You won", body: i ? `${money(i.amount, i.mode)} added to your balance` : "Your payout was added to your balance", tone: "yes" });
+  };
   async function claimDue(call: string, owner: string) {
     const n = claimTries.get(call) ?? 0;
     if (n >= 3 || claiming.has(call)) return;
@@ -194,11 +231,16 @@ export function createSolanaServices(d: SolanaDeps): Services {
       await port.claim({ call, owner });
       claimTries.set(call, 3);
       dueWins.delete(call);
+      claimedToast(call);
       afterTx();
-    } catch { /* tried again on a later refresh */ } finally { claiming.delete(call); }
+    } catch {
+      /* tried again on a later refresh; after the third try the person is told a payout is waiting */
+      if ((claimTries.get(call) ?? 0) >= 3 && dueWins.has(call) && !said.has(call)) { said.add(call); d.notify?.({ title: "A payout is waiting", body: "Open Portfolio and tap Claim to collect it.", tone: "tally" }); }
+    } finally { claiming.delete(call); }
   }
   port.onOwner(() => { void quiet(refreshWallet()); });
-  const walletPoll = setInterval(() => { if (port.owner()) void quiet(refreshWallet()); }, pollMs * 2);
+  // Slow and only while the page is visible: the public RPC is shared by every phone, and account subscriptions push the changes that matter.
+  const walletPoll = setInterval(() => { if (port.owner() && !(typeof document !== "undefined" && document.hidden)) void quiet(refreshWallet()); }, pollMs * 6);
   void walletPoll;
 
   async function ensureOwner() { return port.owner() ?? (await port.connect()); }
@@ -325,7 +367,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       try { const key = cur.key; const q = await questionFor(streamId, cur.view.questionHash); if (cur && cur.key === key && q !== UNVERIFIED) { cur.question = q; emit(); } } finally { rechecking = false; }
     };
     const clock = setInterval(() => { void quiet(recheckQuestion()); emit(); }, 1000);
-    const poll = setInterval(() => void quiet(load()), pollMs);
+    const poll = setInterval(() => { if (!(typeof document !== "undefined" && document.hidden)) void quiet(load()); }, pollMs * 2);
     const offMode = mode.subscribe(() => { cur = undefined; drop(); void quiet(load()); });
     return () => { alive = false; drop(); clearInterval(clock); clearInterval(poll); offMode(); };
   }
@@ -681,7 +723,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       if (stopped) return;
       if (!owner) { timer = setTimeout(open, 3000); return; }
       sub = `follows:${owner}`;
-      try { ws = new WebSocket(`${url}/ws`); } catch { return; }
+      try { ws = new WebSocket(`${url}/v1/ws`); } catch { return; }
       opened = false;
       ws.onopen = () => { backoff = 1000; opened = true; void join(); };
       ws.onmessage = (e) => {
@@ -800,6 +842,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
   return {
     streams: {
       list: base.streams.list,
+      refreshCatalog,
       get: base.streams.get,
       creator: base.streams.creator,
       segmentMarkets: async (sid) => { await ready; const md = mode.get(); return (await Promise.all(fxMarkets.filter((m) => !sid || m.streamId === sid).map((m) => marketRow(m, md)))).filter((m): m is SegmentMarket => !!m); },
@@ -844,7 +887,12 @@ export function createSolanaServices(d: SolanaDeps): Services {
           updatePosition(position.id, { status: "open", tx: tx.signature });
           afterTx();
           return receipt(tx, position);
-        } catch (e) { setWallet({ positions: wallet.positions.filter((p) => p.id !== position.id) }); throw e; }
+        } catch (e) {
+          // The send went out but its result could not be read (a 429 in the status poll, a slow cluster): the call may have landed, so the position stays
+          // pending (the indexer replaces it once it sees the transaction) and the person is told to check, not to try again.
+          if ((e as { code?: string }).code === "NotConfirmed" && (e as { signature?: string }).signature) { updatePosition(position.id, { tx: (e as { signature: string }).signature }); throw e; }
+          setWallet({ positions: wallet.positions.filter((p) => p.id !== position.id) }); throw e;
+        }
       },
     },
 
@@ -1397,14 +1445,20 @@ export function createSolanaServices(d: SolanaDeps): Services {
       connect: async () => {
         const was = port.owner();
         const a = await ensureOwner();
-        // Already connected (the free points button on a Play burner with no balance): the port tops up its fee SOL and daily points again.
-        // A first connect did that inside ensureOwner, so it is skipped here.
-        if (was) await port.refillPlay?.();
-        await refreshWallet();
+        // Already connected (the free points button on a Play burner with no balance): freePoints() tops up fee SOL and daily points again.
+        // A first connect did that inside ensureOwner. The refresh is best effort: points already minted must not turn into a failed connect.
+        await quiet(refreshWallet());
         // The user just clicked Connect: the one moment a wallet that would pop up may be asked to start the follows session (live pings and a follow list from another
         // device need it; a page load never asks). Once per page and wallet; a refusal is final for this page, a returning tab reuses its stored token instead.
         if (!was && !port.canSignSilently() && followSyncTried !== a) { followSyncTried = a; void startFollowSession(a, false).catch(() => undefined); }
         return a;
+      },
+      async freePoints() {
+        const a = await ensureOwner();
+        void a;
+        const r = (await port.refillPlay?.().catch((e: unknown) => ({ sol: "failed", points: "failed", error: plainError(e) }) as FundStatus)) ?? { sol: "skipped", points: "skipped" } as FundStatus;
+        await quiet(refreshWallet());
+        return r;
       },
       async withdraw({ mode: md }) {
         await ensureOwner();

@@ -8,6 +8,7 @@ import { Ticker } from "../ui/Ticker";
 import { api, demoFallback, money, onChain, useWallet } from "@/data";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
+import { plainError } from "@/lib/rpcErrors";
 import { spring } from "@/design/tokens";
 import { haptic } from "@/hooks";
 import { Identicon } from "@/components/marks";
@@ -43,7 +44,7 @@ export function ModeSwitch({ className }: { className?: string }) {
 function Balance() {
   const mode = useUI((s) => s.mode); const w = useWallet();
   return (
-    <Link to="/portfolio" onClick={(e) => { if (onChain && !w.address) { e.preventDefault(); void api.wallet.connect?.(); } }} className="flex h-9 min-w-0 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
+    <Link to="/portfolio" onClick={(e) => { if (onChain && !w.address) { e.preventDefault(); void api.wallet.connect?.()?.catch((err: unknown) => useUI.getState().toast({ title: "Couldn't connect", body: plainError(err), tone: "no" })); } }} className="flex h-9 min-w-0 items-center gap-2 rounded-full border border-line-1 bg-white/[.03] pl-1 pr-3.5 transition hover:bg-white/[.06]">
       <span className="hidden shrink-0 xl:block"><Identicon seed="you" kind="you" tone={mode === "play" ? "#7d9dff" : "#f2c14e"} size={27} /></span>
       <Ticker value={w.balance[mode]} format={(n) => money(n, mode)} className="min-w-0 overflow-hidden text-[13px] font-semibold" flash />
     </Link>

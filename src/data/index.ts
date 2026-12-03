@@ -7,7 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { DATA_SOURCE } from "./source";
 import type { Services, StudioState } from "./services/contracts";
 import { chatLines, chatNames } from "./fixtures";
-import type { CoachCard, EarningsBreakdown, HouseTick, LiveCall, Mode, OwnCreator, Ride, VaultLogEntry } from "./types";
+import type { CoachCard, Creator, EarningsBreakdown, HouseTick, LiveCall, Mode, OwnCreator, Ride, Stream, VaultLogEntry } from "./types";
 import { earningsBreakdown } from "./math";
 import type { ChatMsg } from "./services/contracts";
 import { BEACON_MS, LOCK_MS, OPEN_MS, VERDICT_MS, WATCH_MS } from "./timing";
@@ -18,11 +18,40 @@ export * from "./timing";
 export * from "./fixtures";
 import { creators as fxCreators, streams as fxStreams } from "./fixtures";
 import { loadOnAir, onAirStreams } from "./onAir";
+import { applyGates, bumpCatalog, mergeIndexed } from "./dynamic";
+import { coins as fxCoins } from "./fixtures";
+export { useCatalogVersion } from "./dynamic";
 // What the lists show (Home, Live, search). Solana mode lists only the streams the indexer's catalog names (see onAir.ts) and their
-// creators; `streams` and `creators` stay the full fixtures for lookups by id. Mock mode: the fixtures as they are.
-const onAir = DATA_SOURCE === "solana" ? await loadOnAir(import.meta.env.VITE_INDEXER_URL as string | undefined) : undefined;
-export const listedStreams = onAir ? onAirStreams(fxStreams, onAir) : fxStreams;
-export const listedCreators = onAir ? fxCreators.filter((c) => listedStreams.some((s) => s.creatorId === c.id)) : fxCreators;
+// creators, plus the streams and Show Coins that exist only on the indexer (dynamic.ts, refreshed about every 10 s so a creator's stream and coin
+// appear for everyone); `streams` and `creators` stay the full fixtures for lookups by id. Mock mode: the fixtures as they are.
+const INDEXER = import.meta.env.VITE_INDEXER_URL as string | undefined;
+const onAir = DATA_SOURCE === "solana" ? await loadOnAir(INDEXER) : undefined;
+const fixtures = { streams: fxStreams, creators: fxCreators, coins: fxCoins };
+if (onAir?.catalog) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows ?? []); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
+const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
+const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
+// Stable arrays (components import them once): refreshed in place, and useCatalogVersion() re-renders whoever reads them.
+export const listedStreams: Stream[] = onAir ? listedNow(onAir, true) : fxStreams;
+export const listedCreators: Creator[] = onAir ? creatorsOf(listedStreams) : fxCreators;
+if (onAir && INDEXER && typeof window !== "undefined") {
+  let busy = false;
+  const refresh = async () => {
+    if (busy || (typeof document !== "undefined" && document.hidden)) return;
+    busy = true;
+    try {
+      const o = await loadOnAir(INDEXER);
+      if (!o.catalog || !o.rows?.length) return; // the indexer did not answer: keep what is listed
+      let changed = mergeIndexed(fixtures, o.catalog, o.rows, o.coinRows ?? []);
+      if (applyGates(fxStreams, o.catalog, o.rows)) changed = true;
+      const next = listedNow(o, false);
+      if (next.length !== listedStreams.length || next.some((s, i) => listedStreams[i] !== s)) { listedStreams.splice(0, listedStreams.length, ...next); changed = true; }
+      const nc = creatorsOf(listedStreams);
+      if (nc.length !== listedCreators.length || nc.some((c, i) => listedCreators[i] !== c)) { listedCreators.splice(0, listedCreators.length, ...nc); changed = true; }
+      if (changed) { void api.streams.refreshCatalog?.().catch(() => undefined); bumpCatalog(); }
+    } finally { busy = false; }
+  };
+  setInterval(() => void refresh(), 10_000);
+}
 export { slippageBps, setSlippageBps, onSlippage, SLIPPAGE_CHOICES } from "./settings";
 export { DATA_SOURCE, demoFallback, onChain, copy, realFunds, realModeLine } from "./source";
 export type * from "./types";
@@ -53,14 +82,14 @@ const cache = new Map<string, unknown>();
  * A list from `api` for the list pages. Mock: the fixtures as they are (no request). VITE_DATA=solana: what is on
  * chain (the services keep only cataloged items, with live numbers), loaded and refreshed every `refreshMs`.
  */
-export function useApiList<T>(key: string, load: () => Promise<T[]>, fixtures: T[], refreshMs = 8000): { items: T[]; loading: boolean; reload: () => void } {
+export function useApiList<T>(key: string, load: () => Promise<T[]>, fixtures: T[], refreshMs = 8000): { items: T[]; loading: boolean; /** The last load failed (rate limit, network): the page shows "Couldn't load, retrying" instead of an empty list. */ error: boolean; reload: () => void } {
   const onChainList = DATA_SOURCE === "solana";
-  const [state, set] = useState<{ items: T[]; loading: boolean }>(() => (onChainList ? { items: (lists.get(key) as T[] | undefined) ?? [], loading: !lists.has(key) } : { items: fixtures, loading: false }));
+  const [state, set] = useState<{ items: T[]; loading: boolean; error: boolean }>(() => (onChainList ? { items: (lists.get(key) as T[] | undefined) ?? [], loading: !lists.has(key), error: false } : { items: fixtures, loading: false, error: false }));
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!onChainList) return;
     let live = true;
-    const run = () => load().then((items) => { lists.set(key, items); if (live) set({ items, loading: false }); }).catch(() => { if (live) set((x) => ({ ...x, loading: false })); });
+    const run = () => { if (typeof document !== "undefined" && document.hidden) return Promise.resolve(); return load().then((items) => { lists.set(key, items); if (live) set({ items, loading: false, error: false }); }).catch(() => { if (live) set((x) => ({ ...x, loading: false, error: true })); }); };
     void run();
     const t = setInterval(run, refreshMs);
     return () => { live = false; clearInterval(t); };
@@ -70,10 +99,12 @@ export function useApiList<T>(key: string, load: () => Promise<T[]>, fixtures: T
 }
 const lists = new Map<string, unknown>();
 
-export function useLiveCall(streamId: string) {
+/** `enabled` false: no subscription and no polling (a stream scrolled far off screen keeps its last call). */
+export function useLiveCall(streamId: string, enabled = true) {
   const [c, set] = useState<LiveCall>();
   // Drop the previous stream's call: a stream with no call on chain must not show the last one.
-  useEffect(() => { set(undefined); return api.streams.subscribeCall(streamId, set); }, [streamId]);
+  useEffect(() => { set(undefined); }, [streamId]);
+  useEffect(() => (enabled ? api.streams.subscribeCall(streamId, set) : undefined), [streamId, enabled]);
   return c;
 }
 

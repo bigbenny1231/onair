@@ -147,7 +147,7 @@ describe("follows", () => {
     const seen: string[] = [];
     const off = api.streams.subscribeLive!((id) => seen.push(id));
     const ws = sockets[0]!;
-    expect((ws as unknown as { url: string }).url).toBe("ws://ix.test/ws");
+    expect((ws as unknown as { url: string }).url).toBe("ws://ix.test/v1/ws");
     ws.onopen!();
     await new Promise((r) => setTimeout(r, 20));
     expect(JSON.parse(ws.sent[0]!)).toMatchObject({ subscribe: [`follows:${OWNER}`], token: expect.stringMatching(/^tok1/) });
