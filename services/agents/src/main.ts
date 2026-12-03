@@ -108,6 +108,7 @@ const dataDir = env.AGENTS_DATA_DIR?.trim();
 const server = createAgentsServer(runner, token, logger, {
   creatorFacts,
   mintStatus,
+  aiStatus: () => gatewayClient.health(),
   origins: studioOrigins,
   trustProxy: env.STUDIO_TRUST_PROXY === "true",
   audience: studioAudience,

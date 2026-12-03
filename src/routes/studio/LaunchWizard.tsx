@@ -129,6 +129,7 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
               <span className="font-semibold">Screening {screening.status}{screening.sample ? " (sample)" : ""}</span>
               {screening.signer && <span className="num min-w-0 break-words text-[11.5px] text-fg-3">signed by {/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(screening.signer) ? `${screening.signer.slice(0, 4)}…${screening.signer.slice(-4)}` : screening.signer}</span>}
             </div>
+            {screening.status === "held" && screening.heldReason && <p className="mt-1 break-words text-[12.5px] text-fg-3">Reason: {screening.heldReason}</p>}
             {!screenFailed && <p className="mt-1 text-[12.5px] text-fg-3">{screening.checks.filter((c) => c.pass).length} of {screening.checks.length} checks passed</p>}
             {screenFailed && <div className="mt-2 space-y-1">
               {screening.checks.map((c) => (

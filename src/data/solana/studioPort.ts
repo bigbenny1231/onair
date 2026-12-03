@@ -62,6 +62,8 @@ export interface StudioPort {
   signMessage(message: Uint8Array): Promise<Uint8Array>;
   /** Send lamports from the connected wallet (a creator without a bond prepays its frame-proof fees to the worker's payer); gives the signature. */
   sendLamports?(to: string, lamports: bigint): Promise<string>;
+  /** The owner's funds in base units: `total` is the balance the app shows (Wallet plus app wallet), `app` the part parked in the app wallet, which a bond cannot spend until it is withdrawn to the Wallet. Absent in fakes: the bond pre-check is skipped. */
+  funds?(owner: string): Promise<{ total: Record<Mode, bigint>; app: Record<Mode, bigint> } | undefined>;
 
   coreParams(): Promise<CoreParams | undefined>;
   creator(authority: string): Promise<CreatorAccount | undefined>;
@@ -130,7 +132,7 @@ async function realGateCopy(read: Parameters<typeof realOpenReady>[0]): Promise<
   return r.staked < r.needed ? ERROR_COPY.TooFewResolvers! : ERROR_COPY.RealStakeTooLow!;
 }
 
-export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number; connect(): Promise<string> }): StudioPort {
+export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number; connect(): Promise<string>; balances?(owner: string): Promise<Record<Mode, bigint>>; appBalances?(owner: string): Promise<Record<Mode, bigint>> }): StudioPort {
   const onair = new Onair({ rpcUrl: cfg.rpcUrl });
   const { read, list } = onair;
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
@@ -163,6 +165,11 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
     nowSecs: () => viewer.nowSecs(),
     signMessage: (m) => wallet.signMessage(m),
     async sendLamports(to, lamports) { return (await send([transferLamports(signer(), A(to), lamports)], 50_000)).signature; },
+    async funds(owner) {
+      if (!viewer.balances || !viewer.appBalances) return undefined;
+      const [total, app] = await Promise.all([viewer.balances(owner), viewer.appBalances(owner)]);
+      return { total, app };
+    },
 
     async coreParams() {
       const c = await read.coreConfig(await pda.core.config());

@@ -12,7 +12,19 @@ import { Coin } from "@/components/marks/bound";
 import { ModeSwitch, Page } from "@/components/layout/Shell";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
+import { getFreePoints } from "@/lib/freePoints";
 import { spring } from "@/design/tokens";
+
+/** On chain, Play only: the free refill for a wallet that is not connected yet or has no points. Sits by the big number so it shows at phone width. */
+function FreePoints() {
+  const toast = useUI((s) => s.toast);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button variant="primary" size="lg" disabled={busy} onClick={async () => { setBusy(true); try { await getFreePoints(toast); } finally { setBusy(false); } }}>
+      {busy ? "Getting points…" : "Get free points"}
+    </Button>
+  );
+}
 
 export default function Portfolio() {
   const mode = useUI((s) => s.mode);
@@ -44,6 +56,8 @@ export default function Portfolio() {
             <p className="mt-3 text-[14px] text-fg-3">{onChain
               ? (mode === "play" ? `Points have no cash value. Daily refill +1,000 pts${w.rank ? ` · 30-day rank #${fmt(w.rank)}` : ""}` : `Wallet ${w.address || "not connected"}${w.eligible ? " · eligibility pass active" : ""}`)
               : (mode === "play" ? "Points have no cash value. Daily refill +1,000 pts · Season 4 rank #1,204" : `Wallet ${w.address} (sample) · eligibility pass active`)}</p>
+            {/* The header balance already counts the app wallet, so an empty balance means no points in either. */}
+            {onChain && mode === "play" && w.freePoints !== false && (!w.address || w.balance.play <= 0) && <div className="mt-4"><FreePoints /></div>}
           </div>
           <ModeSwitch />
         </div>

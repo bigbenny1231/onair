@@ -17,6 +17,8 @@ const BRIDGE_KEY = "2cUwSdGWqHMJH7pr5y8fLEoegVTsgFNJ5Efbuci2hWsA";
 const STREAM_PLAY = "3aDoXVVpFcmS5ApSEPZNnai4Q3d6RuRKxSghs78Q8Pn7";
 const addr = async (label: string) => getAddressDecoder().decode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(label))));
 const tx = (): TxResult => ({ signature: `sig${Math.random().toString(36).slice(2, 10)}`, events: [] });
+/** A funds read in points: `wallet` is what a bond can spend, `app` the part parked in the app wallet (the balance counts both). */
+const fundsOf = (wallet: number, app: number) => ({ total: { play: toBase("play", wallet + app), real: 0n }, app: { play: toBase("play", app), real: 0n } });
 
 function fakePort() {
   let owner: string | undefined;
@@ -240,6 +242,28 @@ describe("Bond", () => {
     expect(studio.state()).toMatchObject({ bond: 10, exposureCap: 8, bondMode: "play" });
   });
 
+  it("checks the Wallet part of the balance before sending, and names the app wallet when moving funds would cover it", async () => {
+    const { port, studio } = setup();
+    port.funds = vi.fn(async () => fundsOf(0, 1500));
+    await expect(studio.postBond({ amount: 1000, mode: "play" })).rejects.toThrow("You have 0 pts in your wallet and 1,500 pts in the app wallet. Move them to your wallet in Portfolio (Withdraw to wallet), then post the bond.");
+    port.funds = vi.fn(async () => fundsOf(300, 0));
+    await expect(studio.postBond({ amount: 1000, mode: "play" })).rejects.toThrow("The bond needs 1,000 pts; your wallet has 300 pts.");
+    expect(port.registerCreator).not.toHaveBeenCalled();
+    expect(port.postBond).not.toHaveBeenCalled();
+  });
+
+  it("skips the pre-check when the balance cannot be read, and turns a chain 'insufficient funds' refusal into the same message", async () => {
+    const unreadable = setup();
+    unreadable.port.funds = vi.fn(async () => { throw new Error("indexer down"); });
+    await unreadable.studio.postBond({ amount: 1000, mode: "play" });
+    expect(unreadable.port.postBond).toHaveBeenCalledTimes(1);
+
+    const { port, studio } = setup();
+    port.funds = vi.fn().mockResolvedValueOnce(fundsOf(2000, 0)).mockResolvedValue(fundsOf(800, 0));
+    port.postBond = vi.fn(async () => { throw new Error("Transfer: insufficient funds for instruction"); });
+    await expect(studio.postBond({ amount: 1000, mode: "play" })).rejects.toThrow("The bond needs 1,000 pts; your wallet has 800 pts.");
+  });
+
   it("refuses withdrawals during exposure, disputes and cooldown, then lets them through", async () => {
     const { port, studio } = setup({ mode: "real" });
     await studio.goLive();
@@ -312,6 +336,32 @@ describe("Launch coin", () => {
     await b.next();
     await expect(b.next()).rejects.toThrow(/holding this coin/);
     expect(held.port.registerCoin).not.toHaveBeenCalled();
+  });
+
+  it("says why a held screening stopped, and what a passed screening without its on-chain record means", async () => {
+    const held = setup({ screen: () => ({ body: { status: "held", checks: [], heldReason: "the name check timed out" } }) });
+    await held.studio.goLive(); await held.studio.postBond({ amount: 1000, mode: "play" });
+    const a = held.studio.launchCoin({ sym: "SLOW", name: "Slow", pitch: "", mode: "play" });
+    await a.next();
+    await expect(a.next()).rejects.toThrow("Screening couldn't finish: the name check timed out. Nothing was launched; try again in a minute.");
+    expect(held.studio.state().screening).toMatchObject({ status: "held", heldReason: "the name check timed out" });
+    expect(held.port.registerCoin).not.toHaveBeenCalled();
+
+    const noRecord = setup({ screen: () => ({ body: { status: "passed", checks: [{ id: "symbol_unique", pass: true }], signer: "Screen1111", reasons: [] } }) });
+    await noRecord.studio.goLive(); await noRecord.studio.postBond({ amount: 1000, mode: "play" });
+    const b = noRecord.studio.launchCoin({ sym: "NOREC", name: "Norec", pitch: "", mode: "play" });
+    await b.next();
+    await expect(b.next()).rejects.toThrow("Screening passed, but its on-chain record didn't save. Nothing was launched; try again in a minute.");
+    expect(noRecord.port.registerCoin).not.toHaveBeenCalled();
+  });
+
+  it("keeps the plain hold message when a held screening gives no reason", async () => {
+    const held = setup({ screen: () => ({ body: { status: "held", checks: [], heldReason: null } }) });
+    await held.studio.goLive(); await held.studio.postBond({ amount: 1000, mode: "play" });
+    const a = held.studio.launchCoin({ sym: "PLAIN", name: "Plain", pitch: "", mode: "play" });
+    await a.next();
+    await expect(a.next()).rejects.toThrow("Screening is holding this coin for review; nothing was launched");
+    expect(held.studio.state().screening?.heldReason).toBeUndefined();
   });
 
   it("needs a bond and the screening service", async () => {

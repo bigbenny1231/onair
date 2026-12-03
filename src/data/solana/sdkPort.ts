@@ -320,29 +320,35 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return m;
   }
 
+  /** Devnet / localnet Play burner: airdrop fee SOL, then claim the daily points. A claim already made today fails silently. */
+  async function fundBurner(a: Address) {
+    const low = async () => (await onair.client.lamports(a)) < 50_000_000n;
+    // The deployment's own fee faucet first (devnet only): the public airdrop is rate limited, usually refuses, and its wait made the free points button slow.
+    if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
+      try {
+        if (await low()) {
+          const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }) });
+          const j = (await r.json().catch(() => ({}))) as { signature?: string };
+          if (r.ok && j.signature) await waitSig(j.signature);
+        }
+      } catch { /* faucet down or limited: the public airdrop below is the fallback */ }
+    }
+    try { if (await low()) { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); } } catch { /* airdrop limits: the wallet stays unfunded and the first send says so */ }
+    try { await send([await actions.core.claimDailyIx(signer())]); } catch { /* already claimed today */ }
+  }
+
   return {
     owner: () => wallet.owner,
     onOwner: (cb) => wallet.on(cb),
     async connect() {
       const a = await wallet.connect();
-      if (wallet.kind === "burner") {
-        // Devnet / localnet Play burner: airdrop fee SOL, then claim the daily points.
-        try { if ((await onair.client.lamports(a)) < 50_000_000n) { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); } } catch { /* faucet limits */ }
-        // The public airdrop is rate limited and usually refuses: ask the deployment's own fee faucet (devnet only) when it did.
-        if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
-          try {
-            if ((await onair.client.lamports(a)) < 50_000_000n) {
-              const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }) });
-              const j = (await r.json().catch(() => ({}))) as { signature?: string };
-              if (r.ok && j.signature) await waitSig(j.signature);
-            }
-          } catch { /* faucet down or limited: the wallet stays unfunded and the first send says so */ }
-        }
-        try { await send([await actions.core.claimDailyIx(signer())]); } catch { /* already claimed today */ }
-      }
+      if (wallet.kind === "burner") await fundBurner(a);
       if (wallet.wantsSession) await recoverSession().catch(() => undefined); // a session left by a reload or a disconnect: resume or sweep it
       return a;
     },
+    // A connected Play burner asks for its daily points again (the free refill button); connect() runs this only on the first connect.
+    walletKind: () => wallet.kind,
+    async refillPlay() { if (wallet.kind === "burner" && wallet.owner) await fundBurner(wallet.owner); },
     recoverSession,
     signMessage: (message) => wallet.signMessage(message),
     nowSecs,

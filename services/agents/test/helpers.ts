@@ -1,7 +1,7 @@
 import type { AiGateway, GatewayResult, GatewayStatus } from "../src/gateway-client.js";
 import type { VaultSnapshot } from "../src/vaults/types.js";
 
-export type FakeAnswer = { status?: GatewayStatus; output?: unknown; model?: string; delayMs?: number; never?: boolean };
+export type FakeAnswer = { status?: GatewayStatus; output?: unknown; model?: string; delayMs?: number; never?: boolean; error?: string };
 
 /** Gateway double: answers per job from a table or a function, and records every call. */
 export class FakeGateway implements AiGateway {
@@ -15,7 +15,7 @@ export class FakeGateway implements AiGateway {
     if (a.never) await new Promise(() => {});
     if (a.delayMs) await new Promise((r) => setTimeout(r, a.delayMs));
     const status = a.status ?? "ok";
-    return { status, output: (a.output ?? null) as T, model: a.model ?? (status === "ok" ? "fake-model" : null), capped: status !== "ok", costUsd: 0, requestId: "req" };
+    return { status, output: (a.output ?? null) as T, model: a.model ?? (status === "ok" ? "fake-model" : null), capped: status !== "ok", costUsd: 0, requestId: "req", ...(a.error ? { error: a.error } : {}) };
   }
   jobs() {
     return this.calls.map((c) => c.job);

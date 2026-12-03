@@ -1,3 +1,4 @@
+import { IDLS } from "./chain/idls.ts";
 /**
  * Counts this process's HTTP requests to the Solana RPC and how many were refused for rate (429) or failed (5xx, network), so
  * /status shows when a shared public RPC is the bottleneck. Installed once by main.ts (CHAIN_ADAPTER=solana); counts only, never logs
@@ -52,3 +53,30 @@ export function explainRpcError(m: string): string {
   }
 }
 
+
+/**
+ * The program error name behind a failed chain call: Anchor's "Error Code: <Name>" in the program logs, else the custom error number of
+ * the failing onair_calls instruction looked up in its IDL. Null when the message names no error (a network error, a timeout).
+ */
+export function chainErrorName(m: string): string | null {
+  let text = m;
+  const hit = /Solana error #-?\d+; Decode this error by running `npx @solana\/errors decode -- -?\d+ '([A-Za-z0-9+/=]+)'`/.exec(m);
+  if (hit) {
+    try {
+      const ctx = new URLSearchParams(Buffer.from(hit[1]!, "base64").toString("utf8"));
+      text += `\n${ctx.get("logs") ?? ""}`;
+    } catch {
+      // the message without its logs
+    }
+  }
+  const anchor = /Error Code: (\w+)/.exec(text);
+  if (anchor) return anchor[1]!;
+  // "Program <id> failed: custom program error: 0x17a2": look the number up in the IDL of the program that failed (onair_calls only, the program the house opens calls in).
+  const custom = /Program (\w+) failed: custom program error: 0x([0-9a-fA-F]+)/.exec(text);
+  const calls = IDLS.onair_calls;
+  if (custom && custom[1] === calls.address) {
+    const code = parseInt(custom[2]!, 16);
+    return (calls.errors as { code: number; name: string }[] | undefined)?.find((e) => e.code === code)?.name ?? null;
+  }
+  return null;
+}

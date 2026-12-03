@@ -1,5 +1,5 @@
 /** House runner entry: `node src/main.ts` (Node 22.18+ runs the TypeScript directly). */
-import { loadConfig } from "./config.ts";
+import { loadConfig, stopDrainMs } from "./config.ts";
 import { installProcessGuards } from "./feed-server.ts";
 import { ChainClock } from "./infra.ts";
 import { HouseRunner } from "./runner.ts";
@@ -36,5 +36,15 @@ runner.run((e) => {
   runner.log(`fatal: ${e.message}; exiting so the watchdog resumes from the last committed window`);
   void shutdown(1);
 });
-process.on("SIGINT", () => void shutdown(0));
-process.on("SIGTERM", () => void shutdown(0));
+// A stop (SIGTERM from a deploy, Ctrl-C) drains first: no new window opens and the open ones settle, for at most STOP_DRAIN_MS.
+// A second signal stops at once.
+const drainCap = stopDrainMs(process.env.STOP_DRAIN_MS);
+let stopping = false;
+const onStop = () => {
+  if (stopping) return void shutdown(0);
+  stopping = true;
+  runner.log(`stop requested: draining the open windows for up to ${drainCap} ms`);
+  void runner.drainAndStop(drainCap).catch(() => undefined).then(() => process.exit(0));
+};
+process.on("SIGINT", onStop);
+process.on("SIGTERM", onStop);

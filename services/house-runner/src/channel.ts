@@ -48,7 +48,23 @@ import {
   type WindowRun,
 } from "@onair/house-sim";
 import type { BeaconSource, ChainAdapter, Clock, DiskStore } from "./infra.ts";
-import { explainRpcError } from "./rpc-stats.ts";
+import { chainErrorName, explainRpcError } from "./rpc-stats.ts";
+
+/**
+ * P1-04 (programs/onair_calls state.rs): a house stream refuses open_call (HouseVoidRate) while HOUSE_VOID_CAP of its last
+ * HOUSE_VOID_WINDOW calls voided without a reveal, until HOUSE_VOID_COOLOFF_SECS have passed since the last such void.
+ */
+const HOUSE_VOID_WINDOW = 20;
+const HOUSE_VOID_CAP = 3;
+const HOUSE_VOID_COOLOFF_MS = 3_600_000;
+/** When the stream's void record cannot be read, opening is retried after this long. */
+const VOID_RATE_RETRY_MS = 300_000;
+
+function popcount(bits: number): number {
+  let n = 0;
+  for (let b = bits >>> 0; b; b >>>= 1) n += b & 1;
+  return n;
+}
 
 /** "opening": open_call is in flight (the sim and the checkpoint stream keep running meanwhile). */
 export type Phase = "idle" | "opening" | "anchoring" | "open" | "beacon" | "watch" | "verdict";
@@ -208,6 +224,10 @@ export abstract class HouseChannel<S> {
   private anchor: AnchorState | null = null;
   /** Attestations of plies played while open_call was in flight (cur is not set yet); flushed into the recorder at finishOpen. */
   private attestBuf: SignedAttestation[] = [];
+  /** Set by the runner's graceful stop: no window opens from now on; the windows already open run to their settlement. */
+  draining = false;
+  /** Opening is paused until this time: the chain refused open_call for the void-rate limit (no voids are emitted meanwhile). */
+  private pausedUntil: number | null = null;
   /** P4-05: recent locked windows for the rolling void rate. */
   private recent: { windowId: number; at: number; postLockVoid: boolean }[] = [];
   private voidCapNoted = false;
@@ -468,6 +488,18 @@ export abstract class HouseChannel<S> {
    * checkpoint stream keep running while it is in flight (phase "opening"); finishOpen() takes the result between ticks.
    */
   private async open(at: number): Promise<void> {
+    // A draining stop opens nothing new; the retry is a timer only, so the windows already open settle undisturbed.
+    if (this.draining) {
+      this.phaseEndsAt = at + VERDICT_MS;
+      return;
+    }
+    if (this.pausedUntil !== null) {
+      if (at < this.pausedUntil) {
+        this.phaseEndsAt = this.pausedUntil;
+        return;
+      }
+      this.pausedUntil = null;
+    }
     if (!this.canOpen()) {
       this.phaseEndsAt = at + VERDICT_MS;
       return;
@@ -526,10 +558,14 @@ export abstract class HouseChannel<S> {
     this.opening = null;
     const at = o.openAtMs;
     const res = o.res!;
-    if (!res.ok) return this.skipOpen(o, `open_call failed (${explainRpcError(res.error).slice(0, 300)})`, at);
+    if (!res.ok) return this.refusedOpen(o, res.error, at);
     const chain = this.deps.chain;
     const onChain = !!chain.callFor; // adapters that write to a chain can tell whether the call exists
-    if (onChain && !chain.callFor!(this.name, o.windowId)) return this.skipOpen(o, "the call could not be opened on chain", at);
+    if (onChain && !chain.callFor!(this.name, o.windowId)) {
+      // The adapter answered without the call: its own record of the failure says why (the void reason names the chain's error).
+      const error = chain.openError?.(this.name, o.windowId);
+      return error ? this.refusedOpen(o, error, at) : this.skipOpen(o, "the call could not be opened on chain", at);
+    }
     let lockAtMs = o.openAtMs + OPEN_MS;
     const chainLock = res.value && typeof res.value.lockAtMs === "number" ? res.value.lockAtMs : null;
     if (chainLock !== null) {
@@ -576,6 +612,46 @@ export abstract class HouseChannel<S> {
   }
 
   private sealedSig = "";
+
+  /**
+   * open_call did not open the call. The chain's error is decoded (Anchor's error name) and goes into the void reason. HouseVoidRate
+   * closes the stream for a cooloff: opening pauses until it has passed, instead of voiding a window every few seconds.
+   */
+  private async refusedOpen(o: Opening, error: string, at: number): Promise<void> {
+    const name = chainErrorName(error);
+    if (name === "HouseVoidRate") await this.pauseOnVoidRate();
+    return this.skipOpen(o, `open_call failed${name ? `: ${name}` : ""} (${explainRpcError(error).slice(0, 300)})`, at);
+  }
+
+  /**
+   * Pauses opening until the stream's cooloff ends: last void + HOUSE_VOID_COOLOFF_SECS, when the stream's void record shows the limit is
+   * reached. Without a readable record, opening is retried after VOID_RATE_RETRY_MS.
+   */
+  private async pauseOnVoidRate(): Promise<void> {
+    const now = this.deps.clock.now();
+    // The read runs inside advance(): bounded, so a hung RPC can never stall the tick loop and the heartbeat behind it.
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const rec = (await Promise.race([
+      this.deps.chain.voidRecord?.(this.name).catch(() => null) ?? Promise.resolve(null),
+      new Promise<null>((r) => { t = setTimeout(() => r(null), 5_000); }),
+    ])) ?? null;
+    clearTimeout(t);
+    const limitReached = !!rec && popcount(rec.voidBits & ((1 << HOUSE_VOID_WINDOW) - 1)) >= HOUSE_VOID_CAP && rec.lastVoidAt > 0;
+    // At least a minute ahead: the chain's clock decides the cooloff, and a local clock a few seconds fast would otherwise reopen, get
+    // refused again and void a window every few seconds until the cluster caught up.
+    this.pausedUntil = Math.max(limitReached ? rec!.lastVoidAt * 1000 + HOUSE_VOID_COOLOFF_MS : now + VOID_RATE_RETRY_MS, now + 60_000);
+    this.deps.log(`[${this.name}] opening paused: chain void limit (HouseVoidRate) until ${new Date(this.pausedUntil).toISOString()}`);
+  }
+
+  /** Graceful stop: no window opens from now on (see open()). */
+  beginDrain(): void {
+    this.draining = true;
+  }
+
+  /** No window is being opened, anchored or played: a drain may finish. */
+  idle(): boolean {
+    return this.cur === null && this.opening === null && this.anchor === null;
+  }
 
   private async finishAnchor(): Promise<void> {
     const a = this.anchor!;
@@ -897,6 +973,8 @@ export abstract class HouseChannel<S> {
       postLockVoids: this.faults.filter((f) => f.kind === "post_lock_void").length,
       voidRate: this.voidRate(this.deps.clock.now()),
       trust: { current: this.cur?.trust ?? this.trustLabel(), played: { ...this.trustCounts } },
+      draining: this.draining,
+      paused: this.pausedUntil !== null ? { reason: "chain void limit", until: this.pausedUntil } : null,
       ...this.statusExtra(),
       fatal: this.fatal?.message ?? null,
     };

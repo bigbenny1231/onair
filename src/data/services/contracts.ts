@@ -210,8 +210,8 @@ export interface StudioState {
   disputesOpen?: number;
   /** Bond that can leave now (no exposure, no open dispute, cooldown over), SOL-equivalent. */
   withdrawable?: number;
-  /** Result of the last coin screening. `sample` in mock mode. */
-  screening?: { status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; sample?: boolean };
+  /** Result of the last coin screening. `sample` in mock mode. `heldReason` says why a held screening could not finish (short, plain text). */
+  screening?: { status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; sample?: boolean; heldReason?: string };
 }
 export interface StudioService {
   state(): StudioState;
@@ -347,6 +347,8 @@ export interface WalletState {
   appWallet?: Record<Mode, number>;
   /** Solana mode, Real: wrapped SOL in the owner's own token account (a sale whose unwrap did not go through); Withdraw turns it into SOL. */
   wrappedSol?: number;
+  /** Solana mode: false when a real wallet (not the devnet Play burner) is connected, so the free points button is not offered; unset = not connected yet. */
+  freePoints?: boolean;
 }
 export interface WalletService {
   get(): WalletState;

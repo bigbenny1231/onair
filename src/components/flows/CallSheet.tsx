@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useHotkeys } from "@/hooks";
 import { motion } from "framer-motion";
-import { api, callPayoutPreview, copy, realModeLine, money, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, callPayoutPreview, copy, onChain, realModeLine, money, streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Side } from "@/data/types";
 import { useUI } from "@/state/ui";
 import { Sheet } from "../ui/Sheet";
 import { HoldButton } from "../ui/HoldButton";
-import { Chip } from "../ui";
+import { Button, Chip } from "../ui";
 import { CountdownRing } from "../broadcast";
 import { cn } from "@/lib/cn";
+import { getFreePoints } from "@/lib/freePoints";
 import { spring } from "@/design/tokens";
 
 const PRESETS = { play: [50, 100, 250, 500], real: [0.1, 0.25, 0.5, 1] } as const;
@@ -29,6 +30,7 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
   const presets = PRESETS[mode];
   const [amt, setAmt] = useState<number>(mode === "play" ? quickAmount : 0.25);
   const [state, setState] = useState<"idle" | "pending" | "done">("idle");
+  const [getting, setGetting] = useState(false);
   const s = streams.find((x) => x.id === streamId)!;
   const confirmRef = useRef<() => void>();
   // Solana mode: the first quick call's approval also funds a session budget and a key fee; say so before the hold (nothing in mock mode).
@@ -86,10 +88,17 @@ function Body({ streamId, initialSide }: { streamId: string; initialSide: Side }
         <Row k="Settles" v={copy.settles} />
       </div>
       <div className="mt-5">
-        <HoldButton tone={side === "YES" ? "yes" : "no"} onConfirm={confirm} state={state} disabled={insufficient || call.status !== "open"}>
-          {call.status !== "open" ? "Call is locked" : insufficient ? "Not enough balance" : `Hold to call ${side} · ${money(amt, mode)}`}
-        </HoldButton>
-        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}<span>Press Enter to confirm</span></div>
+        {/* On chain in Play, a short balance gets the free refill here: the header balance is hidden on phones. Real mode keeps the disabled hold. */}
+        {insufficient && onChain && mode === "play" && w.freePoints !== false && call.status === "open" ? (
+          <Button variant="primary" size="xl" className="w-full" disabled={getting} onClick={async () => { setGetting(true); try { await getFreePoints(toast); } finally { setGetting(false); } }}>
+            {getting ? "Getting points…" : "Get 1,000 free points"}
+          </Button>
+        ) : (
+          <HoldButton tone={side === "YES" ? "yes" : "no"} onConfirm={confirm} state={state} disabled={insufficient || call.status !== "open"}>
+            {call.status !== "open" ? "Call is locked" : insufficient ? "Not enough balance" : `Hold to call ${side} · ${money(amt, mode)}`}
+          </HoldButton>
+        )}
+        <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-fg-3">{mode === "play" ? <Chip tone="play">Play mode · free points</Chip> : <Chip tone="real">{realModeLine}</Chip>}{!insufficient && <span>Press Enter to confirm</span>}</div>
       </div>
     </div>
   );

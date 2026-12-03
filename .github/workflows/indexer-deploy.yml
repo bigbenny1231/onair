@@ -158,6 +158,11 @@ jobs:
           else
             echo "coin screening: off (no ONAIR_SITE_ANTHROPIC_KEY in the devnet environment)"
           fi
+          # Non-fatal: whether the AI side has its key and what its last failure said (a held coin is explained by lastFailure).
+          ai=$(curl -s --max-time 15 "$BASE/studio/ai-status" || true)
+          if [ "$(echo "$ai" | jq -r '.anthropicKey // false' 2>/dev/null)" = true ]; then echo "AI key on the server: yes"; else echo "AI key on the server: no"; fi
+          echo "AI gateway: $(echo "$ai" | jq -r '.gateway // "unknown"' 2>/dev/null)"
+          echo "AI last failure: $(echo "$ai" | jq -c '.lastFailure // "none"' 2>/dev/null || echo unreadable)"
       - name: Service key balances (devnet SOL)
         run: |
           set -euo pipefail

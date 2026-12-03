@@ -123,6 +123,10 @@ export class SolanaHouseChain implements ChainAdapter {
   private keeper: TransactionSigner | null = null;
   private creator: string | null = null;
   private readonly queues = new Map<string, Promise<void>>();
+  /** Lane steps queued and not yet run: zero means every chain write has settled (the house drains before it stops). */
+  private busySteps = 0;
+  /** The last open_call failures by window (decoded by the channel: HouseVoidRate pauses opening), newest last. */
+  private readonly openErrors = new Map<string, string>();
   private calls: Record<string, Record<string, string>> = {};
   /** Calls the runner voided: settle() refuses them even if asked later (persisted with the call map). */
   private voided = new Set<string>();
@@ -188,6 +192,33 @@ export class SolanaHouseChain implements ChainAdapter {
     return this.calls[channel]?.[String(windowId)];
   }
 
+  /** Counts a lane step from queueing until it has run, so queuesIdle() says when no chain write is pending. */
+  private tracked(step: Promise<void>): Promise<void> {
+    this.busySteps += 1;
+    return step.finally(() => {
+      this.busySteps -= 1;
+    });
+  }
+
+  /** True when no queued chain write is pending (the drain on shutdown waits for this). */
+  queuesIdle(): boolean {
+    return this.busySteps === 0;
+  }
+
+  /** The error of the window's last failed open_call (undefined when it did not fail); the channel reads it to decode HouseVoidRate. */
+  openError(channel: ChannelName, windowId: number): string | undefined {
+    return this.openErrors.get(`${channel}:${windowId}`);
+  }
+
+  /**
+   * The house stream's no-reveal void record (P1-04): the void bits of its recent calls and when the last no-reveal void happened.
+   * One account read; null when the stream cannot be read.
+   */
+  async voidRecord(channel: ChannelName): Promise<{ voidBits: number; lastVoidAt: number } | null> {
+    const s = await this.client.account<StreamAccount>("onair_calls", this.stream(channel), "Stream").catch(() => null);
+    return s ? { voidBits: Number(s.void_bits), lastVoidAt: Number(s.last_void_at) } : null;
+  }
+
   /** Waits until every queued write has run (tests, shutdown). */
   async drain(): Promise<void> {
     for (;;) {
@@ -241,7 +272,7 @@ export class SolanaHouseChain implements ChainAdapter {
   private enqueueValue<T>(lane: string, name: string, step: () => Promise<T>): Promise<T | undefined> {
     const prev = this.queues.get(lane) ?? Promise.resolve();
     let out: T | undefined;
-    const next = prev.then(async () => {
+    const next = this.tracked(prev.then(async () => {
       try {
         out = await step();
       } catch (e) {
@@ -250,14 +281,14 @@ export class SolanaHouseChain implements ChainAdapter {
         if (this.failures.length > 200) this.failures.shift();
         this.log(`[chain] ${name} failed: ${msg}`);
       }
-    });
+    }));
     this.queues.set(lane, next);
     return next.then(() => out);
   }
 
   private enqueue(lane: string, name: string, step: Step): Promise<void> {
     const prev = this.queues.get(lane) ?? Promise.resolve();
-    const next = prev.then(async () => {
+    const next = this.tracked(prev.then(async () => {
       try {
         await step();
       } catch (e) {
@@ -266,7 +297,7 @@ export class SolanaHouseChain implements ChainAdapter {
         if (this.failures.length > 200) this.failures.shift();
         this.log(`[chain] ${name} failed: ${msg}`);
       }
-    });
+    }));
     this.queues.set(lane, next);
     return Promise.resolve();
   }
@@ -415,6 +446,9 @@ export class SolanaHouseChain implements ChainAdapter {
         return r;
       } catch (e) {
         this.noteOpen(a, asked, started, false);
+        const key = `${a.channel}:${a.windowId}`;
+        this.openErrors.set(key, e instanceof Error ? e.message : String(e));
+        if (this.openErrors.size > 20) this.openErrors.delete(this.openErrors.keys().next().value as string);
         throw e;
       }
     });
@@ -533,7 +567,7 @@ export class SolanaHouseChain implements ChainAdapter {
   private runOnLane(lane: string, name: string, step: Step): Promise<void> {
     const prev = this.queues.get(lane) ?? Promise.resolve();
     let err: unknown;
-    const next = prev.then(async () => {
+    const next = this.tracked(prev.then(async () => {
       try {
         await step();
       } catch (e) {
@@ -543,7 +577,7 @@ export class SolanaHouseChain implements ChainAdapter {
         if (this.failures.length > 200) this.failures.shift();
         this.log(`[chain] ${name} failed: ${msg}`);
       }
-    });
+    }));
     this.queues.set(lane, next);
     return next.then(() => {
       if (err) throw err;

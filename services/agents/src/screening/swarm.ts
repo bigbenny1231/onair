@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { rationaleHash } from "../canonical.js";
 import { signIntent, type ChainAdapter } from "../chain/adapter.js";
 import type { AiGateway } from "../gateway-client.js";
+import { sanitizeDetail } from "../sanitize.js";
 import type { AgentKey } from "../keys.js";
 import { silentLogger, type Logger } from "../log.js";
 import type { CoinMetadata, MetaFetcher } from "./metadata.js";
@@ -47,6 +48,11 @@ export interface ScreeningResult {
   uri?: string;
   /** P3-07: the digest register_coin must repeat (sha256 of the metadata and image digests). */
   contentHash?: string;
+  /**
+   * Why a "held" result is held, for the creator and for operators (sanitized, 160 characters): the AI check's failure (the gateway's
+   * status and provider error), the attestation error, or the metadata that could not be screened. Not part of the result hash.
+   */
+  heldReason?: string;
 }
 
 /** Names that would read as Onair, Sntry, Solana or a house channel. */
@@ -212,10 +218,11 @@ export class ScreeningSwarm {
     }
     const hardPass = checks.every((x) => x.pass);
     let model: ScreeningResult["model"] = null;
+    let heldReason: string | undefined;
     if (hardPass && metaError) {
       // The audience will see something the screener could not look at: hold, attest nothing.
       this.logger.log("warn", "coin metadata could not be screened", { mint: c.mint, error: metaError });
-      const held: ScreeningResult = { mint: c.mint, status: "held", checks: [...checks, { id: "metadata_screenable", pass: false, detail: metaError.slice(0, 160) }], model: null, resultHash: rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, held: metaError }).hex };
+      const held: ScreeningResult = { mint: c.mint, status: "held", checks: [...checks, { id: "metadata_screenable", pass: false, detail: metaError.slice(0, 160) }], model: null, resultHash: rationaleHash({ v: 1, kind: "coin_screening", mint: c.mint, held: metaError }).hex, heldReason: reason(`metadata could not be screened: ${metaError}`) };
       this.results.push(held);
       this.persist(held);
       this.rechecks.delete(c.mint);
@@ -236,6 +243,8 @@ export class ScreeningSwarm {
       });
       const o = res.status === "ok" ? res.output : null;
       model = { status: res.status, model: res.model, pass: o ? o.pass : null, reasons: o?.reasons ?? [], riskFlags: o?.riskFlags ?? [] };
+      // The gateway's answer says why no verdict came back (e.g. "haiku-5-5 error: 400 invalid_request_error: ..."). Not hashed: model above is.
+      if (!o) heldReason = reason(`AI check unavailable: ${res.error ?? res.status}`);
     }
     const status: ScreeningResult["status"] = !hardPass ? "failed" : model?.pass === null ? "held" : model?.pass ? "passed" : "failed";
     // The result hash is posted on chain as the attestation's rationale, so it binds everything the screener judged:
@@ -249,7 +258,7 @@ export class ScreeningSwarm {
       links: c.links ?? [],
     };
     const hash = rationaleHash({ v: 2, kind: "coin_screening", mint: c.mint, symbol: c.symbol, name: c.name, bound, checks, model, status }).hex;
-    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, contentHash: contentHashHex(bound), bound: { ...bound, contentAddressed: meta?.contentVerified === true }, ...(c.uri !== undefined ? { uri: c.uri } : {}) };
+    const result: ScreeningResult = { mint: c.mint, status, checks, model, resultHash: hash, contentHash: contentHashHex(bound), bound: { ...bound, contentAddressed: meta?.contentVerified === true }, ...(c.uri !== undefined ? { uri: c.uri } : {}), ...(status === "held" && heldReason ? { heldReason } : {}) };
     // A wallet without a bond (or an excluded one) can never register a coin: its failure is answered, not attested, so
     // free wallets cannot make the screener key pay fees and rent for attestation accounts.
     const attestable = c.creatorBonded && !c.creatorExcluded;
@@ -259,8 +268,10 @@ export class ScreeningSwarm {
       try {
         result.tx = (await this.chain.attestScreening(args, signIntent(this.key, "attestScreening", args))).signature;
       } catch (err) {
-        this.logger.log("error", "attest failed", { mint: c.mint, error: err instanceof Error ? err.message : String(err) });
+        const msg = err instanceof Error ? err.message : String(err);
+        this.logger.log("error", "attest failed", { mint: c.mint, error: msg });
         result.status = "held";
+        result.heldReason = reason(`on-chain attestation failed: ${msg}`);
       }
     }
     this.results.push(result);
@@ -339,6 +350,9 @@ export class ScreeningSwarm {
 }
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** A held reason as the API returns it: secrets stripped, 160 characters at most. */
+const reason = (s: string) => sanitizeDetail(s, 160);
 
 /**
  * onair_coins content_hash (P3-07): sha256(metadata JSON sha256 | image sha256) as 64 hex. A missing image counts as 32 zero bytes.
