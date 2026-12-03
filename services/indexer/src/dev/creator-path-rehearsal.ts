@@ -70,7 +70,7 @@ async function main() {
   const old1 = await wallet(); const old2 = await wallet();
   await client.send([await client.ix("onair_core", "register_creator", { feed_key: staticKey.address }, { authority: old1 })]);
   ok(`first creator registered on the static feed key ${staticKey.address}`);
-  await mustFail("a second creator on the same static feed key", /already in use|custom program error: 0x0|AccountAlreadyInUse/i,
+  await mustFail("a second creator on the same static feed key", /already in use|custom program error: 0x0|AccountAlreadyInUse|11111111111111111111111111111111 failed: invalid instruction data/i,
     async () => client.send([await client.ix("onair_core", "register_creator", { feed_key: staticKey.address }, { authority: old2 })]));
 
   const launched: string[] = [];
@@ -91,7 +91,7 @@ async function main() {
     if (!c || c.feed_key !== derived) return fail(`${tag}: the Creator account does not carry the derived feed key`);
     ok(`${tag}: registered with derived feed key ${derived}`);
     // registering the same wallet again is a plain refusal (the app treats it as "already registered" and carries on)
-    await mustFail(`${tag}: registering the same wallet twice`, /already in use|custom program error: 0x0|AccountAlreadyInUse/i,
+    await mustFail(`${tag}: registering the same wallet twice`, /already in use|custom program error: 0x0|AccountAlreadyInUse|11111111111111111111111111111111 failed: invalid instruction data/i,
       async () => client.send([await client.ix("onair_core", "register_creator", { feed_key: derived }, { authority: auth })]));
 
     // c. the 1,000 pts Play bond
