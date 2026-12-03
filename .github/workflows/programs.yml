@@ -42,7 +42,7 @@ jobs:
           cargo install cargo-build-sbf --version 4.6.0 --locked --root "$RUNNER_TEMP/cbs"
           SBF="$RUNNER_TEMP/cbs/bin/cargo-build-sbf --arch v3 --tools-version v1.58" scripts/chain/build.sh
           for p in $PROGRAMS; do
-            f=$(readelf -h "target/deploy/$p.so" | awk '/Flags:/{print $2}')
+            f=$(readelf -h "target/deploy/$p.so" | awk '/Flags:/{sub(",$","",$2); print $2}')
             [ "$f" = "0x3" ] || { echo "::error::$p.so is not SBPF v3 (ELF flags $f)"; exit 1; }
           done
           echo "all programs are SBPF v3"
