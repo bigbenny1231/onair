@@ -2,19 +2,21 @@
 # Deploy or upgrade the Onair programs from target/deploy (SBPF v3) on the cluster at $RPC. Used by devnet-deploy and rehearsed,
 # step for step, by devnet-rehearsal against a local validator that refuses older-format upgrades like devnet (SIMD-0500).
 #   RPC        cluster URL                      KDIR      folder with deployer.json (the upgrade authority) and, for a first
-#   IMAGE      pinned toolchain image (solana CLI)          deploy, <program>.json keypairs; buffers are made there
+#   SOLANA_BIN folder with the Agave 4.4.1 CLI              deploy, <program>.json keypairs; buffers are made there
+#              (scripts/ci/install-agave.sh; the pinned image's older CLI refuses SBPF v3 binaries)
 #   PROGRAMS   program names                    OUT_JSON  where to record what is on chain (default devnet/deployed.json)
 #   HEADROOM_PCT  --max-len headroom for a first deploy (default 100)
 #   STRICT=1   exit 3 when a program was skipped for lack of SOL or failed (the rehearsal); devnet-deploy records and fails later
 # A program whose on-chain bytes match target/deploy-v0/<p>.so (the older-format build of the same code) is not upgraded.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-: "${RPC:?}" "${KDIR:?}" "${IMAGE:?}" "${PROGRAMS:?}"
+: "${RPC:?}" "${KDIR:?}" "${SOLANA_BIN:?}" "${PROGRAMS:?}"
+KDIR=$(cd "$KDIR" && pwd)
 OUT_JSON=${OUT_JSON:-devnet/deployed.json}
 HEADROOM_PCT=${HEADROOM_PCT:-100}
 changed=""; skipped=""
-pid() { if [ -f "$KDIR/$1.json" ]; then echo "/k/$1.json"; else jq -r --arg p "$1" '.[$p]' devnet/pubkeys.json; fi; }
-sol() { docker run --rm --network host -v "$KDIR:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$RPC" --keypair /k/deployer.json "$@"; }
+pid() { if [ -f "$KDIR/$1.json" ]; then echo "$KDIR/$1.json"; else jq -r --arg p "$1" '.[$p]' devnet/pubkeys.json; fi; }
+sol() { "$SOLANA_BIN/solana" --url "$RPC" --keypair "$KDIR/deployer.json" "$@"; }
 # A failed upload must not leave its buffer rent locked: close leftover buffers on any exit.
 trap 'sol program close --buffers --bypass-warning >/dev/null 2>&1 || true' EXIT
 rent() { echo $(( (128 + $1) * 6960 )); }
@@ -53,19 +55,16 @@ exists() { # program id: 0 if a program account is there, 1 if the cluster says 
 upload() { # program, extra deploy args...
   local p=$1; shift
   local buf="$KDIR/buffer-$p.json"
-  [ -f "$buf" ] || docker run --rm -v "$KDIR:/k" -u "$(id -u):$(id -g)" "$IMAGE" solana-keygen new --no-bip39-passphrase --silent --force -o "/k/buffer-$p.json" >/dev/null
-  local a mode name
+  [ -f "$buf" ] || "$SOLANA_BIN/solana-keygen" new --no-bip39-passphrase --silent --force -o "$buf" >/dev/null
+  local a mode
   for a in 1 2 3 4 5 6; do
     if [ "$a" -gt 1 ] && onchain_matches "$p"; then echo "== $p is on chain with this build (the last attempt landed)"; return 0; fi
     if [ $((a % 2)) -eq 1 ]; then mode=""; else mode="--use-rpc"; fi
-    name="deploy-$p-$a"
     echo "== $p attempt $a ${mode:-(TPU)}"
-    if timeout -k 20s 20m docker run --rm --name "$name" --network host -v "$KDIR:/k" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" \
-         solana --url "$RPC" --keypair /k/deployer.json program deploy "target/deploy/$p.so" --program-id "$(pid "$p")" \
-         --buffer "/k/buffer-$p.json" --upgrade-authority /k/deployer.json --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
+    if timeout -k 20s 20m "$SOLANA_BIN/solana" --url "$RPC" --keypair "$KDIR/deployer.json" program deploy "target/deploy/$p.so" --program-id "$(pid "$p")" \
+         --buffer "$buf" --upgrade-authority "$KDIR/deployer.json" --with-compute-unit-price 100000 --max-sign-attempts 100 $mode "$@"; then
       return 0
     fi
-    docker rm -f "$name" >/dev/null 2>&1 || true
     echo "::warning::$p attempt $a did not finish; resuming with the same buffer"
     sleep 10
   done

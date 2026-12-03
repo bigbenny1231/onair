@@ -37,6 +37,7 @@ on:
       - crates/**
       - scripts/chain/build.sh
       - scripts/chain/deploy-programs.sh
+      - scripts/ci/install-agave.sh
 permissions:
   contents: read
 concurrency:
@@ -47,9 +48,6 @@ env:
   PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
   DBC: dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN
   RPC: https://api.devnet.solana.com
-  # The validator: Agave 4.4.1 (SIMD-0500 active from genesis, like devnet now). Pinned by the release tarball's sha256.
-  AGAVE_VERSION: v4.4.1
-  AGAVE_SHA256: 5b0f0fc7e4eedace05f6455de00aa1f2f3d1642068f1e8d50760ba49112c3941
 jobs:
   rehearse:
     runs-on: ubuntu-24.04
@@ -74,13 +72,8 @@ jobs:
             [ "$f" = "0x3" ] || { echo "::error::$p.so is not SBPF v3 (ELF flags $f)"; exit 1; }
           done
           ls -l target/deploy/*.so target/deploy-v0/*.so
-      - name: Install the Agave validator
-        run: |
-          set -euo pipefail
-          curl -sSfL -o "$RUNNER_TEMP/agave.tar.bz2" "https://github.com/anza-xyz/agave/releases/download/$AGAVE_VERSION/solana-release-x86_64-unknown-linux-gnu.tar.bz2"
-          echo "$AGAVE_SHA256  $RUNNER_TEMP/agave.tar.bz2" | sha256sum -c -
-          tar xjf "$RUNNER_TEMP/agave.tar.bz2" -C "$RUNNER_TEMP" && rm "$RUNNER_TEMP/agave.tar.bz2"
-          "$RUNNER_TEMP/solana-release/bin/solana-test-validator" --version
+      - name: Install the Agave release (validator and the CLI devnet-deploy deploys with)
+        run: scripts/ci/install-agave.sh "$RUNNER_TEMP/agave"
       - uses: actions/setup-node@v4
         with:
           node-version: 22.18.0
@@ -108,7 +101,7 @@ jobs:
           for p in $PROGRAMS; do args="$args --upgradeable-program $(jq -r --arg p "$p" '.[$p]' devnet/pubkeys.json) $RUNNER_TEMP/so/$p.so $admin"; done
           # --clone-feature-set: devnet's own feature set (SIMD-0500 included), so the programs run and upgrade here as they do on devnet.
           # shellcheck disable=SC2086
-          nohup "$RUNNER_TEMP/solana-release/bin/solana-test-validator" --reset --quiet --ledger "$RUNNER_TEMP/ledger" --rpc-port 8899 --mint "$admin" \
+          nohup "$RUNNER_TEMP/agave/solana-release/bin/solana-test-validator" --reset --quiet --ledger "$RUNNER_TEMP/ledger" --rpc-port 8899 --mint "$admin" \
             --url "$RPC" --clone-feature-set --bpf-program "$DBC" "$RUNNER_TEMP/so/dynamic_bonding_curve.so" $args > "$RUNNER_TEMP/validator.log" 2>&1 &
           for i in $(seq 1 90); do
             h=$(curl -s -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getBlockHeight"}' http://127.0.0.1:8899 | jq -r '.result // 0' 2>/dev/null || echo 0)
@@ -121,9 +114,9 @@ jobs:
           set -euo pipefail
           sol() { local u=$1; shift; docker run --rm --network host -v "$RUNNER_TEMP:/t" -v "$PWD:/w" -w /w -u "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" solana --url "$u" --keypair /t/admin.json "$@"; }
           L=http://127.0.0.1:8899
-          sol "$L" feature status B8JJXCy5amZyWG9r7EnUYLwzXSXTxG7GZ1qZ1qggo83g || true
+          "$RUNNER_TEMP/agave/solana-release/bin/solana" --url "$L" feature status B8JJXCy5amZyWG9r7EnUYLwzXSXTxG7GZ1qZ1qggo83g || true
           calls=$(jq -r .onair_calls devnet/pubkeys.json)
-          # 1. Like devnet: an older-format upgrade must be refused.
+          # 1. Like devnet: an older-format upgrade must be refused (sent with the image's older CLI, which does not check the format first).
           if out=$(sol "$L" program deploy target/deploy-v0/onair_calls.so --program-id "$calls" --upgrade-authority /t/admin.json 2>&1); then
             echo "$out"; echo "::error::this validator took an SBPF v0 upgrade, so it does not rehearse devnet (SIMD-0500)"; exit 1
           fi
@@ -133,7 +126,7 @@ jobs:
           echo "an older-format upgrade is refused here, as on devnet"
           # 2. The deploy, step for step (the throwaway admin is the deployer and upgrade authority, as in the setup steps below).
           mkdir -p "$RUNNER_TEMP/kr" && cp "$RUNNER_TEMP/admin.json" "$RUNNER_TEMP/kr/deployer.json"
-          RPC=$L KDIR="$RUNNER_TEMP/kr" OUT_JSON="$RUNNER_TEMP/deployed.json" STRICT=1 scripts/chain/deploy-programs.sh
+          RPC=$L SOLANA_BIN="$RUNNER_TEMP/agave/solana-release/bin" KDIR="$RUNNER_TEMP/kr" OUT_JSON="$RUNNER_TEMP/deployed.json" STRICT=1 scripts/chain/deploy-programs.sh
           cat "$RUNNER_TEMP/deployed.json"
           # 3. What is on chain now: every program either the new v3 build (changed code) or exactly what devnet runs (unchanged).
           upgraded=""

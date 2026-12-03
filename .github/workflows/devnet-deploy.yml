@@ -178,9 +178,11 @@ jobs:
             exit 1
           fi
           echo "test transaction confirmed"
+      - name: Install the Agave CLI that deploys (pinned release, sha256 checked)
+        run: scripts/ci/install-agave.sh "$RUNNER_TEMP/agave"
       - name: Deploy or upgrade
         # scripts/chain/deploy-programs.sh: the same script devnet-rehearsal runs against a local validator that enforces SIMD-0500.
-        run: KDIR="$RUNNER_TEMP/k" scripts/chain/deploy-programs.sh
+        run: SOLANA_BIN="$RUNNER_TEMP/agave/solana-release/bin" KDIR="$RUNNER_TEMP/k" scripts/chain/deploy-programs.sh
       - name: Shred keys
         if: always()
         run: |
