@@ -1,0 +1,78 @@
+# Devnet preview of the web app on GitHub Pages. Every push to main that touches the app builds it with `--mode devnet`
+# (.env.devnet: public devnet and indexer addresses only) and publishes dist/ to the gh-pages branch. The gh-pages
+# branch keeps the earlier review/ builds, so only the site root is replaced. Nothing here is secret: no deploy key,
+# no chain key and no passphrase is used, and the job never reaches a cluster or a server.
+name: pages
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "public/**"
+      - "packages/onair-sdk/**"
+      - "packages/house-sim/**"
+      - "index.html"
+      - "vite.config.ts"
+      - "tailwind.config.ts"
+      - "postcss.config.js"
+      - "tsconfig.json"
+      - "package.json"
+      - "package-lock.json"
+      - ".env.devnet"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  devnet-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - name: Install the workspace packages the web build needs
+        run: |
+          set -euo pipefail
+          for dir in packages/house-sim packages/onair-sdk .; do
+            echo "::group::npm ci in $dir"
+            (cd "$dir" && npm ci --ignore-scripts --no-audit --no-fund)
+            echo "::endgroup::"
+          done
+      - name: Build the devnet preview
+        run: |
+          set -euo pipefail
+          npm run build -- --mode devnet
+          test -f dist/index.html
+      - name: Publish dist/ to gh-pages
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse --short "$GITHUB_SHA")"
+          SITE="$RUNNER_TEMP/site"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth 1 origin gh-pages
+            git worktree add -B gh-pages "$SITE" FETCH_HEAD
+          else
+            git worktree add --orphan -b gh-pages "$SITE"
+          fi
+          # Keep .git and the review/ builds; replace everything else with the new build.
+          find "$SITE" -mindepth 1 -maxdepth 1 ! -name .git ! -name review -exec rm -rf {} +
+          cp -a dist/. "$SITE/"
+          touch "$SITE/.nojekyll"
+          printf '%s %s devnet\n' "$SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SITE/version.txt"
+          git -C "$SITE" add -A
+          if git -C "$SITE" diff --cached --quiet; then
+            echo "gh-pages already has this build: nothing to publish"
+            exit 0
+          fi
+          git -C "$SITE" \
+            -c user.name=onair-pages-bot \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Preview from main $SHA (devnet)"
+          git -C "$SITE" push origin HEAD:gh-pages

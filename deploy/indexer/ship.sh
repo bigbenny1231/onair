@@ -4,8 +4,11 @@
 # so the rehearsal exercises the same commands as the deploy.
 #
 # Usage, from the repo root:  SSH_OPTS="-i key -o ..." deploy/indexer/ship.sh HOST
-# Passes ONAIR_DOMAIN, ACME_EMAIL, INDEXER_CORS_ORIGIN, SOLANA_RPC_URL and SOLANA_WS_URL through when set; ONAIR_PROGRAM_IDS comes from
-# devnet/pubkeys.json (the seven programs). Ends with the line ONAIR_INDEXER_URL=<url> from the box.
+# Passes ONAIR_DOMAIN, ACME_EMAIL, INDEXER_CORS_ORIGIN, SOLANA_RPC_URL, SOLANA_WS_URL and HOUSE_CHAIN through when set; ONAIR_PROGRAM_IDS
+# comes from devnet/pubkeys.json (the seven programs), HOUSE_STREAMS and HOUSE_AUTHORITY from devnet/bootstrap.json.
+# KEYS_DIR (optional): a directory laid out by deploy/indexer/stage-keys.mjs; it is sent to /opt/onair/keys.new on the box (tar over the
+# same SSH connection, never written anywhere else) and remote-setup.sh installs it. Without it the box keeps the keys it already has.
+# Ends with the line ONAIR_INDEXER_URL=<url> from the box.
 set -euo pipefail
 HOST=${1:?usage: ship.sh HOST}
 : "${SSH_OPTS:?SSH_OPTS is required}"
@@ -18,11 +21,32 @@ q() { printf '%q' "$1"; }
 ids=$(jq -c 'del(.deployer)' devnet/pubkeys.json)
 [ "$(jq 'length' <<<"$ids")" -eq 7 ] || { echo "devnet/pubkeys.json does not list the seven programs" >&2; exit 1; }
 
-# Only what the box builds and runs: the compose files and Caddy, and the indexer's build context.
-git archive --format=tar HEAD deploy services/indexer | ssh_ 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new'
+HOUSE_STREAMS=$(jq -r '.houseStreams | "botball:\(.botball),engine-room:\(.["engine-room"]),hilo:\(.hilo)"' devnet/bootstrap.json)
+HOUSE_AUTHORITY=$(jq -r '.house' devnet/bootstrap.json)
+[[ "$HOUSE_STREAMS" =~ ^botball:[1-9A-HJ-NP-Za-km-z]{32,44},engine-room:[1-9A-HJ-NP-Za-km-z]{32,44},hilo:[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] \
+  || { echo "devnet/bootstrap.json does not list the three house streams" >&2; exit 1; }
+[[ "$HOUSE_AUTHORITY" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/bootstrap.json has no house authority" >&2; exit 1; }
+
+# Only what the box builds and runs: the compose files and Caddy, the build contexts of the services it starts (the house runner and
+# the relay build from the repository root with packages/house-sim and apps/bridge), and the public devnet addresses.
+git archive --format=tar HEAD deploy services/indexer services/house-runner services/relay services/agents services/ai-gateway services/proof-worker \
+  packages/house-sim apps/bridge devnet/bootstrap.json devnet/pubkeys.json \
+  | ssh_ 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new'
+
+if [ -n "${KEYS_DIR:-}" ]; then
+  [ -s "$KEYS_DIR/house/house-feed.hex" ] || { echo "KEYS_DIR is not laid out by stage-keys.mjs" >&2; exit 1; }
+  tar -C "$KEYS_DIR" -cf - . | ssh_ 'umask 077; rm -rf /opt/onair/keys.new && mkdir -m 700 -p /opt/onair/keys.new && tar -x --no-same-owner -C /opt/onair/keys.new'
+  echo "service keys: sent"
+fi
 
 envs="ONAIR_PROGRAM_IDS=$(q "$ids")"
-for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL; do
+envs="$envs HOUSE_STREAMS=$(q "$HOUSE_STREAMS") HOUSE_AUTHORITY=$(q "$HOUSE_AUTHORITY")"
+for pair in ONAIR_CORE_PROGRAM_ID:onair_core ONAIR_CALLS_PROGRAM_ID:onair_calls ONAIR_PROOF_PROGRAM_ID:onair_proof; do
+  id=$(jq -r --arg k "${pair#*:}" '.[$k]' <<<"$ids")
+  [[ "$id" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/pubkeys.json has no ${pair#*:}" >&2; exit 1; }
+  envs="$envs ${pair%%:*}=$id"
+done
+for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL HOUSE_CHAIN; do
   [ -n "${!v:-}" ] && envs="$envs $v=$(q "${!v}")"
 done
 ssh_ "export $envs; bash /opt/onair/app.new/deploy/indexer/remote-setup.sh"

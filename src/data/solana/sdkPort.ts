@@ -328,6 +328,16 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       if (wallet.kind === "burner") {
         // Devnet / localnet Play burner: airdrop fee SOL, then claim the daily points.
         try { if ((await onair.client.lamports(a)) < 50_000_000n) { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); } } catch { /* faucet limits */ }
+        // The public airdrop is rate limited and usually refuses: ask the deployment's own fee faucet (devnet only) when it did.
+        if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
+          try {
+            if ((await onair.client.lamports(a)) < 50_000_000n) {
+              const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }) });
+              const j = (await r.json().catch(() => ({}))) as { signature?: string };
+              if (r.ok && j.signature) await waitSig(j.signature);
+            }
+          } catch { /* faucet down or limited: the wallet stays unfunded and the first send says so */ }
+        }
         try { await send([await actions.core.claimDailyIx(signer())]); } catch { /* already claimed today */ }
       }
       if (wallet.wantsSession) await recoverSession().catch(() => undefined); // a session left by a reload or a disconnect: resume or sweep it

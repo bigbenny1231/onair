@@ -1,0 +1,37 @@
+# Overrides for the single 4 GB devnet box (deploy/indexer/remote-setup.sh), layered on deploy/docker-compose.yml:
+#   docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ...
+# The box runs no Ollama. The house runner plays its scripted coaches and engine-only chess instead of asking the AI gateway
+# (no model spend for house games), and the relay shows chat lines without the local guard model (its per-wallet rate limits stay on).
+# It also adds the devnet fee faucet (below), which only this box runs.
+services:
+  house-runner:
+    environment:
+      AI_GATEWAY_URL: ""
+      AI_GATEWAY_TOKEN: ""
+  relay:
+    environment:
+      RELAY_MODERATION: logging
+  proof-worker:
+    environment:
+      ONAIR_PROOF_PROGRAM_ID: ${ONAIR_PROOF_PROGRAM_ID:-}
+  # Devnet fee faucet for Play burners (services/indexer/src/faucet): small grants to nearly empty wallets, rate limited, devnet only.
+  # Public at /faucet through Caddy. Its key (keys/faucet/faucet.json) is made on the box and topped up from the deployer by indexer-deploy.
+  faucet:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    command: ["node", "src/faucet/main.ts"]
+    environment:
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      FAUCET_KEYPAIR: /keys/faucet.json
+      FAUCET_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-}
+      PORT: "8796"
+    volumes:
+      - ./keys/faucet/faucet.json:/keys/faucet.json:ro
+    networks: [internal, egress]
+    cpus: 0.25
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }

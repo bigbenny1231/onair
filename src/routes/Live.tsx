@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { Icon } from "@/components/icons";
-import { api, compact, money, multiplier, onChain, realModeLine, streams, useLiveCall, useWallet, yesShare } from "@/data";
+import { api, compact, money, multiplier, onChain, realModeLine, listedStreams as streams, useLiveCall, useWallet, yesShare } from "@/data";
 import type { Category, Stream } from "@/data/types";
 import { StreamTile } from "@/components/stream/StreamTile";
 import { StreamVideo } from "@/components/media/StreamVideo";

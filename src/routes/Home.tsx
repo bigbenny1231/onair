@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coins, compact, copy, creators, fmt, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
+import { api, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
 import type { Category, Perp, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -21,7 +21,9 @@ import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { ease, spring } from "@/design/tokens";
 
-const FEATURED = ["botball", "pulse-main", "night-run"];
+const FEATURED_DEMO = ["botball", "pulse-main", "night-run"];
+/** The hero's streams: the demo picks where they are listed, else the first listed streams (solana mode lists only what is on chain). */
+const FEATURED = (() => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); })();
 
 export default function Home() {
   return (
@@ -167,7 +169,7 @@ function ClosingSoon() {
     <section aria-labelledby="closing">
       <SectionHead n="01" kicker="Closing soon" title={<span id="closing">Calls about to lock.</span>} sub="Thirty seconds. Yes or no. Paid the moment it's proven." right={<div className="flex items-center gap-3"><RailControls target={ref} /><Link to="/live" className="press group flex h-10 items-center gap-1.5 rounded-full border border-line-2 px-4 text-[13.5px] font-semibold text-fg-2 hover:bg-white/[.04] hover:text-fg-1">All live<Icon name="arrowRight" size={15} className="transition-transform group-hover:translate-x-0.5" /></Link></div>} />
       <div ref={ref} className="scrollbar-none -mx-4 mt-8 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-3 md:-mx-8 md:scroll-px-8 md:px-8">
-        {streams.slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
+        {listedStreams.slice(0, 9).map((s, i) => <motion.div key={s.id} className="flex snap-start" initial={{ opacity: 0, x: 40 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ ...spring.smooth, delay: Math.min(i, 4) * 0.06 }}><CallCard s={s} /></motion.div>)}
       </div>
     </section>
   );
@@ -239,11 +241,11 @@ const CATS: { k: "All" | Category; icon: IconName; tone: string }[] = [
 ];
 function LiveGrid() {
   const [cat, setCat] = useState<(typeof CATS)[number]["k"]>("All");
-  const list = streams.filter((s) => !s.vertical && (cat === "All" || s.category === cat)).slice(0, 9);
-  const count = (k: string) => streams.filter((s) => k === "All" || s.category === k).length;
+  const list = listedStreams.filter((s) => !s.vertical && (cat === "All" || s.category === cat)).slice(0, 9);
+  const count = (k: string) => listedStreams.filter((s) => k === "All" || s.category === k).length;
   return (
     <section>
-      <SectionHead n="03" kicker="Live now" title="Pick a stream. Call the moment." sub={`${streams.length} streams on air · ${streams.reduce((a, s) => a + s.markets, 0)} open markets`} to="/live" cta="Browse live" />
+      <SectionHead n="03" kicker="Live now" title="Pick a stream. Call the moment." sub={`${listedStreams.length} streams on air · ${listedStreams.reduce((a, s) => a + s.markets, 0)} open markets`} to="/live" cta="Browse live" />
       <div role="tablist" aria-label="Categories" className="scrollbar-none -mx-4 mt-8 flex gap-2.5 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:grid-cols-7 md:px-0">
         {CATS.map((c) => { const on = cat === c.k; return (
           <button key={c.k} role="tab" aria-selected={on} onClick={() => setCat(c.k)} className={cn("press relative flex min-w-[104px] shrink-0 flex-col items-start gap-3 rounded-[18px] border p-3 text-left transition-colors md:min-w-0", on ? "border-white/25 bg-white/[.07]" : "border-line-1 bg-white/[.02] hover:border-line-2 hover:bg-white/[.04]")}>

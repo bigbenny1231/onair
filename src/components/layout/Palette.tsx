@@ -3,7 +3,7 @@ import { Command } from "cmdk";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@/components/icons";
-import { coins, perps, streams } from "@/data";
+import { coins, perps, listedStreams as streams } from "@/data";
 import { useUI } from "@/state/ui";
 import { spring } from "@/design/tokens";
 import { IconTile } from "@/components/marks";

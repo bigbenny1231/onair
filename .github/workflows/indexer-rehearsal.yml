@@ -4,7 +4,8 @@
 #   2. A GitHub runner stands in for the box: deploy/indexer/ship.sh logs in over SSH to root@localhost with a throwaway key and
 #      runs remote-setup.sh, exactly as indexer-deploy does against the real box. Caddy (local certificate for "localhost"),
 #      Postgres and the indexer must come up, /api/healthz must answer over HTTPS, and a second run must keep the generated secrets
-#      and the database.
+#      and the database. Throwaway service keys and a fake AI key (chain adapters on "logging") bring up the house runner, relay,
+#      keeper, settler, AI gateway and agents too, and the key files must end up readable by uid 1000 only.
 # A pass means the deploy works end to end; only the box itself (Hetzner's image, its address, Let's Encrypt) can still differ.
 name: indexer-rehearsal
 on:
@@ -72,11 +73,55 @@ jobs:
           ssh-keyscan -t ed25519 127.0.0.1 > "$RUNNER_TEMP/known_hosts"
           echo "SSH_OPTS=-i $RUNNER_TEMP/id -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o ConnectTimeout=15 -o ServerAliveInterval=30" >> "$GITHUB_ENV"
           ssh -i "$RUNNER_TEMP/id" -o BatchMode=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" root@127.0.0.1 'echo "root login: ok"'
+      - name: Throwaway service keys (logging chain adapters, nothing is sent to a cluster) and a fake AI key
+        run: |
+          set -euo pipefail
+          umask 077
+          K="$RUNNER_TEMP/boxkeys"
+          mkdir -p "$K/house" "$K/keeper" "$K/settler" "$K/agents" "$K/gateway" "$K/env" "$K/proof"
+          node -e '
+            const { generateKeyPairSync } = require("node:crypto"); const fs = require("node:fs");
+            const kp = () => { const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+              const d = Buffer.from(privateKey.export({ format: "jwk" }).d, "base64url"), x = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+              return [...d, ...x]; };
+            const K = process.argv[1], w = (f, s) => fs.writeFileSync(K + "/" + f, s, { mode: 0o600 });
+            const keeper = kp(); w("house/house-keeper.json", JSON.stringify(keeper)); w("keeper/keeper.json", JSON.stringify(keeper)); w("proof/payer.json", JSON.stringify(keeper));
+            w("house/house-feed.hex", Buffer.from(kp().slice(0, 32)).toString("hex"));
+            w("settler/settler.json", JSON.stringify(kp())); w("agents/screening.json", JSON.stringify(kp())); w("agents/verdict.json", JSON.stringify(kp()));
+          ' "$K"
+          printf 'sk-ant-rehearsal-not-a-real-key-0000000000' > "$K/env/anthropic"
+          echo "KEYS_DIR=$K" >> "$GITHUB_ENV"
+          echo "HOUSE_CHAIN=logging" >> "$GITHUB_ENV"
       - name: First run (as indexer-deploy runs it)
         run: |
           set -euo pipefail
           deploy/indexer/ship.sh 127.0.0.1 | tee "$RUNNER_TEMP/run1.log"
           grep -qx 'ONAIR_INDEXER_URL=https://localhost/api' "$RUNNER_TEMP/run1.log"
+      - name: House runner, relay, keeper, settler, AI gateway and agents are up; keys are readable by uid 1000 only
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do curl -fsSk --max-time 5 https://localhost/relay/health >/dev/null && break; sleep 2; done
+          curl -fsSk --max-time 5 https://localhost/relay/health; echo
+          curl -fsSk --max-time 5 https://localhost/live/health; echo
+          curl -fsSk --max-time 5 https://localhost/proof/studio/config | jq -e '.feedKeys | type == "array"' >/dev/null && echo "proof worker: studio config answers (no feed key under the logging adapter)" || { echo "::error::/proof/studio/config did not answer"; exit 1; }
+          [ "$(sudo stat -c %u /opt/onair/keys/proof/feed.json)" = 1000 ] || { echo "::error::the proof feed key is not owned by uid 1000"; exit 1; }
+          code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' https://localhost/studio/screen-coin)
+          # 4xx, or 503 "screening needs chain reads" under the logging adapter: either way the agents answered, not Caddy (502).
+          case "$code" in 4??|503) echo "coin screening: the agents answered ($code to an unsigned request)";; *) echo "::error::/studio/screen-coin answered $code"; exit 1;; esac
+          sudo docker exec "$(cd /opt/onair/app/deploy && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ps -q agents)" sh -c 'touch /data/.w && rm /data/.w' && echo "agents data dir: writable" || { echo "::error::the agents data dir is not writable"; exit 1; }
+          cd /opt/onair/app/deploy
+          dc() { sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 "$@"; }
+          for s in house-runner relay proof-worker keeper settler faucet ai-gateway agents; do
+            st=$(sudo docker inspect -f '{{.State.Status}}' "$(dc ps -q "$s")")
+            [ "$st" = running ] || { echo "::error::$s is $st"; exit 1; }
+            echo "$s: running"
+          done
+          bad=$(sudo find /opt/onair/keys -mindepth 1 \( -type f -perm /077 -o -type d -perm /077 \) -not -path '/opt/onair/keys/env*' | head -5)
+          [ -z "$bad" ] || { echo "::error::keys readable by others: $bad"; exit 1; }
+          [ "$(sudo stat -c %u /opt/onair/keys/house/house-feed.hex)" = 1000 ] || { echo "::error::house feed key is not owned by uid 1000"; exit 1; }
+          [ "$(sudo stat -c '%u %a' /opt/onair/keys/env/anthropic)" = "0 600" ] || { echo "::error::the AI key file is not root-only"; exit 1; }
+          sudo grep -q '^ANTHROPIC_API_KEY=sk-ant-rehearsal' .env
+          echo "keys: ok"
       - name: The indexer answers through Caddy over HTTPS, and internal routes stay closed
         run: |
           set -euo pipefail
@@ -105,7 +150,7 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: |
-          cd /opt/onair/app/deploy 2>/dev/null && sudo docker compose --env-file .env --profile wave2 logs --tail 60 caddy postgres indexer || true
+          cd /opt/onair/app/deploy 2>/dev/null && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 logs --tail 60 caddy postgres indexer house-runner relay keeper settler ai-gateway agents || true
       - name: Clean up
         if: always()
-        run: rm -f "$RUNNER_TEMP/id" "$RUNNER_TEMP/id.pub"
+        run: rm -rf "$RUNNER_TEMP/id" "$RUNNER_TEMP/id.pub" "$RUNNER_TEMP/boxkeys"

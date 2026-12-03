@@ -29,6 +29,8 @@ ENVF=$(mktemp); trap 'rm -f "$ENVF"' EXIT
 awk -F= '/^[A-Z0-9_]+=/ { if ($2 == "") print $1 "=placeholder-" tolower($1) "-0123456789abcdef"; else print $0 }' .env.example > "$ENVF"
 docker compose --env-file "$ENVF" config >/dev/null
 docker compose --env-file "$ENVF" --profile wave2 --profile setup config >/dev/null
+# the single devnet box layers deploy/indexer/compose.box.yml on top (deploy/indexer/remote-setup.sh)
+docker compose --env-file "$ENVF" -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 config >/dev/null
 # every service that builds or runs must still exist, and only Caddy and the proof worker's RTMP ranges publish ports
 ports=$(docker compose --env-file "$ENVF" --profile wave2 --profile setup config --format json | python3 -c '
 import json,sys

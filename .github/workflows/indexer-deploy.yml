@@ -1,5 +1,10 @@
-# Sets up (first run) or updates (every later run) the indexer box: Caddy with TLS, Postgres and the indexer, following the
-# seven devnet programs. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
+# Sets up (first run) or updates (every later run) the devnet box: Caddy with TLS, Postgres and the indexer, following the
+# seven devnet programs, plus the house runner, relay, keeper and settler with the service keys from devnet/ops-keys.enc, and (only
+# when the devnet environment secret ONAIR_SITE_ANTHROPIC_KEY is set) the AI gateway and agents for Studio coin screening.
+# Each run also tops up the keeper (2 SOL), settler (1 SOL) and the Play fee faucet (3 SOL) from the deployer, never below a
+# 3 SOL reserve; the deployer key is decrypted on the runner only and shredded at the end.
+# ONAIR_SITE_ANTHROPIC_KEY is the site's own key: an environment secret of "devnet" only, read by this workflow alone and sent only
+# to the box's AI gateway. No other workflow (CI, reviews) may reference it. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
 # indexer-ssh-key; indexer-rehearsal runs the same two scripts on a GitHub runner on every pull request that touches them.
 #
 # Before the first run, once: the box's root password is changed in the Hetzner web console (Hetzner asks for it at the first
@@ -75,7 +80,19 @@ jobs:
             exit 1
           fi
           echo "$out"
-      - name: Ship the code, set up and start Caddy, Postgres and the indexer
+      - name: Stage the service keys (checked against devnet/bootstrap.json)
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+          ANTHROPIC_API_KEY: ${{ secrets.ONAIR_SITE_ANTHROPIC_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/ops-keys.enc | tar -x -C "$RUNNER_TEMP/ops"
+          node deploy/indexer/stage-keys.mjs "$RUNNER_TEMP/ops" devnet/bootstrap.json "$RUNNER_TEMP/boxkeys"
+          find "$RUNNER_TEMP/ops" -type f -exec shred -u {} +
+          echo "KEYS_DIR=$RUNNER_TEMP/boxkeys" >> "$GITHUB_ENV"
+      - name: Ship the code, set up and start the services
         run: |
           set -euo pipefail
           # The certificate name comes from the address the workflow was given, never from the box's own guess.
@@ -84,6 +101,27 @@ jobs:
           url=$(grep -o 'ONAIR_INDEXER_URL=.*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2-)
           [ -n "$url" ] || { echo "::error::the setup script did not report the indexer URL"; exit 1; }
           echo "INDEXER_URL=$url" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
+      - name: Top up the service wallets from the deployer (devnet SOL, up to fixed targets)
+        env:
+          PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
+          [ -n "$faucet" ] || { echo "::error::the setup script did not report the faucet address"; exit 1; }
+          mkdir -m 700 "$RUNNER_TEMP/dk"
+          # Only the deployer keypair is extracted (the programs' upgrade authority): it stays on this runner and is shredded below.
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/dk" --wildcards '*deployer.json'
+          dk=$(find "$RUNNER_TEMP/dk" -name deployer.json | head -1)
+          (cd services/indexer && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
+          targets=$(jq -nc --arg k "$(jq -r .keeper devnet/bootstrap.json)" --arg s "$(jq -r .settler devnet/bootstrap.json)" --arg f "$faucet" \
+            '{keeper: [$k, 2], settler: [$s, 1], faucet: [$f, 3]}')
+          (cd services/indexer && EXPECT_DEPLOYER="$(jq -r .deployer ../../devnet/pubkeys.json)" SOLANA_RPC_URL="${SOLANA_RPC_URL:-https://api.devnet.solana.com}" \
+            node src/devnet/top-up.ts "$dk" "$targets" 3) || echo "::warning::the top-up did not finish; the services run, but check their balances below"
+          find "$RUNNER_TEMP/dk" -type f -exec shred -u {} +
       - name: Check the indexer from the internet
         run: |
           set -euo pipefail
@@ -93,6 +131,43 @@ jobs:
             sleep 10
           done
           echo "::error::$INDEXER_URL/healthz did not answer over HTTPS"; exit 1
+      - name: Check the house streams, relay and house runner from the internet
+        run: |
+          set -euo pipefail
+          BASE=${INDEXER_URL%/api}
+          n=0
+          # The indexer may still be catching up on devnet's public RPC: give it up to 5 minutes.
+          for i in $(seq 1 30); do
+            n=$(curl -fsS --max-time 10 "$INDEXER_URL/v1/catalog" | jq '.streams | length') && [ "$n" -ge 3 ] && break
+            sleep 10
+          done
+          [ "$n" -ge 3 ] || { echo "::error::the catalog lists $n house streams, expected 3"; exit 1; }
+          echo "catalog: $n house streams"
+          curl -fsS --max-time 10 "$BASE/relay/health" >/dev/null && echo "relay: ok" || { echo "::error::$BASE/relay/health did not answer"; exit 1; }
+          curl -fsS --max-time 10 "$BASE/live/health" >/dev/null && echo "house runner: ok" || { echo "::error::$BASE/live/health did not answer"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{"wallet":"nope"}' "$BASE/faucet")
+          [ "$code" = 429 ] && echo "faucet: reachable" || { echo "::error::$BASE/faucet answered $code to a bad address, expected 429"; exit 1; }
+          fk=$(curl -fsS --max-time 10 "$BASE/proof/studio/config" | jq -r '.feedKeys[0] // empty') || fk=""
+          [ -n "$fk" ] && echo "proof worker: ok (feed key $fk)" || { echo "::error::$BASE/proof/studio/config did not list a feed key"; exit 1; }
+          if [ -s "$KEYS_DIR/env/anthropic" ]; then
+            # An unsigned request must be refused by the agents themselves (4xx), not by Caddy for a missing upstream (502).
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -H 'origin: https://bigbenny1231.github.io' -d '{}' "$BASE/studio/screen-coin")
+            case "$code" in 4??) echo "coin screening: reachable ($code to an unsigned request)";; *) echo "::error::$BASE/studio/screen-coin answered $code"; exit 1;; esac
+          else
+            echo "coin screening: off (no ONAIR_SITE_ANTHROPIC_KEY in the devnet environment)"
+          fi
+      - name: Service key balances (devnet SOL)
+        run: |
+          set -euo pipefail
+          RPC=${SOLANA_RPC_URL:-https://api.devnet.solana.com}
+          for role in keeper settler house houseFeed screening; do
+            a=$(jq -r --arg r "$role" '.[$r]' devnet/bootstrap.json)
+            lam=$(curl -fsS --max-time 15 -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"$a\"]}" "$RPC" | jq -r '.result.value // empty') || lam=""
+            if [ -z "$lam" ]; then echo "$role $a: balance unreadable"; continue; fi
+            sol=$(awk -v l="$lam" 'BEGIN{printf "%.4f", l/1e9}')
+            echo "$role $a: $sol SOL"
+            awk -v l="$lam" 'BEGIN{exit !(l < 100000000)}' && echo "::warning::$role has $sol SOL; top it up from the deployer before it runs dry"
+          done
       - name: Record the indexer address
         run: |
           set -euo pipefail
@@ -109,3 +184,4 @@ jobs:
         if: always()
         run: |
           [ -f "$RUNNER_TEMP/id" ] && shred -u "$RUNNER_TEMP/id" || true
+          for d in "$RUNNER_TEMP/ops" "$RUNNER_TEMP/boxkeys" "$RUNNER_TEMP/dk"; do [ -d "$d" ] && find "$d" -type f -exec shred -u {} + || true; rm -rf "$d"; done
