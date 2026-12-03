@@ -8,7 +8,8 @@ import { actions, admin, CALL_PHASE, callsClient, dbcMath, math, coinsClient, CO
 import { AccountRole, createSolanaRpcSubscriptions, getAddressDecoder, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
-import type { CallView, ChainPort, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
+import type { CallView, ChainPort, FundStatus, CoinFundView, CoinVoteView, TxResult, WithdrawRequestView } from "./port";
+import { plainError, withBackoff } from "@/lib/rpcErrors";
 import { slippageBps } from "../settings";
 import type { WalletManager } from "./wallet";
 import { clearHint, ensureSalt, loadHint, loadSalt, loadSecret, saveHint, seedFromSignature, sessionMessage } from "./sessionStore";
@@ -35,7 +36,7 @@ const DEFAULT_DISPUTE_UNIT: Record<Mode, bigint> = { play: 1_000_000n, real: 10_
 const TOKEN_AMOUNT_OFFSET = 64;
 
 export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
-  const onair = new Onair({ rpcUrl: cfg.rpcUrl });
+  const onair = new Onair({ rpcUrl: cfg.rpcUrl, retry429: 4 });
   const { read, list } = onair;
   const subs = createSolanaRpcSubscriptions(ws(cfg.rpcUrl, cfg.wsUrl));
   let clockSkew = 0;
@@ -45,7 +46,14 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
 
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const ok = (r: { signature: string; events: { name: string; data: Record<string, unknown> }[] }): TxResult => ({ signature: r.signature, events: r.events.map((e) => ({ name: e.name, data: e.data })) });
-  const send = async (ixs: Instruction[], payer: TransactionSigner = signer(), computeUnits = 400_000) => ok(await onair.send(ixs, payer, { computeUnits }));
+  const send = async (ixs: Instruction[], payer: TransactionSigner = signer(), computeUnits = 400_000) => {
+    try { return ok(await onair.send(ixs, payer, { computeUnits })); } catch (e) {
+      // A preflight refusal with no program logs is almost always an empty fee payer (the same rule as studioPort): say that, not the raw RPC code.
+      if (/-32002/.test(e instanceof Error ? e.message : String(e)) && (await onair.client.lamports(payer.address).catch(() => 1n)) < 5_000n)
+        throw new Error(cfg.cluster === "mainnet" ? "This wallet has no SOL for the network fee." : "This wallet has no devnet SOL for the network fee yet. Tap Get fee SOL, or try again in a minute.");
+      throw e;
+    }
+  };
   /** Wave 1h: perp opens and closes refuse with MarkLagging while the mark catches up with a pool move; poke again and retry. */
   const MARK_RETRIES = 3;
   async function retryLagging<T>(f: () => Promise<T>): Promise<T> {
@@ -320,21 +328,43 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     return m;
   }
 
-  /** Devnet / localnet Play burner: airdrop fee SOL, then claim the daily points. A claim already made today fails silently. */
-  async function fundBurner(a: Address) {
-    const low = async () => (await onair.client.lamports(a)) < 50_000_000n;
-    // The deployment's own fee faucet first (devnet only): the public airdrop is rate limited, usually refuses, and its wait made the free points button slow.
-    if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
-      try {
-        if (await low()) {
-          const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }) });
-          const j = (await r.json().catch(() => ({}))) as { signature?: string };
-          if (r.ok && j.signature) await waitSig(j.signature);
-        }
-      } catch { /* faucet down or limited: the public airdrop below is the fallback */ }
+  /** Below this a send is refused at preflight for the fee: the burner asks the faucet again. */
+  const FEE_LOW = 10_000_000n;
+  /** Devnet / localnet Play burner: fee SOL (the deployment's faucet, then the public airdrop), then the daily points. Says what happened. */
+  async function fundBurner(a: Address): Promise<FundStatus> {
+    const out: FundStatus = { sol: "skipped", points: "skipped" };
+    const lamports = async () => { try { return await withBackoff(() => onair.client.lamports(a)); } catch { return undefined; } };
+    const bal0 = await lamports();
+    const needSol = bal0 === undefined || bal0 < 50_000_000n;
+    if (needSol) {
+      out.sol = "failed";
+      // The deployment's own fee faucet first (devnet only): the public airdrop is rate limited, usually refuses, and its wait made the free points button slow.
+      if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
+        try {
+          const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }), signal: AbortSignal.timeout(15_000) });
+          const j = (await r.json().catch(() => ({}))) as { signature?: string; error?: string };
+          if (r.ok && j.signature) { await waitSig(j.signature); out.sol = "funded"; } else out.error = j.error ?? `The fee faucet answered ${r.status}`;
+        } catch (e) { out.error = e instanceof Error && /abort|timeout/i.test(`${e.name} ${e.message}`) ? "The fee faucet did not answer in 15 seconds" : "The fee faucet could not be reached"; }
+      }
+      if (out.sol !== "funded") {
+        try { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); out.sol = "funded"; delete out.error; } catch { out.error ??= "The public devnet airdrop is rate limited"; }
+      }
+      const after = await lamports();
+      if (after !== undefined && after >= FEE_LOW) { out.sol = out.sol === "funded" ? "funded" : "ok"; delete out.error; }
+      else if (out.sol === "funded" && after === undefined) { /* funded, balance unread */ }
+      else out.sol = "failed";
+    } else out.sol = "ok";
+    if (out.sol === "failed") { out.points = "skipped"; out.error ??= "No devnet SOL for the network fee yet"; return out; }
+    // A stored burner reconnects on every visit: when today's claim is already on its profile, nothing is sent (no fee, no failed transaction).
+    try {
+      const prof = await read.profile(await pda.core.profile(a));
+      if (prof && prof.lastClaim > 0n && Number(prof.lastClaim) / 86_400 >> 0 >= Math.floor(nowSecs() / 86_400)) { out.points = "already"; return out; }
+    } catch { /* unreadable: the claim itself decides */ }
+    try { await send([await actions.core.claimDailyIx(signer())]); out.points = "claimed"; } catch (e) {
+      if ((e as { code?: string }).code === "AlreadyClaimedToday" || /AlreadyClaimedToday/.test(String((e as Error)?.message))) out.points = "already";
+      else { out.points = "failed"; out.error = plainError(e); }
     }
-    try { if (await low()) { const sig = await onair.rpc.requestAirdrop(a, 1_000_000_000n as never).send(); await waitSig(String(sig)); } } catch { /* airdrop limits: the wallet stays unfunded and the first send says so */ }
-    try { await send([await actions.core.claimDailyIx(signer())]); } catch { /* already claimed today */ }
+    return out;
   }
 
   return {
@@ -342,13 +372,21 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     onOwner: (cb) => wallet.on(cb),
     async connect() {
       const a = await wallet.connect();
-      if (wallet.kind === "burner") await fundBurner(a);
+      if (wallet.kind === "burner") await fundBurner(a).catch(() => undefined);
       if (wallet.wantsSession) await recoverSession().catch(() => undefined); // a session left by a reload or a disconnect: resume or sweep it
       return a;
     },
     // A connected Play burner asks for its daily points again (the free refill button); connect() runs this only on the first connect.
     walletKind: () => wallet.kind,
-    async refillPlay() { if (wallet.kind === "burner" && wallet.owner) await fundBurner(wallet.owner); },
+    /** A Play burner that was started before a browser wallet registered: drop it and connect the wallet. false when there is nothing to swap. */
+    async swapBurnerForWallet(prefer) {
+      if (wallet.kind !== "burner" || !wallet.hasStandardWallet()) return false;
+      await wallet.disconnect();
+      await wallet.connect(prefer);
+      return true;
+    },
+    async refillPlay() { return wallet.kind === "burner" && wallet.owner ? fundBurner(wallet.owner) : { sol: "skipped", points: "skipped" }; },
+    lamports: (owner) => onair.client.lamports(A(owner)),
     recoverSession,
     signMessage: (message) => wallet.signMessage(message),
     nowSecs,

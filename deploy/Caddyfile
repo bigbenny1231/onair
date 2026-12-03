@@ -8,7 +8,8 @@
 #   (/relay: one page opens about 3 sockets, reconnect storms add more), RL_PROOF_EVENTS 3000 (/proof reads: frame lists and JPEGs),
 #   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs, wallet-signed), RL_STUDIO_EVENTS 20 (/studio/screen-coin, wallet-signed), RL_STUDIO_TEXT_EVENTS 30 (/studio/text, wallet-signed),
 #   RL_TEXT_EVENTS 600 (GET /text/:hash, the wording of a challenge or vote), RL_STUDIO_SCREEN_EVENTS 120 (GET /studio/screening/:mint),
-#   RL_STUDIO_AI_STATUS_EVENTS 60 (GET /studio/ai-status: whether the AI side has its key and its last failure).
+#   RL_STUDIO_AI_STATUS_EVENTS 60 (GET /studio/ai-status: whether the AI side has its key and its last failure), RL_CREATOR_META_EVENTS 300 (POST /api/v1/creator-meta, wallet-signed).
+# /studio/screen-coin (RL_STUDIO_EVENTS) has its own zone: the reads of GET /text/:hash and GET /studio/screening/:mint never draw on its budget.
 # Sizing: these numbers are per client address, and a venue or campus Wi-Fi is ONE address (a NAT). With about 20 events a page and a
 # reconnect or two, 600 relay events a minute carry roughly 150 people opening the app in the same minute behind one address; 3000 API
 # events carry about the same for reads. Raise the RL_* values for bigger rooms; they must stay at or above the services' own caps
@@ -83,6 +84,28 @@
 		respond "Bad request" 400
 	}
 
+	# A creator naming their own stream, Show Coin or profile: the one public write of the indexer besides follows and questions. Wallet-signed
+	# (the indexer checks the signature and the on-chain owner), a small body, a tight per-address budget, and the client address overwritten.
+	# It sits before the /api handle below, which would otherwise take it with the read budget.
+	@creatormeta {
+		path /api/v1/creator-meta
+		method POST OPTIONS
+	}
+	handle @creatormeta {
+		rate_limit {
+			zone creatormeta {
+				key {rl_key}
+				events {$RL_CREATOR_META_EVENTS:300}
+				window 1m
+			}
+		}
+		request_body {
+			max_size 8KB
+		}
+		uri strip_prefix /api
+		reverse_proxy indexer:8080
+	}
+
 	# Indexer read API (wave 2). Caddy sets X-Forwarded-For to the real client address (it overwrites any value the
 	# client sent: no trusted_proxies is configured, which scripts/ci/caddy-smoke.sh checks), and the services' per-address limits
 	# use that header.
@@ -124,10 +147,10 @@
 
 	# Proof worker public reads (wave 2): frame lists, frame JPEGs, inclusion proofs, Verify clips.
 	# Only GET is proxied; its internal routes stay on the internal network.
-	# The wallet-signed Studio routes (start/stop a stream, open a call) are the only POSTs forwarded: exactly these
-	# three paths, a small body cap, and the client address overwritten. Every other proof-worker route stays internal.
+	# The wallet-signed Studio routes (start/stop a stream, open a call, credit) are the only POSTs forwarded: exactly these
+	# four paths, a small body cap, and the client address overwritten. Every other proof-worker route stays internal.
 	@proofstudio {
-		path /proof/studio/streams /proof/studio/streams/stop /proof/studio/calls
+		path /proof/studio/streams /proof/studio/streams/stop /proof/studio/calls /proof/studio/credit
 		method POST OPTIONS
 	}
 	handle @proofstudio {
@@ -258,12 +281,27 @@
 		rate_limit {
 			zone faucet {
 				key {rl_key}
-				events 10
+				events {$RL_FAUCET_EVENTS:60}
 				window 1h
 			}
 		}
 		request_body {
 			max_size 1KB
+		}
+		reverse_proxy faucet:8796
+	}
+	# The faucet's status (its own balance and the watched service wallets' balances, public addresses only), read by hand during a demo.
+	@faucetstatus {
+		path /faucet/status
+		method GET HEAD
+	}
+	handle @faucetstatus {
+		rate_limit {
+			zone faucetstatus {
+				key {rl_key}
+				events 30
+				window 1m
+			}
 		}
 		reverse_proxy faucet:8796
 	}

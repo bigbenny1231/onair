@@ -9,7 +9,7 @@
 import { createServer } from "node:http";
 import { address, AccountRole, type Instruction } from "@solana/kit";
 import { loadKeypairFile, OnairClient, SYSTEM_PROGRAM, u64le } from "../chain/onair-client.ts";
-import { FaucetBook } from "./faucet.ts";
+import { FaucetBook, limitsFromEnv } from "./faucet.ts";
 
 const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 const env = process.env;
@@ -32,7 +32,20 @@ void (async () => {
     await new Promise((r) => setTimeout(r, wait));
   }
 })();
-const book = new FaucetBook();
+const book = new FaucetBook(limitsFromEnv(env));
+// FAUCET_WATCH="keeper:<addr>,settler:<addr>,...": public addresses whose devnet SOL balance GET /faucet/status reports (read at most once a minute),
+// so a service wallet running dry shows on one URL before its service stops. Addresses only; no key is read.
+const watch = (env.FAUCET_WATCH ?? "").split(",").map((p) => p.split(":").map((x) => x.trim())).filter(([n, a]) => n && a && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)) as [string, string][];
+let watchCache: { at: number; body: Record<string, unknown> } | null = null;
+async function statusBody(): Promise<Record<string, unknown>> {
+  if (watchCache && Date.now() - watchCache.at < 60_000) return watchCache.body;
+  const sol = async (a: string) => { try { return Number((await client.rpc.getBalance(address(a)).send()).value) / 1e9; } catch { return null; } };
+  const balances: Record<string, number | null> = { faucet: await sol(payer.address) };
+  for (const [n, a] of watch) balances[n] = await sol(a);
+  const body = { ok: true, devnetChecked, ...book.status, balancesSol: balances, at: new Date().toISOString() };
+  watchCache = { at: Date.now(), body };
+  return body;
+}
 const origin = env.FAUCET_CORS_ORIGIN ?? "";
 const port = Number(env.PORT ?? 8796);
 
@@ -44,6 +57,7 @@ const server = createServer(async (req, res) => {
   };
   const path = (req.url ?? "/").split("?")[0];
   if (req.method === "GET" && path === "/healthz") return send(200, { ok: true });
+  if (req.method === "GET" && path === "/faucet/status") return send(200, await statusBody());
   if (req.method === "OPTIONS" && path === "/faucet") {
     res.writeHead(204, { ...(origin ? { "access-control-allow-origin": origin } : {}), "access-control-allow-methods": "POST", "access-control-allow-headers": "content-type", "access-control-max-age": "600" });
     return res.end();

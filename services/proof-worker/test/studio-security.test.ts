@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { address, getAddressDecoder } from "@solana/kit";
 import type { ChainReader } from "../src/chain/calls.js";
 import { rtmpIngress, STUDIO_DOMAIN, StudioSessions, verifyStudioRequest, ReplayGuard } from "../src/studio.js";
+import { FeedKeyDeriver } from "../src/feedkey.js";
 import { tmp } from "./helpers.js";
 
 const CORE = address("7bGjfPuWL5GWKnGEDg4e25b1NZ4SgoPcZZCNXrCbSr79");
@@ -62,6 +63,14 @@ describe("OFF-PROOF-BRIDGE-8/9 Studio sessions are bound to the chain", () => {
     await expect(setup(chain({ isHouse: true })).sessions.start(signed(w, "start_stream", { stream: STREAM }))).rejects.toThrow(/house/);
     await expect(setup(chain({ feedKey: "Other" })).sessions.start(signed(w, "start_stream", { stream: STREAM }))).rejects.toThrow(/feed key/);
     await expect(setup(chain()).sessions.start(signed(w, "start_stream", { stream: A(99) }))).rejects.toThrow(/does not exist/);
+  });
+  it("accepts the feed key derived for the creator's own authority, not one derived for another wallet", async () => {
+    const deriver = new FeedKeyDeriver(Uint8Array.from({ length: 32 }, (_, i) => i + 7));
+    const mine = await deriver.addressFor(w.address);
+    const theirs = await deriver.addressFor(other.address);
+    const s = await setup(chain({ feedKey: mine }), { feedDeriver: deriver }).sessions.start(signed(w, "start_stream", { stream: STREAM }));
+    expect(s.streamKey).toBeTruthy();
+    await expect(setup(chain({ feedKey: theirs }), { feedDeriver: deriver }).sessions.start(signed(w, "start_stream", { stream: STREAM }))).rejects.toThrow(/feed key/);
   });
   it("refuses a call of another stream, a settled call and an unknown call", async () => {
     for (const [c, re] of [[chain({ callStream: A(50) }), /another stream/], [chain({ outcome: 1 }), /settled/]] as const) {

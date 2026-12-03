@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { Stream } from "@/data/types";
 import { api, compact, useLiveCall, yesShare } from "@/data";
+import { useOnScreen } from "@/hooks";
 import { useUI } from "@/state/ui";
 import { CountdownRing } from "../broadcast";
 import { Glow, LiveBadge } from "../ui";
@@ -12,15 +13,16 @@ import { spring } from "@/design/tokens";
 
 /** Rail card: poster, live countdown, the question and one-tap Yes / No. */
 export function CallCard({ s }: { s: Stream }) {
-  const call = useLiveCall(s.id);
+  const [box, seen] = useOnScreen<HTMLElement>();
+  const call = useLiveCall(s.id, seen);
   const open = useUI((x) => x.open);
   const c = api.streams.creator(s.creatorId)!;
-  if (!call) return <div className="skeleton h-[296px] w-[300px] shrink-0 rounded-[22px] md:w-[320px]" />;
+  if (!call) return <div ref={box as never} className="skeleton h-[296px] w-[300px] shrink-0 rounded-[22px] md:w-[320px]" />;
   const yes = yesShare(call);
   const isOpen = call.status === "open";
   return (
     <Glow className="flex min-h-[296px] w-[300px] shrink-0 flex-col overflow-hidden rounded-[22px] md:w-[320px]">
-      <Link to={`/live/${s.id}`} className="group relative z-[2] block h-[118px] shrink-0 overflow-hidden focus-visible:outline-none" aria-label={`Open ${s.title}`}>
+      <Link ref={box as never} to={`/live/${s.id}`} className="group relative z-[2] block h-[118px] shrink-0 overflow-hidden focus-visible:outline-none" aria-label={`Open ${s.title}`}>
         <img src={s.poster} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.05]" />
         <div className="absolute inset-0 bg-gradient-to-t from-ink-1 via-ink-1/30 to-transparent" />
         <div className="absolute left-3 top-3 flex items-center gap-1.5"><LiveBadge /><span className="num rounded-[6px] bg-black/55 px-1.5 py-[3px] text-[11px] font-semibold text-white/85 backdrop-blur-md">{compact(s.viewers)}</span></div>

@@ -13,6 +13,7 @@
  */
 import { actions, admin, bondShortMessage, CALL_PHASE, COMMIT_KIND, creatorBondCheck, creatorPerpListable, ensureAtaIx, ERROR_COPY, latestCut, MAX_CREATOR_SEED, MIN_SEED, MODE, modeMint, modeName, Onair, pda, realOpenReady, unwrapSolIxs, type Commitment } from "@onair/sdk";
 import { generateKeyPairSigner, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
+import { withBackoff } from "@/lib/rpcErrors";
 import type { Mode } from "../types";
 import type { SolanaConfig } from "./config";
 import type { TxResult, Unsub } from "./port";
@@ -67,6 +68,8 @@ export interface StudioPort {
 
   coreParams(): Promise<CoreParams | undefined>;
   creator(authority: string): Promise<CreatorAccount | undefined>;
+  /** The Creator account's address (its PDA) for a wallet: the address the indexer's creator metadata is kept under. Optional: absent = no creator metadata. */
+  creatorAddress?(authority: string): Promise<string>;
   registerCreator(feedKey: string): Promise<TxResult>;
   setFeedKey(feedKey: string): Promise<TxResult>;
   postBond(i: { amount: bigint; mode: Mode }): Promise<TxResult>;
@@ -133,7 +136,7 @@ async function realGateCopy(read: Parameters<typeof realOpenReady>[0]): Promise<
 }
 
 export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: { onAccount(address: string, cb: () => void): Unsub; nowSecs(): number; connect(): Promise<string>; balances?(owner: string): Promise<Record<Mode, bigint>>; appBalances?(owner: string): Promise<Record<Mode, bigint>> }): StudioPort {
-  const onair = new Onair({ rpcUrl: cfg.rpcUrl });
+  const onair = new Onair({ rpcUrl: cfg.rpcUrl, retry429: 4 });
   const { read, list } = onair;
   const signer = (): TransactionSigner => { if (!wallet.signer) throw new Error("Connect a wallet first"); return wallet.signer; };
   const send = async (ixs: Instruction[], computeUnits = 400_000): Promise<TxResult> => {
@@ -176,11 +179,12 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return c ? { bondCooldown: Number(c.bondCooldown), exposureCapBps: c.exposureCapBps, paused: c.paused } : undefined;
     },
     async creator(authority) {
-      const c = await read.creator(await creatorPda(authority));
+      const c = await withBackoff(async () => read.creator(await creatorPda(authority)));
       if (!c) return undefined;
       const pair = (x: readonly bigint[] | bigint[]) => ({ play: x[0] ?? 0n, real: x[1] ?? 0n });
       return { authority: c.authority, feedKey: c.feedKey, bond: pair(c.bond), exposure: pair(c.exposure), slashed: pair(c.slashed), lastExposureAt: Number(c.lastExposureAt), disputesOpen: c.disputesOpen };
     },
+    async creatorAddress(authority) { return String(await creatorPda(authority)); },
     async registerCreator(feedKey) { return send([await actions.core.registerCreatorIx(signer(), A(feedKey))]); },
     async setFeedKey(feedKey) {
       // the creator's present key: its claim is closed by the rotation (a feed key belongs to one creator)
@@ -299,7 +303,8 @@ export function sdkStudioPort(cfg: SolanaConfig, wallet: WalletManager, viewer: 
       return Promise.all(rows.map(async ({ address, data }) => ({ call: address, questionHash: hex(data.questionHash), committed: !!(await read.commitment(await pda.proof.commit(await creatorPda(s.address), address, COMMIT_KIND.QUESTION))) })));
     },
     async coinOf(authority) {
-      const all = await list.coins();
+      // a read over every coin account: retried on a rate limit, never sent twice
+      const all = await withBackoff(() => list.coins());
       const mine = all.find((c) => c.data.creator === authority);
       return mine ? { mint: mine.data.baseMint, symbol: mine.data.symbol || undefined, coin: mine.address, mode: modeName(mine.data.mode as 0 | 1), quoteMint: mine.data.quoteMint } : undefined;
     },

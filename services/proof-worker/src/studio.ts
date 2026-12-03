@@ -18,7 +18,7 @@ import { InputError } from "./worker.js";
  * request captured for one worker cannot be replayed at another; the replay guard is kept on disk so a
  * restart does not reopen the window.
  *
- *   GET  /studio/config                    { feedKeys, ingest }   feed keys this worker can sign frame roots with
+ *   GET  /studio/config[?authority=]      { feedKeys, ingest }   feed keys this worker can sign frame roots with (the key derived for `authority` first)
  *   POST /studio/streams        start_stream { stream, mode }    -> { streamKey, ingestUrl, whipUrl?, kind, streamId }
  *   GET  /studio/streams/:key               stream info (running, frames, lastFrameAt); the key is the secret
  *   POST /studio/streams/stop   stop_stream  { streamKey }
@@ -233,14 +233,17 @@ export interface StudioLimits {
   maxStartsPerHour: number;
   /** a session with no frame for this long (counted from its start) is closed, ms */
   idleMs: number;
+  /** a session that never got a single frame is closed this long after its start, ms (frees its RTMP port from a stale burner wallet) */
+  noFrameIdleMs: number;
   /** a session never lives longer than this, ms */
   maxSessionMs: number;
   /** calls one session may register */
   maxCallsPerSession: number;
 }
-export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
+export const DEFAULT_STUDIO_LIMITS: StudioLimits = { minStartIntervalMs: 10_000, maxStartsPerHour: 20, idleMs: 15 * 60_000, noFrameIdleMs: 3 * 60_000, maxSessionMs: 12 * 3_600_000, maxCallsPerSession: 200 };
 
 import { BudgetError, type PayerBudget } from "./budget.js";
+import type { FeedKeyDeriver } from "./feedkey.js";
 
 export interface StudioOptions {
   /** daily spend cap of the worker payer (P6-15); absent = unlimited */
@@ -248,6 +251,8 @@ export interface StudioOptions {
   worker: StudioWorker;
   ingress: StudioIngress;
   feedKeys: string[];
+  /** derives a feed key per creator authority (see feedkey.ts); absent = only the static feedKeys are offered */
+  feedDeriver?: FeedKeyDeriver;
   coreProgram: Address;
   now?: () => number;
   /** the worker's own name in signed messages (PROOF_STUDIO_AUDIENCE); signed requests must carry it as "aud" */
@@ -259,6 +264,8 @@ export interface StudioOptions {
   limits?: Partial<StudioLimits>;
   /** the real bond (lamports) that makes a creator covered by the payer; 0 = every creator is covered */
   minBondLamports?: number;
+  /** a posted Play bond counts as stake for coverage and the bond-weighted allowance is off (PROOF_PAYER_BOND_MULTIPLE=0): free Play creators are covered by the payer */
+  coverPlayBonds?: boolean;
   /** the payer's address, where an uncovered creator sends its prepayment (published in GET /studio/config) */
   payerAddress?: string;
   /** what one call costs the payer, published so the app can prepay exactly that */
@@ -283,6 +290,11 @@ export class StudioSessions {
   private nowS() { return Math.floor(this.nowMs() / 1000); }
   private verify<P>(body: unknown, action: string) { return verifyStudioRequest<P>(body, action, this.nowS(), this.guard, 300, this.o.audience); }
 
+  /** With an authority the derived feed key for that wallet comes first, then the static keys (older creators still hold those). */
+  async configFor(authority: string) {
+    const derived = this.o.feedDeriver ? [await this.o.feedDeriver.addressFor(authority)] : [];
+    return { ...this.config(), feedKeys: [...derived, ...this.o.feedKeys] };
+  }
   config() {
     return { feedKeys: this.o.feedKeys, ingest: this.o.ingress.kind, ...(this.o.payerAddress ? { payer: this.o.payerAddress, callFeeLamports: this.o.callFeeLamports ?? 0, minBondLamports: this.o.minBondLamports ?? 0 } : {}) };
   }
@@ -312,14 +324,21 @@ export class StudioSessions {
     const now = this.nowMs();
     let n = 0;
     for (const s of [...this.byKey.values()]) {
-      const last = this.o.worker.streamInfo(s.streamId)?.lastFrameAt ?? 0;
-      const idle = now - Math.max(s.startedAt, last) > this.limits.idleMs;
+      const info = this.o.worker.streamInfo(s.streamId);
+      const last = info?.lastFrameAt ?? 0;
+      const noFrames = !info?.frames && !last && now - s.startedAt > this.limits.noFrameIdleMs;
+      const idle = noFrames || now - Math.max(s.startedAt, last) > this.limits.idleMs;
       if (idle || now - s.startedAt > this.limits.maxSessionMs) {
         await this.end(s).catch(() => undefined);
         n++;
       }
     }
     return n;
+  }
+
+  private async isDerivedFeedKey(authority: string, feedKey: string): Promise<boolean> {
+    if (!this.o.feedDeriver) return false;
+    try { return (await this.o.feedDeriver.addressFor(authority)) === feedKey; } catch { return false; }
   }
 
   async start(body: unknown) {
@@ -342,11 +361,15 @@ export class StudioSessions {
       if (st.authority !== r.authority && st.operator !== r.authority) throw new InputError("that stream does not belong to this wallet");
       const cr = await this.o.chain.readCreator(st.creator);
       if (!cr) throw new InputError("register your creator account before you start a session");
-      if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey)) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
+      if (this.o.feedKeys.length && !this.o.feedKeys.includes(cr.feedKey) && !(await this.isDerivedFeedKey(cr.authority, cr.feedKey))) throw new InputError("your creator's feed key is not one this worker signs frame roots with");
       creator = st.creator;
       // the payer covers a creator only against REAL stake: the creator's real bond must reach the configured minimum
-      tier = (this.o.minBondLamports ?? 0) <= 0 || (cr.bond?.real ?? 0n) >= BigInt(this.o.minBondLamports!) ? "bonded" : "credit";
-      bond = Number(cr.bond?.real ?? 0n);
+      const minBond = this.o.minBondLamports ?? 0;
+      // A Play creator has a Play bond and no real one. With the bond-weighted allowance off (coverPlayBonds, i.e. PROOF_PAYER_BOND_MULTIPLE=0) a posted Play bond counts as stake too.
+      const staked = (minBond > 0 && (cr.bond?.real ?? 0n) >= BigInt(minBond)) || (!!this.o.coverPlayBonds && (cr.bond?.play ?? 0n) > 0n);
+      tier = minBond <= 0 || staked ? "bonded" : "credit";
+      // With no minimum every creator is covered, so there is no real bond to weigh the allowance by (a Play creator's real bond is 0, which would give a 0 allowance).
+      bond = minBond <= 0 || this.o.coverPlayBonds ? undefined : Number(cr.bond?.real ?? 0n);
     } else creator = await creatorPda(r.authority, this.o.coreProgram); // no chain reader (a logging worker): nothing is paid, so nothing is gated
     const prev = this.byAuthority.get(r.authority);
     if (prev) await this.end(prev);

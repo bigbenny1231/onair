@@ -1,7 +1,7 @@
 # Sets up (first run) or updates (every later run) the devnet box: Caddy with TLS, Postgres and the indexer, following the
 # seven devnet programs, plus the house runner, relay, keeper and settler with the service keys from devnet/ops-keys.enc, and (only
 # when the devnet environment secret ONAIR_SITE_ANTHROPIC_KEY is set) the AI gateway and agents for Studio coin screening.
-# Each run also tops up the keeper (2 SOL), settler (1 SOL) and the Play fee faucet (3 SOL) from the deployer, never below a
+# Each run also tops up the keeper (KEEPER_TARGET_SOL, default 5 SOL), settler (1 SOL) and the Play fee faucet (6 SOL) from the deployer, never below a
 # 3 SOL reserve; the deployer key is decrypted on the runner only and shredded at the end.
 # ONAIR_SITE_ANTHROPIC_KEY is the site's own key: an environment secret of "devnet" only, read by this workflow alone and sent only
 # to the box's AI gateway. No other workflow (CI, reviews) may reference it. deploy/indexer/ship.sh runs deploy/indexer/remote-setup.sh on the box over SSH with the key from
@@ -109,9 +109,15 @@ jobs:
       - name: Top up the service wallets from the deployer (devnet SOL, up to fixed targets)
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
+          # The keeper pays every crank, close and claim of a busy room: top it up to this many SOL (repository variable KEEPER_TARGET_SOL, default 5, at most 10).
+          KEEPER_TARGET_SOL: ${{ vars.KEEPER_TARGET_SOL }}
         run: |
           set -euo pipefail
           umask 077
+          keeper_target="${KEEPER_TARGET_SOL:-5}"
+          if ! printf '%s' "$keeper_target" | grep -Eq '^[0-9]+(\.[0-9]+)?$' || ! awk -v t="$keeper_target" 'BEGIN{exit !(t > 0 && t <= 10)}'; then
+            echo "::error::KEEPER_TARGET_SOL must be a number above 0 and at most 10 (got '$keeper_target'); nothing was sent"; exit 1
+          fi
           faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
           [ -n "$faucet" ] || { echo "::error::the setup script did not report the faucet address"; exit 1; }
           mkdir -m 700 "$RUNNER_TEMP/dk"
@@ -119,10 +125,16 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:PASS -in devnet/keys.enc | tar -x -C "$RUNNER_TEMP/dk" --wildcards '*deployer.json'
           dk=$(find "$RUNNER_TEMP/dk" -name deployer.json | head -1)
           (cd services/indexer && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
-          targets=$(jq -nc --arg k "$(jq -r .keeper devnet/bootstrap.json)" --arg s "$(jq -r .settler devnet/bootstrap.json)" --arg f "$faucet" \
-            '{keeper: [$k, 2], settler: [$s, 1], faucet: [$f, 3]}')
+          targets=$(jq -nc --arg k "$(jq -r .keeper devnet/bootstrap.json)" --arg s "$(jq -r .settler devnet/bootstrap.json)" --arg f "$faucet" --argjson kt "$keeper_target" \
+            '{keeper: [$k, $kt], settler: [$s, 1], faucet: [$f, 6]}')
+          topup_log="$RUNNER_TEMP/topup.log"
           (cd services/indexer && EXPECT_DEPLOYER="$(jq -r .deployer ../../devnet/pubkeys.json)" SOLANA_RPC_URL="${SOLANA_RPC_URL:-https://api.devnet.solana.com}" \
-            node src/devnet/top-up.ts "$dk" "$targets" 3) || echo "::warning::the top-up did not finish; the services run, but check their balances below"
+            node src/devnet/top-up.ts "$dk" "$targets" 3) 2>&1 | tee "$topup_log" || echo "::warning::the top-up did not finish; the services run, but check their balances below"
+          if grep -q 'skipped' "$topup_log"; then
+            echo "::error::THE DEPLOYER COULD NOT COVER THE TOP-UP (keeper target ${keeper_target} SOL): a wallet is below its target. Fund the deployer (https://faucet.solana.com) and run this workflow again before a demo."
+            echo "### Deployer short on devnet SOL: a service wallet was not topped up to its target (keeper ${keeper_target} SOL). See the top-up step." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "Live service balances and the faucet's grants left today: ${INDEXER_URL%/api}/faucet/status"
           find "$RUNNER_TEMP/dk" -type f -exec shred -u {} +
       - name: Check the indexer from the internet
         run: |
@@ -167,14 +179,19 @@ jobs:
         run: |
           set -euo pipefail
           RPC=${SOLANA_RPC_URL:-https://api.devnet.solana.com}
-          for role in keeper settler house houseFeed screening; do
-            a=$(jq -r --arg r "$role" '.[$r]' devnet/bootstrap.json)
+          faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
+          for role in keeper settler house houseFeed screening faucet; do
+            if [ "$role" = faucet ]; then a="$faucet"; else a=$(jq -r --arg r "$role" '.[$r]' devnet/bootstrap.json); fi
+            [ -n "$a" ] && [ "$a" != null ] || { echo "$role: no address"; continue; }
             lam=$(curl -fsS --max-time 15 -H 'content-type: application/json' -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getBalance\",\"params\":[\"$a\"]}" "$RPC" | jq -r '.result.value // empty') || lam=""
             if [ -z "$lam" ]; then echo "$role $a: balance unreadable"; continue; fi
             sol=$(awk -v l="$lam" 'BEGIN{printf "%.4f", l/1e9}')
             echo "$role $a: $sol SOL"
             if awk -v l="$lam" 'BEGIN{exit !(l < 100000000)}'; then echo "::warning::$role has $sol SOL; top it up from the deployer before it runs dry"; fi
           done
+      - name: Where to watch the balances during the demo
+        run: |
+          echo "Live balances (faucet, keeper, settler, house, screening) and the faucet's grants left today: ${INDEXER_URL%/api}/faucet/status"
       - name: Record the indexer address
         run: |
           set -euo pipefail

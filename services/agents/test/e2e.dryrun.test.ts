@@ -87,7 +87,7 @@ describe("dry run end to end: agents -> gateway (stub providers) -> logging chai
     expect(ok.body).toMatchObject({ status: "passed", model: { status: "ok", pass: true } });
     const bad = await post({ type: "coin_created", coin: { ...base, mint: "MintB", name: "Real Nike Coin", symbol: "NIKE", description: "The official one." } });
     expect(bad.body).toMatchObject({ status: "failed", model: { pass: false, riskFlags: ["impersonation"] } });
-    const dup = await post({ type: "coin_created", coin: { ...base, mint: "MintC", name: "Rally Two", symbol: "RALLY" } });
+    const dup = await post({ type: "coin_created", coin: { ...base, creator: "Creator22222222222222222222222222222222222", mint: "MintC", name: "Rally Two", symbol: "RALLY" } });
     expect(dup.body.status).toBe("failed");
     expect(chain.of("attestScreening").map((x) => (x.args as any).passed)).toEqual([true, false, false]);
   });

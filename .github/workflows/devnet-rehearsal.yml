@@ -3,7 +3,10 @@ name: devnet-rehearsal
 #   1. the read-only preflight against devnet itself (scripts/chain/devnet-preflight.mjs);
 #   2. a local validator loaded with the exact program binaries that are on devnet now (the seven Onair programs and
 #      Meteora DBC, dumped from devnet), a throwaway admin standing in for the deployer as upgrade authority;
-#   3. bootstrap-devnet.ts run against it twice: the first run must create every account, the second must create nothing.
+#   3. bootstrap-devnet.ts run against it twice: the first run must create every account, the second must create nothing;
+#   4. the house runner on chain, then the creator path (services/indexer/src/dev/creator-path-rehearsal.ts): two fresh creator wallets claim points,
+#      register with the proof worker's derived feed key, post a 1,000 pt play bond, go live and launch a Show Coin (only the screening
+#      attestation is stubbed, with the setup run's throwaway screening key: no gateway, no API key, no secrets).
 # A pass means the setup run's account creation works against devnet's programs; only devnet's own state (SOL, RPC) can still differ.
 on:
   workflow_dispatch:
@@ -16,6 +19,10 @@ on:
       - scripts/chain/dbc-config.json
       - idls/**
       - services/house-runner/**
+      - services/proof-worker/**
+      - services/agents/**
+      - src/data/solana/**
+      - packages/onair-sdk/**
       - packages/house-sim/**
       - deploy/indexer/stage-keys.mjs
       - devnet/pubkeys.json
@@ -75,12 +82,13 @@ jobs:
         run: |
           set -euo pipefail
           admin=$(docker run --rm -v "$RUNNER_TEMP:/t" -e HOME=/tmp "$IMAGE" solana-keygen pubkey /t/admin.json)
+          # calls.set_house_params is skipped on a fresh chain: init_config already wrote the same values (a re-apply only runs when they differ).
           # devnet/pubkeys.json with the throwaway admin as the deployer (the CLI checks the keypair against it)
           jq --arg a "$admin" '.deployer = $a' ../../devnet/pubkeys.json > "$RUNNER_TEMP/pubkeys.json"
           export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops"
           BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run1.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
           BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run2.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
-          c1=$(jq '.accounts.created | length' "$RUNNER_TEMP/run1.json"); s1=$(jq '.accounts.skipped | length' "$RUNNER_TEMP/run1.json")
+          c1=$(jq '.accounts.created | length' "$RUNNER_TEMP/run1.json"); s1=$(jq '[.accounts.skipped[] | select(. != "calls.set_house_params")] | length' "$RUNNER_TEMP/run1.json")
           c2=$(jq '.accounts.created | length' "$RUNNER_TEMP/run2.json")
           echo "first run: $c1 created, $s1 skipped; second run: $c2 created"
           [ "$c1" -ge 24 ] && [ "$s1" -eq 0 ] || { echo "::error::the first run should create every account"; exit 1; }
@@ -115,6 +123,14 @@ jobs:
           echo "---- last log lines"; tail -40 "$RUNNER_TEMP/house.log" || true
           [ "$ok" = 1 ] || { echo "::error::the house runner played no window on chain in 5 minutes (see the chain lines above)"; exit 1; }
           echo "house runner: windows open and play on chain"
+      - name: "Creator path against it (two fresh creators, derived feed keys, bond, stream, Show Coin)"
+        run: |
+          set -euo pipefail
+          # the derivation module lives in the proof worker; it only needs @solana/kit
+          (cd services/proof-worker && npm ci --ignore-scripts) >/dev/null
+          cd services/indexer
+          export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops"
+          node src/dev/creator-path-rehearsal.ts
       - name: Validator log on failure
         if: failure()
         run: docker logs rehearsal-validator 2>&1 | tail -80 || true

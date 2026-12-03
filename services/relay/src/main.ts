@@ -31,6 +31,7 @@ const chat = new ChatHub({ origin, moderator, indexer, burst: cfg.chatBurst, ref
 const house = new HouseHub({
   feedUrl: cfg.houseFeedUrl,
   httpUrl: cfg.houseHttpUrl,
+  viewersToken: cfg.houseViewersToken,
   archivePath: cfg.archivePath || undefined,
   archiveMaxWindows: cfg.archiveMaxWindows,
   archiveMaxTotalBytes: cfg.archiveMaxTotalBytes,

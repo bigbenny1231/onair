@@ -82,7 +82,10 @@
       "onCap": "hold"
     },
     "coin_screening": {
-      "steps": [{ "model": "haiku-5-5", "thinking": "off", "effort": "low", "maxTokens": 500 }],
+      "steps": [
+        { "model": "haiku-5-5", "thinking": "off", "effort": "low", "maxTokens": 700 },
+        { "model": "haiku-5-5", "thinking": "off", "effort": "low", "maxTokens": 700 }
+      ],
       "deadlineMs": 20000,
       "onCap": "hold"
     },

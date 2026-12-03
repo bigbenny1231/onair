@@ -62,6 +62,10 @@ export interface VerdictRef { channel: Channel; windowId: number; call: string; 
 export interface HouseOptions {
     feedUrl: string;
     httpUrl: string;
+    /** HOUSE_VIEWERS_TOKEN: when set (with httpUrl), the viewer heartbeat to the house runner's POST /viewers runs. */
+    viewersToken?: string;
+    /** Heartbeat period in ms (default 10 000). */
+    viewersEveryMs?: number;
     log: (m: string, extra?: Record<string, unknown>) => void;
     onQuestion?: (hashHex: string, text: string) => void;
     WebSocketImpl?: typeof WebSocket;
@@ -218,11 +222,48 @@ export class HouseHub {
     if (!this.o.feedUrl) return;
     this.stopped = false;
     this.connect();
+    if (this.o.viewersToken && this.o.httpUrl) {
+      this.viewersTimer = setInterval(() => void this.postViewers(), this.o.viewersEveryMs ?? 10_000);
+      this.viewersTimer.unref?.();
+    }
+  }
+
+  private viewersTimer: ReturnType<typeof setInterval> | null = null;
+  private lastViewersTotal = 0;
+
+  /** Browsers subscribed to each house channel right now (the house runner pauses a channel nobody watches). */
+  viewerCounts(): Record<Channel, number> {
+    const out = Object.fromEntries(CHANNELS.map((c) => [c, 0])) as Record<Channel, number>;
+    for (const c of this.clients) for (const ch of c.channels) out[ch]++;
+    return out;
+  }
+
+  /** One heartbeat: skipped without a token, and while nobody is subscribed (one trailing all-zero post tells the runner the room emptied). */
+  async postViewers(f: typeof fetch = fetch): Promise<boolean> {
+    if (!this.o.viewersToken || !this.o.httpUrl) return false;
+    const channels = this.viewerCounts();
+    const total = Object.values(channels).reduce((a, b) => a + b, 0);
+    if (total === 0 && this.lastViewersTotal === 0) return false;
+    try {
+      const r = await f(`${this.o.httpUrl.replace(/\/$/, "")}/viewers`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.o.viewersToken}` },
+        body: JSON.stringify({ channels }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!r.ok) { this.o.log("viewer heartbeat refused", { status: r.status }); return false; }
+      this.lastViewersTotal = total;
+      return true;
+    } catch (e) {
+      this.o.log("viewer heartbeat failed", { error: (e as Error).message });
+      return false;
+    }
   }
 
   stop(): void {
     this.stopped = true;
     this.ws?.terminate();
+    if (this.viewersTimer) { clearInterval(this.viewersTimer); this.viewersTimer = null; }
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     for (const t of this.sealTimers.values()) clearTimeout(t);
     this.sealTimers.clear();

@@ -4,7 +4,7 @@
  * signature, logs and decoded Onair events. Errors carry the program logs and the Anchor error.
  */
 import {
-  appendTransactionMessageInstructions, compileTransaction, compressTransactionMessageUsingAddressLookupTables, createSolanaRpc, createTransactionMessage, getBase64EncodedWireTransaction,
+  appendTransactionMessageInstructions, compileTransaction, compressTransactionMessageUsingAddressLookupTables, createDefaultRpcTransport, createSolanaRpc, createSolanaRpcFromTransport, createTransactionMessage, getBase64EncodedWireTransaction,
   getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners, type Address, type Commitment, type Instruction, type Rpc, type Signature,
   type SolanaRpcApi, type TransactionSigner, address, AccountRole,
@@ -23,6 +23,9 @@ export function computeUnitPrice(microLamports: bigint): Instruction {
   const data = new Uint8Array(9); data[0] = 3; new DataView(data.buffer).setBigUint64(1, microLamports, true);
   return { programAddress: COMPUTE_BUDGET_PROGRAM, accounts: [], data };
 }
+
+/** What a send that could not be confirmed says. The app keeps the position pending when an error carries a signature. */
+export const PENDING_COPY = "It may have gone through. Check Positions before trying again.";
 
 export class OnairTxError extends Error {
   constructor(message: string, readonly logs: string[] = [], readonly code?: string, readonly signature?: string) { super(message); this.name = "OnairTxError"; }
@@ -49,14 +52,47 @@ export interface SendOptions {
   lookupTables?: Record<string, readonly string[]>;
 }
 
-export interface OnairClientConfig { rpcUrl: string; commitment?: Commitment; pollMs?: number }
+export interface OnairClientConfig {
+  rpcUrl: string; commitment?: Commitment; pollMs?: number;
+  /**
+   * Retry a read the RPC refuses with HTTP 429 (browser clients on a public RPC): attempts in all, spaced 400 ms, 1.2 s, 3 s... A write
+   * (sendTransaction, requestAirdrop) is never resent by the transport: the caller decides, by signature, whether it landed.
+   */
+  retry429?: number;
+}
+
+const NO_RESEND = new Set(["sendTransaction", "requestAirdrop"]);
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const is429 = (e: unknown): boolean => {
+  for (let cur: unknown = e, i = 0; cur && i < 4; i++) {
+    const c = cur as { message?: string; context?: { statusCode?: unknown }; cause?: unknown };
+    if (c.context?.statusCode === 429 || /\b429\b|#8100002|too many requests/i.test(String(c.message ?? ""))) return true;
+    cur = c.cause;
+  }
+  return false;
+};
+/** An RPC over the default HTTP transport that retries reads on a 429 (see OnairClientConfig.retry429). */
+export function createRetryingRpc(url: string, attempts: number): Rpc<SolanaRpcApi> {
+  const inner = createDefaultRpcTransport({ url: url as never });
+  const transport = (async (req: { payload: unknown; signal?: AbortSignal }) => {
+    const method = (req.payload as { method?: string } | undefined)?.method ?? "";
+    const tries = NO_RESEND.has(method) ? 1 : Math.max(1, attempts);
+    for (let i = 0; ; i++) {
+      try { return await (inner as unknown as (r: typeof req) => Promise<unknown>)(req); } catch (e) {
+        if (i >= tries - 1 || !is429(e) || req.signal?.aborted) throw e;
+        await sleep(400 * 3 ** i * (0.75 + Math.random() * 0.5));
+      }
+    }
+  }) as unknown as typeof inner;
+  return createSolanaRpcFromTransport(transport as never) as unknown as Rpc<SolanaRpcApi>;
+}
 
 export class OnairClient {
   readonly rpc: Rpc<SolanaRpcApi>;
   readonly commitment: Commitment;
   private pollMs: number;
   constructor(readonly config: OnairClientConfig) {
-    this.rpc = createSolanaRpc(config.rpcUrl);
+    this.rpc = config.retry429 && config.retry429 > 1 ? createRetryingRpc(config.rpcUrl, config.retry429) : createSolanaRpc(config.rpcUrl);
     this.commitment = config.commitment ?? "confirmed";
     this.pollMs = config.pollMs ?? 400;
   }
@@ -83,24 +119,27 @@ export class OnairClient {
       throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? (e as Error).message, logs, ae.code, signature);
     }
     const deadline = Date.now() + (opts.timeoutMs ?? 60_000);
+    const wait = () => new Promise((r) => setTimeout(r, this.pollMs));
     for (;;) {
-      const { value } = await this.rpc.getSignatureStatuses([signature]).send();
-      const st = value[0];
+      // The transaction is already sent: a failing status read (a 429, a dropped connection) must not look like a failed send. Keep asking until the deadline.
+      let st: Awaited<ReturnType<ReturnType<Rpc<SolanaRpcApi>["getSignatureStatuses"]>["send"]>>["value"][number] | undefined;
+      try { st = (await this.rpc.getSignatureStatuses([signature]).send()).value[0]; } catch { /* read again */ }
       if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized" || st.err)) {
-        const logs = await this.logs(signature);
+        const logs = await this.logs(signature).catch(() => [] as string[]);
         if (st.err) { const ae = anchorError(logs); throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? `transaction failed: ${JSON.stringify(st.err, bigintJson)}`, logs, ae.code, signature); }
         return { signature, logs, events: parseEvents(logs), slot: st.slot };
       }
       if (Date.now() > deadline) {
         // The transaction can still land while its blockhash is valid: keep waiting, and only give up once it expired.
         let expired = false;
-        try { expired = (await this.rpc.getBlockHeight({ commitment: this.commitment }).send()) > blockhash.lastValidBlockHeight; } catch { expired = true; }
-        if (!expired) { await new Promise((r) => setTimeout(r, this.pollMs)); continue; }
-        const last = (await this.rpc.getSignatureStatuses([signature], { searchTransactionHistory: true }).send()).value[0];
-        if (last && (last.confirmationStatus === "confirmed" || last.confirmationStatus === "finalized" || last.err)) continue;
-        throw new OnairTxError("transaction not confirmed in time: its blockhash expired, check before retrying", [], undefined, signature);
+        try { expired = (await this.rpc.getBlockHeight({ commitment: this.commitment }).send()) > blockhash.lastValidBlockHeight; } catch { expired = false; }
+        if (!expired && Date.now() < deadline + 90_000) { await wait(); continue; }
+        let last: typeof st;
+        try { last = (await this.rpc.getSignatureStatuses([signature], { searchTransactionHistory: true }).send()).value[0]; } catch { last = undefined; }
+        if (last && (last.confirmationStatus === "confirmed" || last.confirmationStatus === "finalized" || last.err)) { st = last; const logs = await this.logs(signature).catch(() => [] as string[]); if (last.err) { const ae = anchorError(logs); throw new OnairTxError(friendlyError(ae.code) ?? ae.message ?? `transaction failed: ${JSON.stringify(last.err, bigintJson)}`, logs, ae.code, signature); } return { signature, logs, events: parseEvents(logs), slot: last.slot }; }
+        throw new OnairTxError(`${PENDING_COPY} (${signature})`, [], "NotConfirmed", signature);
       }
-      await new Promise((r) => setTimeout(r, this.pollMs));
+      await wait();
     }
   }
 

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useScroll, useTransform } from "framer-motion";
-import { api, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
+import { api, useCatalogVersion, coins, compact, copy, fmt, listedCreators as creators, listedStreams, onChain, perps, segmentMarkets, streams, useApiList, useLiveCall, useMark, yesShare } from "@/data";
 import type { Category, Perp, Stream } from "@/data/types";
 import { StreamVideo } from "@/components/media/StreamVideo";
 import { StreamTile } from "@/components/stream/StreamTile";
@@ -26,6 +26,7 @@ const FEATURED_DEMO = ["botball", "pulse-main", "night-run"];
 const FEATURED = (() => { const f = FEATURED_DEMO.filter((id) => listedStreams.some((s) => s.id === id)); return (f.length >= Math.min(3, listedStreams.length) ? f : listedStreams.slice(0, 3).map((s) => s.id)); })();
 
 export default function Home() {
+  useCatalogVersion(); // a creator's stream appears here for everyone
   return (
     <>
       <Hero />

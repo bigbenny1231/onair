@@ -38,6 +38,8 @@ export function GoLive() {
   const gameCreator = kind === "Game stream" || kind === "Game show";
   const steps = ["Paste the server URL and stream key into OBS or Streamlabs", "Start streaming from your encoder", hashing ? "Onair picks up the feed and starts hashing frames every 2 s" : "Onair picks up the feed"];
   const poster = own?.stream.poster;
+  // A worker that takes video over RTMP only has no WHIP address, so the phone camera has nowhere to send: that card is not shown.
+  const noPhoneVideo = !sample && !!ing && (ing.kind === "rtmp" || (!!st.streamKey && !ing.whipUrl));
 
   // Keep the preview in step with the camera stream.
   useEffect(() => {
@@ -72,7 +74,6 @@ export function GoLive() {
   const goLive = async () => {
     setBusy("pending");
     setCamError(null);
-    const configured = whipConfigured(api.studio.state());
     try {
       await api.studio.goLive({ allowScreenShare: screen });
     } catch (e) {
@@ -80,24 +81,22 @@ export function GoLive() {
       toast({ title: (e as Error).message, tone: "no" });
       return;
     }
-    if (configured) {
-      const cur = api.studio.state();
-      const url = cur.ingest?.whipUrl;
-      const camera = phoneHold().stream;
-      if (url && camera) {
-        try {
-          setPhoneSession(await publishWhip(url, camera, cur.streamKey));
-          setPhoneLive(true);
-        } catch (e) {
-          setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
-        }
+    // Read after the go-live: the WHIP address only exists once the worker has opened the session (before, the screen could not know it).
+    const cur = api.studio.state();
+    const url = cur.ingest?.whipUrl;
+    const camera = phoneHold().stream;
+    if (url && camera) {
+      try {
+        setPhoneSession(await publishWhip(url, camera, cur.streamKey));
+        setPhoneLive(true);
+      } catch (e) {
+        setCamError(`The phone couldn't start sending video: ${(e as Error).message}`);
       }
-      setPreviewOnly(false);
-    } else {
-      setPreviewOnly(true);
     }
+    // "Preview only" is the sample build's note; on chain the honest state is "waiting for your encoder" (see the On air section).
+    setPreviewOnly(sample && !whipConfigured(cur));
     setBusy("done");
-    toast({ title: "Stream key ready", body: "Start your encoder to go on air", tone: "tally" });
+    toast({ title: "Stream key ready", body: url && camera ? "Your phone is sending video" : "Start your encoder to go on air", tone: "tally" });
     setTimeout(() => setBusy("idle"), 1200);
   };
 
@@ -127,7 +126,7 @@ export function GoLive() {
             {ing?.whipUrl && <Field label="WHIP URL" value={ing.whipUrl} mono secret />}
             {st.streamKey ? <Field label="Stream key" value={st.streamKey} mono secret /> : <div className="rounded-[14px] border border-dashed border-line-2 p-4 text-[13px] text-fg-3">{st.ingestUrl ? "Your stream key appears here when you go live. It's new every session." : "Your server URL and stream key appear here when you go live. The key is new every session."}</div>}
           </div>
-          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom (RTMP) or WHIP</p>
+          <p className="mt-3 text-[12.5px] leading-relaxed text-fg-3">In OBS: Settings &gt; Stream &gt; Service: Custom{ing?.whipUrl || ing?.kind === "livekit" ? " (RTMP) or WHIP" : ""}. Nothing is on air until your encoder is sending.</p>
           <Micro className="mt-7">2 · Then</Micro>
           <div className="mt-3"><StepRows steps={steps} done={st.live && st.streamKey ? 3 : st.streamKey ? 1 : 0} /></div>
         </div>
@@ -143,7 +142,7 @@ export function GoLive() {
           </div>
         )}
 
-        <div className="surface rounded-[24px] p-5 md:p-6">
+        {!noPhoneVideo && <div className="surface rounded-[24px] p-5 md:p-6">
           <Micro>Go live from this phone</Micro>
           <p className="mt-2 text-[13px] leading-relaxed text-fg-3">Use your phone's camera as the feed. Start the camera, then go live.</p>
           {!cameraSupported() ? (
@@ -161,13 +160,15 @@ export function GoLive() {
           )}
           {phone && phoneLive && <p className="mt-2 text-[12px] text-fg-3">Flip the camera after you end the stream.</p>}
           {camError && <p role="alert" className="mt-4 rounded-[14px] bg-no/10 p-3.5 text-[13px] leading-relaxed text-fg-1 ring-1 ring-no/25">{camError}</p>}
-        </div>
+        </div>}
 
         <div className="surface rounded-[24px] p-5 md:p-6">
           {st.streamKey || phoneLive || st.live ? (
             <>
               <Micro>3 · On air</Micro>
               {previewOnly && <div className="mt-3"><Chip tone="warn"><Icon name="info" size={12} />Preview only (sample data): no video is sent</Chip></div>}
+              {!sample && !st.live && <div className="mt-3"><Chip tone="warn"><Icon name="info" size={12} />Waiting for your encoder: no video yet</Chip></div>}
+              {!sample && st.live && <div className="mt-3"><Chip tone="yes"><Icon name="check" size={12} />Video is arriving</Chip></div>}
               <div className="mt-4">
                 <HoldButton tone="no" state={busy} onConfirm={endStream}><Icon name="close" size={18} />Hold to end the stream</HoldButton>
               </div>

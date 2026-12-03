@@ -56,6 +56,26 @@ const short = (a: string) => `${a.slice(0, 4)}…${a.slice(-4)}`;
 
 /* ---------------- pure shapes ---------------- */
 
+/** onair_calls HOUSE_VOID window (20 calls), cap (3 no-reveal voids) and cool-off (3600 s after the last void). */
+const HOUSE_VOID_MASK = 0xfffff;
+const HOUSE_VOID_CAP = 3;
+const HOUSE_VOID_COOLOFF_SECS = 3600;
+function popcount(x: number): number {
+  let c = 0;
+  for (let v = x >>> 0; v; v &= v - 1) c++;
+  return c;
+}
+/** Unix seconds until which the stream refuses new calls (HouseVoidRate), or null when its void gate is not shut. */
+/** The symbol a Coin account carries on chain (onair_coins `symbol`, up to 10 bytes; may be a string or hex bytes). */
+export function coinSymbol(d: Json): string {
+  const v = d.symbol;
+  if (typeof v !== "string") return "";
+  return (/^([0-9a-f]{2})+$/i.test(v) && v.length > 10 ? utf8Hex(v) : v).trim();
+}
+export function voidGateUntil(d: Json): number | null {
+  return popcount(n(d.void_bits) & HOUSE_VOID_MASK) >= HOUSE_VOID_CAP ? n(d.last_void_at) + HOUSE_VOID_COOLOFF_SECS : null;
+}
+
 export type CallStatus = "open" | "closed" | "watch" | "resolving" | "resolved";
 
 export function callStatus(c: Json, nowMs: number): CallStatus {
@@ -123,6 +143,21 @@ export function verifiedFeed(v: Json | undefined, feedKey: string | undefined, s
   return { home: parsed.home, away: parsed.away, label: parsed.label, game: parsed.game, kind: parsed.kind, seq: parsed.seq, atMs: parsed.atMs, abandoned: parsed.abandoned, message, signature: String(v.signature), feedKey };
 }
 
+/** A call position rebuilt from events (see Views.closedCallRows). Amounts are raw u64 decimal strings. */
+export interface ClosedCallRow {
+  owner: string; call: string; yes: string; no: string; at: number | null; outcome: number | null; winning: string | null; losing: string | null; fee: string | null;
+  settled_at: number | null; voided: boolean; claimed: string | null; stream: string | null; idx: string | null; mode: number;
+}
+
+/** Stake, winning stake and payout of a closed row (what the claim paid, else what the settled pools owe). */
+export function closedOutcome(r: ClosedCallRow): { stake: number; won: number; payout: number } {
+  const yes = n(r.yes), no = n(r.no), stake = yes + no;
+  if (r.voided && r.outcome == null) return { stake, won: 0, payout: stake };
+  const won = n(r.outcome) === 1 ? yes : no;
+  const payout = won > 0 ? (r.claimed != null ? n(r.claimed) : payoutFor(won, n(r.winning), n(r.losing), n(r.fee))) : 0;
+  return { stake, won, payout };
+}
+
 export class Views {
   readonly db: Db;
   constructor(db: Db) {
@@ -167,7 +202,8 @@ export class Views {
     return {
       id: r.address,
       name: (m?.name as string) ?? (d.is_house ? "Onair House" : short(String(d.authority))),
-      handle: (m?.handle as string) ?? `@${String(d.authority).slice(0, 6).toLowerCase()}`,
+      handle: typeof m?.handle === "string" && m.handle ? (m.handle.startsWith("@") ? m.handle : `@${m.handle}`) : `@${String(d.authority).slice(0, 6).toLowerCase()}`,
+      ...(typeof m?.avatar === "string" && m.avatar ? { avatar: m.avatar } : {}),
       hue: (m?.hue as string) ?? String(parseInt(r.address.slice(0, 4), 36) % 360),
       verified: Boolean(m?.verified ?? d.is_house),
       ...(m?.coin ? { coin: m.coin } : {}),
@@ -218,6 +254,7 @@ export class Views {
       grade: (m?.grade as string) ?? (house ? "R" : "F"),
       ...(m?.bust ? { bust: m.bust } : {}),
       mode: n(d.mode) === 0 ? "play" : "real",
+      voidGateUntil: voidGateUntil(d),
     };
   }
 
@@ -436,7 +473,7 @@ export class Views {
       const f = funds[0]?.data;
       const vq = (m?.voteQuestions as Json | undefined) ?? {};
       out.push({
-        sym: (m?.sym as string) ?? short(String(d.base_mint)),
+        sym: (m?.sym as string) || coinSymbol(d) || short(String(d.base_mint)),
         mint: String(d.base_mint),
         name: (m?.name as string) ?? "",
         creatorId: String(d.creator_profile ?? d.creator),
@@ -655,12 +692,15 @@ export class Views {
     };
     const slug = (m: Json | undefined) => (typeof m?.slug === "string" && m.slug ? m.slug : undefined);
     return {
-      streams: group("id", streams.map((r) => ({ name: slug(smeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
+      // Contract 3: nothing on chain is invisible. A stream without a slug is listed under its own address, a coin without
+      // meta under the symbol it carries on chain (then the short mint).
+      streams: group("id", streams.map((r) => ({ name: slug(smeta.get(r.address)) ?? r.address, mode: n(r.data.mode), address: r.address }))),
       markets: group("id", links.map((r) => ({ name: slug(mmeta.get(r.address)), mode: n(r.data.mode), address: r.address }))),
       perps: group("sym", perps.map((r) => ({ name: utf8Hex(String(r.data.sym)) || undefined, mode: n(r.data.mode), address: r.address }))),
       coins: group("sym", coins.map((r) => {
         const m = cmeta.get(String(r.data.base_mint));
-        return { name: typeof m?.sym === "string" ? m.sym : undefined, mode: n(r.data.mode), address: String(r.data.base_mint) };
+        const name = typeof m?.sym === "string" && m.sym ? m.sym : coinSymbol(r.data) || short(String(r.data.base_mint));
+        return { name, mode: n(r.data.mode), address: String(r.data.base_mint) };
       })),
       vaults: [...new Set(vaults.map((r) => n(r.data.kind)))].filter((k) => VAULT_IDS[k]).sort().map((k) => ({ id: VAULT_IDS[k]!, kind: k })),
     };
@@ -686,7 +726,7 @@ export class Views {
       this.db.accountsByName("Creator", "AND data->>'authority' = $2", [wallet]),
       this.db.meta("coin"),
     ]);
-    const mine = coins.filter((c) => held.has(String(c.data.base_mint))).map((c) => ({ mint: String(c.data.base_mint), sym: (meta.get(String(c.data.base_mint))?.sym as string) ?? short(String(c.data.base_mint)) }));
+    const mine = coins.filter((c) => held.has(String(c.data.base_mint))).map((c) => ({ mint: String(c.data.base_mint), sym: (meta.get(String(c.data.base_mint))?.sym as string) || coinSymbol(c.data) || short(String(c.data.base_mint)) }));
     let streamCoin: string | undefined;
     if (stream) {
       const s = await this.db.account(stream);
@@ -702,6 +742,52 @@ export class Views {
   }
 
   /* ---- wallet holdings and leaderboard ---- */
+
+  /**
+   * Call positions whose Position account is gone (the keeper closes a claimed position, then the call), rebuilt from the
+   * stored events so wins and losses outlive the accounts: CallPlaced (stake per side), CallSettled (outcome, pools, fee),
+   * Claimed (what was paid) and CallOpened + the stream's mode. `wallet` narrows to one owner; `sinceS` drops calls settled
+   * earlier (unix s; a voided call is kept).
+   */
+  async closedCallRows(opts: { wallet?: string; mode?: number; sinceS?: number; limit?: number }): Promise<ClosedCallRow[]> {
+    const params: unknown[] = [];
+    const own = opts.wallet ? (params.push(opts.wallet), `AND e.data->>'owner' = $${params.length}`) : "";
+    const streamOf = "(SELECT o.data->>'stream' FROM events o WHERE o.name = 'CallOpened' AND o.data->>'call' = p.call LIMIT 1)";
+    const rows = await this.db.q<ClosedCallRow>(
+      `WITH placed AS (
+         SELECT e.data->>'owner' AS owner, e.data->>'call' AS call,
+                sum(CASE WHEN (e.data->>'side')::int = 1 THEN (e.data->>'amount')::numeric ELSE 0 END)::text AS yes,
+                sum(CASE WHEN (e.data->>'side')::int = 2 THEN (e.data->>'amount')::numeric ELSE 0 END)::text AS no,
+                min(e.block_time) AS at
+           FROM events e WHERE e.name = 'CallPlaced' ${own}
+            AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.name = 'Position' AND a.data->>'owner' = e.data->>'owner' AND a.data->>'call' = e.data->>'call')
+          GROUP BY 1, 2)
+       SELECT p.owner, p.call, p.yes, p.no, p.at,
+              s.outcome, s.winning, s.losing, s.fee, s.settled_at, (v.call IS NOT NULL) AS voided,
+              (SELECT sum((c.data->>'amount')::numeric)::text FROM events c WHERE c.name = 'Claimed' AND c.data->>'call' = p.call AND c.data->>'owner' = p.owner AND NOT (c.data->>'refund')::boolean) AS claimed,
+              ${streamOf} AS stream,
+              (SELECT o.data->>'index' FROM events o WHERE o.name = 'CallOpened' AND o.data->>'call' = p.call LIMIT 1) AS idx,
+              COALESCE(
+                (SELECT (a.data->>'mode')::int FROM accounts a WHERE a.name = 'Stream' AND a.address = ${streamOf}),
+                (SELECT (sc.data->>'mode')::int FROM events sc WHERE sc.name = 'StreamCreated' AND sc.data->>'stream' = ${streamOf} LIMIT 1),
+                0) AS mode
+         FROM placed p
+         LEFT JOIN LATERAL (SELECT (x.data->>'outcome')::int AS outcome, x.data->>'winning_pool' AS winning, x.data->>'losing_pool' AS losing, x.data->>'fee_total' AS fee, (x.data->>'settled_at')::bigint AS settled_at
+                              FROM events x WHERE x.name = 'CallSettled' AND x.data->>'call' = p.call LIMIT 1) s ON true
+         LEFT JOIN LATERAL (SELECT x.data->>'call' AS call FROM events x WHERE x.name = 'CallVoided' AND x.data->>'call' = p.call LIMIT 1) v ON true
+        WHERE (s.outcome IS NOT NULL OR v.call IS NOT NULL)
+        ORDER BY COALESCE(s.settled_at, p.at) DESC LIMIT ${Math.max(1, Math.min(5000, opts.limit ?? 500))}`,
+      params,
+    );
+    const out: ClosedCallRow[] = [];
+    for (const r of rows) {
+      const mode = n(r.mode);
+      if (opts.mode !== undefined && mode !== opts.mode) continue;
+      if (opts.sinceS !== undefined && !r.voided && n(r.settled_at) < opts.sinceS) continue;
+      out.push({ ...r, mode });
+    }
+    return out;
+  }
 
   /** WalletState-shaped holdings for one wallet: balances, positions (open and settled), 30-day pnl. */
   async holdings(wallet: string, nowMs = Date.now()): Promise<Json> {
@@ -736,6 +822,19 @@ export class Views {
         callId: String(p.data.call), streamId: String(c?.data.stream ?? ""), status, ...(payout !== undefined ? { payout: sol(payout, mode) } : {}), mode: MODES[mode], at: ms(c?.data.opened_at),
       });
     }
+    // Positions the keeper already closed (and their calls): rebuilt from events so a win never vanishes from history, pnl or streaks.
+    const closedRows = await this.closedCallRows({ wallet, limit: 300 });
+    for (const r of closedRows) {
+      const { stake, won, payout } = closedOutcome(r);
+      const mode = r.mode;
+      const settledMs = ms(r.settled_at ?? r.at);
+      const status = r.voided && r.outcome == null ? "closed" : won > 0 ? "won" : "lost";
+      positions.push({
+        id: `${r.call}:${wallet}`, kind: "call", label: `Call #${r.idx ?? "?"}`, side: n(r.yes) >= n(r.no) ? "YES" : "NO", size: sol(stake, mode), entry: 1,
+        callId: r.call, streamId: r.stream ?? "", status, payout: sol(payout, mode), mode: MODES[mode], at: settledMs,
+      });
+      if (status !== "closed" && settledMs > nowMs - 30 * 86400_000) pnl30[MODES[mode]!] += sol(payout - stake, mode);
+    }
     for (const p of await this.db.accountsByName("RidePosition", "AND data->>'owner' = $2", [wallet])) {
       const ride = await this.db.account(String(p.data.ride));
       const mode = await this.streamMode(String(ride?.data.stream ?? ""));
@@ -763,7 +862,11 @@ export class Views {
       if (n(e.block_time) * 1000 > nowMs - 30 * 86400_000) pnl30[MODES[mode]!] += sol(e.data.pnl, mode);
     }
     positions.sort((a, b) => n(b.at) - n(a.at));
-    return { address: wallet, balance, positions, pnl30 };
+    // Stats over every settled call, closed accounts included: wins and the best run of straight wins (oldest first).
+    const settled = positions.filter((p) => p.kind === "call" && (p.status === "won" || p.status === "lost")).sort((a, b) => n(a.at) - n(b.at));
+    let callsWon = 0, bestStreak = 0, run = 0;
+    for (const p of settled) { run = p.status === "won" ? run + 1 : 0; if (p.status === "won") callsWon++; bestStreak = Math.max(bestStreak, run); }
+    return { address: wallet, balance, positions, pnl30, callsWon, callsSettled: settled.length, bestStreak };
   }
 
   /* ---- compact scan views for the agents (P5-09): raw u64 as decimal strings, no joins, one query each ---- */
@@ -904,6 +1007,17 @@ export class Views {
       const stake = Number(r.yes) + Number(r.no);
       const won = r.outcome === 1 ? Number(r.yes) : Number(r.no);
       const payout = won > 0 ? (r.claimed ? Number(r.payout) : payoutFor(won, Number(r.winning), Number(r.losing), Number(r.fee))) : 0;
+      const a = agg.get(r.owner) ?? { pnl: 0, wins: 0, calls: 0, staked: 0 };
+      a.pnl += sol(payout - stake, modeCode);
+      a.staked += sol(stake, modeCode);
+      a.calls++;
+      if (won > 0) a.wins++;
+      agg.set(r.owner, a);
+    }
+    // Calls whose Position account the keeper has already closed still count: rebuilt from events.
+    for (const r of await this.closedCallRows({ mode: modeCode, sinceS: since, limit: 5000 })) {
+      if (r.voided && r.outcome == null) continue;
+      const { stake, won, payout } = closedOutcome(r);
       const a = agg.get(r.owner) ?? { pnl: 0, wins: 0, calls: 0, staked: 0 };
       a.pnl += sol(payout - stake, modeCode);
       a.staked += sol(stake, modeCode);

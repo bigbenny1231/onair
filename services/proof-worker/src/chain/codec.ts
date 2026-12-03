@@ -147,6 +147,10 @@ export async function creatorPda(authority: string, programId: Address = ONAIR_C
 }
 
 /** Reads feed_key out of an onair_core Creator account (authority 32, then feed_key 32). */
+export function creatorAuthority(data: Uint8Array): string {
+  if (data.length < 8 + 64 || !Buffer.from(data.subarray(0, 8)).equals(Buffer.from(CREATOR_DISCRIMINATOR))) throw new Error("not a Creator account");
+  return addrDec.decode(data.subarray(8, 8 + 32));
+}
 export function creatorFeedKey(data: Uint8Array): string {
   if (data.length < 8 + 64 || !Buffer.from(data.subarray(0, 8)).equals(Buffer.from(CREATOR_DISCRIMINATOR))) throw new Error("not a Creator account");
   return addrDec.decode(data.subarray(8 + 32, 8 + 64));

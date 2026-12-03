@@ -59,15 +59,22 @@ export interface CoinFundView {
 /** The owner's resolver account: what a staked resolver sees of its exit. */
 export interface ResolverSelfView { stake: bigint; exitRequestedAt: number }
 
+/** What a fee-SOL top up and a daily points claim did: `already` only when the program said AlreadyClaimedToday. */
+export interface FundStatus { sol: "ok" | "funded" | "failed" | "skipped"; points: "claimed" | "already" | "failed" | "skipped"; error?: string }
+
 export interface ChainPort {
   /** Connected owner (wallet or burner), undefined until connected. */
   owner(): string | undefined;
   onOwner(cb: () => void): Unsub;
   connect(): Promise<string>;
   /** A connected Play burner gets its fee SOL and today's daily points again (a claim already made today does nothing). No-op for other wallets. */
-  refillPlay?(): Promise<void>;
+  refillPlay?(): Promise<FundStatus>;
+  /** The owner's own lamports (the fee SOL), for the "Get fee SOL" prompt on a Play burner. */
+  lamports?(owner: string): Promise<bigint>;
   /** Which wallet is connected: only the devnet Play burner can be refilled with free points. */
   walletKind?(): "standard" | "burner" | undefined;
+  /** An unused Play burner (made before a browser wallet registered) is replaced by that wallet. false when there is no wallet to swap to. */
+  swapBurnerForWallet?(prefer?: string): Promise<boolean>;
   /** Signs raw bytes with the connected wallet (chat sign-in); absent when the wallet cannot. */
   signMessage?(message: Uint8Array): Promise<Uint8Array>;
   /** Seconds since epoch from the cluster clock (falls back to the local clock). */

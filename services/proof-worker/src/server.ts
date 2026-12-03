@@ -6,6 +6,7 @@ import type { BlobStore, CallRecord } from "./store.js";
 import type { StudioSessions } from "./studio.js";
 import { clientIp, RateLimiter } from "./clientip.js";
 import { InputError, type ProofWorker } from "./worker.js";
+import { isAuthorityAddress } from "./feedkey.js";
 
 function json(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
   const text = JSON.stringify(body ?? null);
@@ -74,9 +75,11 @@ export function callView(rec: CallRecord, base = "") {
  *   POST   /calls            {callId, streamId, openAt, lockAt?, watchEndsAt?}   (unix ms)
  *   POST   /calls/:id/close  close now (tests and operators)
  */
-export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions; trustProxy?: boolean; studioIpLimit?: { burst: number; refillS: number }; now?: () => number } = {}): Server {
+export function createProofServer(worker: ProofWorker, store: BlobStore, token: string | null, logger?: Logger, opts: { allowedSources?: (s: unknown) => void; publicBase?: string; studio?: StudioSessions; trustProxy?: boolean; studioIpLimit?: { burst: number; refillS: number }; /** GET /studio/config?authority= (one key derivation per call): its own per-address bucket */ studioConfigLimit?: { burst: number; refillS: number }; now?: () => number } = {}): Server {
   // Studio POSTs are cheap to send and costly to serve (signature check, chain reads, ingest ports): bound them per client address.
   const ipBucket = new RateLimiter(opts.studioIpLimit?.burst ?? 30, opts.studioIpLimit?.refillS ?? 2);
+  // GET /studio/config?authority= is public and derives a feed key per call: bounded per client address in a bucket of its own (a venue's phones each ask once).
+  const configBucket = new RateLimiter(opts.studioConfigLimit?.burst ?? 60, opts.studioConfigLimit?.refillS ?? 1);
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://proof");
@@ -141,7 +144,15 @@ export function createProofServer(worker: ProofWorker, store: BlobStore, token: 
           const wait = ipBucket.take(clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], opts.trustProxy ?? false), opts.now?.() ?? Date.now());
           if (wait) return json(res, 429, { error: "too many requests" }, { "retry-after": String(wait) });
         }
-        if (method === "GET" && path === "/studio/config") return json(res, 200, st.config());
+        if (method === "GET" && path === "/studio/config") {
+          const who = url.searchParams.get("authority");
+          if (who !== null && !isAuthorityAddress(who)) throw new InputError("authority must be a base58 wallet address");
+          if (who !== null) {
+            const wait = configBucket.take(clientIp(req.socket.remoteAddress, req.headers["x-forwarded-for"], opts.trustProxy ?? false), opts.now?.() ?? Date.now());
+            if (wait) return json(res, 429, { error: "too many requests" }, { "retry-after": String(wait) });
+          }
+          return json(res, 200, who === null ? st.config() : await st.configFor(who));
+        }
         if (method === "POST" && path === "/studio/streams") return json(res, 200, await st.start(await body(req)));
         if (method === "POST" && path === "/studio/streams/stop") return json(res, 200, await st.stop(await body(req)));
         if (method === "POST" && path === "/studio/credit") return json(res, 200, await st.addCredit(await body(req)));

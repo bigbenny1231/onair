@@ -7,6 +7,8 @@ export interface RelayConfig {
   /** House runner feed (ws://.../feed) and its HTTP base for bundles; empty = no house fan-out. */
   houseFeedUrl: string;
   houseHttpUrl: string;
+  /** HOUSE_VIEWERS_TOKEN: bearer token of the house runner's POST /viewers (the viewer heartbeat). Empty: no heartbeat. */
+  houseViewersToken: string;
   /** Indexer REST base (creators and feed keys, catalog, badges); empty = no Bridge feeds, no badges. */
   indexerUrl: string;
   /** Bearer token for POST /v1/admin/meta: the relay publishes house question text it has hashed itself. */
@@ -72,6 +74,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RelayConfig {
     host: env.HOST ?? "0.0.0.0",
     houseFeedUrl,
     houseHttpUrl: houseHttp,
+    houseViewersToken: env.HOUSE_VIEWERS_TOKEN ?? "",
     indexerUrl: env.INDEXER_URL ?? "",
     indexerAdminToken: env.INDEXER_ADMIN_TOKEN ?? "",
     indexerInternalToken: env.INDEXER_INTERNAL_TOKEN ?? "",

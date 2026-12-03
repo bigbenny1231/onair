@@ -20,13 +20,16 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import type { Logger } from "../log.js";
+import type { FeedKeyDeriver } from "../feedkey.js";
 import { checkCommitArgs, PermanentChainError, type ChainAdapter, type CommitFramesArgs, type CommitResult } from "./adapter.js";
-import { creatorFeedKey, framesPda, verdictPda, HandCodec, ONAIR_PROOF_PROGRAM_ID, type CommitFramesCodec } from "./codec.js";
+import { creatorAuthority, creatorFeedKey, framesPda, verdictPda, HandCodec, ONAIR_PROOF_PROGRAM_ID, type CommitFramesCodec } from "./codec.js";
 
 export interface SolanaAdapterOptions {
   rpcUrl: string;
   /** Feed keys this worker holds. The Creator account's feed_key picks which one signs. */
   feedSigners: KeyPairSigner[];
+  /** Per-creator derived feed keys (feedkey.ts): a creator whose feed key is not a static one may hold the key derived for its authority. */
+  feedDeriver?: FeedKeyDeriver;
   /** Pays rent for the FrameRoot account and the fee. Defaults to the signing feed key. */
   payer?: KeyPairSigner;
   /** Creator account used when a commit names none. */
@@ -93,8 +96,13 @@ export class SolanaChainAdapter implements ChainAdapter {
     if (!acc.exists) throw new PermanentChainError(`creator account ${creator} does not exist`);
     const feed = creatorFeedKey(acc.data);
     const signer = this.signers.get(feed);
-    if (!signer) throw new PermanentChainError(`creator ${creator} has feed key ${feed}, which this worker does not hold`);
-    return signer;
+    if (signer) return signer;
+    if (this.o.feedDeriver) {
+      // not a static key: the creator may hold the key derived for its own authority (one creator per feed key on chain)
+      const derived = await this.o.feedDeriver.signerFor(creatorAuthority(acc.data));
+      if (derived.address === feed) return derived;
+    }
+    throw new PermanentChainError(`creator ${creator} has feed key ${feed}, which this worker does not hold`);
   }
 
   /** The FrameRoot on chain for a subject, or null. */

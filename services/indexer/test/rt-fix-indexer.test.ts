@@ -68,7 +68,7 @@ describe("RT-D-7 leaderboard and heavy reads", () => {
     const a = await listen({ db, log: () => {} });
     try {
       for (let l = 1; l <= 100; l++) await fetch(`http://127.0.0.1:${a.port}/v1/leaderboard?days=30&limit=${l}`);
-      expect(queries).toBe(1);
+      expect(queries).toBe(2); // one computation = the open-account query and the closed-call (events) query, however many limits are asked
     } finally {
       a.server.close();
     }

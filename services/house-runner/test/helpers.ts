@@ -30,7 +30,7 @@ export async function makeEnv(p: { channels: RunnerConfig["channels"]; dataDir?:
   const clock = new ManualClock(p.clockAt ?? T0);
   const beacon = new LocalBeaconSource(testBeacon, clock);
   const chain = new LoggingChainAdapter();
-  const cfg: RunnerConfig = { ...loadConfig({ DATA_DIR: dataDir }), channels: p.channels, port: 0, host: "127.0.0.1", ...p.cfg };
+  const cfg: RunnerConfig = { ...loadConfig({ DATA_DIR: dataDir }), channels: p.channels, port: 0, host: "127.0.0.1", staggerMs: 0, idlePauseMs: 0, ...p.cfg };
   const runner = new HouseRunner(cfg, { clock, beacon, chain, signer: testSigner, gateway: null, log: () => undefined, noServer: true, seed: seed("house-runner tests"), ...p.overrides });
   const events: FeedEvent[] = [];
   runner.onEvent((e) => events.push(e));

@@ -17,7 +17,7 @@ const cfg = loadConfig();
 const db = new Db(cfg.databaseUrl);
 const applied = await db.migrate();
 if (applied.length) log("migrations applied", { applied });
-const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds });
+const client = new OnairClient({ rpcUrl: cfg.rpcUrl, commitment: "confirmed", programIds: cfg.programIds, rpcRetry: true });
 const ingestor = new Ingestor({ db, client, wsUrl: cfg.wsUrl, log, backfillLimit: cfg.backfillLimit, finalityMs: cfg.finalityMs });
 /** Non-zero token mints of a wallet across both token programs (chat holder badges). */
 async function heldMints(wallet: string): Promise<string[]> {
@@ -31,7 +31,7 @@ async function heldMints(wallet: string): Promise<string[]> {
   }
   return out;
 }
-const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, internalToken: cfg.internalToken, poolFees: (pools) => readPoolFees(client, pools), corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy, followsPublic: cfg.followsPublic, followSessionTtlS: cfg.followSessionTtlS });
+const { server } = createApi({ db, ingestor, adminToken: cfg.adminToken, internalToken: cfg.internalToken, poolFees: (pools) => readPoolFees(client, pools), corsOrigin: cfg.corsOrigin, log, heldMints, wsMaxPerIp: cfg.wsMaxPerIp, trustProxy: cfg.trustProxy, followsPublic: cfg.followsPublic, followSessionTtlS: cfg.followSessionTtlS, limits: cfg.limits, creatorMetaPerMin: cfg.creatorMetaPerMin });
 server.listen(cfg.port, cfg.host, () => log("indexer listening", { port: cfg.port, rpc: redactUrl(cfg.rpcUrl) }));
 await ingestor.start();
 log("ingester running");

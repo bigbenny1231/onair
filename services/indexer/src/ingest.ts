@@ -28,6 +28,8 @@ export interface IngestOptions {
   finalityMs?: number;
   /** Max signatures fetched per program on a backfill (newest first); older history is skipped. */
   backfillLimit?: number;
+  /** First wait after a failed initial sync, doubling up to 30 s (default 1000 ms). */
+  initialBackoffMs?: number;
 }
 
 export interface IngestEvents {
@@ -45,6 +47,25 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   private readonly inflight = new Map<string, Promise<void>>();
   private finalityTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  /** One websocket pool for all 14 subscriptions (kit multiplexes up to 100 subscriptions per socket); a client per watcher opened 14 sockets, over a free RPC plan's connection cap. */
+  private subs?: ReturnType<typeof createSolanaRpcSubscriptions>;
+  private resync: Promise<void> | null = null;
+  private lastResync = 0;
+  /** Health: when start() was called, when an RPC call last succeeded, whether the first sync finished, and the state of each websocket watcher. */
+  private lastRpcOkAt = Date.now();
+  private lastBeatAt = 0;
+  private lastError = "";
+  private ready = false;
+  private readonly watchers = new Map<string, { up: boolean; since: number }>();
+  /** Live transactions that failed to ingest, retried with backoff (a dropped one was lost until a websocket reconnect). */
+  private readonly retryQ = new Map<string, { tries: number; next: number }>();
+  private retryTimer: NodeJS.Timeout | null = null;
+  private backfillTimer: NodeJS.Timeout | null = null;
+  private backfilling: Promise<void> | null = null;
+  /** Consecutive finality passes that found a pending transaction unknown to the cluster (a drop needs two). */
+  private readonly missing = new Map<string, number>();
+  static readonly STALL_MS = 120_000;
+  static readonly MAX_LIVE_RETRIES = 8;
   /** Count of transactions stored since start (health and tests). */
   stored = 0;
 
@@ -62,25 +83,120 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     return [...this.names.entries()].map(([id, n]) => [n, id]);
   }
 
+  /**
+   * Starts the watchers first (so nothing that happens during the snapshot is missed: accounts are latest-slot-wins and a
+   * transaction is stored once), then takes the account snapshot and backfills. A snapshot or backfill that fails (a 429
+   * from the RPC) is retried with backoff and never leaves the process up with nothing ingesting.
+   */
   async start(): Promise<void> {
-    await this.syncAccounts();
-    for (const [name] of this.programs) await this.backfill(name);
+    this.lastRpcOkAt = Date.now();
     for (const [name, id] of this.programs) {
       void this.watchLogs(name, id);
       void this.watchAccounts(name, id);
     }
     const tick = async () => {
       if (this.stopped) return;
+      await this.heartbeat();
       await this.finalityPass().catch((e) => this.log("finality pass failed", { error: String(e) }));
       this.finalityTimer = setTimeout(tick, this.o.finalityMs ?? 4000);
     };
     this.finalityTimer = setTimeout(tick, this.o.finalityMs ?? 4000);
+    this.retryTimer = setInterval(() => void this.retryLive(), 5000);
+    this.backfillTimer = setInterval(() => void this.backfillAll(), 60_000);
+    await this.initialSync();
+  }
+
+  private async initialSync(): Promise<void> {
+    let backoff = this.o.initialBackoffMs ?? 1000;
+    while (!this.stopped) {
+      try {
+        await this.syncAccounts();
+        for (const [name] of this.programs) await this.backfill(name);
+        this.ready = true;
+        this.ok();
+        this.log("ingest synced");
+        return;
+      } catch (e) {
+        this.lastError = String(e).slice(0, 300);
+        this.log("initial sync failed; retrying", { error: this.lastError, retryInMs: backoff });
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
+      }
+    }
+  }
+
+  private ok(): void {
+    this.lastRpcOkAt = Date.now();
+  }
+
+  /** A cheap RPC call every 30 s, so health tells a quiet chain from an RPC that stopped answering. */
+  private async heartbeat(): Promise<void> {
+    if (Date.now() - this.lastBeatAt < 30_000) return;
+    this.lastBeatAt = Date.now();
+    try {
+      await this.o.client.rpc.getSlot({ commitment: "confirmed" }).send();
+      this.ok();
+    } catch (e) {
+      this.lastError = String(e).slice(0, 300);
+    }
+  }
+
+  /** Ingest health for /healthz: not ok once nothing has worked for STALL_MS (no RPC answer, or a websocket down that long). */
+  health(now = Date.now()): { ok: boolean; ready: boolean; stalledMs: number; stored: number; retryQueue: number; watchersDown: string[]; lastError: string } {
+    const stalledMs = Math.max(0, now - this.lastRpcOkAt);
+    const watchersDown = [...this.watchers].filter(([, w]) => !w.up && now - w.since > Ingestor.STALL_MS).map(([k]) => k);
+    return { ok: stalledMs <= Ingestor.STALL_MS && watchersDown.length === 0, ready: this.ready, stalledMs, stored: this.stored, retryQueue: this.retryQ.size, watchersDown, lastError: this.lastError };
+  }
+
+  /** Every program's backfill, one run at a time (a missed websocket message is caught here within a minute). */
+  backfillAll(): Promise<void> {
+    if (this.backfilling || !this.ready || this.stopped) return this.backfilling ?? Promise.resolve();
+    this.backfilling = (async () => {
+      for (const [name] of this.programs) {
+        try {
+          await this.backfill(name);
+          this.ok();
+        } catch (e) {
+          this.lastError = String(e).slice(0, 300);
+          this.log("periodic backfill failed", { program: name, error: this.lastError });
+        }
+      }
+    })().finally(() => { this.backfilling = null; });
+    return this.backfilling;
+  }
+
+  private queueRetry(signature: string): void {
+    const cur = this.retryQ.get(signature);
+    const tries = (cur?.tries ?? 0) + 1;
+    if (tries > Ingestor.MAX_LIVE_RETRIES) {
+      this.retryQ.delete(signature);
+      this.log("live ingest given up (the periodic backfill still covers it)", { signature });
+      return;
+    }
+    this.retryQ.set(signature, { tries, next: Date.now() + Math.min(60_000, 2000 * 2 ** tries) });
+  }
+
+  private async retryLive(): Promise<void> {
+    if (this.stopped) return;
+    const now = Date.now();
+    const due = [...this.retryQ].filter(([, v]) => v.next <= now).slice(0, 10);
+    for (const [sig] of due) {
+      try {
+        await this.ingestOrThrow(sig);
+        this.retryQ.delete(sig);
+      } catch (e) {
+        this.log("live ingest retry failed", { signature: sig, error: String(e) });
+        this.queueRetry(sig);
+      }
+    }
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
     this.ac.abort();
     if (this.finalityTimer) clearTimeout(this.finalityTimer);
+    if (this.retryTimer) clearInterval(this.retryTimer);
+    if (this.backfillTimer) clearInterval(this.backfillTimer);
     await Promise.allSettled([...this.inflight.values()]);
   }
 
@@ -98,7 +214,9 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     try {
       decoded = codec.decodeAccount(data, name)!.data;
     } catch (e) {
-      this.log("account decode failed", { address: addr, name, error: String(e) });
+      // A stale row would show old state as current: drop it until the account decodes again.
+      this.log("account decode failed; removing the stored row", { address: addr, name, error: String(e) });
+      await this.o.db.deleteAccount(addr);
       return;
     }
     const row: AccountRow = { address: addr, program, name, data: toJsonSafe(decoded) as Record<string, unknown>, lamports: Number(lamports), slot };
@@ -117,6 +235,7 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       }
       // Accounts closed while we were away never produce a notification: drop what the snapshot no longer has.
       const gone = await this.o.db.deleteMissingAccounts(name, res.value.map((a) => a.pubkey), slot);
+      this.ok();
       this.log("accounts synced", { program: name, count: res.value.length, removed: gone });
     }
   }
@@ -130,20 +249,40 @@ export class Ingestor extends EventEmitter<IngestEvents> {
     await this.putRawAccount(program, addr, raw.data, raw.lamports, slot);
   }
 
+  private subscriptions() {
+    return (this.subs ??= createSolanaRpcSubscriptions(this.o.wsUrl));
+  }
+
+  /** One account resync at a time, at most every 15 s: seven watchers that drop together (or a websocket the RPC refuses) used to run 7 x 7 getProgramAccounts a second. */
+  private resyncAccounts(): Promise<void> {
+    if (this.resync) return this.resync;
+    const wait = Math.max(0, this.lastResync + 15_000 - Date.now());
+    this.resync = sleep(wait)
+      .then(() => this.syncAccounts())
+      .catch(() => undefined)
+      .finally(() => { this.lastResync = Date.now(); this.resync = null; });
+    return this.resync;
+  }
+
   private async watchAccounts(program: OnairProgram, id: string): Promise<void> {
-    const subs = createSolanaRpcSubscriptions(this.o.wsUrl);
+    const subs = this.subscriptions();
+    let backoff = 1000;
     while (!this.stopped) {
       try {
         const it = await subs.programNotifications(address(id), { encoding: "base64", commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        backoff = 1000;
+        this.watchers.set(`accounts:${program}`, { up: true, since: Date.now() });
         for await (const n of it) {
           const acc = n.value.account;
           await this.putRawAccount(program, n.value.pubkey, Uint8Array.from(Buffer.from(acc.data[0], "base64")), BigInt(acc.lamports), Number(n.context.slot));
         }
       } catch (e) {
         if (this.stopped) return;
+        this.markDown(`accounts:${program}`);
         this.log("account subscription dropped; resyncing", { program, error: String(e) });
-        await sleep(1000);
-        await this.syncAccounts().catch(() => undefined);
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
+        await this.resyncAccounts();
       }
     }
   }
@@ -151,26 +290,39 @@ export class Ingestor extends EventEmitter<IngestEvents> {
   /* ---------------- transactions ---------------- */
 
   private async watchLogs(program: OnairProgram, id: string): Promise<void> {
-    const subs = createSolanaRpcSubscriptions(this.o.wsUrl);
+    const subs = this.subscriptions();
+    let backoff = 1000;
     while (!this.stopped) {
       try {
         const it = await subs.logsNotifications({ mentions: [address(id)] }, { commitment: "confirmed" }).subscribe({ abortSignal: this.ac.signal });
+        backoff = 1000;
+        this.watchers.set(`logs:${program}`, { up: true, since: Date.now() });
         for await (const n of it) {
           if (n.value.err) continue;
           void this.ingest(n.value.signature);
         }
       } catch (e) {
         if (this.stopped) return;
+        this.markDown(`logs:${program}`);
         this.log("log subscription dropped; backfilling", { program, error: String(e) });
-        await sleep(1000);
+        await sleep(backoff);
+        backoff = Math.min(backoff * 2, 30_000);
         await this.backfill(program).catch(() => undefined);
       }
     }
   }
 
-  /** Fetches and stores one transaction (once, however many programs or paths report it); failures are logged. */
+  private markDown(key: string): void {
+    const cur = this.watchers.get(key);
+    this.watchers.set(key, cur && !cur.up ? cur : { up: false, since: Date.now() });
+  }
+
+  /** Fetches and stores one transaction (once, however many programs or paths report it); a failure is logged and queued for retry. */
   ingest(signature: string): Promise<void> {
-    return this.ingestOrThrow(signature).catch((e) => this.log("ingest failed", { signature, error: String(e) }));
+    return this.ingestOrThrow(signature).catch((e) => {
+      this.log("ingest failed; will retry", { signature, error: String(e) });
+      this.queueRetry(signature);
+    });
   }
 
   /** Like `ingest`, but a transaction that could not be fetched or stored rejects (backfill must not skip it). */
@@ -192,6 +344,7 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       if (!raw) await sleep(250);
     }
     if (!raw) throw new Error("transaction not available");
+    this.ok();
     const d = decodeTransaction(raw, this.o.client.codecs, this.names);
     if (d.failed) return;
     const { value } = await this.o.client.rpc.getSignatureStatuses([signature as Signature]).send();
@@ -273,8 +426,12 @@ export class Ingestor extends EventEmitter<IngestEvents> {
       const { value } = await this.o.client.rpc.getSignatureStatuses(chunk.map((p) => p.signature as Signature), { searchTransactionHistory: true }).send();
       chunk.forEach((p, j) => {
         const st = value[j];
-        if (st?.confirmationStatus === "finalized") fin.push(p.signature);
-        else if (!st && p.slot < finalizedSlot) gone.push(p.signature);
+        if (st?.confirmationStatus === "finalized") { fin.push(p.signature); this.missing.delete(p.signature); }
+        else if (!st && p.slot < finalizedSlot) {
+          // One null can be a lagging RPC node: a transaction is dropped only when two passes in a row cannot find it.
+          const misses = (this.missing.get(p.signature) ?? 0) + 1;
+          if (misses >= 2) { gone.push(p.signature); this.missing.delete(p.signature); } else this.missing.set(p.signature, misses);
+        } else this.missing.delete(p.signature);
       });
     }
     await this.o.db.finalizeTxs(fin);

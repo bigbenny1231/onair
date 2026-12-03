@@ -273,7 +273,7 @@ const WORKER_KEY = "A9aTGGuKZSMxrqNFKsbc2reWwvnhoArG3nB1LxR6FeoF";
 const BRIDGE_KEY = "2cUwSdGWqHMJH7pr5y8fLEoegVTsgFNJ5Efbuci2hWsA";
 const studioHttp = (seen: { url: string; body?: any }[]) => (async (url: string, init?: RequestInit) => {
   const body = init?.body ? JSON.parse(String(init.body)) : undefined; seen.push({ url, body });
-  if (url.endsWith("/studio/config")) return new Response(JSON.stringify({ feedKeys: [WORKER_KEY], ingest: "rtmp" }));
+  if (url.includes("/studio/config")) return new Response(JSON.stringify({ feedKeys: [WORKER_KEY], ingest: "rtmp" }));
   if (url.endsWith("/studio/streams")) return new Response(JSON.stringify({ streamKey: "key-abc-123456", ingestUrl: "rtmp://127.0.0.1:1955/live", kind: "rtmp", streamId: "studio-1" }));
   if (url.endsWith("/v1/questions")) return new Response("{}", { status: 200 });
   return new Response("{}", { status: 200 });

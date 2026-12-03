@@ -22,7 +22,7 @@ export interface FeedWorkerData {
   port: number;
   heartbeatFile: string;
   staleMs: number;
-  limits?: { maxClients?: number; maxPerIp?: number };
+  limits?: { maxClients?: number; maxPerIp?: number; viewersToken?: string };
 }
 
 type ToWorker = { t: "event"; e: never } | { t: "snap"; hello: Record<string, unknown>; status: Record<string, unknown> } | { t: "beat" } | { t: "close" };
@@ -34,7 +34,7 @@ if (parentPort) {
   let status: Record<string, unknown> = {};
   let snapAt = 0;
   let lastProgress = Date.now();
-  const server = new FeedServer({ store: new DiskStore(wd.dataDir), hello: () => hello, status: () => ({ ...status, now: Date.now(), snapAgeMs: snapAt ? Date.now() - snapAt : null }), log: (m) => port.postMessage({ t: "log", m }) }, wd.limits);
+  const server = new FeedServer({ store: new DiskStore(wd.dataDir), hello: () => hello, status: () => ({ ...status, now: Date.now(), snapAgeMs: snapAt ? Date.now() - snapAt : null }), log: (m) => port.postMessage({ t: "log", m }), onViewers: (channels) => port.postMessage({ t: "viewers", channels }) }, wd.limits);
   const beat = () => {
     if (Date.now() - lastProgress > wd.staleMs) return; // the sim loop has stalled: let the heartbeat go stale
     try {

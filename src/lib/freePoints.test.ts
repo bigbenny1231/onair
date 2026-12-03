@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ play: 0, connect: vi.fn(async () => "owner") }));
+const h = vi.hoisted(() => ({ play: 0, connect: vi.fn(async () => "owner"), free: undefined as undefined | (() => Promise<unknown>) }));
 vi.mock("@/data", () => ({
-  api: { wallet: { get: () => ({ balance: { play: h.play } }), connect: () => h.connect() } },
+  api: { wallet: { get: () => ({ balance: { play: h.play } }), connect: () => h.connect(), get freePoints() { return h.free; } } },
 }));
 
 import { getFreePoints } from "./freePoints";
@@ -28,5 +28,24 @@ describe("getFreePoints", () => {
     const notify = vi.fn();
     await getFreePoints(notify);
     expect(notify).toHaveBeenCalledWith({ title: "Couldn't get points", body: "faucet unreachable", tone: "no" });
+  });
+
+  describe("with the wallet's own status", () => {
+    it("says once a day only when the program said already claimed", async () => {
+      h.free = async () => ({ sol: "ok", points: "already" });
+      const notify = vi.fn(); await getFreePoints(notify);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: expect.stringMatching(/already took today/), tone: "neutral" }));
+    });
+    it("says a faucet that failed as that, never as once a day", async () => {
+      h.free = async () => ({ sol: "failed", points: "skipped", error: "The fee faucet did not answer in 15 seconds" });
+      const notify = vi.fn(); await getFreePoints(notify);
+      expect(notify).toHaveBeenCalledWith({ title: "Couldn't get fee SOL", body: "The fee faucet did not answer in 15 seconds", tone: "no" });
+    });
+    it("stays quiet when the points were claimed", async () => {
+      h.free = async () => ({ sol: "ok", points: "claimed" });
+      const notify = vi.fn(); await getFreePoints(notify);
+      expect(notify).not.toHaveBeenCalled();
+      h.free = undefined;
+    });
   });
 });

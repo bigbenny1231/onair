@@ -23,7 +23,7 @@ export default function Coins() {
   const [by, setBy] = useState<"rising" | "held">("rising");
   const mode = useUI((s) => s.mode);
   // Mock: the sample coins. On chain: the coins the indexer catalogs in this mode, with indexed holders.
-  const { items, loading } = useApiList(`coins:${mode}`, () => api.coins.list(), coins);
+  const { items, loading, error } = useApiList(`coins:${mode}`, () => api.coins.list(), coins);
   const ranked = [...items].sort((a, b) => (by === "rising" ? b.change24h - a.change24h : b.holders - a.holders));
   return (
     <Page className="pt-10">
@@ -36,7 +36,7 @@ export default function Coins() {
             <ShowCoinCard sym={c.sym} rank={by === "rising" ? `#${i + 1} today` : `#${i + 1} by holders`} />
           </motion.div>))}
       </motion.div>
-      {!ranked.length && <div className="surface mt-4 grid place-items-center rounded-[22px] px-5 py-12 text-center text-[13.5px] text-fg-3">{loading ? "Loading…" : "No Show Coins on chain in this mode yet."}</div>}
+      {!ranked.length && <div className="surface mt-4 grid place-items-center rounded-[22px] px-5 py-12 text-center text-[13.5px] text-fg-3">{loading ? "Loading…" : error ? "Couldn't load, retrying…" : "No Show Coins on chain in this mode yet."}</div>}
     </Page>
   );
 }

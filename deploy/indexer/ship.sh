@@ -40,6 +40,10 @@ if [ -n "${KEYS_DIR:-}" ]; then
 fi
 
 envs="ONAIR_PROGRAM_IDS=$(q "$ids")"
+# Public addresses whose balance the faucet's GET /faucet/status reports (names:address, no keys).
+FAUCET_WATCH=$(jq -r '"keeper:\(.keeper),settler:\(.settler),house:\(.house),screening:\(.screening // "")"' devnet/bootstrap.json)
+[[ "$FAUCET_WATCH" =~ ^keeper:[1-9A-HJ-NP-Za-km-z]{32,44},settler:[1-9A-HJ-NP-Za-km-z]{32,44},house:[1-9A-HJ-NP-Za-km-z]{32,44},screening:([1-9A-HJ-NP-Za-km-z]{32,44})?$ ]] || FAUCET_WATCH=""
+envs="$envs FAUCET_WATCH=$(q "$FAUCET_WATCH")"
 envs="$envs HOUSE_STREAMS=$(q "$HOUSE_STREAMS") HOUSE_AUTHORITY=$(q "$HOUSE_AUTHORITY")"
 for pair in ONAIR_CORE_PROGRAM_ID:onair_core ONAIR_CALLS_PROGRAM_ID:onair_calls ONAIR_PROOF_PROGRAM_ID:onair_proof; do
   id=$(jq -r --arg k "${pair#*:}" '.[$k]' <<<"$ids")

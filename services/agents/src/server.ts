@@ -109,6 +109,9 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
   let inFlight = 0;
   const now = studio.now ?? (() => Date.now());
   const ipBucket = new RateLimiter(studio.ipLimit?.burst ?? 10, studio.ipLimit?.refillS ?? 3);
+  // POST /studio/screen-coin has its own per-address bucket: a creator who polls GET /text/:hash or the screening reads (or a venue behind one NAT address)
+  // must never spend the tokens a coin launch needs, and the other way round.
+  const screenBucket = new RateLimiter(studio.ipLimit?.burst ?? 10, studio.ipLimit?.refillS ?? 3);
   const authBucket = new RateLimiter(studio.authorityLimit?.burst ?? 3, studio.authorityLimit?.refillS ?? 20);
   const daily = new DailyCap(studio.perAuthorityPerDay ?? 20);
   // ai-status has its own bucket so a page polling it never spends the tokens a creator's screen-coin or text request needs (one NAT address
@@ -151,7 +154,7 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
         if (req.method !== "POST") return send(res, 405, { error: "method not allowed" }, cors);
         if (!studio.creatorFacts) return send(res, 503, { error: "screening needs chain reads (AGENTS_CHAIN=solana)" }, cors);
         // Cheapest checks first: a client address that floods is refused before any signature or RPC work.
-        const waitIp = ipBucket.take(clientIp(req), now());
+        const waitIp = screenBucket.take(clientIp(req), now());
         if (waitIp) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(waitIp) });
         const rawBody = (await body(req, 16 * 1024)) as { message?: unknown; mintSignature?: unknown };
         // RT-C-4: the mint keypair signs the same message, so a wallet cannot screen (and claim) a mint address it does not hold the key of.
@@ -200,7 +203,9 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
             }
           }
           const out = await runner.handle({ type: "coin_created", coin: { mint: p.mint, name: p.name, symbol: p.symbol, uri: p.uri, description: typeof p.description === "string" ? p.description.slice(0, 500) : undefined, creator: r.authority, creatorBonded: facts.bonded, creatorExcluded: facts.excluded } });
-          const sr = out as { model?: { reasons?: string[] } | null; heldReason?: string };
+          const sr = out as { status?: string; model?: { reasons?: string[] } | null; heldReason?: string };
+          // A held screening (the model could not answer, the chain was slow) judged nothing: it does not use up the wallet's daily allowance.
+          if (sr.status === "held") daily.refund(r.authority, now());
           return send(res, 200, { ...(out as object), reasons: sr.model?.reasons ?? [], heldReason: sr.heldReason ?? null, signer: runner.signers().screening }, cors);
         } catch (e) {
           if (tookClaim) claims.delete(p.mint);

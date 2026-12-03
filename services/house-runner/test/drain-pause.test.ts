@@ -52,10 +52,11 @@ describe("graceful stop: the open windows settle, no new window opens", () => {
     await pending;
   });
 
-  it("STOP_DRAIN_MS defaults to 70 s and must be a sane number of milliseconds", () => {
-    expect(stopDrainMs(undefined)).toBe(70_000);
+  it("STOP_DRAIN_MS defaults to 110 s, is capped at 120 s and must be a sane number of milliseconds", () => {
+    expect(stopDrainMs(undefined)).toBe(110_000);
     expect(stopDrainMs("60000")).toBe(60_000);
-    expect(() => stopDrainMs("80000")).toThrow(/STOP_DRAIN_MS/);
+    expect(stopDrainMs("120000")).toBe(120_000);
+    expect(() => stopDrainMs("130000")).toThrow(/STOP_DRAIN_MS/);
     expect(() => stopDrainMs("soon")).toThrow(/STOP_DRAIN_MS/);
   });
 });
@@ -84,9 +85,22 @@ describe("chain void limit: decoded, and opening pauses instead of voiding every
     expect(chainErrorName("fetch failed: ECONNRESET")).toBeNull();
   });
 
-  it("pauses until the stream's cooloff ends (last void + 3600 s), with one void for the refused window and none during the pause", async () => {
+  it("reads the stream's void record before the first open: at its limit, nothing opens and nothing is voided", async () => {
     const lastVoidAt = T0 / 1000 + 10;
     const env = await makeEnv({ channels: ["hilo"], overrides: { chain: new VoidRateChain({ voidBits: 0b111, lastVoidAt }) } });
+    await env.runUntil(T0 + 120_000);
+    expect(env.of("verdict", "hilo")).toHaveLength(0);
+    expect(env.of("phase", "hilo")).toHaveLength(0);
+    expect(env.runner.hilo!.status()).toMatchObject({ paused: { reason: "chain void limit", until: lastVoidAt * 1000 + 3_600_000 } });
+  });
+
+  it("pauses until the stream's cooloff ends (last void + 3600 s), with one void for the refused window and none during the pause", async () => {
+    const lastVoidAt = T0 / 1000 + 10;
+    // The record is unreadable at the pre-check and shows the limit when the refusal asks for it.
+    const chain = new VoidRateChain({ voidBits: 0b111, lastVoidAt });
+    let reads = 0;
+    chain.voidRecord = () => Promise.resolve(++reads === 1 ? null : { voidBits: 0b111, lastVoidAt });
+    const env = await makeEnv({ channels: ["hilo"], overrides: { chain } });
     await env.runUntil(T0 + 120_000);
     const voids = env.of("verdict", "hilo");
     expect(voids).toHaveLength(1);

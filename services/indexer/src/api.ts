@@ -4,12 +4,13 @@
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as edVerify } from "node:crypto";
-import { getAddressEncoder, type Address } from "@solana/kit";
+import { getAddressEncoder, getBase58Encoder, type Address } from "@solana/kit";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { AccountRow, Db, EventRow } from "./db.ts";
 import type { Ingestor } from "./ingest.ts";
 import { ipKey, isPrivatePeer as isPrivate, parseTarget } from "./net.ts";
 import { parseFeedEvent } from "./feed-score.ts";
+import { CREATOR_META_KINDS, MetaError, UNIQUE_FIELDS, creatorMetaMessage, normalizeMeta, type CreatorMetaKind } from "./creator-meta.ts";
 import { FEED_VALUE_KIND, Views, type Mode } from "./views.ts";
 
 export interface ApiOptions {
@@ -46,6 +47,10 @@ export interface ApiOptions {
   trustProxy?: boolean;
   /** Unix seconds the process started (tests; default now): question messages signed before it are refused. */
   startedAtS?: number;
+  /** Per-address, per-minute budgets of the compute buckets (cache misses only) and the flood gate; env INDEXER_RL_SCAN / _BOARD / _EVENTS / _READS. */
+  limits?: { scan?: number; board?: number; events?: number; reads?: number };
+  /** POST /v1/creator-meta: reads the on-chain owner of a stream / coin / creator (tests inject a fake; default reads the indexed accounts). */
+  creatorMetaPerMin?: number;
 }
 
 /** Peers on the internal network (loopback, RFC 1918, ULA): the only ones whose X-Forwarded-For is believed. */
@@ -262,8 +267,11 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
   // behind one address hit 429. Now: every request to these routes takes a token from a generous per-address "reads" bucket
   // (flood control), but only a request that starts NEW work (cache miss) takes one from its route family's compute bucket.
   // Cache hits and joins of an in-flight computation do no work and are not charged against the compute buckets.
-  const readsByIp = new RateLimit(3000, 60_000);
-  const computeByIp = { scan: new RateLimit(120, 60_000), board: new RateLimit(60, 60_000), events: new RateLimit(60, 60_000) };
+  // A venue puts dozens of phones behind one address: a phone polls /v1/events every 4 s and the catalog, markets and leaderboard
+  // on every screen, so the old 120 / 60 per minute per address ran dry at about eight phones. Misses are cheap now (2 s cache).
+  const readsByIp = new RateLimit(o.limits?.reads ?? 3000, 60_000);
+  const computeByIp = { scan: new RateLimit(o.limits?.scan ?? 1200, 60_000), board: new RateLimit(o.limits?.board ?? 300, 60_000), events: new RateLimit(o.limits?.events ?? 600, 60_000) };
+  const eventsCache = new TtlCache<unknown>(2_000, 200);
   /** Aggregate computations in flight across ALL routes (P5-19): past the cap a miss answers 503 instead of queueing more SQL. */
   let scanRunning = 0;
   const scanCap = o.scanConcurrency ?? 4;
@@ -311,7 +319,12 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     routes.push([method, re, keys, h]);
   };
 
-  route("GET", "/healthz", async () => ({ ok: true, stored: o.ingestor?.stored ?? null }));
+  route("GET", "/healthz", async () => {
+    // The ingester's own health: a process that is up but ingests nothing (RPC refusing, websockets down for two minutes) answers 503.
+    const h = o.ingestor?.health?.();
+    if (h && !h.ok) throw new HttpError(503, `ingest stalled ${Math.round(h.stalledMs / 1000)}s${h.watchersDown.length ? ` (down: ${h.watchersDown.join(", ")})` : ""}${h.lastError ? `: ${h.lastError}` : ""}`);
+    return { ok: true, stored: o.ingestor?.stored ?? null, ...(h ? { ready: h.ready, stalledMs: h.stalledMs, retryQueue: h.retryQueue } : {}) };
+  });
   route("GET", "/v1/catalog", async (_p, _q, req) => scan(req, "scan", "catalog", () => views.catalog()));
   route("GET", "/v1/questions/:hash", async (p) => {
     if (!/^[0-9a-f]{64}$/.test(p.hash ?? "")) throw new HttpError(400, "hash must be 64 lowercase hex characters");
@@ -416,7 +429,11 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       }
       throw new HttpError(400, "kind must be feed_checks, milestones or fee_sweeps");
     }
-    heavyGate(req, "events", false); // an uncached query: every request is real work
+    const evKey = `ev:${q.toString()}`;
+    heavyGate(req, "events", eventsCache.fresh(evKey)); // answered from a 2 s cache with in-flight sharing; only a miss is real work
+    return (await eventsCache.get(evKey, () => withScanSlot(() => plainEvents(q)))) as EventRow[];
+  });
+  const plainEvents = async (q: URLSearchParams): Promise<EventRow[]> => {
     const where: string[] = ["true"];
     const params: unknown[] = [];
     for (const k of ["program", "name", "signature"] as const) {
@@ -434,7 +451,7 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
       where.push(`slot >= $${params.length}`);
     }
     return o.db.events(where.join(" AND "), params, intParam(q, "limit", 200, 5000));
-  });
+  };
   // The creator's signed scoreboard for a Grade F call (Grade F cross-check feed). Internal token only (the relay posts it when it
   // accepts a Bridge settle). The scoreboard is parsed out of the signed event message here and verified against the key that signed
   // the on-chain settle when it is served (GET /v1/events?kind=feed_checks, GET /v1/proofs/:id), so this route never has to be trusted
@@ -528,6 +545,77 @@ export function createApi(o: ApiOptions): { server: Server; wss: WebSocketServer
     rememberSigned(b.signature.toLowerCase());
     if (seenSigs.size > 5000) seenSigs.delete(seenSigs.keys().next().value!);
     return { ok: true };
+  });
+
+  /* ---------------- creator meta (POST /v1/creator-meta) ---------------- */
+
+  // A creator names their own stream, Show Coin and profile. Signed by the wallet that owns the account on chain; the chain, not
+  // the body, says who that is. First claim wins for a slug, symbol or handle. Writes the same offchain_meta rows the admin path
+  // writes, so the catalog and the views list it.
+  const creatorMetaByIp = new RateLimit(o.creatorMetaPerMin ?? 600, 60_000);
+  const creatorMetaByWallet = new RateLimit(20, 60_000);
+  const metaSigSeen = new Map<string, number>();
+  route("POST", "/v1/creator-meta", async (_p, _q, req) => {
+    if (!creatorMetaByIp.take(clientIp(req, o.trustProxy ?? true).ip)) throw new HttpError(429, "slow down");
+    const b = (await body(req, 8 * 1024)) as { kind?: unknown; address?: unknown; authority?: unknown; meta?: unknown; ts?: unknown; sig?: unknown } | null;
+    if (!b || typeof b !== "object") throw new HttpError(400, "body must be an object");
+    if (typeof b.kind !== "string" || !(CREATOR_META_KINDS as readonly string[]).includes(b.kind)) throw new HttpError(400, "kind must be stream, coin or creator");
+    const kind = b.kind as CreatorMetaKind;
+    const address = addr(typeof b.address === "string" ? b.address : undefined, "address");
+    const authority = addr(typeof b.authority === "string" ? b.authority : undefined, "authority");
+    if (typeof b.ts !== "number" || !Number.isFinite(b.ts) || Math.abs(Date.now() / 1000 - b.ts) > 300) throw new HttpError(400, "message is too old or from the future");
+    if (typeof b.sig !== "string" || b.sig.length < 80 || b.sig.length > 90) throw new HttpError(400, "sig must be a base58 signature");
+    let sigBytes: Uint8Array;
+    try { sigBytes = Uint8Array.from(getBase58Encoder().encode(b.sig)); } catch { throw new HttpError(400, "sig must be a base58 signature"); }
+    if (sigBytes.length !== 64) throw new HttpError(400, "sig must be 64 bytes");
+    const message = creatorMetaMessage(kind, address, b.meta, b.ts);
+    let ok = false;
+    try {
+      const pub = Buffer.from(getAddressEncoder().encode(authority as Address));
+      ok = edVerify(null, Buffer.from(message, "utf8"), createPublicKey({ key: Buffer.concat([SPKI_ED25519, pub]), format: "der", type: "spki" }), Buffer.from(sigBytes));
+    } catch { ok = false; }
+    if (!ok) throw new HttpError(401, "bad signature");
+    let doc: Record<string, string>;
+    try { doc = normalizeMeta(kind, b.meta); } catch (e) { if (e instanceof MetaError) throw new HttpError(400, e.message); throw e; }
+    if (!creatorMetaByWallet.take(authority)) throw new HttpError(429, "slow down");
+    // The same signed message again changes nothing (a retry after a lost answer is fine; an old one cannot revert a newer update).
+    const sigKey = b.sig;
+    if (metaSigSeen.has(sigKey)) return { ok: true, stored: false };
+    // The chain decides who may speak for the account.
+    let id = address;
+    let creatorOf = "";
+    let exempt: ((holder: string) => Promise<boolean>) | undefined;
+    if (kind === "stream") {
+      const st = await o.db.account(address);
+      if (!st || st.name !== "Stream") throw new HttpError(404, "stream not found");
+      if (st.data.is_house === true || st.data.is_house === "true") throw new HttpError(403, "house channels are named by the operator");
+      if (authority !== st.data.authority && authority !== st.data.operator) throw new HttpError(403, "only the stream's authority or operator may name it");
+      creatorOf = String(st.data.creator);
+      // A "me-" slug belongs to the creator whose handle it spells: it must be "me-" + the handle this authority's profile already holds, so the
+      // profile is published first and nobody can squat another creator's me-<handle> before they arrive.
+      if (typeof doc.slug === "string" && doc.slug.startsWith("me-")) {
+        const handle = (await o.db.meta("creator", [creatorOf])).get(creatorOf)?.handle;
+        if (typeof handle !== "string" || doc.slug !== `me-${handle}`) throw new HttpError(403, "a me- slug must be me- plus your own handle (publish your profile first)");
+      }
+      // One creator's play and real stream share a slug (the catalog pairs them); nobody else may take it.
+      exempt = async (holder) => { const h = await o.db.account(holder); return !!h && h.name === "Stream" && String(h.data.creator) === creatorOf && String(h.data.mode) !== String(st.data.mode); };
+    } else if (kind === "coin") {
+      const byMint = (await o.db.accountsByName("Coin", "AND data->>'base_mint' = $2", [address]))[0];
+      const coin = byMint ?? ((await o.db.account(address))?.name === "Coin" ? await o.db.account(address) : null);
+      if (!coin) throw new HttpError(404, "coin not found");
+      if (authority !== coin.data.creator) throw new HttpError(403, "only the coin's creator may name it");
+      id = String(coin.data.base_mint);
+      exempt = async (holder) => { const h = (await o.db.accountsByName("Coin", "AND data->>'base_mint' = $2", [holder]))[0]; return !!h && String(h.data.creator) === authority && String(h.data.mode) !== String(coin.data.mode); };
+    } else {
+      const cr = await o.db.account(address);
+      if (!cr || cr.name !== "Creator") throw new HttpError(404, "creator profile not found");
+      if (authority !== cr.data.authority) throw new HttpError(403, "only the profile's own wallet may name it");
+    }
+    const res = await o.db.claimMeta(kind, id, doc, UNIQUE_FIELDS[kind], exempt);
+    if (!res.ok) throw new HttpError(409, `that ${res.field} is already taken`);
+    metaSigSeen.set(sigKey, Date.now());
+    for (const [k, t] of metaSigSeen) if (Date.now() - t > 330_000 || metaSigSeen.size > 5000) metaSigSeen.delete(k); else break;
+    return { ok: true, stored: true, kind, id, meta: doc };
   });
 
   /* ---------------- wallet-signed writes: follows (P5-15) and pack backups (P5-07) ---------------- */

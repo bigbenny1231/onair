@@ -235,6 +235,29 @@ export class Db {
     return (await this.q<{ wallet: string }>("SELECT wallet FROM follows WHERE stream = $1 LIMIT $2", [stream, limit])).map((r) => r.wallet);
   }
 
+  /**
+   * Stores `data` for (kind, id) unless another id already holds one of the `unique` fields (case-insensitive): first claim wins.
+   * `exempt` lets a holder through (the same creator's stream in the other mode shares a slug). Claims of one value are
+   * serialized with an advisory lock, so two creators racing for a slug cannot both win.
+   */
+  async claimMeta(kind: string, id: string, data: Json, unique: string[], exempt?: (holderId: string) => Promise<boolean>): Promise<{ ok: true } | { ok: false; field: string; holder: string }> {
+    return this.tx(async (c) => {
+      for (const f of unique) {
+        const v = data[f];
+        if (typeof v !== "string") continue;
+        await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`meta:${kind}:${f}:${v.toLowerCase()}`]);
+        const rows = (await c.query<{ id: string }>("SELECT id FROM offchain_meta WHERE kind = $1 AND lower(data->>$2) = lower($3) AND id <> $4", [kind, f, v, id])).rows;
+        for (const r of rows) if (!(exempt && (await exempt(r.id)))) return { ok: false as const, field: f, holder: r.id };
+      }
+      await c.query(
+        `INSERT INTO offchain_meta (kind, id, data) VALUES ($1,$2,$3)
+         ON CONFLICT (kind, id) DO UPDATE SET data = offchain_meta.data || EXCLUDED.data, updated_at = now()`,
+        [kind, id, data],
+      );
+      return { ok: true as const };
+    });
+  }
+
   async meta(kind: string, ids?: string[]): Promise<Map<string, Json>> {
     const rows = ids
       ? await this.q<{ id: string; data: Json }>("SELECT id, data FROM offchain_meta WHERE kind = $1 AND id = ANY($2)", [kind, ids])

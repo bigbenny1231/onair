@@ -5,7 +5,17 @@
 # It also adds the devnet fee faucet (below), which only this box runs.
 services:
   house-runner:
+    # Longer than the runner's drain (STOP_DRAIN_MS 110 s) plus its close (up to 10 s): a deploy never kills it mid-window.
+    stop_grace_period: 150s
     environment:
+      STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
+      # Windows open only while someone watches: a channel pauses 5 minutes after its last viewer left and resumes within one window.
+      HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_STAGGER_MS: ${HOUSE_STAGGER_MS:-}
+      HOUSE_SETTLE_PRIORITY_FEE: ${HOUSE_SETTLE_PRIORITY_FEE:-}
+      HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
+      HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       AI_GATEWAY_URL: ""
       AI_GATEWAY_TOKEN: ""
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}
@@ -16,6 +26,7 @@ services:
       KEEPER_POKE_MS: ${KEEPER_POKE_MS:-15000}
   relay:
     environment:
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
       RELAY_MODERATION: logging
   proof-worker:
     environment:
@@ -32,6 +43,9 @@ services:
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       FAUCET_KEYPAIR: /keys/faucet.json
       FAUCET_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-}
+      FAUCET_PER_IP_HOUR: ${FAUCET_PER_IP_HOUR:-3}
+      FAUCET_DAILY_LAMPORTS: ${FAUCET_DAILY_LAMPORTS:-3000000000}
+      FAUCET_WATCH: ${FAUCET_WATCH:-}
       PORT: "8796"
     volumes:
       - ./keys/faucet/faucet.json:/keys/faucet.json:ro

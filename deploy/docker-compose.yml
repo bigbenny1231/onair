@@ -31,6 +31,8 @@ services:
       RL_STUDIO_TEXT_EVENTS: ${RL_STUDIO_TEXT_EVENTS:-30}
       RL_TEXT_EVENTS: ${RL_TEXT_EVENTS:-600}
       RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
+      RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
+      RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-300}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -270,9 +272,18 @@ services:
     image: onair/house-runner:local
     restart: unless-stopped
     # A deploy restarts this service with SIGTERM. The runner drains (no new windows; open ones settle) for up to STOP_DRAIN_MS
-    # (70 s by default, then at most 10 s to close), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
-    stop_grace_period: 90s
+    # (110 s by default, then at most 10 s to close), so the grace period must be longer than that, or Docker kills it mid-window and the window is voided on chain.
+    stop_grace_period: 150s
     environment:
+      STOP_DRAIN_MS: ${STOP_DRAIN_MS:-110000}
+      # A channel opens windows only while someone is watching: it pauses this long after the last viewer left (0 = always on) and resumes within one window.
+      HOUSE_IDLE_PAUSE_MS: ${HOUSE_IDLE_PAUSE_MS:-300000}
+      # Bearer token of POST /viewers: the relay's heartbeat with the browsers watching each channel. Empty: only direct internal calls are accepted.
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
+      HOUSE_STAGGER_MS: ${HOUSE_STAGGER_MS:-}
+      HOUSE_SETTLE_PRIORITY_FEE: ${HOUSE_SETTLE_PRIORITY_FEE:-}
+      HOUSE_KEEPER_MIN_LAMPORTS: ${HOUSE_KEEPER_MIN_LAMPORTS:-}
+      HOUSE_BUNDLE_RETENTION_HOURS: ${HOUSE_BUNDLE_RETENTION_HOURS:-}
       # The relay's daily house-archive digest is posted on chain by the runner (SPL Memo signed by the house keeper) once a UTC day has ended.
       ARCHIVE_DIGEST_RELAY_URL: ${ARCHIVE_DIGEST_RELAY_URL:-http://relay:8795}
       AGENTS_TOKEN: ${AGENTS_TOKEN:?set AGENTS_TOKEN in .env}
@@ -337,6 +348,12 @@ services:
       INDEXER_FOLLOW_SESSION_TTL_S: ${INDEXER_FOLLOW_SESSION_TTL_S:-7200}
       INDEXER_BACKFILL_LIMIT: ${INDEXER_BACKFILL_LIMIT:-20000}
       INDEXER_FINALITY_MS: ${INDEXER_FINALITY_MS:-4000}
+      # Per-address, per-minute budgets of the public read routes (cache misses only for the compute ones) and of POST /v1/creator-meta; empty = the service defaults.
+      INDEXER_RL_SCAN: ${INDEXER_RL_SCAN:-1200}
+      INDEXER_RL_BOARD: ${INDEXER_RL_BOARD:-300}
+      INDEXER_RL_EVENTS: ${INDEXER_RL_EVENTS:-600}
+      INDEXER_RL_READS: ${INDEXER_RL_READS:-3000}
+      INDEXER_RL_CREATOR_META: ${INDEXER_RL_CREATOR_META:-600}
       HOST: 0.0.0.0
       PORT: "8080"
     networks: [internal, egress]
@@ -365,6 +382,7 @@ services:
       KEEPER_CONCURRENCY: ${KEEPER_CONCURRENCY:-4}
       # P5-01: rent / dust cranks (close_*) and the vault withdrawal queues: a pass every N keeper passes, at most N closes per pass.
       KEEPER_CLOSE_EVERY_PASSES: ${KEEPER_CLOSE_EVERY_PASSES:-15}
+      KEEPER_SLOW_EVERY: ${KEEPER_SLOW_EVERY:-1}
       KEEPER_CLOSE_BUDGET: ${KEEPER_CLOSE_BUDGET:-25}
       KEEPER_WITHDRAW_BATCH: ${KEEPER_WITHDRAW_BATCH:-5}
     volumes:
@@ -422,6 +440,8 @@ services:
     environment:
       HOUSE_FEED_URL: ws://house-runner:8090/feed
       HOUSE_HTTP_URL: http://house-runner:8090
+      # The relay posts the per-channel viewer counts to the house runner's /viewers with this token every 10 s while a browser is connected.
+      HOUSE_VIEWERS_TOKEN: ${HOUSE_VIEWERS_TOKEN:-}
       INDEXER_URL: http://indexer:8080
       INDEXER_ADMIN_TOKEN: ${INDEXER_ADMIN_TOKEN:-}
       INDEXER_INTERNAL_TOKEN: ${INDEXER_INTERNAL_TOKEN:-}
@@ -440,6 +460,7 @@ services:
       RELAY_MODERATION_ON_ERROR: ${RELAY_MODERATION_ON_ERROR:-hold}
       GATEWAY_URL: http://ai-gateway:8787
       GATEWAY_TOKEN: ${GATEWAY_TOKEN_RELAY:?set GATEWAY_TOKEN_RELAY in .env}
+      RELAY_MAX_SOCKETS_PER_IP: ${RELAY_MAX_SOCKETS_PER_IP:-24}
       RELAY_CHAT_BURST: ${RELAY_CHAT_BURST:-5}
       RELAY_CHAT_REFILL_MS: ${RELAY_CHAT_REFILL_MS:-2000}
       RELAY_CHAT_MAX_LEN: ${RELAY_CHAT_MAX_LEN:-280}

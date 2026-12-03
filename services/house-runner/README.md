@@ -35,6 +35,13 @@ Window cycle: open 12 s (the call opens on chain first and the drand round comes
 | `OPEN_TIMEOUT_MS` | `22000` | longest an open may take from bind to lock; committed in the config root (`timing.openTimeoutMs`) and the bound for verify()'s bind replay |
 | `VOID_CAP_MAX`, `VOID_CAP_OF`, `VOID_COOLDOWN_MS` | `3`, `20`, `3600000` | stop opening house calls when `MAX` of the last `OF` locked windows were voided after lock (ledger defaults of the on-chain cap, P1-04); the record starts over `VOID_COOLDOWN_MS` after the NEWEST of them, like the program (`house_void_gate`). `/status` shows `voidRate`, `/voids` lists them |
 | `FEED_WORKER` | `true` | serve the feed and write the heartbeat from a worker thread (a busy sim never delays `/status`); `false` serves in-process |
+| `HOUSE_IDLE_PAUSE_MS` | `300000` | a channel stops opening windows this long after the last viewer, and opens again within one window of the next (`0` = always on). Viewers: browsers on `/feed` through the proxy, the relay's `POST /viewers` heartbeat. `/status` shows `demand`, `paused: "waiting for viewers"` and `warmingUp` |
+| `HOUSE_VIEWERS_TOKEN` | (none) | bearer token for `POST /viewers` (body `{"channels":{"botball":2,...}}` or `{"viewers":n}`); without it only a direct internal call without `X-Forwarded-For` is accepted |
+| `HOUSE_STAGGER_MS` | `19000` | the 2nd and 3rd channel's first open is this much (and twice this much) later; the committed clock parts do not change |
+| `HOUSE_KEEPER_MIN_LAMPORTS` | `50000000` | below this keeper balance no window opens (`paused: "house keeper out of SOL"`); the balance, the estimate per window (about 0.011 SOL, rent that is never refunded) and the windows left show in `/status` under `chain` and `keeperLamports` |
+| `HOUSE_SETTLE_PRIORITY_FEE` | `100000` | micro-lamports per compute unit on settle sends (they are also re-broadcast every 2 s, retried on a fresh blockhash, and the step retried until 15 s before the reveal deadline) |
+| `HOUSE_BUNDLE_RETENTION_HOURS` | `72` | replay bundles older than this are deleted every 10 minutes (the newest 50 per channel stay; `0` keeps everything); voids, state and packs are never pruned |
+| `STOP_DRAIN_MS` | `110000` | drain budget on SIGTERM (at most 120000); compose `stop_grace_period` must be 150 s |
 | `LOCAL_BEACON_SEED` | random per process | seed of the LOCAL TEST BEACON (`BEACON_MODE=local`, which is refused against a non-local RPC unless `ONAIR_CLUSTER=localnet`) |
 | `BOTBALL_MATCH_WINDOWS` | `20` | windows per match before a fresh kickoff |
 

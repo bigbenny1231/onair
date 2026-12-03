@@ -11,6 +11,7 @@ import { Coin as CoinMark } from "@/components/marks/bound";
 import { useUI } from "@/state/ui";
 import { cn } from "@/lib/cn";
 import { launchFacts, suggestTicker, validateCoin } from "@/lib/coinLaunch";
+import { screeningProblem } from "@/lib/screeningCopy";
 import { inputCls, StepRows } from "./shared";
 
 export type LaunchPhase = "idle" | "launching" | "launched";
@@ -123,7 +124,7 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
         {screening && (
           <div className={cn("mt-4 rounded-[14px] p-3.5 text-[13px]", screenFailed ? "border border-no/30 bg-no/10" : "bg-white/[.025]")}>
             {screenFailed && (
-              <p className="mb-2 font-semibold text-no">Screening failed: {failed.map((c) => c.detail ?? c.id).join(" · ") || "a check did not pass"}. Change the name or ticker and try again.</p>
+              <p className="mb-2 font-semibold text-no">{failed.map(screeningProblem).join(" · ") || "A check did not pass"}. Change it and try again.</p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold">Screening {screening.status}{screening.sample ? " (sample)" : ""}</span>
@@ -135,8 +136,7 @@ export function LaunchWizard({ onPhase }: { onPhase: (p: LaunchPhase) => void })
               {screening.checks.map((c) => (
                 <div key={c.id} className="flex min-w-0 items-start gap-2 text-[12.5px] leading-snug">
                   <Icon name={c.pass ? "check" : "close"} size={13} className={cn("mt-[3px] shrink-0", c.pass ? "text-yes" : "text-no")} />
-                  <span className="shrink-0 text-fg-2">{c.id}</span>
-                  {c.detail && <span className="min-w-0 flex-1 break-words text-fg-3">· {c.detail}</span>}
+                  <span className="min-w-0 flex-1 break-words text-fg-3">{c.pass ? c.detail ?? c.id : screeningProblem(c)}</span>
                 </div>
               ))}
             </div>}

@@ -42,8 +42,20 @@ import { createDbcConfig, ensureAtaIx, SEED_PROGRAMS, setAllowance, transferIx, 
 export const DEVNET_GENESIS = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
 export const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const LAMPORTS = 1_000_000_000;
-/** onair_calls set_house_params at the programs' defaults (call 25%, wallet 5%, reserve 10% of the house bond's exposure cap, Real wallet 25%, reveal grace 120 s), explicit so the numbers are on chain. */
-export const HOUSE_PARAMS = { house_call_cap_bps: 2500, house_wallet_cap_bps: 500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+/**
+ * onair_calls set_house_params for a demo room: about 20 people join one house call. One call may hold the whole exposure cap of the house bond (100%; the
+ * program allows up to 10 000 bps), one wallet 25% of it, and the top 10% stays free for the next seed (set_house_params needs reserve < 10 000). The three
+ * channels share one bond's exposure, so HOUSE_BOND_PTS below is sized for three calls open at once. Real wallet cap 25%, reveal grace 120 s. Applied again by
+ * every run whose on-chain values differ (a no-op otherwise).
+ */
+export const HOUSE_PARAMS = { house_call_cap_bps: 10_000, house_wallet_cap_bps: 2500, house_reserve_bps: 1000, real_wallet_cap_bps: 2500, reveal_grace_secs: 120n };
+/** The house's Play bond in points. Exposure cap = bond x 80%: 16 000 PTS carries three concurrent calls (20 players x up to 200 PTS each = 4 000 per call, plus seeds) under the 10% reserve. */
+export const HOUSE_BOND_PTS = 20_000n;
+/** Whether a CallsConfig already holds `want` (a zero field means the program default, so it never counts as set). */
+export function houseParamsMatch(cfg: Record<string, unknown> | null | undefined, want = HOUSE_PARAMS): boolean {
+  if (!cfg) return false;
+  return (Object.keys(want) as (keyof typeof want)[]).every((k) => cfg[k] !== undefined && BigInt(cfg[k] as string | number | bigint) === BigInt(want[k]));
+}
 
 /** onair_proof params::MARKET_VERDICT_LATEST_SECS (3 h), the default bound for a market verdict; set_market_verdict_secs accepts 0 or 1 h up to EXIT_DELAY - dispute window - 15 min. */
 export const MARKET_VERDICT_SECS = 3 * 3600;
@@ -257,6 +269,9 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
       // layout grew, so a config from the previous build is created again, never migrated).
       await client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]);
     }));
+  // Re-applied whenever the on-chain values differ from HOUSE_PARAMS (an earlier run wrote the old 25% / 5% limits); a no-op when they match.
+  await step("calls.set_house_params", async () => houseParamsMatch(await client.account<Record<string, unknown>>("onair_calls", await p.calls.config(), "CallsConfig")),
+    async () => client.send([await client.ix("onair_calls", "set_house_params", HOUSE_PARAMS, { admin })]));
   for (const mode of [0, 1]) {
     await step(`calls.init_treasury(${mode})`, await p.calls.treasury(mode), async () =>
       client.send([await client.ix("onair_calls", "init_treasury", { mode }, { admin, mint: mode === 0 ? ptsMint : NATIVE_MINT, treasury: await p.calls.treasury(mode), escrow: await p.calls.escrow(mode), token_program: TOKEN_PROGRAM })]));
@@ -274,28 +289,35 @@ export async function bootstrapDevnet(client: OnairClient, o: DevnetBootstrapOpt
   }
 
   // ---- N10: the house bond (house calls refuse to open without one, HouseBondRequired) and the Real resolver pool registry + wSOL
-  // stake vault. The house bond here is five throwaway funders' daily claims (5,000 PTS); the Real pool is
+  // stake vault. The house bond here is throwaway funders' daily claims (HOUSE_BOND_PTS, 20,000 PTS: one funder per 1,000); the Real pool is
   // staked by 10+ resolvers at 0.5 SOL each (resolver wallets, not this script) and the house's Real bond is posted by the house
   // authority with wSOL: both need SOL the deployer does not hand out, so they are operator steps.
   // The house wallet is on the excluded list (it may not claim PTS itself), so throwaway funder wallets claim their daily 1,000 PTS and pass it on: five
-  // of them make the 5,000 PTS Play bond (exposure cap 4,000: the seeds of house calls and the players' stakes fit under the default house limits). The funders
+  // of them make up the Play bond (exposure cap 80% of it: the seeds of three concurrent house calls and about 20 players each fit under HOUSE_PARAMS). The funders
   // are generated here and never stored: they hold PTS for one transaction. A re-run sees the bond and sends nothing.
   const housePts = await client.ata(house.address, ptsMint);
-  const HOUSE_BOND = 5_000n * PTS;
+  const HOUSE_BOND = HOUSE_BOND_PTS * PTS;
   await step("core.post_bond(house)", async () => {
     const c = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
     return !!c && BigInt(c.bond[0] ?? 0) >= HOUSE_BOND;
   }, async () => {
     const ata = await ensureAtaIx(client, admin, house.address, ptsMint);
     await client.send([ata.ix]);
-    for (let i = 0; i < 5; i++) {
+    // Tops the bond up to the target (a run after an earlier 5 000 PTS bond adds the difference): points already sitting in the house token account
+    // (a run that stopped half way) count first, then one throwaway funder per missing 1 000 PTS (each wallet's daily claim).
+    const cur = await client.account<{ bond: (string | bigint)[] }>("onair_core", houseCreator, "Creator");
+    const need = HOUSE_BOND - BigInt(cur?.bond[0] ?? 0);
+    const held = BigInt((await client.rpc.getTokenAccountBalance(address(housePts)).send().catch(() => ({ value: { amount: "0" } }))).value.amount);
+    const missing = need > held ? need - held : 0n;
+    const funders = Number((missing + 1_000n * PTS - 1n) / (1_000n * PTS));
+    for (let i = 0; i < funders; i++) {
       const funder = await generateKeyPairSigner(true);
       const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(30_000_000n), 4); // fees and the funder's own PTS token account rent
       await client.send([{ programAddress: SYSTEM_PROGRAM, accounts: [{ address: admin.address, role: AccountRole.WRITABLE_SIGNER, signer: admin }, { address: funder.address, role: AccountRole.WRITABLE }], data } as Instruction]);
       const from = await claimDaily(client, funder);
       await client.send([transferIx(from, housePts, funder, 1_000n * PTS)]);
     }
-    await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: HOUSE_BOND }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]);
+    await client.send([await client.ix("onair_core", "post_bond", { mode: 0, amount: need }, { authority: house, from: housePts, bond_vault: await p.core.bondVault(0) })]);
   });
 
   // ---- optional (--real-pool): the Real resolver pool and the house's Real bond (N10). Spends devnet SOL: off unless asked for.

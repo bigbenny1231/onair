@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FaucetBook } from "../src/faucet/faucet.ts";
+import { FaucetBook, limitsFromEnv, DEFAULT_LIMITS } from "../src/faucet/faucet.ts";
 
 const W = "7aEyu1PA6NpJyK2cxK3zT2tf2krn2VyEKWYddy6EVS1d";
 const W2 = "85eD2wQyX5gJwrbukDS6MssHzhdxk4TkFvZeq5WkydNS";
@@ -29,5 +29,14 @@ describe("FaucetBook", () => {
     expect(b.precheck(W, "4.4.4.4")).toBeUndefined();
     expect(b.balanceCheck(20n)).toMatch(/enough/);
     expect(b.balanceCheck(19n)).toBeUndefined();
+  });
+});
+
+describe("limitsFromEnv", () => {
+  it("keeps the defaults for unset or junk values and takes valid ones", () => {
+    expect(limitsFromEnv({})).toEqual(DEFAULT_LIMITS);
+    expect(limitsFromEnv({ FAUCET_PER_IP_HOUR: "x", FAUCET_DAILY_LAMPORTS: "0" })).toEqual(DEFAULT_LIMITS);
+    const l = limitsFromEnv({ FAUCET_PER_IP_HOUR: "40", FAUCET_DAILY_LAMPORTS: "5000000000", FAUCET_GRANT_LAMPORTS: "50000000" });
+    expect(l.perIpHour).toBe(40); expect(l.dailyTotal).toBe(5_000_000_000n); expect(l.grant).toBe(50_000_000n);
   });
 });

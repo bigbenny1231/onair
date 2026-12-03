@@ -47,7 +47,7 @@ import {
   type WindowInput,
   type WindowRun,
 } from "@onair/house-sim";
-import type { BeaconSource, ChainAdapter, Clock, DiskStore } from "./infra.ts";
+import type { BeaconSource, ChainAdapter, Clock, DiskStore, SettleArgs } from "./infra.ts";
 import { chainErrorName, explainRpcError } from "./rpc-stats.ts";
 
 /**
@@ -74,6 +74,15 @@ export type Trust = "deterministic" | "gateway-attested" | "operator-trusted";
 
 /** The open-anchor commitment (P4-02) must land on chain this soon after open_call, before bets are taken for long. */
 export const ANCHOR_TIMEOUT_MS = 6_000;
+/** ...and never later than this long before the call locks: the void that follows a failed anchor must still land before lock_at. */
+export const ANCHOR_LOCK_MARGIN_MS = 2_500;
+/** Pause backoff after open_call refusals the chain will not clear by itself: 30 s, doubling, at most 5 min. */
+export const REFUSAL_BACKOFF_BASE_MS = 30_000;
+export const REFUSAL_BACKOFF_MAX_MS = 300_000;
+/** A pending settle older than this is dropped on restart (the call voided at its reveal deadline long ago). */
+const SETTLE_PENDING_MAX_AGE_MS = 6 * 3_600_000;
+/** While waiting for viewers the channel looks again this often. */
+const VIEWER_POLL_MS = 1_000;
 
 /** P4-05 defaults, the ledger's values for the on-chain cap of P1-04 (HOUSE_VOID_RATE_MAX in OF calls); read from the runner config. */
 export const DEFAULT_VOID_CAP = { max: 3, of: 20, cooldownMs: 3_600_000 };
@@ -107,6 +116,21 @@ export interface ChannelDeps {
   openTimeoutMs?: number;
   /** P4-05: stop opening house calls when this many of the last `of` locked windows (within the cooldown) were voided after lock. */
   voidCap?: { max: number; of: number; cooldownMs: number };
+  /** Demand gate: whether anyone is watching this channel (see ViewerGate). Unset: windows run regardless. */
+  demand?: { wants(channel: ChannelName, now: number): boolean };
+}
+
+/** A settle that has not landed yet: kept on disk (settle-pending/) until it does, so a restart runs it again. */
+interface SettlePending {
+  v: 1;
+  at: number;
+  windowId: number;
+  outcome: "YES" | "NO";
+  drandRound: number;
+  verdictMsg: string;
+  verdictSig: string;
+  checkpointRoot: string;
+  bundleUrl: string;
 }
 
 export interface CurrentWindow {
@@ -226,8 +250,21 @@ export abstract class HouseChannel<S> {
   private attestBuf: SignedAttestation[] = [];
   /** Set by the runner's graceful stop: no window opens from now on; the windows already open run to their settlement. */
   draining = false;
-  /** Opening is paused until this time: the chain refused open_call for the void-rate limit (no voids are emitted meanwhile). */
+  /** Opening is paused until this time: the chain refused open_call (void-rate limit or another refusal; no voids are emitted meanwhile). Persisted (pause/<channel>.json). */
   private pausedUntil: number | null = null;
+  private pausedReason = "chain void limit";
+  /** Waiting for a viewer (demand gate): nothing opens, nothing is voided. */
+  private waitingForViewers = false;
+  /** Set when the channel left the viewer wait; cleared at the first window start: status shows "warming up" meanwhile. */
+  private warmingUp = false;
+  /** The chain's own refusal (keeper out of SOL and the like): { reason }, while it holds. */
+  private blocked: string | null = null;
+  /** open_call failures in a row (reset by an open that works): drives the backoff. */
+  private refusals = 0;
+  /** The stream's void record was read from chain before opening (once per start and after each pause). */
+  private chainVoidChecked = false;
+  /** Extra delay of this channel's first open (and its first open after a viewer wait), so the three channels' chain writes do not line up. */
+  openStaggerMs = 0;
   /** P4-05: recent locked windows for the rolling void rate. */
   private recent: { windowId: number; at: number; postLockVoid: boolean }[] = [];
   private voidCapNoted = false;
@@ -295,12 +332,15 @@ export abstract class HouseChannel<S> {
 
   /* ---- clock ---- */
 
-  /** Start ticking from the current sim tick at `now`, with the first open at `now`. */
-  start(now: number): void {
+  /**
+   * Start ticking from the current sim tick at `now`. The first open is `openDelayMs` later (stagger); the committed house clock
+   * (epochMs, baseTick) is not affected, only when the first window opens.
+   */
+  start(now: number, openDelayMs = 0): void {
     this.epochMs = now;
     this.baseTick = this.simTick();
     this.phase = "verdict";
-    this.phaseEndsAt = now;
+    this.phaseEndsAt = now + Math.max(0, openDelayMs);
   }
 
   /** The house clock committed in the config root: sim tick baseTick happens at epochMs. Valid after start(). */
@@ -328,8 +368,12 @@ export abstract class HouseChannel<S> {
         return this.phaseEndsAt;
       case "opening":
         return this.opening!.openAtMs + this.openCallTimeoutMs();
-      case "anchoring":
-        return this.anchor!.startedAt + ANCHOR_TIMEOUT_MS;
+      case "anchoring": {
+        // Give up on the anchor early enough for the void to land before lock_at (never later than the timeout).
+        const a = this.anchor!;
+        const lock = this.cur?.lockAtMs ?? Infinity;
+        return Math.max(a.startedAt + 1, Math.min(a.startedAt + ANCHOR_TIMEOUT_MS, lock - ANCHOR_LOCK_MARGIN_MS));
+      }
       case "beacon": {
         const cur = this.cur!;
         // Nothing to time out once the beacon is in hand; otherwise give the relays until the window's start time and a second.
@@ -392,7 +436,7 @@ export abstract class HouseChannel<S> {
     if (this.phase === "anchoring") {
       const a = this.anchor!;
       if (a.res) return this.finishAnchor();
-      return this.abortAnchor(a, `the open anchor was not committed within ${ANCHOR_TIMEOUT_MS / 1000} s`, at);
+      return this.abortAnchor(a, `the open anchor was not committed in time (${Math.round((at - a.startedAt) / 100) / 10} s, lock at ${this.cur ? Math.round(this.cur.lockAtMs - at) : "?"} ms away)`, at);
     }
     if (this.phase === "open") return this.lock(at);
     if (this.phase === "beacon") {
@@ -498,7 +542,9 @@ export abstract class HouseChannel<S> {
         this.phaseEndsAt = this.pausedUntil;
         return;
       }
-      this.pausedUntil = null;
+      this.clearPause();
+      // The chain's clock decided the cooloff: read the record again before opening.
+      this.chainVoidChecked = false;
     }
     if (!this.canOpen()) {
       this.phaseEndsAt = at + VERDICT_MS;
@@ -516,6 +562,45 @@ export abstract class HouseChannel<S> {
       return;
     }
     this.voidCapNoted = false;
+    // The chain refuses to pay (the keeper is out of SOL): wait and look again, no void, no failed transaction.
+    const block = this.deps.chain.openBlock?.(this.name) ?? null;
+    if (block) {
+      if (this.blocked !== block.reason) this.deps.log(`[${this.name}] not opening: ${block.reason}`);
+      this.blocked = block.reason;
+      this.phaseEndsAt = at + Math.max(1_000, block.retryMs);
+      return;
+    }
+    this.blocked = null;
+    // Demand gate: windows cost the house keeper rent, so they run only while someone watches. Nothing is voided or slashed while waiting.
+    if (this.deps.demand) {
+      if (!this.deps.demand.wants(this.name, at)) {
+        if (!this.waitingForViewers) this.deps.log(`[${this.name}] waiting for viewers: no window opens until someone watches`);
+        this.waitingForViewers = true;
+        this.phaseEndsAt = at + VIEWER_POLL_MS;
+        return;
+      }
+      if (this.waitingForViewers) {
+        this.waitingForViewers = false;
+        this.warmingUp = true;
+        this.deps.log(`[${this.name}] a viewer arrived: opening`);
+        if (this.openStaggerMs > 0) {
+          this.phaseEndsAt = at + this.openStaggerMs;
+          return;
+        }
+      }
+    }
+    // A restart during the cooloff: the stream's own record says so before an open_call is wasted (and a window voided) on it.
+    if (!this.chainVoidChecked && this.deps.chain.voidRecord) {
+      this.chainVoidChecked = true;
+      const rec = await this.readVoidRecord();
+      const until = this.cooloffUntil(rec);
+      if (until !== null && until > this.deps.clock.now()) {
+        this.setPause(until, "chain void limit");
+        this.deps.log(`[${this.name}] opening paused before the first open: the stream's void record is at its limit until ${new Date(until).toISOString()}`);
+        this.phaseEndsAt = until;
+        return;
+      }
+    }
     const windowId = this.nextWindowId++;
     const question = this.drawQuestion(windowId);
     // RT-C-1: the secret is derived from the live world NOW (before open_call, so before the drand round exists); the
@@ -566,6 +651,7 @@ export abstract class HouseChannel<S> {
       const error = chain.openError?.(this.name, o.windowId);
       return error ? this.refusedOpen(o, error, at) : this.skipOpen(o, "the call could not be opened on chain", at);
     }
+    this.refusals = 0;
     let lockAtMs = o.openAtMs + OPEN_MS;
     const chainLock = res.value && typeof res.value.lockAtMs === "number" ? res.value.lockAtMs : null;
     if (chainLock !== null) {
@@ -594,6 +680,7 @@ export abstract class HouseChannel<S> {
     const callBytes = callAddr ? base58Decode(callAddr) : null;
     const openAnchor = bytesToHex(openAnchorCommitment(openMsg, digest(encodeCheckpoint({ channel: this.name, windowId: bc.windowId, tick: bc.tick, stateHash: hexToBytes(bc.stateHash), prevDigest: hexToBytes(bc.prevDigest) })), callBytes && callBytes.length === 32 ? callBytes : undefined, o.bind.attestHead));
     const round = lockRound(this.deps.beacon.chain, lockAtMs);
+    this.deps.beacon.prefetch?.(round);
     const startTick = startTickFor(this.name, { clock: this.clock(), roundAtMs: roundTimeMs(this.deps.beacon.chain, round) });
     this.cur = { windowId, question, secret, openAtMs, lockAtMs, openTick, startTick, recorder, trust: o.trust, openAnchor, round, inputs: [], display: o.trust !== "deterministic" ? { trust: o.trust } : {} };
     this.deps.store.writeJson(`inflight/${this.name}.json`, { windowId, openAtMs, lockAtMs, bind: o.bind } satisfies Inflight);
@@ -620,7 +707,36 @@ export abstract class HouseChannel<S> {
   private async refusedOpen(o: Opening, error: string, at: number): Promise<void> {
     const name = chainErrorName(error);
     if (name === "HouseVoidRate") await this.pauseOnVoidRate();
+    else {
+      // Any other refusal the chain will not clear by itself (a program error, or the same failure again and again) pauses with a growing
+      // backoff and says why, instead of a VOID every few seconds.
+      this.refusals += 1;
+      if (name || this.refusals >= 3) {
+        const step = Math.max(0, this.refusals - (name ? 1 : 3));
+        const wait = Math.min(REFUSAL_BACKOFF_MAX_MS, REFUSAL_BACKOFF_BASE_MS * 2 ** step);
+        const reason = name ? `chain refused open_call: ${name}` : `open_call keeps failing (${this.refusals} in a row)`;
+        this.setPause(this.deps.clock.now() + wait, reason);
+        this.deps.log(`[${this.name}] opening paused for ${Math.round(wait / 1000)} s: ${reason}`);
+      }
+    }
     return this.skipOpen(o, `open_call failed${name ? `: ${name}` : ""} (${explainRpcError(error).slice(0, 300)})`, at);
+  }
+
+  /** The stream's no-reveal void record, read inside advance(): bounded, so a hung RPC can never stall the tick loop and the heartbeat behind it. */
+  private async readVoidRecord(): Promise<{ voidBits: number; lastVoidAt: number } | null> {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const rec = (await Promise.race([
+      this.deps.chain.voidRecord?.(this.name).catch(() => null) ?? Promise.resolve(null),
+      new Promise<null>((r) => { t = setTimeout(() => r(null), 5_000); }),
+    ])) ?? null;
+    clearTimeout(t);
+    return rec;
+  }
+
+  /** When the record's cooloff ends (ms), or null when the stream is not at its limit. */
+  private cooloffUntil(rec: { voidBits: number; lastVoidAt: number } | null): number | null {
+    const limitReached = !!rec && popcount(rec.voidBits & ((1 << HOUSE_VOID_WINDOW) - 1)) >= HOUSE_VOID_CAP && rec.lastVoidAt > 0;
+    return limitReached ? rec!.lastVoidAt * 1000 + HOUSE_VOID_COOLOFF_MS : null;
   }
 
   /**
@@ -629,18 +745,32 @@ export abstract class HouseChannel<S> {
    */
   private async pauseOnVoidRate(): Promise<void> {
     const now = this.deps.clock.now();
-    // The read runs inside advance(): bounded, so a hung RPC can never stall the tick loop and the heartbeat behind it.
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const rec = (await Promise.race([
-      this.deps.chain.voidRecord?.(this.name).catch(() => null) ?? Promise.resolve(null),
-      new Promise<null>((r) => { t = setTimeout(() => r(null), 5_000); }),
-    ])) ?? null;
-    clearTimeout(t);
-    const limitReached = !!rec && popcount(rec.voidBits & ((1 << HOUSE_VOID_WINDOW) - 1)) >= HOUSE_VOID_CAP && rec.lastVoidAt > 0;
+    const rec = await this.readVoidRecord();
+    const until = this.cooloffUntil(rec);
     // At least a minute ahead: the chain's clock decides the cooloff, and a local clock a few seconds fast would otherwise reopen, get
     // refused again and void a window every few seconds until the cluster caught up.
-    this.pausedUntil = Math.max(limitReached ? rec!.lastVoidAt * 1000 + HOUSE_VOID_COOLOFF_MS : now + VOID_RATE_RETRY_MS, now + 60_000);
-    this.deps.log(`[${this.name}] opening paused: chain void limit (HouseVoidRate) until ${new Date(this.pausedUntil).toISOString()}`);
+    this.setPause(Math.max(until ?? now + VOID_RATE_RETRY_MS, now + 60_000), "chain void limit");
+    this.deps.log(`[${this.name}] opening paused: chain void limit (HouseVoidRate) until ${new Date(this.pausedUntil!).toISOString()}`);
+  }
+
+  /** Pause opening until `until`, and keep it across a restart (a restart during a cooloff must not open and void one more window). */
+  private setPause(until: number, reason: string): void {
+    this.pausedUntil = until;
+    this.pausedReason = reason;
+    try {
+      this.deps.store.writeJson(`pause/${this.name}.json`, { until, reason });
+    } catch {
+      // best effort: the pause itself holds in memory
+    }
+  }
+
+  private clearPause(): void {
+    this.pausedUntil = null;
+    try {
+      this.deps.store.delete(`pause/${this.name}.json`);
+    } catch {
+      // best effort
+    }
   }
 
   /** Graceful stop: no window opens from now on (see open()). */
@@ -742,6 +872,7 @@ export abstract class HouseChannel<S> {
     cur.trust = this.trustLabel();
     if (cur.trust !== "deterministic") cur.display.trust = cur.trust;
     this.phase = "watch";
+    this.warmingUp = false;
     this.prevEntropy = entropy;
     const call = this.deps.chain.callFor?.(this.name, cur.windowId);
     this.deps.emit({ type: "phase", channel: this.name, phase: "watch", windowId: cur.windowId, drandRound: cur.round, drandSignature: cur.beaconSig, startTick: run.startTick, at: Math.round(at), ...(call ? { call } : {}), ...(cur.trust !== "deterministic" ? { trust: cur.trust } : {}) });
@@ -790,16 +921,34 @@ export abstract class HouseChannel<S> {
       ...(this.deps.chain.callFor?.(this.name, cur.windowId) ? { call: this.deps.chain.callFor!(this.name, cur.windowId) } : {}),
     });
     if (outcome === "VOID") throw new Error("a played window cannot be void");
-    try {
-      await this.deps.chain.settle({ channel: this.name, windowId: cur.windowId, outcome, drandRound: cur.round!, verdictMsg, verdictSig, checkpointRoot: bundle.verdict.checkpointRoot, bundleUrl });
-    } catch (e) {
-      // RT-C-13: the bundle (with the secret) is already public; a settle that does not land is a logged fault, not a silent void.
-      this.fault("settle_failed", cur.windowId, at, e instanceof Error ? e.message : String(e));
-      throw e;
-    }
+    // The settle runs on the chain lane, not in the tick loop. Its marker stays on disk until it lands: a restart before that runs it again.
+    const pending: SettlePending = { v: 1, at: Math.round(this.deps.clock.now()), windowId: cur.windowId, outcome, drandRound: cur.round!, verdictMsg: bytesToHex(verdictMsg), verdictSig: bytesToHex(verdictSig), checkpointRoot: bundle.verdict.checkpointRoot, bundleUrl };
+    this.deps.store.writeJson(`settle-pending/${this.name}/${cur.windowId}.json`, pending);
+    this.sendSettle(pending, at);
     this.cur = null;
     this.afterVerdict(cur);
     this.commit();
+  }
+
+  /** Hands a pending settle to the chain adapter; the marker goes when it lands, a failure is a logged fault (RT-C-13) and the marker stays. */
+  private sendSettle(p: SettlePending, at: number): void {
+    const args: SettleArgs = { channel: this.name, windowId: p.windowId, outcome: p.outcome, drandRound: p.drandRound, verdictMsg: hexToBytes(p.verdictMsg), verdictSig: hexToBytes(p.verdictSig), checkpointRoot: p.checkpointRoot, bundleUrl: p.bundleUrl };
+    let res: Promise<void>;
+    try {
+      res = Promise.resolve(this.deps.chain.settle(args));
+    } catch (e) {
+      res = Promise.reject(e);
+    }
+    void res.then(
+      () => {
+        try {
+          this.deps.store.delete(`settle-pending/${this.name}/${p.windowId}.json`);
+        } catch {
+          // best effort
+        }
+      },
+      (e: unknown) => this.fault("settle_failed", p.windowId, at, e instanceof Error ? e.message : String(e)),
+    );
   }
 
   /** The on-chain call of a window, when the chain adapter knows it: the Hilo pack seed names it so a verifier can pin the seed round to it. */
@@ -928,6 +1077,35 @@ export abstract class HouseChannel<S> {
       this.recent = save.recent ?? [];
       this.lastBeacon = save.lastBeacon ?? null;
     }
+    // A pause that was on when the process died still holds (a restart during a cooloff would otherwise open one more window and void it).
+    try {
+      const pause = this.deps.store.readJson<{ until: number; reason: string } | null>(`pause/${this.name}.json`);
+      if (pause && typeof pause.until === "number" && pause.until > this.deps.clock.now()) {
+        this.pausedUntil = pause.until;
+        this.pausedReason = typeof pause.reason === "string" ? pause.reason : "chain void limit";
+      } else if (pause) this.clearPause();
+    } catch {
+      // an unreadable pause file is no pause
+    }
+    // Windows that played to a verdict but whose settle had not landed when the process died: run the settle again (idempotent on chain).
+    for (const f of this.deps.store.list(`settle-pending/${this.name}`)) {
+      const rel = `settle-pending/${this.name}/${f}`;
+      try {
+        const p = this.deps.store.readJson<SettlePending | null>(rel);
+        if (!p) {
+          this.deps.store.delete(rel);
+          continue;
+        }
+        if (this.deps.clock.now() - p.at > SETTLE_PENDING_MAX_AGE_MS) {
+          this.deps.store.delete(rel);
+          continue;
+        }
+        this.deps.log(`[${this.name}] settle #${p.windowId} had not landed before the restart: sending it again`);
+        this.sendSettle(p, this.deps.clock.now());
+      } catch (e) {
+        this.deps.log(`[${this.name}] pending settle ${f} unreadable: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     if (inflight) {
       this.nextWindowId = Math.max(this.nextWindowId, inflight.windowId + 1);
       const reason = "house runner restarted during the window";
@@ -974,7 +1152,8 @@ export abstract class HouseChannel<S> {
       voidRate: this.voidRate(this.deps.clock.now()),
       trust: { current: this.cur?.trust ?? this.trustLabel(), played: { ...this.trustCounts } },
       draining: this.draining,
-      paused: this.pausedUntil !== null ? { reason: "chain void limit", until: this.pausedUntil } : null,
+      paused: this.pausedUntil !== null ? { reason: this.pausedReason, until: this.pausedUntil } : this.blocked ? { reason: this.blocked, until: null } : this.waitingForViewers ? { reason: "waiting for viewers", until: null } : null,
+      warmingUp: this.warmingUp && this.pausedUntil === null && !this.blocked,
       ...this.statusExtra(),
       fatal: this.fatal?.message ?? null,
     };

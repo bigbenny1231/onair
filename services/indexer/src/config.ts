@@ -19,6 +19,9 @@ export interface IndexerConfig {
   /** INDEXER_FOLLOWS_PUBLIC=true: GET /v1/follows/:wallet and the follows:<wallet> topic are public again (default: private, read with a session token). */
   followsPublic: boolean;
   followSessionTtlS: number;
+  /** Per-address, per-minute budgets of the public read routes (INDEXER_RL_SCAN / _BOARD / _EVENTS / _READS) and of POST /v1/creator-meta (INDEXER_RL_CREATOR_META). */
+  limits: { scan: number; board: number; events: number; reads: number };
+  creatorMetaPerMin: number;
 }
 
 /** ws(s) URL next to an http(s) RPC URL; solana-test-validator serves websockets on port + 1. */
@@ -28,6 +31,11 @@ export function defaultWsUrl(rpcUrl: string): string {
   if (u.port) u.port = String(Number(u.port) + 1);
   return u.toString();
 }
+
+const posInt = (v: string | undefined, d: number): number => {
+  const x = Number(v);
+  return v && Number.isFinite(x) && x >= 1 ? Math.floor(x) : d;
+};
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig {
   const need = (k: string) => {
@@ -57,6 +65,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): IndexerConfig 
     trustProxy: env.INDEXER_TRUST_PROXY !== "false",
     followsPublic: env.INDEXER_FOLLOWS_PUBLIC === "true",
     followSessionTtlS: Number(env.INDEXER_FOLLOW_SESSION_TTL_S ?? 7200) || 7200,
+    limits: { scan: posInt(env.INDEXER_RL_SCAN, 1200), board: posInt(env.INDEXER_RL_BOARD, 300), events: posInt(env.INDEXER_RL_EVENTS, 600), reads: posInt(env.INDEXER_RL_READS, 3000) },
+    creatorMetaPerMin: posInt(env.INDEXER_RL_CREATOR_META, 600),
   };
 }
 

@@ -86,11 +86,11 @@ const get = async (p: string) => {
 };
 
 describe("indexer API: catalog, questions, badges", () => {
-  it("maps app ids to accounts per mode; unnamed accounts are left out", async () => {
+  it("maps app ids to accounts per mode; an unnamed stream is listed under its own address, an unnamed coin under its on-chain symbol", async () => {
     const { status, body } = await get("/v1/catalog");
     expect(status).toBe(200);
     expect(body).toEqual({
-      streams: [{ id: "botball", play: STREAM_PLAY, real: STREAM_REAL }],
+      streams: [{ id: "botball", play: STREAM_PLAY, real: STREAM_REAL }, { id: A("U"), play: A("U") }],
       markets: [{ id: "s8", play: LINK }],
       perps: [{ sym: "BOTS-SWEEP", real: PERP }],
       coins: [{ sym: "BOTS", play: MINT }],

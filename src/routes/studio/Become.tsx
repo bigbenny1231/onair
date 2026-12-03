@@ -57,6 +57,7 @@ export function Become() {
   const [look, setLook] = useState<number | "generated" | "photo">("generated");
   const [photo, setPhoto] = useState<string>();
   const [tried, setTried] = useState(false);
+  const [eligNote, setEligNote] = useState("");
 
   const avatar = look === "generated" ? undefined : look === "photo" ? photo : swatchUrl(SWATCHES[look]!);
   const input: ProfileInput = { name: name.trim(), handle: handle.trim(), kind, avatar };
@@ -68,11 +69,14 @@ export function Become() {
     try { await api.wallet.connect?.(); } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
   };
   const checkEligibility = async () => {
-    setChecking(true); setElig([]);
+    setChecking(true); setElig([]); setEligNote("");
     try {
       const it = api.wallet.checkEligibility();
       const rows: { step: string; ok: boolean }[] = [];
-      for (;;) { const r = await it.next(); if (r.done) break; rows.push(r.value); setElig([...rows]); }
+      let pass = false;
+      for (;;) { const r = await it.next(); if (r.done) { pass = r.value; break; } rows.push(r.value); setElig([...rows]); }
+      // A result is always shown: the steps above, and in words what they mean (Play creators need no pass).
+      setEligNote(pass ? "This wallet has an eligibility pass." : "No eligibility pass on this wallet. Play mode doesn't need one.");
     } catch (e) { toast({ title: (e as Error).message, tone: "no" }); }
     setChecking(false);
   };
@@ -117,6 +121,7 @@ export function Become() {
                 </div>
                 {!w.eligible && <Button variant="secondary" size="md" className="w-full" disabled={checking} onClick={checkEligibility}>{checking ? "Checking…" : "Check eligibility"}</Button>}
                 {elig.length > 0 && <StepRows steps={elig.map((x) => x.step)} done={leadingOk} />}
+                {eligNote && !checking && <p role="status" className="text-[13px] leading-relaxed text-fg-3">{eligNote}</p>}
               </div>
             )}
           </div>
