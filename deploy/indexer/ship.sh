@@ -29,7 +29,7 @@ HOUSE_AUTHORITY=$(jq -r '.house' devnet/bootstrap.json)
 
 # Only what the box builds and runs: the compose files and Caddy, the build contexts of the services it starts (the house runner and
 # the relay build from the repository root with packages/house-sim and apps/bridge), and the public devnet addresses.
-git archive --format=tar HEAD deploy services/indexer services/house-runner services/relay services/agents services/ai-gateway \
+git archive --format=tar HEAD deploy services/indexer services/house-runner services/relay services/agents services/ai-gateway services/proof-worker \
   packages/house-sim apps/bridge devnet/bootstrap.json devnet/pubkeys.json \
   | ssh_ 'rm -rf /opt/onair/app.new && mkdir -p /opt/onair/app.new && tar -x -C /opt/onair/app.new'
 
