@@ -11,8 +11,8 @@ import { DEFAULT_RETRY, postWithRetry, type RetryPolicy } from "./poster.js";
 import type { CapturedFrame, FrameSource } from "./sources/types.js";
 import type { BlobStore, CallRecord, CallStore, FrameRef } from "./store.js";
 
-/** Plan decision 4: open 12 s, then a 30 s watch window. */
-export const OPEN_MS = 12_000;
+/** Plan decision 4: open 20 s, then a 30 s watch window. */
+export const OPEN_MS = 20_000;
 export const WATCH_MS = 30_000;
 /** Plan: "LiveKit egress keeps the last 12 s for Verify clip". */
 export const CLIP_SECONDS = 12;
@@ -32,7 +32,7 @@ export interface CallSpec {
   /** The call's subject pubkey (base58). */
   callId: string;
   streamId: string;
-  /** Unix ms. lockAt defaults to openAt + 12 s, watchEndsAt to lockAt + 30 s. */
+  /** Unix ms. lockAt defaults to openAt + 20 s, watchEndsAt to lockAt + 30 s. */
   openAt: number;
   lockAt?: number;
   watchEndsAt?: number;

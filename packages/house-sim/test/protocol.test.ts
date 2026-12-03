@@ -54,17 +54,17 @@ describe("drand", () => {
 });
 
 describe("window timing", () => {
-  it("open 12 s, watch 30 s, verdict 4 s; 16 checkpoints every 2 s", () => {
-    expect(OPEN_MS).toBe(12_000);
+  it("open 20 s, watch 30 s, verdict 4 s; 16 checkpoints every 2 s", () => {
+    expect(OPEN_MS).toBe(20_000);
     expect(WATCH_MS).toBe(30_000);
     expect(VERDICT_MS).toBe(4_000);
     expect(WATCH_TICKS.botball).toBe(1800);
     expect(WATCH_TICKS["engine-room"]).toBe(30);
     expect(checkpointOffsets("botball")).toEqual(Array.from({ length: 16 }, (_, i) => i * 120));
     expect(checkpointOffsets("engine-room")).toEqual(Array.from({ length: 16 }, (_, i) => i * 2));
-    // Full cycle with the beacon wait: 48 to 51 s.
-    expect(OPEN_MS + BEACON_MIN_DELAY_MS + WATCH_MS + VERDICT_MS).toBe(48_000);
-    expect(OPEN_MS + BEACON_MAX_DELAY_MS + WATCH_MS + VERDICT_MS).toBe(51_000);
+    // Full cycle with the beacon wait: 56 to 59 s.
+    expect(OPEN_MS + BEACON_MIN_DELAY_MS + WATCH_MS + VERDICT_MS).toBe(56_000);
+    expect(OPEN_MS + BEACON_MAX_DELAY_MS + WATCH_MS + VERDICT_MS).toBe(59_000);
   });
 });
 

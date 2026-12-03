@@ -48,7 +48,7 @@ export function HostConsole() {
               {canSettle && <Button size="md" variant="secondary" disabled={busy !== null} onClick={() => act(`s${i}`, async () => { await api.shows.settle!(i); toast({ title: `Question ${i + 1} settled`, tone: "yes" }); })}>{busy === `s${i}` ? "Settling…" : "Settle"}</Button>}
               {s.answer ? <Chip tone={s.ok ? (s.answer === "YES" ? "yes" : "no") : "warn"}>{s.ok ? <><Icon name="check" size={12} />{s.answer} · hash matches</> : "Hash mismatch"}</Chip>
                 : s.callId ? <Button size="md" variant="primary" disabled={busy !== null} onClick={() => act(i, async () => { const r = await api.shows.reveal(i); setState((x) => ({ ...x, [i]: { ...s, ok: r.ok, answer: r.question.answer } })); toast({ title: r.ok ? `Revealed: ${r.question.answer}` : "Reveal rejected", body: r.ok ? "Answer and salt match the committed hash" : "The answer doesn't match its hash", tone: r.ok ? "yes" : "no" }); })}>{busy === i ? "Revealing…" : "Reveal"}</Button>
-                : <Button size="md" variant="secondary" disabled={busy !== null} onClick={() => act(i, async () => { const r = await api.shows.open(i); setState((x) => ({ ...x, [i]: { callId: r.callId } })); toast({ title: `Question ${i + 1} is live`, body: "Calls open for 12 s", tone: "tally" }); })}><Icon name="live" size={14} />Open</Button>}
+                : <Button size="md" variant="secondary" disabled={busy !== null} onClick={() => act(i, async () => { const r = await api.shows.open(i); setState((x) => ({ ...x, [i]: { callId: r.callId } })); toast({ title: `Question ${i + 1} is live`, body: "Calls open for 20 s", tone: "tally" }); })}><Icon name="live" size={14} />Open</Button>}
             </div>
           );
         })}

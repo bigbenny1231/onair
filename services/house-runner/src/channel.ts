@@ -1,7 +1,7 @@
 /**
  * One house channel: a fixed-tick sim plus the call cycle around it.
  *
- *   open (12 s)    question drawn, window secret sealed, signed open sent to the chain adapter
+ *   open (20 s)    question drawn, window secret sealed, signed open sent to the chain adapter
  *   lock           drand round fixed (first round 2 s or more after lock), inputs recorded
  *   beacon (2-5 s) round fetched at its time and BLS-verified; void after 10 s without it
  *   watch (30 s)   the window plays from its snapshot with entropy = sha256(sig || secret)
@@ -353,7 +353,7 @@ export abstract class HouseChannel<S> {
   }
 
   /**
-   * How long open_call may take before the window is skipped: the committed open timeout less the betting phase (OPEN_TIMEOUT_MS=30000
+   * How long open_call may take before the window is skipped: the committed open timeout less the betting phase (OPEN_TIMEOUT_MS=38000
    * gives a slow shared RPC 18 s), so a call that confirms in time also passes the lock_at bound in finishOpen. Default 10 s.
    */
   private openCallTimeoutMs(): number {

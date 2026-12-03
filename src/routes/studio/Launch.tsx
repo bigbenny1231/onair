@@ -159,7 +159,7 @@ export function Launch() {
           </div>
           <div className="p-4"><div className="text-[16px] font-semibold">{shown || "Your question"}</div><div className="mt-3 flex h-1.5 gap-1"><span className="flex-1 rounded-full bg-yes" /><span className="flex-1 rounded-full bg-no" /></div><div className="mt-3 grid grid-cols-2 gap-2"><span className="num grid h-10 place-items-center rounded-[11px] bg-yes text-[14px] font-semibold text-ink-0">Yes 50¢</span><span className="num grid h-10 place-items-center rounded-[11px] bg-no text-[14px] font-semibold text-white">No 50¢</span></div></div>
         </div>
-        <p className="mt-3 flex items-start gap-1.5 text-[12px] text-fg-3"><Icon name="spark" size={13} className="mt-px shrink-0" />Calls open for 12 s, lock, then the next 30 seconds decide it. Quorum Sentinel seeds both sides.</p>
+        <p className="mt-3 flex items-start gap-1.5 text-[12px] text-fg-3"><Icon name="spark" size={13} className="mt-px shrink-0" />Calls open for 20 s, lock, then the next 30 seconds decide it. Quorum Sentinel seeds both sides.</p>
       </div>
     </div>
   );

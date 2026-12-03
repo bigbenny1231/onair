@@ -15,8 +15,8 @@ pub const PROTOCOL_FEE_BPS: u64 = 70;
 pub const HOLDER_FEE_BPS: u64 = 30;
 pub const RESOLVER_FEE_BPS: u64 = 20;
 
-/// Call windows (decision 4): open 12 s, then a 30 s watch window.
-pub const OPEN_SECS: i64 = 12;
+/// Call windows (decision 4): open 20 s (long enough to call on a phone once the question shows), then a 30 s watch window.
+pub const OPEN_SECS: i64 = 20;
 pub const WATCH_SECS: i64 = 30;
 /// House calls with no reveal this long after the watch window ends void and refund.
 pub const REVEAL_GRACE_SECS: i64 = 60;

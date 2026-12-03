@@ -1,5 +1,8 @@
 /** Window timing for house channels (decisions 4 and 17). All values in milliseconds. */
-export const OPEN_MS = 12_000;
+/** Betting phase: 20 s, so a caller on a phone still has well over 15 s after the question appears. */
+export const OPEN_MS = 20_000;
+/** Betting phases older committed configs used (windows opened under them still verify). */
+export const PAST_OPEN_MS: readonly number[] = [12_000];
 export const WATCH_MS = 30_000;
 /** Verdict and settlement time before the next call opens. */
 export const VERDICT_MS = 4_000;

@@ -64,7 +64,7 @@ const ui = (mode: Mode, base: bigint) => fromBase(mode, base);
 const sol = (mode: Mode, base: bigint) => toSolEq(mode, base);
 /** Placeholder texts the indexer serves when nobody published a question's text. */
 /** Shown when no source gives a text that hashes to the call's on-chain question hash. */
-export const UNVERIFIED = "Unverified question";
+export const UNVERIFIED = "Checking the question…";
 const defaultQuestion = (q?: string | null) => !q || /^Call #\d+$/.test(q) || q === "Survives the next rung?";
 
 /** Background reads must never surface as unhandled rejections (RPC down, account missing). */

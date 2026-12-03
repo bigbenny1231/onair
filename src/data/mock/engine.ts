@@ -1,5 +1,5 @@
 /**
- * Live engine: every stream's rolling sequence of 30-second calls (open 12 s → lock → 30 s watch → verdict about 4 s),
+ * Live engine: every stream's rolling sequence of 30-second calls (open 20 s → lock → 30 s watch → verdict about 4 s),
  * pool flow, rides and chat. Outcomes come only from the call's own state: house channels settle from their window sim
  * (seed fixed at lock from the call id and the drand round), game shows from the committed pack, and creator streams
  * from the moment itself, fixed when the window starts. Nobody's position changes an outcome.

@@ -38,26 +38,26 @@ describe("call windows", () => {
     const callId = await subject("w1");
     worker.startStream({ streamId: "s1", source: { kind: "url", url: "rtmp://x/live/s1" } });
     const rec = worker.openCall({ callId, streamId: "s1", openAt: T });
-    expect([rec.lockAt - T, rec.watchEndsAt - T]).toEqual([12_000, 42_000]);
+    expect([rec.lockAt - T, rec.watchEndsAt - T]).toEqual([20_000, 50_000]);
     const src = sources.get("s1")!;
     const jpegs: Uint8Array[] = [];
     src.push({ ts: T - 2000, jpeg: fakeJpeg("before") }); // outside
-    for (let t = 0; t <= 42_000; t += 2000) {
+    for (let t = 0; t <= 50_000; t += 2000) {
       const j = fakeJpeg(`f${t}`);
       jpegs.push(j);
       src.push({ ts: T + t, jpeg: j });
     }
-    src.push({ ts: T + 44_000, jpeg: fakeJpeg("after") }); // outside
-    await until(() => worker.streamInfo("s1")!.frames === 24);
+    src.push({ ts: T + 52_000, jpeg: fakeJpeg("after") }); // outside
+    await until(() => worker.streamInfo("s1")!.frames === 28);
 
     const closed = await worker.closeCall(callId);
     expect(closed.status).toBe("posted");
-    expect(closed.frames.length).toBe(22);
+    expect(closed.frames.length).toBe(26);
     const want = toHex(merkleRoot(jpegs.map(leafHash)));
     expect(closed.root).toBe(want);
-    expect([closed.firstTs, closed.lastTs]).toEqual([Math.floor(T / 1000), Math.floor((T + 42_000) / 1000)]);
+    expect([closed.firstTs, closed.lastTs]).toEqual([Math.floor(T / 1000), Math.floor((T + 50_000) / 1000)]);
     const posted = (chain as LoggingChainAdapter).committed.get(callId)!;
-    expect(posted).toMatchObject({ root: want, frameCount: 22, firstTs: closed.firstTs, lastTs: closed.lastTs });
+    expect(posted).toMatchObject({ root: want, frameCount: 26, firstTs: closed.firstTs, lastTs: closed.lastTs });
 
     // Stored bytes are exactly what was hashed; a proof ties them to the root.
     for (const [i, f] of closed.frames.entries()) {

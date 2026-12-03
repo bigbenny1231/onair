@@ -358,7 +358,7 @@ export const services: Services = {
     async open(i) {
       if (!pack) throw new Error("Commit a pack first"); await latency();
       const callId = `#${49000 + i}`; const t = Date.now();
-      hostCalls[i] = { callId, status: "open", yes: 0, no: 0, lockAt: t + 12_000, watchEndsAt: t + 42_000 }; showEm.emit();
+      hostCalls[i] = { callId, status: "open", yes: 0, no: 0, lockAt: t + 20_000, watchEndsAt: t + 50_000 }; showEm.emit();
       return { callId, hash: pack.questions[i].hash! };
     },
     async reveal(i) {

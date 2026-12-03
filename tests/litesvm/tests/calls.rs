@@ -46,16 +46,16 @@ fn phases_and_timing() {
     let c = env.call(&call);
     assert_eq!(c.phase, phase::OPEN);
     assert_eq!(c.opened_at, t0);
-    assert_eq!(c.lock_at, t0 + 12);
-    assert_eq!(c.watch_starts_at, t0 + 12);
-    assert_eq!(c.watch_ends_at, t0 + 42);
+    assert_eq!(c.lock_at, t0 + 20);
+    assert_eq!(c.watch_starts_at, t0 + 20);
+    assert_eq!(c.watch_ends_at, t0 + 50);
     assert_eq!(env.stream(&stream).next_call, 1);
 
     ok(env.place(&u, &call, YES, 10 * UNIT));
     // lock is too early before lock_at
     assert_err(env.lock(&call), E::TooEarly);
-    env.warp(11);
-    ok(env.place(&u, &call, NO, 5 * UNIT)); // 11 s in, still open
+    env.warp(19);
+    ok(env.place(&u, &call, NO, 5 * UNIT)); // 19 s in, still open
     env.warp(1);
     // at lock_at: no more calls, even before lock_call runs
     assert_err(env.place(&u, &call, YES, UNIT), E::CallLocked);
@@ -94,7 +94,7 @@ fn house_lock_records_drand_round() {
     let args = env.args(&stream);
     let call = env.open(&house, &stream, args);
     let lock_at = env.call(&call).lock_at;
-    env.warp(15); // lock_call runs late; the round still keys off lock_at
+    env.warp(23); // lock_call runs late; the round still keys off lock_at
     ok(env.lock(&call));
     let c = env.call(&call);
     let round = m::drand_watch_round(lock_at).unwrap();
@@ -146,7 +146,7 @@ fn payouts_and_fee_split_exact() {
     assert_eq!((c.yes_pool, c.no_pool), (yes, no));
     assert_eq!(c.exposure, yes + no);
 
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     env.warp(30);
     env.set_verdict(&call, outcome::NO, status::FINAL, 0);
@@ -303,7 +303,7 @@ fn void_paths() {
     let call = env.open(&creator, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 50 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     assert_err(env.settle(&call), E::VerdictNotReady);
     env.set_time(env.call(&call).watch_ends_at); // wave 1g: creator-call verdicts wait for the watch end
@@ -323,7 +323,7 @@ fn void_paths() {
     let call2 = env.open(&creator, &stream, args);
     ok(env.place(&y, &call2, YES, 10 * UNIT));
     ok(env.place(&n, &call2, NO, 10 * UNIT));
-    env.warp(42);
+    env.warp(50);
     ok(env.lock(&call2));
     assert_err(env.settle(&call2), E::VerdictNotReady);
     // a stranger cannot void before the stale deadline; neither the creator nor the keeper can void after lock
@@ -346,7 +346,7 @@ fn void_paths() {
     let args = env.args(&stream);
     let call4 = env.open(&creator, &stream, args);
     ok(env.place(&y, &call4, YES, 10 * UNIT));
-    env.warp(42);
+    env.warp(50);
     ok(env.lock(&call4));
     env.set_verdict(&call4, outcome::NO, status::PROVISIONAL, 0);
     let meta = ok(env.settle(&call4));
@@ -368,7 +368,7 @@ fn house_no_reveal_voids() {
     let args = env.args(&stream);
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.reveal_deadline);
@@ -407,7 +407,7 @@ fn sentinel_seed_draw_and_repay() {
 
     ok(env.place(&y, &call, YES, 800 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -434,7 +434,7 @@ fn sentinel_seed_draw_and_repay() {
     // seeds alone (no callers) void instead of paying a fee to the vault
     let (r, call3) = env.try_open(&keeper, &stream, args);
     ok(r);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call3));
     let c = env.call(&call3);
     env.set_time(c.watch_ends_at);
@@ -698,7 +698,7 @@ fn compute_units_hot_paths() {
     }
     report.push(("place_call again", m.compute_units_consumed));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     report.push(("lock_call", ok(env.lock(&call)).compute_units_consumed));
     env.warp(30);
     env.set_verdict(&call, outcome::YES, status::PROVISIONAL, 0);
@@ -861,7 +861,7 @@ fn settle_rejects_other_creators_verdict_and_house_grade_f() {
     let call = env.open(&creator, &stream, args);
     ok(env.place(&y, &call, YES, 10 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     env.warp(30);
 
@@ -897,7 +897,7 @@ fn settle_rejects_other_creators_verdict_and_house_grade_f() {
         onair_proof::instruction::CommitQuestions { subject: call2, kind: commit_kind::QUESTION, hash },
     );
     h::ok(h::send(&mut env.svm, &[commit], &payer, &[&feed]));
-    env.warp(42);
+    env.warp(50);
     ok(env.lock(&call2));
     let reveal = h::ix(
         onair_proof::ID,
@@ -934,7 +934,7 @@ fn settle_rejects_other_creators_verdict_and_house_grade_f() {
     let hcall = env.open(&house, &hstream, args);
     ok(env.place(&y, &hcall, YES, 10 * UNIT));
     ok(env.place(&n, &hcall, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&hcall));
     let c = env.call(&hcall);
     env.set_time(c.watch_ends_at);
@@ -979,7 +979,7 @@ fn house_call_disputed_before_settle_never_voids() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -1027,7 +1027,7 @@ fn settle_feed_and_settle_call_in_one_transaction() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 20 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -1060,7 +1060,7 @@ fn house_settle_without_window_account_is_refused_not_voided() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -1111,7 +1111,7 @@ fn wrong_mode_verdict_is_refused_at_write_and_voids_only_once_final() {
     assert_eq!(&raw[so..so + 32], stream.as_ref());
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -1170,7 +1170,7 @@ fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_voids() {
     let call = env.open(&creator, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);
@@ -1197,7 +1197,7 @@ fn unheard_dispute_and_unreviewed_verdict_lapse_so_the_call_voids() {
     let call2 = env.open(&creator, &stream, args);
     ok(env.place(&y, &call2, YES, 10 * UNIT));
     ok(env.place(&n, &call2, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call2));
     let c2 = env.call(&call2);
     env.set_time(c2.watch_ends_at);
@@ -1251,7 +1251,7 @@ fn verdict_before_the_call_exists_or_locks_is_refused_and_an_early_one_voids() {
     env.svm.set_account(call, saved).unwrap();
     let v: onair_proof::Verdict = env.get(&env.vpda(&call));
     assert!(v.settled_at < env.call(&call).lock_at);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at);

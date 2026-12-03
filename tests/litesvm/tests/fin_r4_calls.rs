@@ -36,7 +36,7 @@ fn house_call(env: &mut Env, seed: u64, stakes: &[(u8, u64)]) -> (Keypair, solan
         ok(env.place(&u, &call, *side, *pts * UNIT));
         users.push(u);
     }
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);

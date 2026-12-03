@@ -329,7 +329,7 @@ function ProofBand() {
         <SectionHead n="06" kicker="Proof of Moment" title={<>Every call, proven <span className="text-yes">on chain.</span></>} sub="Frames or game state hashed every two seconds, then checked by a signed feed, a sealed answer, a replay or two vision models. Then you're paid." />
         <div className="mt-10 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
           {[
-            { l: "Call window", v: "30s", s: "open 12 s, then lock" },
+            { l: "Call window", v: "30s", s: "open 20 s, then lock" },
             { l: "Proof grades", v: "4", s: "feed · commit · replay · model" },
             { l: "Hash cadence", v: "2s", s: "frames or game state" },
             { l: "Dispute window", v: "10 min", s: "bond-backed" },

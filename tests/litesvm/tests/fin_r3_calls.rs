@@ -39,7 +39,7 @@ fn house_call(env: &mut Env, seed: u64, stakes: &[(u8, u64)]) -> (Keypair, solan
         ok(env.place(&u, &call, *side, *pts * UNIT));
         users.push(u);
     }
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -139,7 +139,7 @@ fn early_overturn(env: &mut Env) -> (solana_pubkey::Pubkey, Keypair, Keypair) {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);

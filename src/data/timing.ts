@@ -1,5 +1,5 @@
 /**
- * Call timing (decision 4): open 12 s, lock, a 30-second watch window, about 4 s for the verdict.
+ * Call timing (decision 4): open 20 s, lock, a 30-second watch window, about 4 s for the verdict.
  * House channels start the window 2 to 5 s after lock, when the drand round lands (decision 17).
  * `?call=N` shortens the watch window for recordings (works before or after the hash route).
  */
@@ -9,7 +9,7 @@ const qp = (() => {
   if (h) new URLSearchParams(h).forEach((v, k) => p.set(k, v));
   return p;
 })();
-export const OPEN_MS = 12_000;
+export const OPEN_MS = 20_000;
 export const WATCH_MS = (Number(qp.get("call")) || 30) * 1000;
 /** Creator streams: the window starts as soon as the lock lands. */
 export const LOCK_MS = 800;

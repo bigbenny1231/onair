@@ -34,7 +34,7 @@ import { datasetRootHex, derivePack, hiloPackId, HILO_DATASET_PART } from "./hil
 import { HEADLINE_MODEL_PART, headlineModelIdsFromParts, parseHeadlineModelPart, type RederiveFn } from "./headline-model.ts";
 import { SAMPLE_FACT_SETS } from "./hilo/facts.ts";
 import { BOTBALL_QUESTIONS, ENGINE_QUESTIONS, findQuestion, tableHash } from "./questions.ts";
-import { BEACON_MAX_DELAY_MS, CHECKPOINT_MS, checkpointOffsets, clockPartKey, OPEN_MS, parseClockPart, START_GRACE_MS, VERDICT_MS, WATCH_MS, startTickFor, tickAtMs, ticksFor, type ChannelName } from "./timing.ts";
+import { BEACON_MAX_DELAY_MS, CHECKPOINT_MS, checkpointOffsets, clockPartKey, OPEN_MS, PAST_OPEN_MS, parseClockPart, START_GRACE_MS, VERDICT_MS, WATCH_MS, startTickFor, tickAtMs, ticksFor, type ChannelName } from "./timing.ts";
 import { BotballWindow, EngineWindow, HiloWindow, hiloStateHash, type WindowRun } from "./window.ts";
 
 export interface VerifyOptions {
@@ -535,7 +535,7 @@ function timingMatches(v: string | undefined): boolean {
   if (v === undefined) return false;
   try {
     const t = JSON.parse(v) as Record<string, unknown>;
-    return t.OPEN_MS === OPEN_MS && t.WATCH_MS === WATCH_MS && t.VERDICT_MS === VERDICT_MS && t.CHECKPOINT_MS === CHECKPOINT_MS;
+    return (t.OPEN_MS === OPEN_MS || PAST_OPEN_MS.includes(t.OPEN_MS as number)) && t.WATCH_MS === WATCH_MS && t.VERDICT_MS === VERDICT_MS && t.CHECKPOINT_MS === CHECKPOINT_MS;
   } catch {
     return false;
   }

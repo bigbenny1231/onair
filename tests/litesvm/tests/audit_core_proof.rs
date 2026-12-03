@@ -28,7 +28,7 @@ fn call_with_f_verdict(env: &mut CallsEnv, out: u8) -> (Keypair, Pubkey) {
     let (a, b) = (env.user(5_000), env.user(5_000));
     ok(env.place(&a, &call, YES, 600 * UNIT));
     ok(env.place(&b, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     let t = c.watch_ends_at.max(c.lock_at) + 1;
@@ -96,7 +96,7 @@ fn proofcore2_commit_after_lock_cannot_become_grade_c() {
     let (a, b) = (env.user(1_000), env.user(1_000));
     ok(env.place(&a, &call, YES, 100 * UNIT));
     ok(env.place(&b, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     // The outcome is now public knowledge: move past the watch window, THEN commit and reveal.
@@ -469,7 +469,7 @@ fn proofcore2_commit_before_lock_still_reveals() {
     let (a, b) = (env.user(1_000), env.user(1_000));
     ok(env.place(&a, &call, YES, 100 * UNIT));
     ok(env.place(&b, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     env.set_time(c.watch_ends_at.max(c.lock_at) + 30);
@@ -490,7 +490,7 @@ fn proofcore2_commit_at_lock_time_is_refused_with_commit_too_late() {
     let (a, b) = (env.user(1_000), env.user(1_000));
     ok(env.place(&a, &call, YES, 100 * UNIT));
     ok(env.place(&b, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     let auth = kp(&creator);

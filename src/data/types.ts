@@ -36,7 +36,7 @@ export interface Stream {
 }
 
 /**
- * open: calls accepted (12 s) → closed: locked, waiting for the window to start (house channels wait for the drand round)
+ * open: calls accepted (20 s) → closed: locked, waiting for the window to start (house channels wait for the drand round)
  * → watch: the 30-second window plays → resolving: verdict (about 4 s) → resolved: paid, next call opens.
  */
 export type CallStatus = "open" | "closed" | "watch" | "resolving" | "resolved";

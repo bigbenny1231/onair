@@ -50,7 +50,7 @@ fn rta2_prefund_pda_squat_blocked() {
     assert_eq!(call, next_call);
     ok(env.place(&y, &call, YES, 600 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -115,7 +115,7 @@ fn rta4_ride_fuzz_conservation_blocked() {
                 }
             }
             env.check_conservation();
-            env.warp(12);
+            env.warp(20);
             ok(env.lock(&call));
             let cc = env.call(&call);
             env.set_time(cc.watch_ends_at);
@@ -222,7 +222,7 @@ fn rta6_shared_dispute_budget_blocked() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&a, &call, YES, 50 * UNIT));
     ok(env.place(&b, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -311,7 +311,7 @@ fn rta8_overturn_fuzz_budget_blocked() {
                 if env.place(u, &call, s, rng.range(1, 15) * UNIT + rng.range(0, 999)).is_ok() { staked.push(i); }
             }
         }
-        env.warp(12);
+        env.warp(20);
         ok(env.lock(&call));
         let cc = env.call(&call);
         env.set_time(cc.watch_ends_at);
@@ -414,7 +414,7 @@ fn rta1_disputer_ata_reowned_cannot_freeze_the_ruling() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 600 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -471,7 +471,7 @@ fn rta1b_lapse_path_with_reowned_ata_still_lapses() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 600 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -509,7 +509,7 @@ fn rta1c_accomplice_dispute_cannot_deny_the_ruling() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&sybil, &call, YES, 10 * UNIT));
     ok(env.place(&victim, &call, NO, 70 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -560,10 +560,10 @@ fn rta7_bond_is_not_reused_across_calls_inside_dispute_window() {
             refused += 1;
             let cr: onair_core::Creator = env.get(&p::creator(&auth));
             assert!(cr.exposure[0] <= 80 * UNIT, "the cap holds: exposure {}", cr.exposure[0]);
-            env.warp(12);
+            env.warp(20);
             continue;
         }
-        env.warp(12);
+        env.warp(20);
         ok(env.lock(&call));
         let cc = env.call(&call);
         env.set_time(cc.watch_ends_at);
@@ -618,7 +618,7 @@ fn rta3_verdict_stream_cannot_lock_resolver_exits_forever() {
         let (y, n) = (env.user(1000), env.user(1000));
         ok(env.place(&y, &call, YES, 10 * UNIT));
         ok(env.place(&n, &call, NO, 10 * UNIT));
-        env.warp(12);
+        env.warp(20);
         ok(env.lock(&call));
         let cc = env.call(&call);
         env.set_time(cc.watch_ends_at);
@@ -648,7 +648,7 @@ fn rta9_resolvers_cannot_leave_instantly_before_a_verdict() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 600 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     for r in &rs {
         let to = h::token_account(&mut env.svm, &p::pts_mint(), &r.pubkey(), 0);
