@@ -39,6 +39,7 @@ test("lays out each service's keys, mode 600, feed key as a 32-byte hex seed", (
     assert.deepEqual(JSON.parse(readFileSync(join(out, "house/house-keeper.json"), "utf8")), keys.keeper);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "keeper/keeper.json"), "utf8")), keys.keeper);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "settler/settler.json"), "utf8")), keys.settler);
+    assert.deepEqual(JSON.parse(readFileSync(join(out, "proof/payer.json"), "utf8")), keys.keeper);
     assert.deepEqual(JSON.parse(readFileSync(join(out, "agents/screening.json"), "utf8")), keys.screening);
     assert.equal(readFileSync(join(out, "house/house-feed.hex"), "utf8"), Buffer.from(keys.houseFeed.slice(0, 32)).toString("hex"));
     assert.equal(statSync(join(out, "house/house-feed.hex")).mode & 0o777, 0o600);

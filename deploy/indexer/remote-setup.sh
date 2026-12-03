@@ -5,7 +5,8 @@
 # Brings up the devnet part of deploy/docker-compose.yml that fits a 4 GB box, with deploy/indexer/compose.box.yml on top:
 #   always:            Caddy (TLS + the same route rules as the full stack), Postgres and the indexer, plus the house streams' labels
 #   with service keys: the house runner (opens and settles the house calls), the relay (live feed and chat for browsers),
-#                      the keeper (time-driven cranks) and the settler
+#                      the keeper (time-driven cranks), the settler and the proof worker (Studio: creator registration, bonds,
+#                      going live over RTMP on ports 1955-1962)
 #   with an AI key:    the AI gateway and the agents, serving only Studio coin screening (no Ollama, no vault or verdict feeder)
 #
 # Inputs (environment, set by the workflow):
@@ -18,6 +19,7 @@
 #   HOUSE_STREAMS       botball:<addr>,engine-room:<addr>,hilo:<addr> (devnet/bootstrap.json), needed for the house runner
 #   HOUSE_AUTHORITY     the house authority's address (devnet/bootstrap.json)
 #   HOUSE_CHAIN         solana (default) or logging (the rehearsal: throwaway keys, nothing sent to a cluster)
+#   ONAIR_CORE_PROGRAM_ID, ONAIR_CALLS_PROGRAM_ID, ONAIR_PROOF_PROGRAM_ID  for the proof worker (devnet/pubkeys.json)
 # The code is already unpacked in /opt/onair/app.new (git archive of the commit the workflow ran on). The service keys, when the
 # workflow sends them, are in /opt/onair/keys.new (laid out by deploy/indexer/stage-keys.mjs); they are kept in /opt/onair/keys,
 # outside the code directory, readable only by uid 1000 (the services' user).
@@ -60,6 +62,8 @@ ufw allow 22/tcp >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw allow 443/udp >/dev/null
+# The proof worker's Studio RTMP ingest (one port per live creator stream; each listener accepts only its signed stream key).
+ufw allow 1955:1962/tcp >/dev/null
 ufw show added | grep -q 'allow 22/tcp' || { echo "no SSH rule in ufw, not enabling it" >&2; exit 1; }
 ufw --force enable >/dev/null
 
@@ -87,11 +91,22 @@ if [ -d "$ROOT/keys.new" ]; then
   mkdir -p "$KEYS"
   cp -a "$ROOT/keys.new/." "$KEYS/"
   # Files no longer in the new set are removed.
-  (cd "$KEYS" && find . -type f | while read -r f; do [ -e "$ROOT/keys.new/$f" ] || rm -f "$f"; done)
+  # The proof worker's feed key (proof/feed.json) is made on the box and never leaves it: it is kept.
+  (cd "$KEYS" && find . -type f ! -path ./proof/feed.json | while read -r f; do [ -e "$ROOT/keys.new/$f" ] || rm -f "$f"; done)
   rm -rf "$ROOT/keys.new"
 fi
 if [ -d "$KEYS" ]; then
-  mkdir -p "$KEYS/gateway" "$KEYS/agents" "$KEYS/house" "$KEYS/keeper" "$KEYS/settler"
+  mkdir -p "$KEYS/gateway" "$KEYS/agents" "$KEYS/house" "$KEYS/keeper" "$KEYS/settler" "$KEYS/proof"
+  if [ ! -s "$KEYS/proof/feed.json" ]; then
+    # The proof worker's own feed key, made once here (creators register it on chain when they first bond, so it must stay
+    # the same across deploys). Written as a Solana keypair file: 32-byte seed then 32-byte public key.
+    pem=$(mktemp); openssl genpkey -algorithm ed25519 -out "$pem" 2>/dev/null
+    bytes=$( { openssl pkey -in "$pem" -outform DER | tail -c 32; openssl pkey -in "$pem" -pubout -outform DER | tail -c 32; } | od -An -v -tu1 | tr -s ' \n' ' ')
+    shred -u "$pem"
+    n=$(wc -w <<<"$bytes"); [ "$n" -eq 64 ] || { echo "could not make the proof feed key ($n bytes)" >&2; exit 1; }
+    printf '[%s]' "$(echo $bytes | tr ' ' ',')" > "$KEYS/proof/feed.json"
+    echo "proof worker feed key: made"
+  fi
   # The services run as uid 1000 (the node user in every image); nobody else on the box may read a key.
   chown -R 1000:1000 "$KEYS"
   find "$KEYS" -type d -exec chmod 700 {} +
@@ -103,7 +118,7 @@ fi
 rm -rf "$APP/deploy/keys"
 if [ -d "$KEYS" ]; then ln -s "$KEYS" "$APP/deploy/keys"; else mkdir -p "$APP/deploy/keys/gateway"; fi
 HAVE_HOUSE=0
-[ -s "$KEYS/house/house-keeper.json" ] && [ -s "$KEYS/house/house-feed.hex" ] && [ -s "$KEYS/keeper/keeper.json" ] && [ -s "$KEYS/settler/settler.json" ] \
+[ -s "$KEYS/house/house-keeper.json" ] && [ -s "$KEYS/house/house-feed.hex" ] && [ -s "$KEYS/keeper/keeper.json" ] && [ -s "$KEYS/settler/settler.json" ] && [ -s "$KEYS/proof/payer.json" ] \
   && [ -n "${HOUSE_STREAMS:-}" ] && [ -n "${HOUSE_AUTHORITY:-}" ] && HAVE_HOUSE=1
 ANTHROPIC=""
 [ -s "$KEYS/env/anthropic" ] && ANTHROPIC=$(tr -d '\r\n' < "$KEYS/env/anthropic")
@@ -112,7 +127,7 @@ HAVE_AI=0
 
 log "settings"
 # Every value below lands in deploy/.env unquoted: refuse a newline, a single quote, a backtick or a $ (compose would read it as more than one value).
-for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN; do
+for v in ONAIR_DOMAIN ACME_EMAIL SOLANA_RPC_URL SOLANA_WS_URL INDEXER_CORS_ORIGIN ONAIR_PROGRAM_IDS HOUSE_STREAMS HOUSE_AUTHORITY HOUSE_CHAIN ONAIR_CORE_PROGRAM_ID ONAIR_CALLS_PROGRAM_ID ONAIR_PROOF_PROGRAM_ID; do
   val=${!v:-}
   case "$val" in *$'\n'*|*'$'*|*\'*|*'`'*) echo "$v has a character deploy/.env cannot hold" >&2; exit 1;; esac
 done
@@ -161,6 +176,17 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   echo "ANTHROPIC_API_KEY=$ANTHROPIC"
   # The gateway's own monthly stop for the site's key (USD). Set a spend limit in the Anthropic console as well: that one is the hard stop.
   echo "GATEWAY_MONTHLY_CAP_USD=${GATEWAY_MONTHLY_CAP_USD:-5}"
+  # Proof worker: Studio routes on (wallet-signed, audience = its public URL, which the web build signs as VITE_PROOF_STUDIO_AUDIENCE),
+  # the keeper pays FrameRoot rent, creators stream to rtmp://<this box>:<1955-1962>/live.
+  echo "PROOF_CHAIN=${HOUSE_CHAIN:-solana}"
+  echo "PROOF_FEED_KEYPAIRS=/keys/feed.json"
+  echo "PROOF_PAYER_KEYPAIR=/keys/payer.json"
+  echo "PROOF_STUDIO=on"
+  echo "PROOF_STUDIO_AUDIENCE=https://$DOMAIN/proof"
+  echo "ONAIR_CORE_PROGRAM_ID=${ONAIR_CORE_PROGRAM_ID:-}"
+  echo "ONAIR_CALLS_PROGRAM_ID=${ONAIR_CALLS_PROGRAM_ID:-}"
+  echo "PROOF_STUDIO_RTMP_BIND=0.0.0.0"
+  echo "PROOF_STUDIO_RTMP_PUBLIC=rtmp://$IP:{port}/live"
 } > "$APP/deploy/.env"
 # The house runner and the relay build from the repository root: keep the settings and the keys out of that build context.
 printf 'deploy/.env\ndeploy/keys\ndeploy/keys/**\n' > "$APP/.dockerignore"
@@ -191,12 +217,14 @@ log "house stream labels"
 dc exec -T -e ONAIR_BOOTSTRAP_JSON="$(cat "$APP/devnet/bootstrap.json")" indexer node --input-type=module - < indexer/seed-meta.mjs
 
 if [ "$HAVE_HOUSE" = 1 ]; then
-  log "start house runner, relay, keeper, settler (chain: ${HOUSE_CHAIN:-solana})"
+  log "start house runner, relay, proof worker, keeper, settler (chain: ${HOUSE_CHAIN:-solana})"
   # --force-recreate: the services read their keys at start, so every deploy starts them with the keys it just installed.
   dc up -d --build --force-recreate --no-deps house-runner
   wait_healthy house-runner 36
   dc up -d --build --no-deps relay
   wait_healthy relay 36
+  dc up -d --build --force-recreate --no-deps proof-worker
+  wait_healthy proof-worker 36
   dc up -d --build --force-recreate --no-deps keeper settler
   sleep 30
   for s in keeper settler; do
@@ -205,8 +233,8 @@ if [ "$HAVE_HOUSE" = 1 ]; then
     [ "$st" = running ] && [ "$rc" = 0 ] || { dc logs --tail 60 "$s"; echo "$s is not running steadily ($st, $rc restarts)" >&2; exit 1; }
   done
 else
-  log "no service keys: house runner, relay, keeper and settler stay off"
-  dc rm -sf house-runner relay keeper settler >/dev/null 2>&1 || true
+  log "no service keys: house runner, relay, keeper, settler and proof worker stay off"
+  dc rm -sf house-runner relay keeper settler proof-worker >/dev/null 2>&1 || true
 fi
 
 if [ "$HAVE_AI" = 1 ] && [ "$HAVE_HOUSE" = 1 ]; then

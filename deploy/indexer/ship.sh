@@ -41,6 +41,11 @@ fi
 
 envs="ONAIR_PROGRAM_IDS=$(q "$ids")"
 envs="$envs HOUSE_STREAMS=$(q "$HOUSE_STREAMS") HOUSE_AUTHORITY=$(q "$HOUSE_AUTHORITY")"
+for pair in ONAIR_CORE_PROGRAM_ID:onair_core ONAIR_CALLS_PROGRAM_ID:onair_calls ONAIR_PROOF_PROGRAM_ID:onair_proof; do
+  id=$(jq -r --arg k "${pair#*:}" '.[$k]' <<<"$ids")
+  [[ "$id" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || { echo "devnet/pubkeys.json has no ${pair#*:}" >&2; exit 1; }
+  envs="$envs ${pair%%:*}=$id"
+done
 for v in ONAIR_DOMAIN ACME_EMAIL INDEXER_CORS_ORIGIN SOLANA_RPC_URL SOLANA_WS_URL HOUSE_CHAIN; do
   [ -n "${!v:-}" ] && envs="$envs $v=$(q "${!v}")"
 done

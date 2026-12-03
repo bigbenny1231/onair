@@ -78,14 +78,14 @@ jobs:
           set -euo pipefail
           umask 077
           K="$RUNNER_TEMP/boxkeys"
-          mkdir -p "$K/house" "$K/keeper" "$K/settler" "$K/agents" "$K/gateway" "$K/env"
+          mkdir -p "$K/house" "$K/keeper" "$K/settler" "$K/agents" "$K/gateway" "$K/env" "$K/proof"
           node -e '
             const { generateKeyPairSync } = require("node:crypto"); const fs = require("node:fs");
             const kp = () => { const { privateKey, publicKey } = generateKeyPairSync("ed25519");
               const d = Buffer.from(privateKey.export({ format: "jwk" }).d, "base64url"), x = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
               return [...d, ...x]; };
             const K = process.argv[1], w = (f, s) => fs.writeFileSync(K + "/" + f, s, { mode: 0o600 });
-            const keeper = kp(); w("house/house-keeper.json", JSON.stringify(keeper)); w("keeper/keeper.json", JSON.stringify(keeper));
+            const keeper = kp(); w("house/house-keeper.json", JSON.stringify(keeper)); w("keeper/keeper.json", JSON.stringify(keeper)); w("proof/payer.json", JSON.stringify(keeper));
             w("house/house-feed.hex", Buffer.from(kp().slice(0, 32)).toString("hex"));
             w("settler/settler.json", JSON.stringify(kp())); w("agents/screening.json", JSON.stringify(kp())); w("agents/verdict.json", JSON.stringify(kp()));
           ' "$K"
@@ -103,12 +103,14 @@ jobs:
           for i in $(seq 1 30); do curl -fsSk --max-time 5 https://localhost/relay/health >/dev/null && break; sleep 2; done
           curl -fsSk --max-time 5 https://localhost/relay/health; echo
           curl -fsSk --max-time 5 https://localhost/live/health; echo
+          curl -fsSk --max-time 5 https://localhost/proof/studio/config | jq -e '.feedKeys | type == "array"' >/dev/null && echo "proof worker: studio config answers (no feed key under the logging adapter)" || { echo "::error::/proof/studio/config did not answer"; exit 1; }
+          [ "$(sudo stat -c %u /opt/onair/keys/proof/feed.json)" = 1000 ] || { echo "::error::the proof feed key is not owned by uid 1000"; exit 1; }
           code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' https://localhost/studio/screen-coin)
           case "$code" in 4??) echo "coin screening: reachable ($code to an unsigned request)";; *) echo "::error::/studio/screen-coin answered $code"; exit 1;; esac
-          sudo docker exec "$(cd /opt/onair/app/deploy && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ps -q agents)" sh -c 'touch /data/.w && rm /data/.w' && echo "agents data dir: writable"
+          sudo docker exec "$(cd /opt/onair/app/deploy && sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 ps -q agents)" sh -c 'touch /data/.w && rm /data/.w' && echo "agents data dir: writable" || { echo "::error::the agents data dir is not writable"; exit 1; }
           cd /opt/onair/app/deploy
           dc() { sudo docker compose --env-file .env -f docker-compose.yml -f indexer/compose.box.yml --profile wave2 "$@"; }
-          for s in house-runner relay keeper settler ai-gateway agents; do
+          for s in house-runner relay proof-worker keeper settler ai-gateway agents; do
             st=$(sudo docker inspect -f '{{.State.Status}}' "$(dc ps -q "$s")")
             [ "$st" = running ] || { echo "::error::$s is $st"; exit 1; }
             echo "$s: running"

@@ -10,6 +10,7 @@
 //   keeper/keeper.json                              keeper
 //   settler/settler.json                            settler
 //   agents/screening.json  agents/verdict.json      agents (Studio coin screening attests with the screening key)
+//   proof/payer.json                                proof worker (the keeper pays FrameRoot rent; its feed key is made on the box)
 //   gateway/                                        empty (the AI gateway's attestation key directory must exist)
 //   env/anthropic                                   only when ANTHROPIC_API_KEY is set: the key for the AI gateway
 // Prints only file names and public addresses.
@@ -62,6 +63,7 @@ mkdirSync(outDir, { recursive: true, mode: 0o700 });
 put("house/house-keeper.json", JSON.stringify(keeper));
 put("house/house-feed.hex", Buffer.from(feed.slice(0, 32)).toString("hex"));
 put("keeper/keeper.json", JSON.stringify(keeper));
+put("proof/payer.json", JSON.stringify(keeper));
 put("settler/settler.json", JSON.stringify(settler));
 put("agents/screening.json", JSON.stringify(screening));
 put("agents/verdict.json", JSON.stringify(verdict));
@@ -74,4 +76,4 @@ if (anthropic) {
 } else {
   console.log("AI gateway key: not set (coin screening stays off)");
 }
-console.log("staged: house, keeper, settler, agents" + (anthropic ? ", env" : ""));
+console.log("staged: house, keeper, settler, agents, proof" + (anthropic ? ", env" : ""));

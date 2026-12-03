@@ -122,6 +122,8 @@ jobs:
           echo "catalog: $n house streams"
           curl -fsS --max-time 10 "$BASE/relay/health" >/dev/null && echo "relay: ok" || { echo "::error::$BASE/relay/health did not answer"; exit 1; }
           curl -fsS --max-time 10 "$BASE/live/health" >/dev/null && echo "house runner: ok" || { echo "::error::$BASE/live/health did not answer"; exit 1; }
+          fk=$(curl -fsS --max-time 10 "$BASE/proof/studio/config" | jq -r '.feedKeys[0] // empty') || fk=""
+          [ -n "$fk" ] && echo "proof worker: ok (feed key $fk)" || { echo "::error::$BASE/proof/studio/config did not list a feed key"; exit 1; }
           if [ -s "$KEYS_DIR/env/anthropic" ]; then
             # An unsigned request must be refused by the agents themselves (4xx), not by Caddy for a missing upstream (502).
             code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -H 'origin: https://bigbenny1231.github.io' -d '{}' "$BASE/studio/screen-coin")
