@@ -165,7 +165,7 @@ A voided window has no verdict message: the chain adapter calls `voidCall` inste
   where prevEntropy is the previous played window's entropy (zeros at first). Anyone can recompute it.
 - **Question table hash**: `sha256("ONAIR/HOUSE/QTABLE/v1" || u16 n || for each: u16 id || str16 text || str16 JSON(pred))`.
 - **House config root**: `sha256("ONAIR/HOUSE/CONFIG/v1" || u16 n || for each part sorted by key: str16 key || [32] sha256(UTF-8 value))`.
-  `timing` is `{OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs}`; `openTimeoutMs` (default 22000) bounds the chain's lock_at after the open and `verify()`'s
+  `timing` is `{OPEN_MS, WATCH_MS, VERDICT_MS, CHECKPOINT_MS, openTimeoutMs}`; `openTimeoutMs` (default 30000) bounds the chain's lock_at after the open and `verify()`'s
   bind replay (`openTimeoutMs + 5 s + 3 s`; legacy configs without it keep the old 68 s bound; a committed value over 300 s is ignored). `gateway.fingerprint` is
   `GET /v1/fingerprint` of the AI gateway (routes, models, prompts, schemas, deterministic screens): `verify(opts.expectedGatewayFingerprint)` pins it.
   `verify()` also **enforces** the parts it replays with: `sim.version`, `timing`, `sim.physics` + `questions.botball`, `sim.engine` + `questions.engine-room`,

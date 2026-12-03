@@ -138,7 +138,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     headlineDurationMs: intIn(env.HEADLINE_DURATION_MS, 3_600_000, 60_000, 86_400_000, "HEADLINE_DURATION_MS"),
     headlineWindows: env.HEADLINE_WINDOWS !== "false",
     headlineRealStreams: realStreamsOf(env.HEADLINE_REAL_STREAMS),
-    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 30_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
+    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 30_000, 25_000, 300_000, "OPEN_TIMEOUT_MS"),
     voidCap: { max: intIn(env.VOID_CAP_MAX, 3, 0, 1000, "VOID_CAP_MAX"), of: intIn(env.VOID_CAP_OF, 20, 1, 1000, "VOID_CAP_OF"), cooldownMs: intIn(env.VOID_COOLDOWN_MS, 3_600_000, 1000, 7 * 86_400_000, "VOID_COOLDOWN_MS") },
     feedWorker: env.FEED_WORKER !== "false",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),

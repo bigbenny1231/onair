@@ -67,7 +67,7 @@ UI code only talks to `api` and hooks from `@/data`. `api` must satisfy `Service
 | Service | Mock | Production mapping |
 |---|---|---|
 | streams | fixtures | Stream registry plus indexer / CDN (HLS); house channels drawn from the tick feed |
-| calls | `mock/engine.ts`: open 12 s, lock, 30 s watch, about 4 s verdict | Parimutuel call program; multiplier 1 + 0.98 x losing / winning, no floor; voided calls refund |
+| calls | `mock/engine.ts`: open 20 s, lock, 30 s watch, about 4 s verdict | Parimutuel call program; multiplier 1 + 0.98 x losing / winning, no floor; voided calls refund |
 | ride | rolls a win into the next call, rung by rung | Ride program; step 1 + 0.98 x bust / survive |
 | markets | constant-product stand-in | pm-AMM segment, stream and season markets |
 | perps | random-walk marks at 1 Hz, knock-out and gain cap | Turbo odds perps: knock-out, max gain reserved at open, hourly borrow |

@@ -51,7 +51,7 @@ export async function buildVectors() {
     };
   });
 
-  // commit_frames for the 21-frame tree (one 42 s call window), signed by deterministic test keys.
+  // commit_frames for the 21-frame tree (one call window), signed by deterministic test keys.
   const feedSeed = seed("feed");
   const payerSeed = seed("payer");
   const authoritySeed = seed("authority");

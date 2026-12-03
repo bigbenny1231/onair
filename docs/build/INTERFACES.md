@@ -9,7 +9,7 @@ Local copies of its sections: `/mnt/project-files/solana-blitz-v10/onair-plan/PL
   mode 1 = Real (native mint, wrapped devnet SOL, labeled "devnet test SOL, no value"). Same code path for both.
 - Checked math only (`checked_*` or `onair_math`), no floats on chain. Overflow checks are on in release.
 - Every state change emits an Anchor event (the indexer decodes events, not accounts).
-- Time comes from `Clock`. Windows: open 12 s, watch 30 s, verdict about 4 s, dispute 10 min (decision 4, 11).
+- Time comes from `Clock`. Windows: open 20 s, watch 30 s, verdict about 4 s, dispute 10 min (decision 4, 11).
 - Fee: 2% taken from the losing pool only. Winners never get back less than their stake. No 1.05x floor.
   Split 0.8% creator, 0.7% protocol, 0.3% holder fund, 0.2% resolvers (decision 4).
 - Excluded wallets (core `Excluded` PDA exists) are rejected from every trade path.
