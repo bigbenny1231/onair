@@ -351,7 +351,7 @@ fn r2_lapse_dispute_completes_and_parks_the_refund_when_the_disputer_has_no_toke
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);

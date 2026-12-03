@@ -159,7 +159,7 @@ fn b_creator_call_grade_m_overturned_pays_wronged_side_from_dispute_pool() {
     assert_eq!(cr.exposure[0], 1_200 * UNIT, "placements add exposure in core by CPI");
     let bond0 = cr.bond[0];
 
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     env.warp(30);
     // Grade M: both models agree with high confidence -> PROVISIONAL at once. P1-15: the fast path only applies up to

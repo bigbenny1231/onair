@@ -422,7 +422,7 @@ export class EngineChannel extends HouseChannel<EngineSave> {
     if (inputs(this.sim.state.players) || inputs(this.sim.state.next)) return true;
     if (!this.schedule) return false;
     const now = this.deps.clock.now();
-    return headlineOverlaps(this.schedule, now, now + (this.deps.openTimeoutMs ?? 22_000) + 8_000 + WATCH_MS + OPEN_MS);
+    return headlineOverlaps(this.schedule, now, now + (this.deps.openTimeoutMs ?? 30_000) + 8_000 + WATCH_MS + OPEN_MS);
   }
 
   /**

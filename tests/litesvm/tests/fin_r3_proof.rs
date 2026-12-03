@@ -49,7 +49,7 @@ fn r3_8_update_extra_params_keeps_the_live_cluster_tag() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, 1, 10 * UNIT));
     ok(env.place(&n, &call, 2, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);

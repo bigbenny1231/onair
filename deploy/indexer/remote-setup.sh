@@ -181,13 +181,13 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # Every service on this box shares one address on the RPC (the public devnet RPC rate limits per address): crank less often.
   # The keeper's pass lists program accounts (getProgramAccounts, the most rate-limited call on the public RPC), so it runs every 20 s,
   # its perp mark pokes every 15 s and the settler every 5 s, leaving the house runner's open_call room. A private RPC (DEVNET_RPC_URL)
-  # lifts this; the house runner also gets 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 12 s betting + 18 s).
+  # lifts this; the house runner also gets 18 s for an open_call to confirm (OPEN_TIMEOUT_MS = 20 s betting + 18 s).
   echo "KEEPER_INTERVAL_MS=${KEEPER_INTERVAL_MS:-20000}"
   echo "KEEPER_POKE_MS=${KEEPER_POKE_MS:-15000}"
   # The keeper's proof scans (disputes, verdicts, panels: getProgramAccounts, 10 credits each on a metered RPC) run every 6th pass (2 min); their deadlines are hours.
   echo "KEEPER_SLOW_EVERY=${KEEPER_SLOW_EVERY:-6}"
   echo "SETTLER_INTERVAL_MS=${SETTLER_INTERVAL_MS:-5000}"
-  echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-30000}"
+  echo "OPEN_TIMEOUT_MS=${OPEN_TIMEOUT_MS:-38000}"
   # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set
   # (the DEVNET_HOUSE_RPC_URL secret), so the other services' polling stays on the public RPC and off its credit budget.
   echo "HOUSE_SOLANA_RPC_URL=${HOUSE_RPC_URL:-${SOLANA_RPC_URL:-https://api.devnet.solana.com}}"

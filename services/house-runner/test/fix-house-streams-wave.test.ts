@@ -19,10 +19,10 @@ type Verdict = { outcome?: string; reason?: string };
 
 describe("demand gate: windows run only while someone watches", () => {
   it("pauses opening after the idle time without voiding anything, and resumes within one window of the next viewer", async () => {
-    const env = await makeEnv({ channels: ["hilo"], cfg: { idlePauseMs: 60_000 } });
+    const env = await makeEnv({ channels: ["hilo"], cfg: { idlePauseMs: 70_000 } });
     await env.runUntil(T0 + 200_000, 500);
     const opens = () => env.of("phase", "hilo").filter((e) => e.phase === "open").length;
-    expect(opens()).toBe(2); // the boot counts as a viewer signal for the first minute
+    expect(opens()).toBe(2); // the boot counts as a viewer signal for the idle time (a window cycle is about 58 s)
     expect(env.runner.hilo!.status()).toMatchObject({ paused: { reason: "waiting for viewers" } });
     expect(env.of("verdict", "hilo").filter((e) => (e as Verdict).outcome === "VOID")).toHaveLength(0);
     expect(env.chain.calls.filter((c) => c.kind === "voidCall")).toHaveLength(0);

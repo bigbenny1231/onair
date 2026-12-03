@@ -56,3 +56,16 @@ describe("applyGates", () => {
     expect(f.streams[0]!.voidGateUntil).toBeUndefined();
   });
 });
+
+describe("mergeIndexed: a house channel's sample coin", () => {
+  it("is dropped from a chain-listed stream when the chain has no such coin, and kept when it does", () => {
+    const mk = () => ({ streams: [{ id: "hilo", kind: "house", creatorId: "studio01", coin: "HILO" }] as unknown as Stream[], creators: [{ id: "studio01", coin: "HILO" }] as unknown as Creator[], coins: [] as Coin[] });
+    const f = mk();
+    expect(mergeIndexed(f, { streams: [{ id: "hilo", play: "H" }], coins: [] }, [{ id: "H", kind: "house" }], [])).toBe(true);
+    expect(f.streams[0]!.coin).toBeUndefined();
+    expect(f.creators[0]!.coin).toBeUndefined();
+    const g = mk();
+    mergeIndexed(g, { streams: [{ id: "hilo", play: "H" }], coins: [{ sym: "HILO", play: "MH" }] }, [{ id: "H", kind: "house" }], []);
+    expect(g.streams[0]!.coin).toBe("HILO");
+  });
+});

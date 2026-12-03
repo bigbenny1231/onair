@@ -15,7 +15,7 @@ const failed = (r: { checks: { name: string; ok: boolean }[] }) => r.checks.filt
 describe("Engine Room channel", () => {
   it("plays house engines through a window whose bundle verifies", async () => {
     const env = await makeEnv({ channels: ["engine-room"], overrides: { engine } });
-    await env.runUntil(T0 + 52_000, 500);
+    await env.runUntil(T0 + 60_000, 500);
     const v = env.of("verdict", "engine-room")[0]!;
     expect(v.outcome === "YES" || v.outcome === "NO").toBe(true);
     const watch = env.events.find((e) => e.type === "phase" && e.phase === "watch")!;
@@ -74,7 +74,7 @@ describe("Engine Room channel", () => {
       cfg: { headlineUtc: "" },
     });
     envRef.env = env;
-    await env.runUntil(T0 + 52_000, 500);
+    await env.runUntil(T0 + 60_000, 500);
     // Labelled operator-trusted on the feed events and the bundle.
     const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
     expect(open.trust).toBe("operator-trusted");

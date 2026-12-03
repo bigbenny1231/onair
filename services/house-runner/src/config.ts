@@ -34,7 +34,7 @@ export interface RunnerConfig {
    */
   headlineRealStreams: "off" | "rederivable" | "independent-key";
   /**
-   * The longest an open may take from the bind to the lock, ms (OPEN_TIMEOUT_MS, default OPEN_MS + the open_call timeout = 22000). Committed
+   * The longest an open may take from the bind to the lock, ms (OPEN_TIMEOUT_MS, default OPEN_MS + the open_call timeout = 30000). Committed
    * in the config root (part `timing`): the chain's lock_at must land within it and verify() bounds its bind replay by it (P4-06).
    */
   openTimeoutMs: number;
@@ -83,7 +83,7 @@ function intIn(v: string | undefined, dflt: number, min: number, max: number, na
 
 /**
  * STOP_DRAIN_MS: how long a stop (SIGTERM from a deploy) waits for the open windows to settle before it shuts down. A window opened just
- * before the signal needs about 12 s open + beacon + 30 s watch + verdict + a settle with retries (up to the reveal grace), so the default is
+ * before the signal needs about 20 s open + beacon + 30 s watch + verdict + a settle with retries (up to the reveal grace), so the default is
  * 110 s and the cap 120 s; the runner's own stop adds up to 10 s. Kept below the container's stop grace period
  * (deploy/docker-compose.yml stop_grace_period: 150s), so Docker never kills the runner mid-window.
  */
@@ -135,7 +135,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     headlineUtc: env.ENGINE_HEADLINE_UTC ?? "01:00",
     headlineWindows: env.HEADLINE_WINDOWS !== "false",
     headlineRealStreams: realStreamsOf(env.HEADLINE_REAL_STREAMS),
-    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 22_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
+    openTimeoutMs: intIn(env.OPEN_TIMEOUT_MS, 30_000, 15_000, 300_000, "OPEN_TIMEOUT_MS"),
     voidCap: { max: intIn(env.VOID_CAP_MAX, 3, 0, 1000, "VOID_CAP_MAX"), of: intIn(env.VOID_CAP_OF, 20, 1, 1000, "VOID_CAP_OF"), cooldownMs: intIn(env.VOID_COOLDOWN_MS, 3_600_000, 1000, 7 * 86_400_000, "VOID_COOLDOWN_MS") },
     feedWorker: env.FEED_WORKER !== "false",
     botballMatchWindows: Number(env.BOTBALL_MATCH_WINDOWS ?? 20),

@@ -43,7 +43,7 @@ fn overturned_call(env: &mut Env, c: &Keypair, stream: &Pubkey, y: &Keypair, n: 
     let call = env.open(c, stream, args);
     ok(env.place(y, &call, YES, 100 * UNIT));
     ok(env.place(n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -59,7 +59,7 @@ fn withheld_house_call(env: &mut Env, house: &Keypair, stream: &Pubkey, y: &Keyp
     let call = env.open(house, stream, args);
     ok(env.place(y, &call, YES, yes * UNIT));
     ok(env.place(n, &call, NO, no * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.reveal_deadline + 1);
@@ -133,7 +133,7 @@ fn n1_seed_claim_is_closed_after_the_sweep() {
     ok(r);
     ok(env.place(&y, &call, YES, 800 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -255,7 +255,7 @@ fn n2_a_void_verdict_is_not_a_free_refund() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -301,7 +301,7 @@ fn n2_stale_house_void_slashes_in_the_same_transaction() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.reveal_deadline + onair_math::calls::STALE_VOID_SECS + 1);
@@ -327,7 +327,7 @@ fn n2_the_void_cannot_skip_the_slash_by_leaving_accounts_out() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.reveal_deadline + 1);
@@ -498,7 +498,7 @@ fn n5_real_calls_above_the_fast_ceiling_wait_for_a_review_panel() {
             let e = env.real_user(2 * SOL);
             ok(env.place_real(&e, &call, NO, extra - SOL / 4));
         }
-        env.warp(12);
+        env.warp(20);
         ok(env.lock(&call));
         let cc = env.call(&call);
         env.set_time(cc.watch_ends_at);
@@ -554,7 +554,7 @@ fn n7_the_cluster_tag_is_set_at_init_and_never_zero() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 10 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -576,7 +576,7 @@ fn n8_the_reveal_grace_is_120_seconds_and_configurable() {
     let stream = env.create_stream(&house, 1, None);
     let args = env.args(&stream);
     let call = env.open(&house, &stream, args);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let c = env.call(&call);
     assert_eq!(c.reveal_deadline - c.watch_ends_at, 120);
@@ -585,7 +585,7 @@ fn n8_the_reveal_grace_is_120_seconds_and_configurable() {
     ok(env.set_house_params(0, 0, 0, 0, 300));
     let args = env.args(&stream);
     let call2 = env.open(&house, &stream, args);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call2));
     let c2 = env.call(&call2);
     assert_eq!(c2.reveal_deadline - c2.watch_ends_at, 300);

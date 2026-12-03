@@ -117,7 +117,7 @@ describe("WebSocket feed and HTTP routes", () => {
     expect(msgs[0]!.feedKey).toBe(bytesToHex(env.runner.signer.publicKey));
     ws.send(JSON.stringify({ type: "sub", channels: ["hilo"] }));
     await new Promise((r) => setTimeout(r, 50));
-    await env.runUntil(T0 + 55_000, 250);
+    await env.runUntil(T0 + 63_000, 250);
     env.runner.server!.flush();
     await new Promise((r) => setTimeout(r, 100));
     const events = msgs.filter((m) => m.type === "batch").flatMap((m) => m.events!);

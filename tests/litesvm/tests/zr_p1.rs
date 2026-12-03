@@ -42,7 +42,7 @@ fn locked_call(env: &mut Env, yes: u64, no: u64) -> (Keypair, Pubkey, Pubkey, Ke
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, yes));
     ok(env.place(&n, &call, NO, no));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -67,7 +67,7 @@ fn p1_01_real_dispute_is_heard_by_wsol_resolvers_and_slashes_in_wsol() {
     ok(r);
     ok(env.place_real(&y, &call, YES, SOL));
     ok(env.place_real(&n, &call, NO, SOL));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -134,7 +134,7 @@ fn p1_01_real_dispute_with_only_play_resolvers_is_refused() {
     ok(r);
     ok(env.place_real(&y, &call, YES, SOL));
     ok(env.place_real(&n, &call, NO, SOL));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -182,7 +182,7 @@ fn p1_01_real_open_needs_stake_capacity_and_pools_stay_under_the_cap() {
     assert_err(env.place_real(&ws[4], &call, YES, 1), E::PotCapExceeded);
     // raising the cap above the staked capacity closes new opens again
     ok(env.set_extra_config(5 * SOL, Pubkey::default()));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -278,7 +278,7 @@ fn p1_06_cranker_does_not_pay_the_disputers_ata_rent() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -332,7 +332,7 @@ fn p1_06_the_disputer_cranking_their_own_ruling_gets_the_account_back() {
     let call = env.open(&c, &stream, args);
     ok(env.place(&y, &call, YES, 100 * UNIT));
     ok(env.place(&n, &call, NO, 100 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -414,7 +414,7 @@ fn p1_07_zero_pot_verdict_does_not_move_the_floor() {
     let stream = env.create_stream(&c, 1, None);
     let args = env.args(&stream);
     let call = env.open(&c, &stream, args);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -450,7 +450,7 @@ fn p1_08_session_bet_rent_goes_back_to_the_owner() {
     // finish the call and close the position: the rent lands at the owner
     let other = env.user(1000);
     ok(env.place(&other, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -542,7 +542,7 @@ fn p1_03_house_exposure_counts_every_stake() {
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 20 * UNIT));
     assert_eq!(env.creator_acct(&stream).exposure[0], 50 * UNIT, "the house bond backs the whole pool");
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.reveal_deadline + 1);
@@ -568,7 +568,7 @@ fn p1_03_overturn_compensates_the_sentinel_seed() {
     ok(r);
     ok(env.place(&y, &call, YES, 800 * UNIT));
     ok(env.place(&n, &call, NO, 300 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
@@ -605,7 +605,7 @@ fn p1_04_withheld_reveal_pays_the_players_a_penalty() {
     let call = env.open(&house, &stream, args);
     ok(env.place(&y, &call, YES, 30 * UNIT));
     ok(env.place(&n, &call, NO, 10 * UNIT));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     // too early: the call is not even settled
@@ -645,7 +645,7 @@ fn p1_04_house_void_rate_cap() {
     for _ in 0..3 {
         let args = env.args(&stream);
         let call = env.open(&house, &stream, args);
-        env.warp(12);
+        env.warp(20);
         ok(env.lock(&call));
         let cc = env.call(&call);
         env.set_time(cc.reveal_deadline + 1);
@@ -790,7 +790,7 @@ fn p1_10_real_dispute_needs_an_eligible_profile() {
     ok(r);
     ok(env.place_real(&y, &call, YES, SOL));
     ok(env.place_real(&n, &call, NO, SOL));
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);

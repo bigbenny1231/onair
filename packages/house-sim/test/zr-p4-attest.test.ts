@@ -209,7 +209,8 @@ describe("P4-06 the bind replay bound comes from the committed open timeout", ()
     const tight = await hiloBundle(3, 21, { gap: 75, openTimeoutMs: 22_000 });
     expect(failed(await verify(tight, okOpts(tight, 22_000)))[0]).toBe("bind is within the committed replay bound of the start tick");
     // a config that commits an absurd timeout is not honoured (it would let a bundle make the verifier replay without limit)
-    const huge = await hiloBundle(3, 21, { gap: 75, openTimeoutMs: 10 * 60_000 });
+    // (past the default bound of 5 opens + the beacon delay + the start grace, so the refusal is the default's)
+    const huge = await hiloBundle(3, 21, { gap: 120, openTimeoutMs: 10 * 60_000 });
     expect(failed(await verify(huge, okOpts(huge, 10 * 60_000)))[0]).toBe("bind is within the committed replay bound of the start tick");
   }, 300_000);
 });

@@ -52,7 +52,7 @@ describe("the attestation log head and a repeated position through the real gate
         overrides: { engine, chain: new RealChain(), gateway: new AiGateway({ url: "http://gateway.test", deadlineMs: 5000, fetchImpl: gw.fetchImpl as never }), chessPlayers: [{ kind: "input", name: "claude-haiku-5-5" }, { kind: "input", name: "gemini-flash" }] },
         cfg: { headlineUtc: "", headlineRealStreams: "independent-key" },
       });
-      await env.runUntil(T0 + 55_000, 500);
+      await env.runUntil(T0 + 63_000, 500);
       return JSON.parse(readFileSync(join(dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
     };
     const dir1 = mkdtempSync(join(tmpdir(), "fin2-runner-")), dir2 = mkdtempSync(join(tmpdir(), "fin2-runner-"));

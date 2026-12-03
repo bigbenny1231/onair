@@ -30,10 +30,10 @@ describe("house runner: Botball and Higher or Lower on a manual clock", () => {
   let env: TestEnv;
   beforeAll(async () => {
     env = await makeEnv({ channels: ["botball", "hilo"] });
-    await env.runUntil(T0 + 160_000);
+    await env.runUntil(T0 + 220_000);
   });
 
-  it("keeps window timing: open 12 s, beacon 2 to 5 s after lock, watch 30 s, verdict 4 s", () => {
+  it("keeps window timing: open 20 s, beacon 2 to 5 s after lock, watch 30 s, verdict 4 s", () => {
     for (const ch of ["botball", "hilo"]) {
       const opens = phase(env.events, ch, "open");
       const locks = phase(env.events, ch, "lock");
@@ -142,8 +142,8 @@ describe("house runner: void and resume", () => {
 
   it("resumes from the last committed window after a crash and voids the window that was open", async () => {
     const a = await makeEnv({ channels: ["botball", "hilo"] });
-    // Window 1 settles at about T0+48..51 s; window 2 opens 4 s later. Crash 5 s into window 2's open phase.
-    await a.runUntil(T0 + 60_000);
+    // Window 1 settles at about T0+56..59 s; window 2 opens 4 s later. Crash a few seconds into window 2's open phase.
+    await a.runUntil(T0 + 68_000);
     expect(a.of("verdict", "botball")).toHaveLength(1);
     expect(a.runner.botball!.phase).toBe("open");
     const saved = JSON.parse(readFileSync(join(a.dataDir, "state", "botball.json"), "utf8")) as { checkpointPrev: string; sim: { snapshot: { game: { tick: number } } } };
@@ -151,7 +151,7 @@ describe("house runner: void and resume", () => {
     const savedCk = saved.checkpointPrev;
     await a.runner.stop();
 
-    const b = await makeEnv({ channels: ["botball", "hilo"], dataDir: a.dataDir, clockAt: T0 + 70_000 });
+    const b = await makeEnv({ channels: ["botball", "hilo"], dataDir: a.dataDir, clockAt: T0 + 78_000 });
     const voids = b.chain.calls.filter((c) => c.kind === "voidCall");
     expect(voids.map((v) => [v.args.channel, v.args.windowId])).toEqual([
       ["botball", 2],
@@ -159,7 +159,7 @@ describe("house runner: void and resume", () => {
     ]);
     expect(b.runner.botball!.simTick()).toBe(savedTick);
     expect(b.runner.botball!.nextWindowId).toBe(3);
-    await b.runUntil(T0 + 70_000 + 55_000);
+    await b.runUntil(T0 + 78_000 + 63_000);
     const v3 = b.of("verdict", "botball").find((v) => v.windowId === 3)!;
     expect(v3.outcome === "YES" || v3.outcome === "NO").toBe(true);
     expect(b.of("checkpoint", "botball")[0]!.prevDigest).toBe(savedCk);

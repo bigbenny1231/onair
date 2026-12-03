@@ -114,7 +114,7 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     });
     gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
     expect(env.runner.gateway!.attestKey).toBe(GW_PUB);
-    await env.runUntil(T0 + 55_000, 500);
+    await env.runUntil(T0 + 63_000, 500);
     const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
     expect(open).toBeDefined();
     expect(open.trust).toBe("gateway-attested");
@@ -177,7 +177,7 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
       cfg: { headlineUtc: "" },
     });
     gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
-    await env.runUntil(T0 + 55_000, 500);
+    await env.runUntil(T0 + 63_000, 500);
     const open = env.of("phase", "engine-room").find((e) => e.phase === "open")!;
     expect(open).toBeDefined();
     expect(open.trust).toBe("operator-trusted");
@@ -192,7 +192,7 @@ describe("P4-01 Real-mode streams take calls on the headline game with gateway-a
     });
     gw.state.legal = () => env.runner.engineRoom!.sim.legalMoves();
     expect(env.runner.cfg.headlineModels).toEqual([LOCAL.model, LOCAL.model]);
-    await env.runUntil(T0 + 55_000, 500);
+    await env.runUntil(T0 + 63_000, 500);
     expect(gw.state.modes.every((m) => m === "local")).toBe(true);
     const bundle = JSON.parse(readFileSync(join(env.dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
     expect(bundle.configParts.find((p) => p.key === "gateway.headline.model")!.value).toBe(LOCAL.part);
@@ -282,7 +282,7 @@ describe("P4-11 the headline game starts at the first game boundary and is attes
     const ch = env.runner.engineRoom!;
     ch.sim.state.result = "1-0";
     ch.sim.state.rest = 0;
-    await env.runUntil(T0 + 55_000, 500);
+    await env.runUntil(T0 + 63_000, 500);
     expect(ch.sim.state.players.every((p) => p.kind === "input")).toBe(true);
     expect(ch.sim.state.next).toBeNull();
     const bundle = JSON.parse(readFileSync(join(env.dataDir, "bundles", "engine-room", "1.json"), "utf8")) as ReplayBundle;
@@ -331,7 +331,7 @@ describe("P4-03 Higher or Lower packs derive from the committed dataset and a dr
   it("the first pack uses a published round, the next pack uses the lock round of the latest window, and every bundle verifies", async () => {
     const env = await makeEnv({ channels: ["hilo"] });
     (env.runner.hilo as unknown as { packSize: number }).packSize = 2;
-    await env.runUntil(T0 + 175_000, 500);
+    await env.runUntil(T0 + 200_000, 500);
     const b1 = JSON.parse(readFileSync(join(env.dataDir, "bundles", "hilo", "1.json"), "utf8")) as ReplayBundle;
     const b2 = JSON.parse(readFileSync(join(env.dataDir, "bundles", "hilo", "2.json"), "utf8")) as ReplayBundle;
     const b3 = JSON.parse(readFileSync(join(env.dataDir, "bundles", "hilo", "3.json"), "utf8")) as ReplayBundle;
@@ -359,7 +359,7 @@ describe("fin-off2: a Hilo pack's seed names the on-chain call whose lock round 
   it("the first pack (a published round) names none; the next pack names the previous window's call, so a verifier pins the seed however many calls sit between", async () => {
     const env = await makeEnv({ channels: ["hilo"], overrides: { chain: new KnowsCalls() } });
     (env.runner.hilo as unknown as { packSize: number }).packSize = 2;
-    await env.runUntil(T0 + 175_000, 500);
+    await env.runUntil(T0 + 200_000, 500);
     const bundle = (n: number) => JSON.parse(readFileSync(join(env.dataDir, "bundles", "hilo", `${n}.json`), "utf8")) as ReplayBundle;
     const seed = (b: ReplayBundle) => (b.question as { seed: { round: number; call?: string } }).seed;
     expect(seed(bundle(1)).call).toBeUndefined(); // nothing locked yet on this channel: nothing on chain to name
@@ -469,7 +469,7 @@ describe("P4-06 the feed on its own thread, and the committed open timeout", () 
     await new Promise((r) => ws.once("open", r));
     await new Promise((r) => setTimeout(r, 100));
     expect(msgs[0]!.type).toBe("hello");
-    await env.runUntil(T0 + 55_000, 250);
+    await env.runUntil(T0 + 63_000, 250);
     await new Promise((r) => setTimeout(r, 400));
     const events = msgs.filter((m) => m.type === "batch").flatMap((m) => m.events!);
     expect(events.map((e) => e.type)).toEqual(expect.arrayContaining(["phase", "checkpoint", "verdict"]));

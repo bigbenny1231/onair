@@ -185,7 +185,7 @@ fn p1_13_a_delegated_call_stays_disputable_at_the_minimum_bond() {
     let stream = env.create_stream(&c, 1, None);
     let args = env.args(&stream);
     let call = env.open(&c, &stream, args);
-    env.warp(12);
+    env.warp(20);
     ok(env.lock(&call));
     let cc = env.call(&call);
     env.set_time(cc.watch_ends_at);
