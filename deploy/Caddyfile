@@ -8,7 +8,8 @@
 #   (/relay: one page opens about 3 sockets, reconnect storms add more), RL_PROOF_EVENTS 3000 (/proof reads: frame lists and JPEGs),
 #   RL_PROOF_STUDIO_EVENTS 30 (/proof/studio POSTs, wallet-signed), RL_STUDIO_EVENTS 20 (/studio/screen-coin, wallet-signed), RL_STUDIO_TEXT_EVENTS 30 (/studio/text, wallet-signed),
 #   RL_TEXT_EVENTS 600 (GET /text/:hash, the wording of a challenge or vote), RL_STUDIO_SCREEN_EVENTS 120 (GET /studio/screening/:mint),
-#   RL_STUDIO_AI_STATUS_EVENTS 60 (GET /studio/ai-status: whether the AI side has its key and its last failure), RL_CREATOR_META_EVENTS 300 (POST /api/v1/creator-meta, wallet-signed).
+#   RL_STUDIO_AI_STATUS_EVENTS 60 (GET /studio/ai-status: whether the AI side has its key and its last failure), RL_CREATOR_META_EVENTS 300 (POST /api/v1/creator-meta, wallet-signed),
+#   RL_RPC_EVENTS 3000 (/rpc: the app's Solana calls; the gate behind it keeps its own tighter per-address and shared budgets).
 # /studio/screen-coin (RL_STUDIO_EVENTS) has its own zone: the reads of GET /text/:hash and GET /studio/screening/:mint never draw on its budget.
 # Sizing: these numbers are per client address, and a venue or campus Wi-Fi is ONE address (a NAT). With about 20 events a page and a
 # reconnect or two, 600 relay events a minute carry roughly 150 people opening the app in the same minute behind one address; 3000 API
@@ -269,6 +270,26 @@
 			}
 		}
 		reverse_proxy agents:8788
+	}
+
+	# The web app's devnet RPC gate (the devnet box only, deploy/indexer/compose.box.yml): POST /rpc (JSON-RPC), a WebSocket on /rpc
+	# (subscriptions) and GET /rpc/status (counters). The gate keeps its own per-address and shared budgets and the private RPC's key.
+	# On a full stack without the rpcgate service this route answers 502.
+	@rpcgate {
+		path /rpc /rpc/status
+	}
+	handle @rpcgate {
+		rate_limit {
+			zone rpcgate {
+				key {rl_key}
+				events {$RL_RPC_EVENTS:3000}
+				window 1m
+			}
+		}
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy rpcgate:8797
 	}
 
 	# Devnet fee faucet (the devnet box only, deploy/indexer/compose.box.yml): POST /faucet, a few per client address per hour.

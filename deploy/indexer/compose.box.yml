@@ -55,3 +55,32 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
+
+  # The web app's devnet RPC gate (services/indexer/src/rpcgate): phones and the preview page send their Solana JSON-RPC to /rpc here, and
+  # the gate forwards it to the private devnet RPC (the DEVNET_HOUSE_RPC_URL secret, also the house runner's) within a per-address and a
+  # shared budget, so a venue's Wi-Fi or a cloud browser is not turned away by the public devnet RPC. The key stays on this box.
+  rpcgate:
+    profiles: [wave2]
+    build: ../services/indexer
+    image: onair/indexer:local
+    restart: unless-stopped
+    command: ["node", "src/rpcgate/main.ts"]
+    environment:
+      RPCGATE_UPSTREAM: ${RPCGATE_UPSTREAM:-https://api.devnet.solana.com}
+      RPCGATE_FALLBACK: ${RPCGATE_FALLBACK:-https://api.devnet.solana.com}
+      RPCGATE_CORS_ORIGIN: ${INDEXER_CORS_ORIGIN:-}
+      RPCGATE_UPSTREAM_RPS: ${RPCGATE_UPSTREAM_RPS:-}
+      RPCGATE_SEND_RPS: ${RPCGATE_SEND_RPS:-}
+      RPCGATE_PER_IP_RPS: ${RPCGATE_PER_IP_RPS:-}
+      PORT: "8797"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8797/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    networks: [internal, egress]
+    cpus: 0.5
+    mem_limit: 192m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }

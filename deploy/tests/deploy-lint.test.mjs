@@ -34,7 +34,7 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 13); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta) plus the devnet box's /faucet and /faucet/status
+  assert.equal(keys.length, 14); // eleven route families (incl. /studio/ai-status and /api/v1/creator-meta) plus the devnet box's /rpc, /faucet and /faucet/status
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });

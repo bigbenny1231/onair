@@ -191,6 +191,9 @@ DOMAIN=${ONAIR_DOMAIN:-${IP//./-}.sslip.io}
   # The house runner's own RPC (its open_call is the one step with a deadline): a private devnet endpoint when HOUSE_RPC_URL is set
   # (the DEVNET_HOUSE_RPC_URL secret), so the other services' polling stays on the public RPC and off its credit budget.
   echo "HOUSE_SOLANA_RPC_URL=${HOUSE_RPC_URL:-${SOLANA_RPC_URL:-https://api.devnet.solana.com}}"
+  # The web app's RPC gate (/rpc) forwards to the same private endpoint, within its own budget; reads fall back to the public RPC.
+  echo "RPCGATE_UPSTREAM=${HOUSE_RPC_URL:-${SOLANA_RPC_URL:-https://api.devnet.solana.com}}"
+  echo "RPCGATE_FALLBACK=https://api.devnet.solana.com"
   # Browsers on the web app's origin open the relay's sockets and post coin screenings to the agents.
   # A venue's phones are one address: the relay's per-address socket cap (24, about 8 phones at 3 sockets each) is raised for the demo.
   echo "RELAY_MAX_SOCKETS_PER_IP=${RELAY_MAX_SOCKETS_PER_IP:-150}"
@@ -248,6 +251,9 @@ dc up -d --build --no-deps indexer
 # the caddy_data volume and are kept).
 dc up -d --build --force-recreate --no-deps caddy
 wait_healthy indexer 60
+# The app's RPC gate (/rpc): the web app sends every Solana call here, so it starts whatever else this box runs.
+dc up -d --build --force-recreate --no-deps rpcgate
+wait_healthy rpcgate 36
 
 log "house stream labels"
 dc exec -T -e ONAIR_BOOTSTRAP_JSON="$(cat "$APP/devnet/bootstrap.json")" indexer node --input-type=module - < indexer/seed-meta.mjs
