@@ -82,12 +82,13 @@ jobs:
         run: |
           set -euo pipefail
           admin=$(docker run --rm -v "$RUNNER_TEMP:/t" -e HOME=/tmp "$IMAGE" solana-keygen pubkey /t/admin.json)
+          # calls.set_house_params is skipped on a fresh chain: init_config already wrote the same values (a re-apply only runs when they differ).
           # devnet/pubkeys.json with the throwaway admin as the deployer (the CLI checks the keypair against it)
           jq --arg a "$admin" '.deployer = $a' ../../devnet/pubkeys.json > "$RUNNER_TEMP/pubkeys.json"
           export DEVNET_RPC_URL=http://127.0.0.1:8899 DEVNET_DEPLOYER_KEYPAIR="$RUNNER_TEMP/admin.json" DEVNET_PUBKEYS="$RUNNER_TEMP/pubkeys.json" BOOTSTRAP_KEYS_DIR="$RUNNER_TEMP/ops"
           BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run1.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
           BOOTSTRAP_OUT_JSON="$RUNNER_TEMP/run2.json" node src/devnet/bootstrap-devnet.ts --allow-local-test
-          c1=$(jq '.accounts.created | length' "$RUNNER_TEMP/run1.json"); s1=$(jq '.accounts.skipped | length' "$RUNNER_TEMP/run1.json")
+          c1=$(jq '.accounts.created | length' "$RUNNER_TEMP/run1.json"); s1=$(jq '[.accounts.skipped[] | select(. != "calls.set_house_params")] | length' "$RUNNER_TEMP/run1.json")
           c2=$(jq '.accounts.created | length' "$RUNNER_TEMP/run2.json")
           echo "first run: $c1 created, $s1 skipped; second run: $c2 created"
           [ "$c1" -ge 24 ] && [ "$s1" -eq 0 ] || { echo "::error::the first run should create every account"; exit 1; }
