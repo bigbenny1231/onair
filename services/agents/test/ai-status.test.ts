@@ -76,7 +76,9 @@ describe("held reasons on screened coins", () => {
 describe("sanitize (agents)", () => {
   it("strips keys and bearer tokens and caps at the given length", () => {
     expect(sanitizeDetail("sk-ant-XYZ_1 and Bearer tok.en", 160)).toBe("[redacted] and Bearer [redacted]");
-    expect(sanitizeDetail("y".repeat(300), 160)).toHaveLength(160);
+    expect(sanitizeDetail("word ".repeat(100), 160)).toHaveLength(160);
+    // other key shapes and long token-like strings are redacted too
+    expect(sanitizeDetail("gemini AIza" + "B".repeat(30) + " x-api-key: abc123 tok " + "q".repeat(48))).toBe("gemini [redacted] x-api-key: [redacted] tok [redacted]");
   });
 });
 
