@@ -161,6 +161,13 @@ jobs:
           curl -fsS --max-time 10 "$BASE/live/health" >/dev/null && echo "house runner: ok" || { echo "::error::$BASE/live/health did not answer"; exit 1; }
           code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{"wallet":"nope"}' "$BASE/faucet")
           [ "$code" = 429 ] && echo "faucet: reachable" || { echo "::error::$BASE/faucet answered $code to a bad address, expected 429"; exit 1; }
+          # The app's RPC gate: a devnet genesis hash through /rpc (the private RPC's key never appears in an answer).
+          g=""
+          for i in $(seq 1 12); do
+            g=$(curl -fsS --max-time 15 -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' "$BASE/rpc" | jq -r '.result // empty') && [ -n "$g" ] && break
+            sleep 5
+          done
+          [ "$g" = EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG ] && echo "rpc gate: ok ($(curl -fsS --max-time 10 "$BASE/rpc/status" | jq -r .upstreamHost))" || { echo "::error::$BASE/rpc did not answer the devnet genesis hash"; exit 1; }
           fk=$(curl -fsS --max-time 10 "$BASE/proof/studio/config" | jq -r '.feedKeys[0] // empty') || fk=""
           [ -n "$fk" ] && echo "proof worker: ok (feed key $fk)" || { echo "::error::$BASE/proof/studio/config did not list a feed key"; exit 1; }
           if [ -s "$KEYS_DIR/env/anthropic" ]; then

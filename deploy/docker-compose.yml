@@ -33,6 +33,7 @@ services:
       RL_STUDIO_SCREEN_EVENTS: ${RL_STUDIO_SCREEN_EVENTS:-120}
       RL_FAUCET_EVENTS: ${RL_FAUCET_EVENTS:-60}
       RL_CREATOR_META_EVENTS: ${RL_CREATOR_META_EVENTS:-300}
+      RL_RPC_EVENTS: ${RL_RPC_EVENTS:-3000}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
