@@ -1,0 +1,54 @@
+name: programs
+# The on-chain programs built the way devnet-deploy builds them (SBPF v3, cargo-build-sbf 4.6.0, platform-tools v1.58), then every
+# Rust and LiteSVM test against those binaries. No keys, no cluster. Runs on pull requests that touch the programs or how they are
+# built, so a program change is known to build and pass before it is merged and deployed.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - programs/**
+      - crates/**
+      - tests/litesvm/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/chain/build.sh
+      - scripts/chain/test-all.sh
+      - .github/workflows/programs.yml
+      - .github/workflows/devnet-deploy.yml
+permissions:
+  contents: read
+concurrency:
+  group: programs-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # Same pinned image as devnet-deploy (test-all builds the test-only programs with it).
+  IMAGE: solanafoundation/anchor@sha256:05a13b9f0a6d7dd5dc86955dd0e14a098110f12d2862ac5e0cf588049a48841b
+  PROGRAMS: onair_core onair_proof quorum_vaults onair_markets onair_calls onair_perps onair_coins
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+      - uses: actions/checkout@v4
+      - name: Build programs (SBPF v3)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cargo install cargo-build-sbf --version 4.6.0 --locked --root "$RUNNER_TEMP/cbs"
+          SBF="$RUNNER_TEMP/cbs/bin/cargo-build-sbf --arch v3 --tools-version v1.58" scripts/chain/build.sh
+          for p in $PROGRAMS; do
+            f=$(readelf -h "target/deploy/$p.so" | awk '/Flags:/{print $2}')
+            [ "$f" = "0x3" ] || { echo "::error::$p.so is not SBPF v3 (ELF flags $f)"; exit 1; }
+          done
+          echo "all programs are SBPF v3"
+          ls -l target/deploy/*.so
+      - name: Run every program test against those binaries
+        run: |
+          set -euo pipefail
+          docker pull -q "$IMAGE" >/dev/null
+          NO_BUILD= scripts/chain/test-all.sh
