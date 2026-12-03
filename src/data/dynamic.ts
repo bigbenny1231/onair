@@ -8,13 +8,18 @@
 import { useSyncExternalStore } from "react";
 import type { Category, Coin, Creator, ProofGrade, Stream } from "./types";
 import { hueFor } from "./creatorProfile";
+import { tiers } from "./fixtures";
 
 type PerMode = { play?: string; real?: string };
 export interface DynCatalog { streams: ({ id: string } & PerMode)[]; coins: ({ sym: string } & PerMode)[] }
 export interface DynStreamRow { id: string; title?: string; creatorId?: string; category?: string; kind?: string; coin?: string; markets?: number; segment?: string; grade?: string; tagline?: string; voidGateUntil?: number | null }
+/** A row of `/v1/creators`: id is the Creator account, handle as the indexer shows it ("@name"). */
+export interface DynCreatorRow { id: string; name?: string; handle?: string; authority?: string }
 export interface DynCoinRow { mint: string; sym?: string; name?: string; creatorId?: string; hue?: string | number; pitch?: string; supply?: number; maxSupply?: number; holders?: number; change24h?: number }
 export interface Fixtures { streams: Stream[]; creators: Creator[]; coins: Coin[] }
 
+/** Hold amounts of the three holder levels a creator's own coin gets (Studio uses the same). */
+export const HOLD_LEVELS = [1000, 10000, 100000];
 const CATEGORIES: readonly Category[] = ["IRL", "Gaming", "Game Shows", "Live TV", "Sports", "Music"];
 const GRADES: readonly ProofGrade[] = ["F", "C", "R", "M"];
 const short = (a: string) => (a.length > 9 ? `${a.slice(0, 4)}…${a.slice(-4)}` : a);
@@ -45,7 +50,7 @@ export function forgetDynamic(streamId?: string, sym?: string) { if (streamId) d
  * slug, "me-<handle>") and symbol; anything the fixtures already hold under that id is left alone (Studio's own entries, the sample set).
  */
 /** `coinRows` undefined = /v1/coins did not answer: coins already listed are kept as they are. */
-export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStreamRow[], coinRows?: DynCoinRow[]): boolean {
+export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStreamRow[], coinRows?: DynCoinRow[], creatorRows?: DynCreatorRow[]): boolean {
   let changed = false;
   const rowOf = (e: PerMode) => rows.find((r) => r.id === e.play || r.id === e.real);
   const coinOf = (e: PerMode) => (coinRows ?? []).find((r) => r.mint === e.play || r.mint === e.real);
@@ -85,11 +90,23 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     if (have && !dynamicSyms.has(e.sym)) continue;
     const row = coinOf(e);
     if (have && !row) continue; // no fresh data for it (the coin list failed): keep what is shown
-    const stream = into.streams.find((s) => s.coin === e.sym);
-    const creatorId = stream?.creatorId ?? row?.creatorId ?? "";
+    // The coin's creator: the stream that lists it, else (a creator who launched a coin before going live) the creator row of its
+    // Creator account, keyed like that creator's stream will be ("me-<handle>"), so the coin page always has a creator to show.
+    const cr = row?.creatorId ? creatorRows?.find((x) => x.id === row.creatorId) : undefined;
+    const crHandle = cr && typeof cr.handle === "string" ? cr.handle.replace(/^@/, "") : "";
+    const okHandle = /^[a-z0-9_]{3,20}$/.test(crHandle) ? crHandle : "";
+    const stream = into.streams.find((s) => s.coin === e.sym) ?? (okHandle ? into.streams.find((s) => s.id === `me-${okHandle}`) : undefined);
+    const creatorId = stream?.creatorId ?? (okHandle ? `me-${okHandle}` : row?.creatorId ?? "");
+    if (creatorId && !into.creators.some((c) => c.id === creatorId)) {
+      const handle = okHandle || short(creatorId);
+      into.creators.push({ id: creatorId, name: clip(cr?.name, 40) || handle, handle, hue: hueFor(handle), verified: false, coin: e.sym, bond: 0, exposure: 0, exposureCap: 0 });
+      changed = true;
+    }
     const next: Coin = {
       sym: e.sym, name: clip(row?.name, 60) || e.sym, creatorId, hue: hueColor(row?.hue, e.sym), pitch: clip(row?.pitch, 140),
-      supply: Number(row?.supply) || 0, maxSupply: Number(row?.maxSupply) || 800, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0, perks: [], votes: [], topHolders: [],
+      supply: Number(row?.supply) || 0, maxSupply: Number(row?.maxSupply) || 800, holders: Number(row?.holders) || 0, change24h: Number(row?.change24h) || 0,
+      // The same holder levels Studio gives a creator's own coin (the levels are app-side; nothing on chain names them).
+      perks: tiers(e.sym, `Vote on what ${clip(row?.name, 60) || e.sym} does next`).slice(0, 3).map((t, i) => ({ ...t, hold: HOLD_LEVELS[i]! })), votes: [], topHolders: [],
     };
     if (have) {
       const before = JSON.stringify([have.name, have.hue, have.pitch, have.creatorId]);

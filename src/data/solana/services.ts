@@ -11,6 +11,7 @@
  */
 import { CALL_PHASE, DISPUTE_STATUS, FUND_STATUS, fromBase, GRADE_LETTER, MARKET_STATUS, math, dbcMath, OUTCOME, RESOLVER_EXIT_DELAY_SECS, RIDE_STATUS, toBase, toSolEq, VERDICT_STATUS, VOID_REFUND_SECS, VOTE_ACTION, VOTE_STATUS } from "@onair/sdk";
 import { pmAmmPricePpm } from "./pmamm";
+import { bumpCatalog } from "../dynamic";
 import { coins as fxCoins, perps as fxPerps, questions as fxQuestions, segmentMarkets as fxMarkets, streams as fxStreams, vaults as fxVaults } from "../fixtures";
 import { browserStorage, savePerkEdit, withSavedPerks } from "./profileStore";
 import { curvePrice, disputeBond, fromUnit, payoutMultiplier, perpPnl, perpQuote, toUnit, winPayout } from "../math";
@@ -496,6 +497,19 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (pool) supply.set(sym, supplyAtRaise(Number(pool.quoteReserve) / QUOTE_PER_SOL[md]));
     if (pool?.dbc) dbcViews.set(sym, pool.dbc); else dbcViews.delete(sym);
   }
+  /**
+   * A coin page or coin bar opened before the coin list read the pool (a link straight to a coin, a stream room): read it now, at most
+   * every 15 s per coin, and re-render the coin views once it is in. Without this a fresh coin's price stayed unknown and "cost to the
+   * first level" came out as the search's upper bound (about 104 million points).
+   */
+  const supplyAsked = new Map<string, number>();
+  function ensureSupply(sym: string) {
+    if (supply.has(sym)) return;
+    const md = mode.get(); if (!coinMint(sym, md)) return;
+    const t = supplyAsked.get(sym); if (t !== undefined && now() - t < 15_000) return;
+    supplyAsked.set(sym, now());
+    void quiet(refreshSupply(sym, md).then(() => { if (supply.has(sym)) bumpCatalog(); }));
+  }
   async function refreshHeld(sym: string, md: Mode) {
     const owner = port.owner(); const mint = coinMint(sym, md);
     if (!owner || !mint) return 0;
@@ -765,7 +779,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       }
     }
     const s0 = supply.get(sym);
-    if (s0 === undefined) return { tokens: 0, avg: 0, impact: 0, after: 0 }; // pool not read yet: no number rather than a sample
+    if (s0 === undefined) { ensureSupply(sym); return { tokens: 0, avg: 0, impact: 0, after: 0 }; } // pool not read yet: no number rather than a sample
     const fee = 0.99; // estimate only: the pool's own fee applies once its config is read
     const dS = tokensForCost(s0, solIn * fee);
     const tokens = dS * 1e6;
@@ -1075,7 +1089,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
         savePerkEdit(i.sym, saved, { index: i.index, perk: i.perk }, browserStorage());
         return {};
       },
-      price: (sym) => curvePrice(supply.get(sym) ?? 1),
+      price: (sym) => { ensureSupply(sym); return curvePrice(supply.get(sym) ?? 1); },
       curvePrice: (s) => curvePrice(s),
       // Estimates on the pool's supply (the pool follows this curve); the swap itself carries a slippage floor from a program-side simulation.
       quote: (sym, s) => { const md = mode.get(); const mint = coinMint(sym, md); if (mint && s > 0) noteQuote({ kind: "coinBuy", mint, amount: toBase(md, toUnit(s, md)), mode: md }); return coinQuote(sym, s); },

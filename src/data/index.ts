@@ -27,7 +27,7 @@ export { useCatalogVersion } from "./dynamic";
 const INDEXER = import.meta.env.VITE_INDEXER_URL as string | undefined;
 const onAir = DATA_SOURCE === "solana" ? await loadOnAir(INDEXER) : undefined;
 const fixtures = { streams: fxStreams, creators: fxCreators, coins: fxCoins };
-if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
+if (onAir?.catalog?.streams.length) { mergeIndexed(fixtures, onAir.catalog, onAir.rows ?? [], onAir.coinRows, onAir.creatorRows); applyGates(fxStreams, onAir.catalog, onAir.rows ?? []); }
 const listedNow = (o: NonNullable<typeof onAir>, reset: boolean) => onAirStreams(fxStreams, o, reset);
 const creatorsOf = (list: Stream[]) => fxCreators.filter((c) => list.some((s) => s.creatorId === c.id));
 // Stable arrays (components import them once): refreshed in place, and useCatalogVersion() re-renders whoever reads them.
@@ -42,7 +42,7 @@ if (onAir && INDEXER && typeof window !== "undefined") {
     try {
       const o = await loadOnAir(INDEXER);
       if (!o.catalog?.streams.length || !o.rows?.length) return; // the indexer did not answer: keep what is listed
-      let changed = mergeIndexed(fixtures, o.catalog, o.rows, o.coinRows);
+      let changed = mergeIndexed(fixtures, o.catalog, o.rows, o.coinRows, o.creatorRows);
       if (applyGates(fxStreams, o.catalog, o.rows)) changed = true;
       const next = listedNow(o, false);
       if (next.length !== listedStreams.length || next.some((s, i) => listedStreams[i] !== s)) { listedStreams.splice(0, listedStreams.length, ...next); changed = true; }

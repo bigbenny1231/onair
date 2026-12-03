@@ -37,4 +37,15 @@ describe("P6-23 coin quote exactness", () => {
     await api.coins.list(); await settle(); await api.coins.list();
     expect(api.coins.quote("NOVA", 0.1).exact).toBeUndefined();
   });
+  it("a coin page opened before the coin list reads the pool itself, so the first level gets a real price", async () => {
+    const api = build({ quoteReserve: 0n, dbc: view });
+    // wait for the catalog, without listing the coins (a link straight to a coin page)
+    await settle();
+    const first = api.coins.quote("NOVA", 0.1);
+    expect(first.tokens).toBe(0); // not read yet
+    await settle();
+    const q = api.coins.quote("NOVA", 0.1);
+    expect(q.tokens).toBeGreaterThan(0);
+    expect(q.exact).toBe(true);
+  });
 });

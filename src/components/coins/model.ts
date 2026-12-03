@@ -1,6 +1,6 @@
 /** Show Coin view-model: holder level, next level, costs and live holder moments, all derived from the data layer. */
 import { useEffect, useState } from "react";
-import { api, coins, costForTokens, questions, streams, useWallet } from "@/data";
+import { api, coins, costForTokens, questions, streams, useCatalogVersion, useWallet } from "@/data";
 import type { Coin, Mode, PerkTier, Position } from "@/data/types";
 import { useUI } from "@/state/ui";
 
@@ -24,10 +24,12 @@ export const costIn = (sym: string, need: number, mode: Mode) => { if (need <= 0
 
 export function useShowCoin(sym?: string) {
   const w = useWallet();
+  useCatalogVersion(); // re-render when the coin's pool or creator arrives
   const mode = useUI((s) => s.mode);
   const c = coins.find((x) => x.sym === sym);
   if (!c) return null;
-  const cr = api.streams.creator(c.creatorId)!;
+  // A coin whose creator row has not arrived yet (a new creator's coin, before the next catalog read) still renders, under a short name.
+  const cr = api.streams.creator(c.creatorId) ?? { id: c.creatorId, name: c.name, handle: c.sym.toLowerCase(), hue: c.hue, verified: false, coin: c.sym, bond: 0, exposure: 0, exposureCap: 0 };
   const held = heldOf(w.positions, c.sym, mode);
   return { c, cr, held, mode, lvl: levelOf(c, held), stream: streams.find((s) => s.creatorId === c.creatorId) };
 }
