@@ -3,7 +3,6 @@
   "onair_proof": {"id": "TEX3wPwX2XiMc6urY5HWs8YVvpHXv3NqbV6m56pDW4Q", "sha256": "06640aa9efbebb57d7848ec1ed0170b3bd142f85983919ffc1abe3bd5fba38e2"},
   "quorum_vaults": {"id": "BJ6UfFm5ZBMBHQATPutECdGc1GmeKxEMBZLBufxaBfWy", "sha256": "c3910d13d79d905fa5e6f05372ddced39454cde61c456b16d00e0b45ca2a3814"},
   "onair_markets": {"id": "HB9SVUvBKM1FnhgZMEA58qKN9Ub4MY9U5eeiUpmXh5ho", "sha256": "c95291c2afdb1cfd1511e4d1eebdfb49350f3cb5aae94f416134e8c9da37036a"},
-  "onair_calls": {"id": "7JugJKGoX7FBpsPNQ7vAUL7UEwubkV5Wob4dNVhP5bSk", "sha256": "82618b837f3cabf262406970eb0838a5cc1abd19a74bb6add7cebb151cc5f3f3"},
   "onair_perps": {"id": "D7WbCCyyMBotsKHwyCjoTfk4cNELMXqK25BpkxAFFUyC", "sha256": "2d98828b262bfe0f671e6247ec0e657066b93dc92293e59fffdc81a98dd8938d"},
   "onair_coins": {"id": "2XuwhpuiMRNDdnuAqo3zP2K5JLbMSEyy1fRmZDfaniwW", "sha256": "1d81823db10bdaca6c89be4b83ca49cddd6343f066b72327450ad8184008a6f5"}
 }
