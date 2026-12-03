@@ -22,6 +22,7 @@ const isLoopback = (url: string) => { try { return ["127.0.0.1", "localhost", "[
 export function createSolanaApi(base: BaseServices = staticBase): Services {
   const cfg = solanaConfig();
   const wallet = new WalletManager(cfg);
+  wallet.persistBurner = () => useUI.getState().mode === "play";
   const port = sdkPort(cfg, wallet);
   const indexer = new Indexer(cfg.indexerUrl);
   const feed = cfg.relayUrl ? new HouseFeed(cfg.relayUrl) : undefined;
@@ -63,8 +64,13 @@ function watchViewers(relayUrl?: string) {
  */
 function autoFundPlay(api: Services, wallet: WalletManager, cfg: ReturnType<typeof solanaConfig>) {
   if (typeof window === "undefined" || cfg.cluster === "mainnet" || !api.wallet.connect) return;
-  setTimeout(() => {
-    if (wallet.signer || standardWallets().length > 0 || useUI.getState().mode !== "play") return;
+  // Wallet extensions register a moment after the page loads: wait up to 3 s for one before making a burner, so a Phantom user is never put on one.
+  let tries = 0;
+  const t = setInterval(() => {
+    if (wallet.signer || standardWallets().length > 0) { clearInterval(t); return; }
+    if (++tries < 6) return;
+    clearInterval(t);
+    if (useUI.getState().mode !== "play") return;
     void api.wallet.connect?.().catch(() => undefined);
-  }, 1500);
+  }, 500);
 }

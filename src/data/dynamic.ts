@@ -23,7 +23,7 @@ const clip = (s: unknown, n: number) => (typeof s === "string" ? s.trim().slice(
 export function hueColor(h: string | number | undefined, seed: string): string {
   if (typeof h === "string" && /^#[0-9a-f]{3,8}$/i.test(h)) return h;
   const n = typeof h === "number" ? h : /^\d{1,3}$/.test(h ?? "") ? Number(h) : NaN;
-  return Number.isFinite(n) && n >= 0 && n < 360 && h !== "200" ? `hsl(${Math.round(n)} 85% 62%)` : hueFor(seed);
+  return Number.isFinite(n) && n >= 0 && n < 360 ? `hsl(${Math.round(n)} 85% 62%)` : hueFor(seed);
 }
 
 let version = 0;
@@ -37,15 +37,18 @@ export function useCatalogVersion(): number {
 
 const dynamicIds = new Set<string>();
 const dynamicSyms = new Set<string>();
+/** Studio installed its own row for this stream id / coin symbol: the merge leaves it alone from now on. */
+export function forgetDynamic(streamId?: string, sym?: string) { if (streamId) dynamicIds.delete(streamId); if (sym) dynamicSyms.delete(sym); }
 
 /**
  * Add (or refresh) the streams and coins the fixtures lack. Returns true when anything changed. Entries are keyed by the catalog id (a creator's
  * slug, "me-<handle>") and symbol; anything the fixtures already hold under that id is left alone (Studio's own entries, the sample set).
  */
-export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStreamRow[], coinRows: DynCoinRow[]): boolean {
+/** `coinRows` undefined = /v1/coins did not answer: coins already listed are kept as they are. */
+export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStreamRow[], coinRows?: DynCoinRow[]): boolean {
   let changed = false;
   const rowOf = (e: PerMode) => rows.find((r) => r.id === e.play || r.id === e.real);
-  const coinOf = (e: PerMode) => coinRows.find((r) => r.mint === e.play || r.mint === e.real);
+  const coinOf = (e: PerMode) => (coinRows ?? []).find((r) => r.mint === e.play || r.mint === e.real);
   const symOfMint = (mint: string | undefined) => (mint ? catalog.coins.find((c) => c.play === mint || c.real === mint)?.sym : undefined);
 
   for (const e of catalog.streams) {
@@ -70,7 +73,7 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
       into.streams.push(next); dynamicIds.add(e.id); changed = true;
     }
     if (!into.creators.some((c) => c.id === creatorId)) {
-      const cin = coin ? coinRows.find((r) => r.mint === catalog.coins.find((c) => c.sym === coin)?.play || r.mint === catalog.coins.find((c) => c.sym === coin)?.real) : undefined;
+      const cin = coin ? (coinRows ?? []).find((r) => r.mint === catalog.coins.find((c) => c.sym === coin)?.play || r.mint === catalog.coins.find((c) => c.sym === coin)?.real) : undefined;
       into.creators.push({ id: creatorId, name: clip(cin?.name, 40) || handle, handle, hue: hueFor(handle), verified: false, ...(coin ? { coin } : {}), bond: 0, exposure: 0, exposureCap: 0 });
       changed = true;
     }
@@ -81,6 +84,7 @@ export function mergeIndexed(into: Fixtures, catalog: DynCatalog, rows: DynStrea
     const have = into.coins.find((c) => c.sym === e.sym);
     if (have && !dynamicSyms.has(e.sym)) continue;
     const row = coinOf(e);
+    if (have && !row) continue; // no fresh data for it (the coin list failed): keep what is shown
     const stream = into.streams.find((s) => s.coin === e.sym);
     const creatorId = stream?.creatorId ?? row?.creatorId ?? "";
     const next: Coin = {

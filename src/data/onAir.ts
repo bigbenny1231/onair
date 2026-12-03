@@ -45,6 +45,6 @@ export async function loadOnAir(indexerUrl: string | undefined, fetchImpl: typeo
   return {
     ids: new Set(list.map((c) => c.id).filter((x): x is string => typeof x === "string")), markets,
     catalog: { streams: list.filter((c) => typeof c?.id === "string"), coins: (Array.isArray(cat?.coins) ? cat!.coins : []).filter((c) => typeof c?.sym === "string") },
-    rows: Array.isArray(rows) ? rows : [], coinRows: Array.isArray(coinRows) ? coinRows : [],
+    rows: Array.isArray(rows) ? rows : [], coinRows: Array.isArray(coinRows) ? coinRows : undefined,
   };
 }

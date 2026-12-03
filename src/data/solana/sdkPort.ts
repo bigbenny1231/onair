@@ -355,6 +355,11 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
       else out.sol = "failed";
     } else out.sol = "ok";
     if (out.sol === "failed") { out.points = "skipped"; out.error ??= "No devnet SOL for the network fee yet"; return out; }
+    // A stored burner reconnects on every visit: when today's claim is already on its profile, nothing is sent (no fee, no failed transaction).
+    try {
+      const prof = await read.profile(await pda.core.profile(a));
+      if (prof && prof.lastClaim > 0n && Number(prof.lastClaim) / 86_400 >> 0 >= Math.floor(nowSecs() / 86_400)) { out.points = "already"; return out; }
+    } catch { /* unreadable: the claim itself decides */ }
     try { await send([await actions.core.claimDailyIx(signer())]); out.points = "claimed"; } catch (e) {
       if ((e as { code?: string }).code === "AlreadyClaimedToday" || /AlreadyClaimedToday/.test(String((e as Error)?.message))) out.points = "already";
       else { out.points = "failed"; out.error = plainError(e); }
@@ -373,6 +378,13 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
     },
     // A connected Play burner asks for its daily points again (the free refill button); connect() runs this only on the first connect.
     walletKind: () => wallet.kind,
+    /** A Play burner that was started before a browser wallet registered: drop it and connect the wallet. false when there is nothing to swap. */
+    async swapBurnerForWallet(prefer) {
+      if (wallet.kind !== "burner" || !wallet.hasStandardWallet()) return false;
+      await wallet.disconnect();
+      await wallet.connect(prefer);
+      return true;
+    },
     async refillPlay() { return wallet.kind === "burner" && wallet.owner ? fundBurner(wallet.owner) : { sol: "skipped", points: "skipped" }; },
     lamports: (owner) => onair.client.lamports(A(owner)),
     recoverSession,

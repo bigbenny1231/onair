@@ -73,6 +73,8 @@ export interface ChainPort {
   lamports?(owner: string): Promise<bigint>;
   /** Which wallet is connected: only the devnet Play burner can be refilled with free points. */
   walletKind?(): "standard" | "burner" | undefined;
+  /** An unused Play burner (made before a browser wallet registered) is replaced by that wallet. false when there is no wallet to swap to. */
+  swapBurnerForWallet?(prefer?: string): Promise<boolean>;
   /** Signs raw bytes with the connected wallet (chat sign-in); absent when the wallet cannot. */
   signMessage?(message: Uint8Array): Promise<Uint8Array>;
   /** Seconds since epoch from the cluster clock (falls back to the local clock). */

@@ -21,8 +21,8 @@ export type Unsub = () => void;
 
 export interface StreamService {
   list(): Promise<Stream[]>;
-  /** Solana mode: pick up streams and Show Coins published since the page loaded (a creator's own). */
-  refreshCatalog?(): Promise<void>;
+  /** Solana mode: pick up streams and Show Coins published since the page loaded (a creator's own); false = some entry could not be checked yet (retry soon). */
+  refreshCatalog?(): Promise<boolean | void>;
   get(id: string): Promise<Stream | undefined>;
   creator(id: string): Creator | undefined;
   segmentMarkets(streamId?: string): Promise<SegmentMarket[]>;

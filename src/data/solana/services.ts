@@ -80,6 +80,9 @@ async function sha256HexBytes(text: string) {
   return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Pending positions older than 10 minutes are dropped: a send that never landed must not stay on screen. */
+export const reapPending = (positions: Position[], nowMs: number): Position[] => positions.filter((p) => !(p.status === "pending" && nowMs - p.at > 10 * 60_000));
+
 export function createSolanaServices(d: SolanaDeps): Services {
   const { port, indexer, base, mode } = d;
   // The chain's clock decides lock, watch and verdict timing (the device clock can be minutes off); d.now only moves it later (tests).
@@ -125,15 +128,21 @@ export function createSolanaServices(d: SolanaDeps): Services {
 
   /** Pick up streams and coins published since the last look (data/index.ts calls this when the indexer's lists changed). */
   let lastCatalog = "";
-  async function refreshCatalog() {
+  /** True when every entry was pinned; false when some were dropped (a 429 while pinning): the caller asks again soon. */
+  async function refreshCatalog(): Promise<boolean> {
     await ready;
-    if (!d.reloadCatalog) return;
+    if (!d.reloadCatalog) return true;
     const c = await d.reloadCatalog();
     const sig = JSON.stringify(c);
-    if (sig === lastCatalog || !c.streams.length) return;
+    if (sig === lastCatalog) return true;
+    if (!c.streams.length) return true;
     const pinned = await pinCatalog(c).catch(() => undefined);
-    if (!pinned) return;
-    lastCatalog = sig; catalog = pinned;
+    if (!pinned) return false;
+    const count = (x: Catalog) => [x.streams, x.markets, x.perps, x.coins].reduce((n, l) => n + l.reduce((m, e) => m + (e.play ? 1 : 0) + (e.real ? 1 : 0), 0), 0);
+    catalog = pinned;
+    const whole = count(pinned) >= count(c);
+    if (whole) lastCatalog = sig; // a partial pin is tried again, only the missing accounts cost RPC (passes are remembered)
+    return whole;
   }
 
   const addrOf = (list: ({ [k: string]: unknown } & Partial<Record<Mode, string>>)[], key: string, k: string, m: Mode) => list.find((x) => x[key] === k)?.[m];
@@ -162,6 +171,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
     if (app) patch.appWallet = { play: ui("play", app.play), real: ui("real", app.real) };
     if (fee !== undefined) patch.feeSol = Number(fee) / 1e9;
     if (board) patch.rank = board.find((r) => r.wallet === owner)?.rank;
+    // Reap pending positions older than 10 minutes even when the indexer is down: a send that never landed must not stay on screen.
+    const reaped = reapPending(wallet.positions, now());
+    if (reaped.length !== wallet.positions.length) patch.positions = reaped;
     if (ix) {
       patch.pnl30 = { play: round(toUnit(ix.pnl30.play, "play"), "play"), real: round(ix.pnl30.real, "real") };
       // Indexed positions are the record once a transaction lands; keep local ones the indexer has not seen yet.
@@ -170,7 +182,7 @@ export function createSolanaServices(d: SolanaDeps): Services {
       const addrOfKey = (k?: string) => calls.get(k ?? "")?.address ?? k;
       const callsSeen = new Set(served.filter((p) => p.kind === "call").map((p) => addrOfKey(p.callId)));
       const ridesSeen = new Set(served.filter((p) => p.kind === "ride").map((p) => p.rideId));
-      const keep = wallet.positions.filter((p) => !(p.status === "pending" && now() - p.at > 10 * 60_000) && !ids.has(p.id) && !(p.kind === "call" && callsSeen.has(addrOfKey(p.callId))) && !(p.kind === "ride" && ridesSeen.has(p.rideId)));
+      const keep = (patch.positions ?? wallet.positions).filter((p) => !ids.has(p.id) && !(p.kind === "call" && callsSeen.has(addrOfKey(p.callId))) && !(p.kind === "ride" && ridesSeen.has(p.rideId)));
       const merged = served.map((p) => {
         const mine = wallet.positions.find((x) => x.id === p.id) ?? wallet.positions.find((x) => x.kind === p.kind && ((p.kind === "call" && addrOfKey(x.callId) === addrOfKey(p.callId)) || (p.kind === "ride" && x.rideId === p.rideId)));
         if (!mine) return p;
@@ -1443,7 +1455,9 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return true;
       },
       connect: async () => {
-        const was = port.owner();
+        let was = port.owner();
+        // An unused Play burner (nothing placed, nothing in the app wallet) gives way to a browser wallet that registered after it was made.
+        if (was && port.walletKind?.() === "burner" && wallet.positions.length === 0 && !(wallet.appWallet?.play) && !(wallet.appWallet?.real) && await port.swapBurnerForWallet?.().catch(() => false)) { was = undefined; setWallet({ address: "", positions: [], balance: { play: 0, real: 0 } }); }
         const a = await ensureOwner();
         // Already connected (the free points button on a Play burner with no balance): freePoints() tops up fee SOL and daily points again.
         // A first connect did that inside ensureOwner. The refresh is best effort: points already minted must not turn into a failed connect.
@@ -1454,8 +1468,10 @@ export function createSolanaServices(d: SolanaDeps): Services {
         return a;
       },
       async freePoints() {
-        const a = await ensureOwner();
-        void a;
+        const was = port.owner();
+        await ensureOwner();
+        // A burner that was just made got its fee SOL and today's points inside connect: asking again would only answer "already claimed" right after the gift.
+        if (!was) { await quiet(refreshWallet()); return (port.walletKind?.() === "burner" ? { sol: "ok", points: "claimed" } : { sol: "skipped", points: "skipped" }) as FundStatus; }
         const r = (await port.refillPlay?.().catch((e: unknown) => ({ sol: "failed", points: "failed", error: plainError(e) }) as FundStatus)) ?? { sol: "skipped", points: "skipped" } as FundStatus;
         await quiet(refreshWallet());
         return r;

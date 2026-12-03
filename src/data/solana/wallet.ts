@@ -47,8 +47,9 @@ const BURNER_KEY = "onair.play.burner.v1.";
 const store = (): Storage | undefined => { try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; } };
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 /** The stored Play burner for this cluster, else a new one that is stored (storage blocked: a session-only key, as before). Devnet / localnet only. */
-export async function playBurner(cluster: SolanaConfig["cluster"]): Promise<KeyPairSigner> {
-  const ls = cluster === "mainnet" ? undefined : store();
+export async function playBurner(cluster: SolanaConfig["cluster"], persist = true): Promise<KeyPairSigner> {
+  // Only Play on devnet / localnet keeps its key; in any other mode the key lives for this page alone.
+  const ls = cluster === "mainnet" || !persist ? undefined : store();
   try {
     const hex = ls?.getItem(BURNER_KEY + cluster);
     if (hex && /^[0-9a-f]{64}$/.test(hex)) return await createKeyPairSignerFromPrivateKeyBytes(Uint8Array.from(hex.match(/../g)!.map((b) => parseInt(b, 16))));
@@ -73,6 +74,9 @@ export class WalletManager {
   private subs = new Set<() => void>();
   constructor(readonly cfg: SolanaConfig, private readonly listWallets: () => readonly Wallet[] = () => getWallets().get()) {}
 
+  /** Whether a new Play burner may be kept in storage (the app says yes only in Play mode). */
+  persistBurner: () => boolean = () => true;
+  hasStandardWallet(): boolean { return standardWallets(this.listWallets()).length > 0; }
   get owner(): Address | undefined { return this.signer?.address; }
   on(cb: () => void) { this.subs.add(cb); return () => { this.subs.delete(cb); }; }
   private emit() { this.subs.forEach((cb) => cb()); }
@@ -90,7 +94,7 @@ export class WalletManager {
       this.kind = "standard"; this.name = w.name; this.std = { wallet: w, account };
     } else {
       if (this.cfg.cluster === "mainnet") throw new Error("No Solana wallet found. Install Phantom, Solflare or Backpack.");
-      this.signer = await playBurner(this.cfg.cluster);
+      this.signer = await playBurner(this.cfg.cluster, this.persistBurner());
       this.kind = "burner"; this.name = "Play burner"; this.std = undefined;
     }
     this.session = undefined;

@@ -15,6 +15,7 @@ import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Coin, CreatorKind, CreatorProfile, Mode, OwnCreator, ProfileInput, ShowPack, Side } from "../types";
 import { coins, creators, streams, tiers } from "../fixtures";
+import { forgetDynamic } from "../dynamic";
 import { HANDLE_RE, hueFor, profileToCreator, profileToStream, streamCategory, streamIdFor, validateProfile } from "../creatorProfile";
 import { fnv, GRADUATION_M, MIN_BOND_PLAY_PTS } from "../math";
 import { deriveSalt, fromBase64, isSealedV3, legacyPackKeyMessage, masterKey, PACK_APP_ID, PACK_BACKUP_DOMAIN, packKeyMessage, packKeyMessageV3, seal, sha256Hex, unseal } from "./packVault";
@@ -122,6 +123,17 @@ export async function signStudio(port: StudioPort, action: string, payload: Reco
 /** The words shown when a service answers busy or cannot be reached. */
 export const SERVICE_BUSY = "Busy right now, try again in a few seconds";
 /** An HTTP answer that was not ok: `status` lets callers tell "unknown stream key" (404) from a busy service. */
+/** The indexer refused a published row (a 4xx other than "taken"): its own words, shown as a warning step instead of silence. */
+export class MetaRejected extends Error {}
+/** Words the indexer will not take: markup characters, control characters, or too long. Checked before anything is signed or sent. */
+export function metaWordsProblem(w: { name?: string; pitch?: string; title?: string }): string | undefined {
+  for (const [k, cap] of [["name", 60], ["title", 60], ["pitch", 140]] as const) {
+    const v = w[k]; if (v === undefined) continue;
+    if (/[<>\u0000-\u001f\u007f]/.test(v)) return `The ${k} can't hold < or > or control characters`;
+    if (v.trim().length > cap) return `The ${k} is over ${cap} characters`;
+  }
+  return undefined;
+}
 export class HttpFail extends Error { constructor(message: string, readonly status: number) { super(message); } }
 
 /** Sorted keys at every level, no whitespace: the exact bytes both sides hash (contract: POST /v1/creator-meta). */
@@ -180,6 +192,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!p) { ownHandle = undefined; set({ profile: undefined, streamId: undefined }); return; }
     upsert(creators, profileToCreator(p, st.bond, st.exposure, st.exposureCap, coin));
     upsert(streams, profileToStream(p, coin));
+    forgetDynamic(streamIdFor(p.handle)); // Studio's own rows: the indexer-driven merge must not overwrite them
     ownHandle = p.handle;
     set({ profile: p, streamId: streamIdFor(p.handle) });
   }
@@ -239,6 +252,8 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
   async function publishMeta(kind: MetaKind, address: string, meta: Record<string, unknown>, force = false): Promise<boolean> {
     if (!d.indexerUrl) return false;
     const authority = port.owner(); if (!authority || !address) return false;
+    const bad = metaWordsProblem(meta as { name?: string; pitch?: string; title?: string });
+    if (bad) throw new MetaRejected(bad);
     const digest = await sha256Hex(enc.encode(canonicalJson(meta)));
     const key = `${kind}:${address}`;
     if (metaSent.get(key) === digest) return true;
@@ -257,9 +272,13 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     if (!r) return false;
     if (r.status === 409) throw new Error(metaTaken(kind));
     if (r.ok) { metaSent.set(key, digest); return true; }
+    if (r.status >= 400 && r.status < 500 && r.status !== 429) {
+      const why = ((await r.json().catch(() => undefined)) as { error?: string } | undefined)?.error;
+      throw new MetaRejected(`The list refused the words${why ? `: ${why}` : ""}`);
+    }
     return false;
   }
-  const metaOf = (p: CreatorProfile) => ({ name: p.name, handle: p.handle, ...(p.avatar && /^[A-Za-z0-9_-]{1,40}$/.test(p.avatar) ? { avatar: p.avatar } : {}) });
+  const metaOf = (p: CreatorProfile) => ({ name: p.name, handle: p.handle, ...(p.avatar && /^[A-Za-z0-9_-]{1,32}$/.test(p.avatar) ? { avatar: p.avatar } : {}) });
   const streamMetaOf = (p: CreatorProfile) => ({ slug: streamIdFor(p.handle), title: `${p.name} live`, category: streamCategory(p.kind) });
   /** The creator row and the stream row (when the stream exists) for the saved profile. `strict` lets a taken handle throw (a profile save). */
   async function syncMeta(strict: boolean, force = false) {
@@ -281,6 +300,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       votes: [], topHolders: [{ name: st.profile?.handle ?? short(owner), amount: 1 }],
     };
     coins.push(coin);
+    forgetDynamic(undefined, c.sym);
     const stream = ownHandle ? streams.find((x) => x.id === streamIdFor(ownHandle!)) : undefined;
     if (stream) stream.coin = c.sym;
     patchOwn();
@@ -595,6 +615,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
     },
     async *launchCoin({ sym, name, pitch, mode: md }) {
       if (!d.agentsUrl) throw new Error("Coin launch needs the screening service (set VITE_AGENTS_URL)");
+      const wordsBad = metaWordsProblem({ name, pitch }); if (wordsBad) throw new Error(wordsBad);
       const owner = await ensureOwner();
       const c = await port.creator(owner);
       if (!c || c.bond[md] === 0n) throw new Error("Post a bond first: screening checks it");
@@ -639,7 +660,7 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       try {
         await publishMeta("coin", reg.coin, { sym, name, pitch: pitch.slice(0, 140), hue: hueDeg(st.profile?.handle ?? sym) }, true);
       } catch (e) {
-        yield { step: `${(e as Error).message} in the Show Coin list. Your coin is on chain, but it may not be listed.`, ok: false };
+        yield { step: e instanceof MetaRejected ? `${e.message}. Your coin is on chain, but it may not be listed.` : `${(e as Error).message} in the Show Coin list. Your coin is on chain, but it may not be listed.`, ok: false };
       }
       return { tx: reg.signature };
     },
