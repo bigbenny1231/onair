@@ -6,7 +6,6 @@
  *        GET /voids  GET /voids/<channel>   the public list of voided windows (post-lock voids are faults), newest first
  *        GET /packs/<packId>.json
  *        POST /viewers   { channels: [...] | { name: count } } the relay's viewer heartbeat (Bearer HOUSE_VIEWERS_TOKEN, or an internal caller without X-Forwarded-For)
- *        GET /watch?channel=botball   a page's own viewer heartbeat (rate limited per address; 204)
  * WS:    server -> { type: "hello", ... } once, then { type: "batch", t, events: [...] } every 100 ms
  *        client -> { type: "sub", channels: ["botball", ...] } to filter (default: all)
  */
@@ -64,7 +63,7 @@ export interface FeedServerDeps {
   hello: () => Record<string, unknown>;
   status: () => Record<string, unknown>;
   log: (m: string) => void;
-  /** Called with the channels someone is watching: a browser on /feed through the proxy, the relay's heartbeat, a /watch ping (the demand gate). */
+  /** Called with the channels someone is watching: a browser on /feed through the proxy, the relay's token-protected heartbeat (the demand gate). */
   onViewers?: (channels: ChannelName[]) => void;
 }
 
@@ -89,8 +88,6 @@ export class FeedServer {
   readonly maxPerIp: number;
   private perIp = new Map<string, number>();
   private readonly viewersToken: string;
-  /** /watch pings per address: count in the current minute. */
-  private watchHits = new Map<string, { n: number; at: number }>();
   private viewerTimer: NodeJS.Timeout | null = null;
 
   constructor(deps: FeedServerDeps, limits: { maxClients?: number; maxPerIp?: number; viewersToken?: string } = {}) {
@@ -256,19 +253,6 @@ export class FeedServer {
     };
     if (req.method === "POST" && url.pathname === "/viewers") return this.postViewers(req, send);
     if (req.method !== "GET") return send(405, JSON.stringify({ error: "GET only" }));
-    if (url.pathname === "/watch") {
-      const ip = this.ipOf(req);
-      const now = Date.now();
-      const hit = this.watchHits.get(ip);
-      if (!hit || now - hit.at > 60_000) this.watchHits.set(ip, { n: 1, at: now });
-      else if (++hit.n > 30) return send(429, JSON.stringify({ error: "slow down" }));
-      if (this.watchHits.size > 5000) this.watchHits.clear();
-      const ch = url.searchParams.get("channel");
-      if (ch && !(CHANNELS as readonly string[]).includes(ch)) return send(400, JSON.stringify({ error: "unknown channel" }));
-      this.deps.onViewers?.(ch ? [ch as ChannelName] : [...CHANNELS]);
-      res.writeHead(204, { "access-control-allow-origin": "*", "cache-control": "no-store" });
-      return void res.end();
-    }
     if (url.pathname === "/health") return send(200, JSON.stringify({ ok: true }));
     if (url.pathname === "/status") return send(200, JSON.stringify(this.deps.status()));
     if (url.pathname === "/feed-key") return send(200, JSON.stringify(this.deps.hello()));

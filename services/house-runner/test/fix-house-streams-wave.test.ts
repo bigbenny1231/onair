@@ -53,7 +53,7 @@ describe("demand gate: windows run only while someone watches", () => {
     expect(parseViewersBody("x")).toBeNull();
   });
 
-  it("the feed server takes the relay's heartbeat (token) and a rate limited /watch ping", async () => {
+  it("the feed server takes only the relay's token-protected heartbeat (no public ping)", async () => {
     const seen: string[][] = [];
     const dir = mkdtempSync(join(tmpdir(), "viewers-"));
     const srv = new FeedServer({ store: new DiskStore(dir), hello: () => ({}), status: () => ({}), log: () => undefined, onViewers: (c) => seen.push(c) }, { viewersToken: "secret" });
@@ -65,12 +65,10 @@ describe("demand gate: windows run only while someone watches", () => {
     expect(seen).toEqual([]);
     expect((await post({ authorization: "Bearer secret" }, { channels: { botball: 2 } })).status).toBe(200);
     expect(seen).toEqual([["botball"]]);
-    expect((await fetch(`${base}/watch?channel=hilo`)).status).toBe(204);
-    expect(seen.at(-1)).toEqual(["hilo"]);
-    expect((await fetch(`${base}/watch?channel=nope`)).status).toBe(400);
-    let last = 204;
-    for (let i = 0; i < 35; i++) last = (await fetch(`${base}/watch?channel=hilo`)).status;
-    expect(last).toBe(429);
+    // there is no public ping: /watch does not exist
+    expect((await fetch(`${base}/watch?channel=hilo`)).status).toBe(404);
+    expect(seen).toEqual([["botball"]]);
+    expect((await fetch(`${base}/status`)).status).toBe(200);
     await srv.close();
     // without a token only a direct internal caller is believed, never one that came through the proxy
     const open = new FeedServer({ store: new DiskStore(dir), hello: () => ({}), status: () => ({}), log: () => undefined, onViewers: (c) => seen.push(c) });
@@ -206,6 +204,22 @@ describe("settle sends", () => {
     t.st.failFirst = 1000;
     await expect(t.chain.settle(args())).rejects.toThrow();
     expect(t.st.sends.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("settle lane", () => {
+  it("a slow settle does not delay the next window's lock", async () => {
+    const t = await mkChain({ phase: CALL_PHASE.LOCKED, revealDeadlineSec: Math.floor(Date.now() / 1000) + 120 });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    (t.chain as any).settleOnce = async () => { await gate; };
+    const settle = t.chain.settle({ channel: "botball", windowId: 1, outcome: "YES", drandRound: 7, verdictMsg: verdictMsg(), verdictSig: new Uint8Array(64), checkpointRoot: "00", bundleUrl: "x" });
+    expect((t.chain as any).queues.has("botball:settle")).toBe(true);
+    await t.chain.lockCall({ channel: "botball", windowId: 1, drandRound: 7, lockAtMs: 0 });
+    const done = await Promise.race([(t.chain as any).queues.get("botball").then(() => true), new Promise((r) => setTimeout(() => r(false), 500))]);
+    expect(done).toBe(true); // the lock step ran to its end while the settle is still held
+    release();
+    await settle;
   });
 });
 

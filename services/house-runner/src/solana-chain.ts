@@ -714,7 +714,8 @@ export class SolanaHouseChain implements ChainAdapter {
    * so the runner keeps its pending-settle marker until then and a restart runs the settle again.
    */
   settle(a: SettleArgs): Promise<void> {
-    return this.runOnLane(a.channel, `settle ${a.channel} #${a.windowId}`, () => this.settleWithRetry(a));
+    // Own lane: settle retries (up to the reveal deadline) must never hold up the next window's lockCall.
+    return this.runOnLane(`${a.channel}:settle`, `settle ${a.channel} #${a.windowId}`, () => this.settleWithRetry(a));
   }
 
   private async settleWithRetry(a: SettleArgs): Promise<void> {

@@ -5,7 +5,6 @@
  * for nobody burn ~2 SOL an hour. The gate counts a channel as watched for `idleMs` after the last viewer signal:
  *   - a browser connected straight to /feed through the proxy (it carries X-Forwarded-For), seen by the feed server;
  *   - the relay's heartbeat, POST /viewers (the relay holds the only upstream connection, so it alone knows how many browsers are watching);
- *   - GET /watch?channel=... (rate limited), for a page that is not behind the relay.
  * The runner starts "watched" (a deploy is not a reason to blank the streams for a visitor who arrives a minute later) and the clock of
  * the first idle period starts at boot. idleMs 0 disables the gate: every channel always counts as watched.
  */
