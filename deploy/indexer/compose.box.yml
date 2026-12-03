@@ -9,6 +9,8 @@ services:
       AI_GATEWAY_URL: ""
       AI_GATEWAY_TOKEN: ""
       OPEN_TIMEOUT_MS: ${OPEN_TIMEOUT_MS:-30000}
+      # A private devnet RPC for the house runner when set (remote-setup.sh falls back to SOLANA_RPC_URL).
+      SOLANA_RPC_URL: ${HOUSE_SOLANA_RPC_URL:-${SOLANA_RPC_URL:-}}
   keeper:
     environment:
       KEEPER_POKE_MS: ${KEEPER_POKE_MS:-15000}

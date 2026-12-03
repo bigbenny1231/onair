@@ -38,6 +38,8 @@ jobs:
       INDEXER_CORS_ORIGIN: ${{ vars.INDEXER_CORS_ORIGIN || 'https://bigbenny1231.github.io' }}
       SOLANA_RPC_URL: ${{ secrets.DEVNET_RPC_URL || vars.DEVNET_RPC_URL || 'https://api.devnet.solana.com' }}
       SOLANA_WS_URL: ${{ vars.DEVNET_WS_URL }}
+      # Optional: a private devnet RPC (e.g. Helius) for the house runner only, an environment secret of "devnet".
+      HOUSE_RPC_URL: ${{ secrets.DEVNET_HOUSE_RPC_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
