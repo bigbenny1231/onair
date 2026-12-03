@@ -331,7 +331,7 @@ export function sdkPort(cfg: SolanaConfig, wallet: WalletManager): ChainPort {
         // The public airdrop is rate limited and usually refuses: ask the deployment's own fee faucet (devnet only) when it did.
         if (cfg.faucetUrl && cfg.cluster !== "mainnet") {
           try {
-            if ((await onair.client.lamports(a)) < 20_000_000n) {
+            if ((await onair.client.lamports(a)) < 50_000_000n) {
               const r = await fetch(cfg.faucetUrl, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ wallet: a }) });
               const j = (await r.json().catch(() => ({}))) as { signature?: string };
               if (r.ok && j.signature) await waitSig(j.signature);

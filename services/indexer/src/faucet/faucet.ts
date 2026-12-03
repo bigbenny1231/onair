@@ -10,7 +10,8 @@ export interface FaucetLimits {
   /** grants per client address per hour */ perIpHour: number;
   /** total lamports per UTC day */ dailyTotal: bigint;
 }
-export const DEFAULT_LIMITS: FaucetLimits = { grant: 50_000_000n, maxBalance: 20_000_000n, perIpHour: 3, dailyTotal: 2_000_000_000n };
+/** 0.1 SOL per grant (fees plus the first accounts' rent), only below 0.05 SOL, 3 per address per hour, 3 SOL a day. */
+export const DEFAULT_LIMITS: FaucetLimits = { grant: 100_000_000n, maxBalance: 50_000_000n, perIpHour: 3, dailyTotal: 3_000_000_000n };
 
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 

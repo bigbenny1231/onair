@@ -46,12 +46,13 @@ const server = createServer(async (req, res) => {
   const no = book.precheck(wallet, ip);
   if (no) return send(429, { error: no });
   const w = wallet as string;
+  // Recorded before any await, so concurrent requests cannot all pass the checks; released again when no grant is sent.
+  book.record(w, ip);
   try {
     const bal = BigInt((await client.rpc.getBalance(address(w)).send()).value);
     const full = book.balanceCheck(bal);
-    if (full) return send(409, { error: full });
-  } catch { return send(502, { error: "could not read the wallet balance; try again" }); }
-  book.record(w, ip);
+    if (full) { book.release(w, ip); return send(409, { error: full }); }
+  } catch { book.release(w, ip); return send(502, { error: "could not read the wallet balance; try again" }); }
   try {
     const data = new Uint8Array(12); data.set([2, 0, 0, 0]); data.set(u64le(book.grant), 4);
     const ix = { programAddress: SYSTEM_PROGRAM, accounts: [{ address: payer.address, role: AccountRole.WRITABLE_SIGNER, signer: payer }, { address: address(w), role: AccountRole.WRITABLE }], data } as Instruction;

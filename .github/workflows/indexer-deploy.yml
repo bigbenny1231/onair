@@ -101,13 +101,16 @@ jobs:
           url=$(grep -o 'ONAIR_INDEXER_URL=.*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2-)
           [ -n "$url" ] || { echo "::error::the setup script did not report the indexer URL"; exit 1; }
           echo "INDEXER_URL=$url" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.18.0
       - name: Top up the service wallets from the deployer (devnet SOL, up to fixed targets)
         env:
           PASS: ${{ secrets.DEVNET_KEY_PASSPHRASE }}
         run: |
           set -euo pipefail
           umask 077
-          faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2)
+          faucet=$(grep -o 'FAUCET_ADDRESS=[1-9A-HJ-NP-Za-km-z]*' "$RUNNER_TEMP/setup.log" | tail -1 | cut -d= -f2 || true)
           [ -n "$faucet" ] || { echo "::error::the setup script did not report the faucet address"; exit 1; }
           mkdir -m 700 "$RUNNER_TEMP/dk"
           # Only the deployer keypair is extracted (the programs' upgrade authority): it stays on this runner and is shredded below.

@@ -11,6 +11,9 @@ services:
   relay:
     environment:
       RELAY_MODERATION: logging
+  proof-worker:
+    environment:
+      ONAIR_PROOF_PROGRAM_ID: ${ONAIR_PROOF_PROGRAM_ID:-}
   # Devnet fee faucet for Play burners (services/indexer/src/faucet): small grants to nearly empty wallets, rate limited, devnet only.
   # Public at /faucet through Caddy. Its key (keys/faucet/faucet.json) is made on the box and topped up from the deployer by indexer-deploy.
   faucet:
