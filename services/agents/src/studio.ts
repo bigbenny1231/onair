@@ -148,11 +148,22 @@ export class DailyCap {
     this.counts.set(key, n + 1);
     return true;
   }
-  /** Gives one take back (a screening that came back held did no verdict, so it does not use the wallet's allowance). */
-  refund(key: string, nowMs: number): void {
-    if (new Date(nowMs).toISOString().slice(0, 10) !== this.day) return;
+  private readonly refunds = new Map<string, number>();
+  private refundDay = "";
+  /**
+   * Gives one take back (a screening that came back held did no verdict). At most `maxRefunds` (default 3) per key per UTC day, so a wallet cannot
+   * loop free screenings; after that a held result counts normally. Returns whether it was refunded.
+   */
+  refund(key: string, nowMs: number, maxRefunds = 3): boolean {
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    if (day !== this.day) return false;
+    if (day !== this.refundDay) { this.refundDay = day; this.refunds.clear(); }
+    const r = this.refunds.get(key) ?? 0;
     const n = this.counts.get(key) ?? 0;
-    if (n > 0) this.counts.set(key, n - 1);
+    if (r >= maxRefunds || n <= 0) return false;
+    this.refunds.set(key, r + 1);
+    this.counts.set(key, n - 1);
+    return true;
   }
 }
 

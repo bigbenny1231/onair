@@ -46,3 +46,16 @@ describe("DailyCap.refund", () => {
     expect(d.take("x", 1_800_000_000_000)).toBe(true);
   });
 });
+
+describe("DailyCap.refund limit", () => {
+  it("refunds at most 3 per key per day, then held results count normally", () => {
+    const t = 1_800_000_000_000;
+    const d = new DailyCap(20);
+    const results: boolean[] = [];
+    for (let i = 0; i < 5; i++) { d.take("w", t); results.push(d.refund("w", t)); }
+    expect(results).toEqual([true, true, true, false, false]);
+    // 5 takes, 3 refunded: 2 used, so 18 left
+    let left = 0; while (d.take("w", t)) left++;
+    expect(left).toBe(18);
+  });
+});
