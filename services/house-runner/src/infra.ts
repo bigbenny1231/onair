@@ -1,5 +1,5 @@
 /** Clock, feed key, beacon sources, chain adapter and disk stores for the house runner. */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -129,11 +129,17 @@ export interface BeaconSource {
   readonly label: string;
   /** Resolves with the verified signature (hex) for `round`, or rejects. Call at or after the round time. */
   get(round: number): Promise<string>;
+  /** Optional: start fetching `round` as soon as it is published, so the answer is usually ready when the channel asks. */
+  prefetch?(round: number): void;
 }
 
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
-/** drand HTTP relays (api.drand.sh, drand.cloudflare.com, ...), BLS-verified before use. */
+/**
+ * drand HTTP relays (api.drand.sh, drand.cloudflare.com, ...), BLS-verified before use. All relays are asked at once (the first verified answer
+ * wins, the rest are aborted) with a short timeout each, and the relay that answered last time is asked first: one slow or dead relay can no
+ * longer eat the few seconds a window has before its start tick (it used to be 2.5 s per relay, one after the other).
+ */
 export class HttpBeaconSource implements BeaconSource {
   readonly chain: DrandChain;
   readonly label = "drand quicknet (HTTP)";
@@ -141,12 +147,16 @@ export class HttpBeaconSource implements BeaconSource {
   private fetchImpl: FetchLike;
   private cache = new Map<number, Promise<string>>();
   private timeoutMs: number;
+  private now: () => number;
+  /** The relay that last gave a verified round; asked first, and its attempt is the one that starts with no delay. */
+  lastGood: string | null = null;
 
-  constructor(opts: { urls?: string[]; chain?: DrandChain; fetchImpl?: FetchLike; timeoutMs?: number } = {}) {
+  constructor(opts: { urls?: string[]; chain?: DrandChain; fetchImpl?: FetchLike; timeoutMs?: number; now?: () => number } = {}) {
     this.urls = opts.urls ?? ["https://api.drand.sh", "https://drand.cloudflare.com", "https://api2.drand.sh", "https://api3.drand.sh"];
     this.chain = opts.chain ?? QUICKNET;
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
-    this.timeoutMs = opts.timeoutMs ?? 2_500;
+    this.timeoutMs = opts.timeoutMs ?? 1_000;
+    this.now = opts.now ?? Date.now;
   }
 
   get(round: number): Promise<string> {
@@ -160,10 +170,20 @@ export class HttpBeaconSource implements BeaconSource {
     return p;
   }
 
+  /** Fetches the round the moment it is published (a failed early fetch is dropped from the cache: the channel's own retry asks again). */
+  prefetch(round: number): void {
+    const wait = roundTimeMs(this.chain, round) + 50 - this.now();
+    const go = () => void this.get(round).catch(() => undefined);
+    if (wait <= 0) return go();
+    setTimeout(go, wait).unref?.();
+  }
+
   private async fetchRound(round: number): Promise<string> {
-    const errors: string[] = [];
-    for (const base of this.urls) {
+    const urls = this.lastGood && this.urls.includes(this.lastGood) ? [this.lastGood, ...this.urls.filter((u) => u !== this.lastGood)] : this.urls;
+    const ctls: AbortController[] = [];
+    const attempt = async (base: string): Promise<string> => {
       const ctl = new AbortController();
+      ctls.push(ctl);
       const timer = setTimeout(() => ctl.abort(), this.timeoutMs);
       try {
         const res = await this.fetchImpl(`${base}/${this.chain.hash}/public/${round}`, { signal: ctl.signal });
@@ -171,14 +191,23 @@ export class HttpBeaconSource implements BeaconSource {
         const body = (await res.json()) as { round?: number; signature?: string };
         if (body.round !== round || typeof body.signature !== "string") throw new Error("unexpected body");
         if (!verifyBeacon(this.chain, round, body.signature)) throw new Error("BLS signature did not verify");
+        this.lastGood = base;
         return body.signature.toLowerCase();
       } catch (e) {
-        errors.push(`${base}: ${e instanceof Error ? e.message : String(e)}`);
+        throw new Error(`${base}: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         clearTimeout(timer);
       }
+    };
+    try {
+      return await Promise.any(urls.map(attempt));
+    } catch (e) {
+      const errors = e instanceof AggregateError ? e.errors.map((x: unknown) => (x instanceof Error ? x.message : String(x))) : [e instanceof Error ? e.message : String(e)];
+      throw new Error(`drand round ${round} unavailable (${errors.join("; ")})`);
+    } finally {
+      // The winner is in (or all failed): stop the slower requests.
+      for (const c of ctls) c.abort();
     }
-    throw new Error(`drand round ${round} unavailable (${errors.join("; ")})`);
   }
 }
 
@@ -267,6 +296,8 @@ export interface ChainAdapter {
   voidRecord?(channel: ChannelName): Promise<{ voidBits: number; lastVoidAt: number } | null>;
   /** The error of the window's last failed open_call, when the adapter resolved that call without the call existing. */
   openError?(channel: ChannelName, windowId: number): string | undefined;
+  /** A reason no window may open now (the house keeper is out of SOL), with how long to wait before asking again; null when opening is fine. */
+  openBlock?(channel: ChannelName): { reason: string; retryMs: number } | null;
 }
 
 /** No-op adapter that logs every call as one JSON line (and to a file when given). */
@@ -383,6 +414,40 @@ export class DiskStore {
     } catch {
       return [];
     }
+  }
+
+  /** Really deletes a file (remove() blanks it). */
+  delete(rel: string): void {
+    rmSync(join(this.dir, rel), { force: true });
+  }
+
+  /**
+   * Deletes the replay bundles older than `maxAgeMs` (by file time) and returns how many went. Voids, state, packs, pause and pending-settle
+   * files are never touched: a bundle is only a cache of what the signed events already say (the relay's archive keeps the events), and
+   * the newest `keepNewest` bundles of each channel stay whatever their age, so a quiet channel keeps something to show.
+   */
+  pruneBundles(maxAgeMs: number, now = Date.now(), keepNewest = 50): number {
+    let removed = 0;
+    for (const ch of this.list("bundles")) {
+      const rows = this.list(`bundles/${ch}`)
+        .filter((f) => /^\d+\.json$/.test(f))
+        .map((f) => {
+          try {
+            return { f, t: statSync(join(this.dir, "bundles", ch, f)).mtimeMs };
+          } catch {
+            return null;
+          }
+        })
+        .filter((x): x is { f: string; t: number } => !!x)
+        .sort((a, b) => b.t - a.t);
+      for (const r of rows.slice(keepNewest)) {
+        if (now - r.t > maxAgeMs) {
+          rmSync(join(this.dir, "bundles", ch, r.f), { force: true });
+          removed += 1;
+        }
+      }
+    }
+    return removed;
   }
 
   remove(rel: string): void {

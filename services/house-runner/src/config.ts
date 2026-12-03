@@ -61,6 +61,17 @@ export interface RunnerConfig {
   archiveDigestRelayUrl: string;
   /** "system" (default) or "chain": follow the local validator's clock (dev only; see ChainClock). */
   clock: "system" | "chain";
+  /**
+   * HOUSE_IDLE_PAUSE_MS (default 300000; 0 = always on): a channel stops opening windows this long after the last viewer left, and opens again within one
+   * window of the next one. Every window costs the house keeper account rent, so an unwatched stream burns SOL for nothing.
+   */
+  idlePauseMs: number;
+  /** HOUSE_STAGGER_MS (default 19000; 0 = off): the 2nd and 3rd channel's first open is this much (and twice this much) later than the 1st's. */
+  staggerMs: number;
+  /** HOUSE_VIEWERS_TOKEN: bearer token for POST /viewers (the relay's viewer heartbeat). Empty: only direct internal calls (no X-Forwarded-For) are accepted. */
+  viewersToken: string;
+  /** HOUSE_BUNDLE_RETENTION_HOURS (default 72; 0 = keep forever): replay bundles older than this are deleted (the newest 50 per channel always stay). */
+  bundleRetentionHours: number;
 }
 
 function intIn(v: string | undefined, dflt: number, min: number, max: number, name: string): number {
@@ -71,12 +82,15 @@ function intIn(v: string | undefined, dflt: number, min: number, max: number, na
 }
 
 /**
- * STOP_DRAIN_MS: how long a stop (SIGTERM from a deploy) waits for the open windows to settle before it shuts down. Kept below the
- * container's stop grace period (deploy/docker-compose.yml: 90 s), so Docker never kills the runner mid-window.
+ * STOP_DRAIN_MS: how long a stop (SIGTERM from a deploy) waits for the open windows to settle before it shuts down. A window opened just
+ * before the signal needs about 12 s open + beacon + 30 s watch + verdict + a settle with retries (up to the reveal grace), so the default is
+ * 110 s and the cap 120 s; the runner's own stop adds up to 10 s. Kept below the container's stop grace period
+ * (deploy/docker-compose.yml stop_grace_period: 150s), so Docker never kills the runner mid-window.
  */
-export const DEFAULT_STOP_DRAIN_MS = 70_000;
+export const DEFAULT_STOP_DRAIN_MS = 110_000;
+export const MAX_STOP_DRAIN_MS = 120_000;
 export function stopDrainMs(v: string | undefined): number {
-  return intIn(v, DEFAULT_STOP_DRAIN_MS, 1_000, 70_000, "STOP_DRAIN_MS");
+  return intIn(v, DEFAULT_STOP_DRAIN_MS, 1_000, MAX_STOP_DRAIN_MS, "STOP_DRAIN_MS");
 }
 
 function realStreamsOf(v: string | undefined): RunnerConfig["headlineRealStreams"] {
@@ -131,5 +145,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     chainAdapter: env.CHAIN_ADAPTER === "solana" ? "solana" : "logging",
     archiveDigestRelayUrl: env.ARCHIVE_DIGEST_RELAY_URL ?? "",
     clock: env.HOUSE_CLOCK === "chain" ? "chain" : "system",
+    idlePauseMs: intIn(env.HOUSE_IDLE_PAUSE_MS, 300_000, 0, 7 * 86_400_000, "HOUSE_IDLE_PAUSE_MS"),
+    staggerMs: intIn(env.HOUSE_STAGGER_MS, 19_000, 0, 60_000, "HOUSE_STAGGER_MS"),
+    viewersToken: env.HOUSE_VIEWERS_TOKEN ?? "",
+    bundleRetentionHours: intIn(env.HOUSE_BUNDLE_RETENTION_HOURS, 72, 0, 24 * 365, "HOUSE_BUNDLE_RETENTION_HOURS"),
   };
 }

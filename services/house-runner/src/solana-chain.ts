@@ -103,10 +103,33 @@ export interface SolanaHouseChainOptions {
   pollMs?: number;
   /** Retry rate-limited (429) and briefly failing RPC requests a few times, quickly (a shared public RPC such as devnet's). */
   rpcRetry?: boolean;
+  /** Below this keeper balance (lamports) no window opens: "house keeper out of SOL" (HOUSE_KEEPER_MIN_LAMPORTS, default 0.05 SOL). */
+  keeperMinLamports?: bigint;
+  /** How often the keeper balance and the bond room are read again, ms (default 60 s). */
+  watchMs?: number;
+  /** Settle sends: micro-lamports per compute unit (default 100000), re-send every this many ms (default 2000), stop retrying this long before the reveal deadline (default 15000). */
+  settlePriorityFee?: number;
+  settleRebroadcastMs?: number;
+  settleMarginMs?: number;
   log?: (m: string) => void;
 }
 
+/** What one house window costs the keeper, measured on devnet: the Call and Commitment accounts' rent (never refunded for commitments). */
+export const WINDOW_RENT_ESTIMATE_LAMPORTS = 11_000_000n;
+export const DEFAULT_KEEPER_MIN_LAMPORTS = 50_000_000n;
+/** The keeper cannot pay: a send fails with one of these (the chain adapter then blocks opening until the balance is read again). */
+const OUT_OF_FUNDS = /insufficient (funds|lamports)|attempt to debit an account but found no record of a prior credit|InsufficientFunds/i;
+/** Settle failures a retry cannot clear. */
+const PERMANENT_SETTLE = /already holds outcome|has no call on chain|does not exist|is missing|is not a house creator|is not registered/;
+
 type Step = () => Promise<void>;
+
+/** A void in progress: the call's lock time once read. A pre-lock void stops retrying a second before it. */
+interface VoidCtl { lockAtMs: number }
+const VOID_CUTOFF_BEFORE_LOCK_MS = 1_000;
+function pastVoidWindow(ctl: VoidCtl): boolean {
+  return ctl.lockAtMs > 0 && Date.now() >= ctl.lockAtMs - VOID_CUTOFF_BEFORE_LOCK_MS;
+}
 
 /** Config root commit errors that waiting cannot fix (a wrong key set or a conflicting commitment): the retry loop stops on these. */
 const PERMANENT_CONFIG_ERROR = /holds a different hash|is not registered|is not a house creator|feed key is .* but this runner signs/;
@@ -137,6 +160,10 @@ export class SolanaHouseChain implements ChainAdapter {
   /** Last house bond check per mode (wave 1g), shown on /status. */
   bond: { mode: "play" | "real"; ok: boolean; bond: string; exposure: string; room: string; planned: string; message: string }[] = [];
   private readonly log: (m: string) => void;
+  /** The keeper's last read balance (lamports) and when; null until the first read. */
+  keeperLamports: bigint | null = null;
+  keeperCheckedAt = 0;
+  private watchTimer: NodeJS.Timeout | null = null;
 
   constructor(o: SolanaHouseChainOptions) {
     this.o = o;
@@ -172,18 +199,75 @@ export class SolanaHouseChain implements ChainAdapter {
     return out;
   }
 
+  private async loadKeeper(): Promise<TransactionSigner> {
+    if (!this.keeper) this.keeper = typeof this.o.keeper === "function" ? await this.o.keeper() : this.o.keeper;
+    return this.keeper;
+  }
+
+  private keeperMin(): bigint {
+    return this.o.keeperMinLamports ?? DEFAULT_KEEPER_MIN_LAMPORTS;
+  }
+
+  /** Reads the keeper's balance (it pays every window's rent and every fee). Failures keep the last value. */
+  async refreshKeeper(): Promise<bigint | null> {
+    try {
+      const keeper = await this.loadKeeper();
+      const { value } = await this.client.rpc.getBalance(keeper.address as never, { commitment: "confirmed" }).send();
+      const was = this.keeperLowNow();
+      this.keeperLamports = BigInt(value as unknown as bigint | number);
+      this.keeperCheckedAt = Date.now();
+      if (was && !this.keeperLowNow()) this.log(`[chain] house keeper topped up (${this.keeperLamports} lamports): opening resumes`);
+      else if (!was && this.keeperLowNow()) this.log(`[chain] house keeper is out of SOL (${this.keeperLamports} lamports, minimum ${this.keeperMin()}): opening paused until it is topped up`);
+    } catch (e) {
+      this.log(`[chain] keeper balance read failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return this.keeperLamports;
+  }
+
+  private keeperLowNow(): boolean {
+    return this.keeperLamports !== null && this.keeperLamports < this.keeperMin();
+  }
+
+  /**
+   * Why the channel must not open a window now, or null. A keeper below the minimum balance cannot pay the window's rent: opening then fails
+   * (and each failure used to void a window). The channel pauses (with this reason on /status) and the check repeats until the balance is read above the minimum.
+   */
+  openBlock(_channel?: ChannelName): { reason: string; retryMs: number } | null {
+    if (this.keeperLowNow()) return { reason: "house keeper out of SOL", retryMs: 15_000 };
+    return null;
+  }
+
+  /** Reads the keeper balance and the bond room now and then every watchMs (default 60 s); stopped by close(). */
+  startWatch(): void {
+    if (this.watchTimer) return;
+    const every = this.o.watchMs ?? 60_000;
+    void this.refreshKeeper();
+    this.watchTimer = setInterval(() => {
+      void this.refreshKeeper();
+      // The bond room moves with every window's exposure and every top-up: keep /status honest (Real-mode caps read it).
+      if (this.creator) void this.checkBond().catch((e: Error) => this.log(`house bond check failed: ${e.message}`));
+    }, every);
+    this.watchTimer.unref?.();
+  }
+
   /**
    * For /status: whether the house config root is on chain (no window opens before it) and the last few failed chain steps, so an
    * operator can see WHY windows void without shell access. Addresses in the error text stay (they are public); URLs and file paths do not (an RPC URL can carry an API key,
    * a path shows the box layout).
    */
-  health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[]; recentOpens: SolanaHouseChain["recentOpens"]; rpc: RpcStats } {
+  health(): { configCommitted: boolean; recentFailures: { step: string; error: string; at: number }[]; recentOpens: SolanaHouseChain["recentOpens"]; rpc: RpcStats; keeperLamports: string | null; keeperCheckedAt: number | null; keeperMinLamports: string; estimatePerWindowLamports: string; windowsLeft: number | null; keeperLow: boolean } {
     const clean = (m: string) => explainRpcError(m).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>").replace(/(^|[\s'"(=])\/[\w.\-/]{2,}/g, "$1<path>").slice(0, 600);
     return {
       configCommitted: !this.configRequested || this.configCommitted,
       recentFailures: this.failures.slice(-5).map((f) => ({ step: f.step, error: clean(f.error), at: f.at })),
       recentOpens: [...this.recentOpens],
       rpc: rpcStats(),
+      keeperLamports: this.keeperLamports === null ? null : String(this.keeperLamports),
+      keeperCheckedAt: this.keeperCheckedAt || null,
+      keeperMinLamports: String(this.keeperMin()),
+      estimatePerWindowLamports: String(WINDOW_RENT_ESTIMATE_LAMPORTS),
+      windowsLeft: this.keeperLamports === null ? null : Number(this.keeperLamports / WINDOW_RENT_ESTIMATE_LAMPORTS),
+      keeperLow: this.keeperLowNow(),
     };
   }
 
@@ -229,7 +313,7 @@ export class SolanaHouseChain implements ChainAdapter {
   }
 
   private async ready(): Promise<{ keeper: TransactionSigner; creator: string }> {
-    if (!this.keeper) this.keeper = typeof this.o.keeper === "function" ? await this.o.keeper() : this.o.keeper;
+    await this.loadKeeper();
     if (!this.creator) {
       const creator = await this.client.pdas.core.creator(this.o.houseAuthority);
       const c = await this.client.account<{ feed_key: string; is_house: boolean }>("onair_core", creator, "Creator");
@@ -243,7 +327,7 @@ export class SolanaHouseChain implements ChainAdapter {
       }
       await this.checkBond().catch((e: Error) => this.log(`house bond check failed: ${e.message}`));
     }
-    return { keeper: this.keeper, creator: this.creator };
+    return { keeper: this.keeper!, creator: this.creator };
   }
 
   /**
@@ -411,6 +495,8 @@ export class SolanaHouseChain implements ChainAdapter {
   /** Stops background retry loops (the config root commit); call before drain() on shutdown. */
   close(): void {
     this.closed = true;
+    if (this.watchTimer) clearInterval(this.watchTimer);
+    this.watchTimer = null;
     this.wake?.();
   }
   private sleepUnlessClosed(ms: number): Promise<void> {
@@ -447,7 +533,14 @@ export class SolanaHouseChain implements ChainAdapter {
       } catch (e) {
         this.noteOpen(a, asked, started, false);
         const key = `${a.channel}:${a.windowId}`;
-        this.openErrors.set(key, e instanceof Error ? e.message : String(e));
+        const text = e instanceof Error ? e.message : String(e);
+        this.openErrors.set(key, text);
+        // The keeper cannot pay: block opening now (the balance read corrects it as soon as it is topped up) instead of voiding a window every few seconds.
+        if (OUT_OF_FUNDS.test(explainRpcError(text))) {
+          this.keeperLamports = 0n;
+          this.keeperCheckedAt = Date.now();
+          setTimeout(() => void this.refreshKeeper(), 15_000).unref?.();
+        }
         if (this.openErrors.size > 20) this.openErrors.delete(this.openErrors.keys().next().value as string);
         throw e;
       }
@@ -559,7 +652,8 @@ export class SolanaHouseChain implements ChainAdapter {
     return lookup.then(() => {
       const v = toVoid as { call: string; keeper: TransactionSigner } | null;
       if (!v) return;
-      return this.runOnLane(`${a.channel}:abandon`, `void abandoned ${a.channel} #${a.windowId}`, () => this.retry(() => this.voidNow(v.call, v.keeper), 2));
+      const ctl: VoidCtl = { lockAtMs: 0 };
+      return this.runOnLane(`${a.channel}:abandon`, `void abandoned ${a.channel} #${a.windowId}`, () => this.retry(() => this.voidNow(v.call, v.keeper, ctl), 2, () => pastVoidWindow(ctl)));
     });
   }
 
@@ -585,12 +679,12 @@ export class SolanaHouseChain implements ChainAdapter {
   }
 
   /** A few tries for steps that fail on RPC errors; a permanent program refusal is not retried. */
-  private async retry<T>(f: () => Promise<T>, tries = 4): Promise<T> {
+  private async retry<T>(f: () => Promise<T>, tries = 4, stop?: () => boolean): Promise<T> {
     for (let i = 1; ; i++) {
       try {
         return await f();
       } catch (e) {
-        if (i >= tries || (e instanceof ChainError && e.permanent)) throw e;
+        if (i >= tries || (e instanceof ChainError && e.permanent) || stop?.()) throw e;
         await new Promise((r) => setTimeout(r, this.o.pollMs ?? 700));
       }
     }
@@ -613,76 +707,107 @@ export class SolanaHouseChain implements ChainAdapter {
     });
   }
 
+  /**
+   * Settles a window: reveal, verdict and settle_call, each send re-broadcast and retried on a fresh blockhash, the whole step retried (it
+   * re-reads the chain, so a retry is safe) until `reveal_deadline - settleMarginMs`: after that settle_call voids the call as NO_REVEAL and a
+   * further send could only race it. The promise resolves when the settle landed (or there was nothing left to do) and rejects when it gave up,
+   * so the runner keeps its pending-settle marker until then and a restart runs the settle again.
+   */
   settle(a: SettleArgs): Promise<void> {
-    return this.enqueue(a.channel, `settle ${a.channel} #${a.windowId}`, async () => {
-      const call = this.callFor(a.channel, a.windowId);
-      if (!call) throw new Error(`window #${a.windowId} has no call on chain`);
-      const { keeper, creator } = await this.ready();
-      const v = parseVerdictMessage(a.verdictMsg);
-      const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
-      if (!c) throw new Error(`call ${call} does not exist`);
-      if (c.phase === CALL_PHASE.SETTLED || c.phase === CALL_PHASE.VOIDED) return;
-      if (this.voided.has(call)) {
-        this.log(`[chain] ${a.channel} #${a.windowId} was voided by the runner; no verdict is written for it`);
-        return;
-      }
-      if (c.phase === CALL_PHASE.OPEN) {
-        await this.whenDue(async () => this.client.send([await this.ixs.lockCall(call, c.stream)], { payer: keeper }));
-      }
-      // A verdict is only ever written for a LOCKED call (lock_call needs lock_at, the same gate onair_proof applies
-      // since wave 1f: SubjectNotReady before it), so the house never writes ahead of the subject.
-      const locked = (await this.client.account<CallAccount>("onair_calls", call, "Call"))!;
-      if (locked.phase !== CALL_PHASE.LOCKED) throw new Error(`call ${call} is not locked (phase ${locked.phase}); no verdict before lock`);
-      if (locked.drand_round !== v.drandRound) {
-        // A house call settles only on grade R with its own drand round. With no verdict written,
-        // settle_call voids it (NO_REVEAL) after the reveal deadline; the keeper cranks that.
-        this.log(`[chain] ${a.channel} #${a.windowId}: drand round ${v.drandRound} does not match the call's ${locked.drand_round}; leaving it to void at the reveal deadline`);
-        return;
-      }
-      const s = (await this.client.account<StreamAccount>("onair_calls", locked.stream, "Stream"))!;
-      const verdictAddr = await this.client.pdas.proof.verdict(s.creator, call);
-      const window = await this.client.pdas.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
-      const outcome = a.outcome === "YES" ? OUTCOME.YES : OUTCOME.NO;
-      // Owned by onair_proof, not merely present: lamports sent to the PDA's address make a System-owned account there,
-      // which is no verdict (init converts it), so it must not stop the house from writing one.
-      if (!(await this.client.existsOwned("onair_proof", verdictAddr))) {
-        const w = await this.client.account<{ revealed: boolean }>("onair_proof", window, "Commitment");
-        if (!w) throw new Error(`window commitment for ${call} is missing`);
-        if (!w.revealed) {
-          // Its own transaction: with it, verdict + settlement would not fit in one.
-          const reveal = await this.ixs.revealWindow({ feed: this.feedSigner, creator, subject: call, secret: v.secret, drandRound: v.drandRound, drandSig: v.drandSignature });
-          await this.whenDue(() => this.client.send([reveal], { payer: keeper }));
-        }
-        const ixs = [
-          ...(await this.ixs.settleFeed({
-            payer: keeper, feed: this.o.feed, creator, subject: call, grade: GRADE.R, mode: s.mode, outcome,
-            evidenceRoot: v.checkpointRoot, drandRound: v.drandRound, window, stream: locked.stream,
-          })),
-        ];
-        const what = `${a.channel} #${a.windowId} ${a.outcome} (grade R, root ${bytesToHex(v.checkpointRoot).slice(0, 12)}…)`;
-        // Verdict and settlement in one transaction when it fits and settle_call is due.
-        try {
-          const r = await this.client.send([...ixs, await this.ixs.settleCall(call)], { payer: keeper, computeUnits: 600_000 });
-          this.log(`[chain] verdict + settle ${what} ${r.signature}`);
-          return;
-        } catch (e) {
-          if (e instanceof ChainError && e.permanent && e.errorName !== "TooEarly" && e.program !== this.client.ids.onair_calls) throw e;
-        }
-        const r = await this.client.send(ixs, { payer: keeper });
-        this.log(`[chain] verdict ${what} ${r.signature}`);
-      } else {
-        const existing = await this.client.account<VerdictAccount>("onair_proof", verdictAddr, "Verdict");
-        if (existing && existing.outcome !== outcome) throw new Error(`verdict for ${call} already holds outcome ${existing.outcome}`);
-      }
-      const settle = await this.ixs.settleCall(call);
-      const r = await this.whenDue(() => this.client.send([settle], { payer: keeper, computeUnits: 400_000 }));
-      this.log(`[chain] settled ${a.channel} #${a.windowId} (${r.signature})`);
-    });
+    return this.runOnLane(a.channel, `settle ${a.channel} #${a.windowId}`, () => this.settleWithRetry(a));
   }
 
-  private async voidNow(call: string, keeper: TransactionSigner): Promise<void> {
+  private async settleWithRetry(a: SettleArgs): Promise<void> {
+    const margin = this.o.settleMarginMs ?? 15_000;
+    // Until the call says its reveal deadline: the default grace is 120 s from the watch's end, and a settle starts right after it.
+    let deadlineMs = Date.now() + 90_000;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.settleOnce(a, (ms) => { deadlineMs = ms; });
+        return;
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const permanent = (e instanceof ChainError && e.permanent && e.errorName !== "TooEarly") || PERMANENT_SETTLE.test(msg);
+        const wait = Math.min(8_000, 1_000 * 2 ** (attempt - 1));
+        if (permanent || this.closed || Date.now() + wait >= deadlineMs - margin) throw e;
+        this.log(`[chain] settle ${a.channel} #${a.windowId} attempt ${attempt} failed (${explainRpcError(msg).slice(0, 200)}); retrying in ${wait} ms`);
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  }
+
+  private async settleOnce(a: SettleArgs, onDeadline: (ms: number) => void): Promise<void> {
+    const call = this.callFor(a.channel, a.windowId);
+    if (!call) throw new Error(`window #${a.windowId} has no call on chain`);
+    const { keeper, creator } = await this.ready();
+    const send = (ixs: Instruction[], computeUnits?: number) =>
+      this.client.send(ixs, { payer: keeper, ...(computeUnits ? { computeUnits } : {}), priorityFee: this.o.settlePriorityFee ?? 100_000, rebroadcastMs: this.o.settleRebroadcastMs ?? 2_000, freshRetry: true });
+    const v = parseVerdictMessage(a.verdictMsg);
+    const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
+    if (!c) throw new Error(`call ${call} does not exist`);
+    if (c.reveal_deadline > 0n) onDeadline(Number(c.reveal_deadline) * 1000);
+    if (c.phase === CALL_PHASE.SETTLED || c.phase === CALL_PHASE.VOIDED) return;
+    if (this.voided.has(call)) {
+      this.log(`[chain] ${a.channel} #${a.windowId} was voided by the runner; no verdict is written for it`);
+      return;
+    }
+    if (c.phase === CALL_PHASE.OPEN) {
+      await this.whenDue(async () => send([await this.ixs.lockCall(call, c.stream)]));
+    }
+    // A verdict is only ever written for a LOCKED call (lock_call needs lock_at, the same gate onair_proof applies
+    // since wave 1f: SubjectNotReady before it), so the house never writes ahead of the subject.
+    const locked = (await this.client.account<CallAccount>("onair_calls", call, "Call"))!;
+    if (locked.phase !== CALL_PHASE.LOCKED) throw new Error(`call ${call} is not locked (phase ${locked.phase}); no verdict before lock`);
+    if (locked.drand_round !== v.drandRound) {
+      // A house call settles only on grade R with its own drand round. With no verdict written,
+      // settle_call voids it (NO_REVEAL) after the reveal deadline; the keeper cranks that.
+      this.log(`[chain] ${a.channel} #${a.windowId}: drand round ${v.drandRound} does not match the call's ${locked.drand_round}; leaving it to void at the reveal deadline`);
+      return;
+    }
+    const s = (await this.client.account<StreamAccount>("onair_calls", locked.stream, "Stream"))!;
+    const verdictAddr = await this.client.pdas.proof.verdict(s.creator, call);
+    const window = await this.client.pdas.proof.commit(s.creator, call, COMMIT_KIND.WINDOW);
+    const outcome = a.outcome === "YES" ? OUTCOME.YES : OUTCOME.NO;
+    // Owned by onair_proof, not merely present: lamports sent to the PDA's address make a System-owned account there,
+    // which is no verdict (init converts it), so it must not stop the house from writing one.
+    if (!(await this.client.existsOwned("onair_proof", verdictAddr))) {
+      const w = await this.client.account<{ revealed: boolean }>("onair_proof", window, "Commitment");
+      if (!w) throw new Error(`window commitment for ${call} is missing`);
+      if (!w.revealed) {
+        // Its own transaction: with it, verdict + settlement would not fit in one.
+        const reveal = await this.ixs.revealWindow({ feed: this.feedSigner, creator, subject: call, secret: v.secret, drandRound: v.drandRound, drandSig: v.drandSignature });
+        await this.whenDue(() => send([reveal]));
+      }
+      const ixs = [
+        ...(await this.ixs.settleFeed({
+          payer: keeper, feed: this.o.feed, creator, subject: call, grade: GRADE.R, mode: s.mode, outcome,
+          evidenceRoot: v.checkpointRoot, drandRound: v.drandRound, window, stream: locked.stream,
+        })),
+      ];
+      const what = `${a.channel} #${a.windowId} ${a.outcome} (grade R, root ${bytesToHex(v.checkpointRoot).slice(0, 12)}…)`;
+      // Verdict and settlement in one transaction when it fits and settle_call is due.
+      try {
+        const r = await send([...ixs, await this.ixs.settleCall(call)], 600_000);
+        this.log(`[chain] verdict + settle ${what} ${r.signature}`);
+        return;
+      } catch (e) {
+        if (e instanceof ChainError && e.permanent && e.errorName !== "TooEarly" && e.program !== this.client.ids.onair_calls) throw e;
+      }
+      const r = await send(ixs);
+      this.log(`[chain] verdict ${what} ${r.signature}`);
+    } else {
+      const existing = await this.client.account<VerdictAccount>("onair_proof", verdictAddr, "Verdict");
+      if (existing && existing.outcome !== outcome) throw new Error(`verdict for ${call} already holds outcome ${existing.outcome}`);
+    }
+    const settle = await this.ixs.settleCall(call);
+    const r = await this.whenDue(() => send([settle], 400_000));
+    this.log(`[chain] settled ${a.channel} #${a.windowId} (${r.signature})`);
+  }
+
+  private async voidNow(call: string, keeper: TransactionSigner, ctl?: VoidCtl): Promise<void> {
     const c = await this.client.account<CallAccount>("onair_calls", call, "Call");
     if (!c || c.phase === CALL_PHASE.SETTLED || c.phase === CALL_PHASE.VOIDED) return;
+    if (ctl) ctl.lockAtMs = Number(c.lock_at) * 1000;
     // The runner may void only an OPEN call before lock_at (nobody voids once the outcome can be
     // seen). Later, settle_call voids a house call with no verdict after the reveal deadline.
     if (c.phase !== CALL_PHASE.OPEN || (await this.client.now()) >= Number(c.lock_at)) {
@@ -694,14 +819,19 @@ export class SolanaHouseChain implements ChainAdapter {
     this.log(`[chain] voided call ${call} (${r.signature})`);
   }
 
+  /**
+   * Voids a window's call. Own lane (`<channel>:void`): a pre-lock void is a race against lock_at and must never queue behind the previous
+   * window's lock or settle retries. No retry once now is within a second of lock_at (a void sent then only races the lock).
+   */
   voidCall(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void> {
-    return this.enqueue(a.channel, `voidCall ${a.channel} #${a.windowId}`, async () => {
+    return this.enqueue(`${a.channel}:void`, `voidCall ${a.channel} #${a.windowId}`, async () => {
       const call = this.callOrPending(a.channel, a.windowId);
       if (!call) return; // never opened on chain: nothing to refund
       const { keeper } = await this.ready();
       this.voided.add(call);
       this.persist();
-      await this.retry(() => this.voidNow(call, keeper));
+      const ctl: VoidCtl = { lockAtMs: 0 };
+      await this.retry(() => this.voidNow(call, keeper, ctl), 4, () => pastVoidWindow(ctl));
       if (!this.callFor(a.channel, a.windowId) && (await this.client.account<CallAccount>("onair_calls", call, "Call").catch(() => null))) this.saveCall(a.channel, a.windowId, call);
     });
   }
@@ -736,6 +866,8 @@ export function solanaHouseOptionsFromEnv(env: NodeJS.ProcessEnv, feed: FeedSign
     stateFile: `${dataDir}/solana-calls.json`,
     // On by default: every service on the devnet box shares one public RPC from one address, so a 429 is routine there.
     rpcRetry: env.SOLANA_RPC_RETRY !== "false",
+    keeperMinLamports: BigInt(env.HOUSE_KEEPER_MIN_LAMPORTS && /^\d+$/.test(env.HOUSE_KEEPER_MIN_LAMPORTS) ? env.HOUSE_KEEPER_MIN_LAMPORTS : String(DEFAULT_KEEPER_MIN_LAMPORTS)),
+    ...(env.HOUSE_SETTLE_PRIORITY_FEE && /^\d+$/.test(env.HOUSE_SETTLE_PRIORITY_FEE) ? { settlePriorityFee: Number(env.HOUSE_SETTLE_PRIORITY_FEE) } : {}),
     log,
   };
 }

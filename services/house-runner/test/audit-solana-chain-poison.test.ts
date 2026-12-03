@@ -49,7 +49,7 @@ describe("OFF-HOUSE-KEEPERS-1: house settle with System-owned account at the Ver
   it("settle() does not fail with an owner-mismatch error", async () => {
     const t = await mk();
     t.poisoned.add(t.verdictAddr);
-    await t.chain.settle({ channel: "botball", windowId: 1, outcome: "YES", verdictMsg: verdictMsg() } as any);
+    await t.chain.settle({ channel: "botball", windowId: 1, outcome: "YES", verdictMsg: verdictMsg() } as any).catch(() => undefined); // a settle that gives up rejects now (the runner keeps its pending marker)
     await t.chain.drain();
     const owner = t.chain.failures.filter((f) => /is owned by/.test(f.error));
     expect(owner).toEqual([]);

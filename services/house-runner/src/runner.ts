@@ -48,6 +48,7 @@ import { ArchiveDigestPoster } from "./archive-digest.ts";
 import { AttestWitness } from "./attest-witness.ts";
 import type { FeedEvent, HouseChannel } from "./channel.ts";
 import { BotballChannel, EngineChannel, HiloChannel } from "./channels.ts";
+import { ViewerGate } from "./demand.ts";
 import type { RunnerConfig } from "./config.ts";
 import { FeedServer } from "./feed-server.ts";
 import { FeedWorkerHost } from "./feed-host.ts";
@@ -139,6 +140,8 @@ export class HouseRunner {
   stopped = false;
   /** From the start of a graceful stop: no channel opens another window (the rest of the runner keeps running until it is done). */
   draining = false;
+  /** Who is watching (HOUSE_IDLE_PAUSE_MS): a channel nobody watches opens no windows. */
+  readonly viewers: ViewerGate;
 
   constructor(cfg: RunnerConfig, o: RunnerOverrides = {}) {
     this.cfg = cfg;
@@ -154,6 +157,7 @@ export class HouseRunner {
       this.ephemeralKey = k.ephemeral;
     }
     this.store = new DiskStore(cfg.dataDir);
+    this.viewers = new ViewerGate(cfg.idlePauseMs ?? 0, this.clock.now());
     if (o.beacon) this.beacon = o.beacon;
     else if (cfg.beaconMode === "local") {
       this.log("BEACON_MODE=local: using the LOCAL TEST BEACON (not drand). Bundles from this run only verify against that test chain.");
@@ -208,7 +212,8 @@ export class HouseRunner {
       trust: Object.fromEntries(this.channels.map((c) => [c.name, (c.status() as { trust: unknown }).trust])),
       gateway: { fingerprint: this.gateway?.fingerprintHash ?? null, attestKey: this.gateway?.attestKey ?? null },
       ...(this.chain instanceof SolanaHouseChain && this.chain.bond.length ? { bond: this.chain.bond } : {}),
-      ...(this.chain instanceof SolanaHouseChain ? { chain: this.chain.health() } : {}),
+      ...(this.chain instanceof SolanaHouseChain ? { chain: this.chain.health(), keeperLamports: this.chain.health().keeperLamports, keeperEstimatePerWindowLamports: this.chain.health().estimatePerWindowLamports } : {}),
+      demand: this.viewers.status(this.clock.now()),
       ...(this.digest ? { archiveDigest: this.digest.status() } : {}),
     };
   }
@@ -229,7 +234,7 @@ export class HouseRunner {
     }
     this.parts = configParts(this.cfg, this.beacon.chain, !!this.gateway, this.gatewayPins());
     this.configRoot = houseConfigRoot(this.parts);
-    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, configParts: this.parts, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, openTimeoutMs: this.cfg.openTimeoutMs, voidCap: this.cfg.voidCap, ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
+    const deps = { clock: this.clock, signer: this.signer, beacon: this.beacon, chain: this.chain, store: this.store, configRoot: this.configRoot, configParts: this.parts, emit: this.emit, log: this.log, publicBaseUrl: this.cfg.publicBaseUrl, openTimeoutMs: this.cfg.openTimeoutMs, voidCap: this.cfg.voidCap, ...(this.cfg.idlePauseMs > 0 ? { demand: this.viewers } : {}), ...(this.cfg.clock === "chain" ? { alignOpen: (at: number) => alignOpenToRound(this.beacon.chain, at) } : {}) };
     if (this.cfg.channels.includes("botball")) {
       await initPhysics();
       const coaches: [Coach, Coach] = this.gateway ? [new AiCoach(0, this.gateway, this.cfg.coachModel), new AiCoach(1, this.gateway, this.cfg.coachModel)] : [new ScriptedCoach(0), new ScriptedCoach(1)];
@@ -248,6 +253,12 @@ export class HouseRunner {
       this.hilo = new HiloChannel(deps);
       this.channels.push(this.hilo as HouseChannel<unknown>);
     }
+    // The keeper pays every window's rent: read its balance before the first open, so a runner started with an empty keeper pauses at once.
+    if (this.chain instanceof SolanaHouseChain) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([this.chain.refreshKeeper(), new Promise<void>((r) => { t = setTimeout(r, 5_000); })]).catch(() => undefined);
+      clearTimeout(t);
+    }
     for (const c of this.channels) {
       const resumed = await c.resume();
       this.log(`[${c.name}] ${resumed ? `resumed at tick ${c.simTick()}, next window #${c.nextWindowId}` : "fresh start"}`);
@@ -255,7 +266,12 @@ export class HouseRunner {
     // The house clock of every channel (tick baseTick happens at epochMs) goes into the config root, which is on chain before
     // any window opens (openCall refuses until it is): a window's start tick is then a pure function of the call's lock_at.
     const now = this.clock.now();
-    for (const c of this.channels) c.start(now);
+    // The first opens are staggered (0 / 19 / 38 s by default): three channels opening at the same instant put three open_calls, anchors and
+    // settles on one RPC and one keeper in the same second. Only the first open moves; the committed clock part (epoch, base tick) does not.
+    this.channels.forEach((c, i) => {
+      c.openStaggerMs = i * (this.cfg.staggerMs ?? 0);
+      c.start(now, c.openStaggerMs);
+    });
     this.parts = [...configParts(this.cfg, this.beacon.chain, !!this.gateway, this.gatewayPins()), ...this.channels.map((c) => ({ key: clockPartKey(c.name), value: clockPartValue(c.name, c.clock()) }))];
     this.configRoot = houseConfigRoot(this.parts);
     deps.configRoot = this.configRoot;
@@ -263,12 +279,13 @@ export class HouseRunner {
     this.store.writeJson("config.json", { configRoot: bytesToHex(this.configRoot), parts: this.parts, feedKey: bytesToHex(this.signer.publicKey) });
     await this.chain.commitHouseConfig({ configRoot: bytesToHex(this.configRoot), parts: this.parts });
     if (!this.overrides.noServer && this.cfg.feedWorker) {
-      this.host = new FeedWorkerHost({ dataDir: this.cfg.dataDir, host: this.cfg.host, port: this.cfg.port, heartbeatFile: this.cfg.heartbeatFile }, this.log);
+      this.host = new FeedWorkerHost({ dataDir: this.cfg.dataDir, host: this.cfg.host, port: this.cfg.port, heartbeatFile: this.cfg.heartbeatFile, limits: { viewersToken: this.cfg.viewersToken } }, this.log);
+      this.host.onViewers = (ch) => this.viewers.touch(ch, this.clock.now());
       this.port = await this.host.listen();
       this.host.snapshot(this.hello(), { ...this.hello(), now: this.clock.now() });
       this.log(`feed worker on :${this.port} (ws /feed), feed key ${bytesToHex(this.signer.publicKey)}, config root ${bytesToHex(this.configRoot)}`);
     } else if (!this.overrides.noServer) {
-      this.server = new FeedServer({ store: this.store, hello: () => this.hello(), status: () => ({ ...this.hello(), now: this.clock.now() }), log: this.log });
+      this.server = new FeedServer({ store: this.store, hello: () => this.hello(), status: () => ({ ...this.hello(), now: this.clock.now() }), log: this.log, onViewers: (ch) => this.viewers.touch(ch, this.clock.now()) }, { viewersToken: this.cfg.viewersToken });
       this.server.framesSource = () => {
         const frames = this.botball?.takeFrames() ?? [];
         return frames.length ? [{ type: "frames", channel: "botball", frames }] : [];
@@ -291,6 +308,21 @@ export class HouseRunner {
       const look = () => void digest.tick().catch((e: Error) => this.log(`archive digest: ${e.message}`));
       this.timers.push(setInterval(look, 600_000));
       setTimeout(look, 30_000).unref();
+    }
+    // Keeper balance and bond room, read again every minute (status shows them; a low keeper pauses opening).
+    if (this.chain instanceof SolanaHouseChain) this.chain.startWatch();
+    // Replay bundles older than HOUSE_BUNDLE_RETENTION_HOURS go (about 90 MB a day otherwise): every 10 minutes.
+    if (this.cfg.bundleRetentionHours > 0) {
+      const prune = () => {
+        try {
+          const n = this.store.pruneBundles(this.cfg.bundleRetentionHours * 3_600_000, Date.now());
+          if (n) this.log(`pruned ${n} replay bundle${n === 1 ? "" : "s"} older than ${this.cfg.bundleRetentionHours} h`);
+        } catch (e) {
+          this.log(`bundle prune failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      };
+      this.timers.push(setInterval(prune, 600_000));
+      setTimeout(prune, 60_000).unref();
     }
     for (const c of this.channels) {
       const every = c.name === "botball" ? 5 : 50;
@@ -350,7 +382,7 @@ export class HouseRunner {
       await sleep(100);
     }
     this.log(outcome === "drained" ? "stop: every open window has settled" : `stop: windows still open after ${capMs} ms; stopping anyway`);
-    // stop() still drains the chain lanes: bounded too, so the whole stop stays inside docker's 90 s grace (70 s cap + 10 s).
+    // stop() still drains the chain lanes: bounded too, so the whole stop stays inside docker's 150 s grace (110 s default cap, 120 s at most, + 10 s).
     let t: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.stop(), new Promise<void>((r) => { t = setTimeout(r, 10_000); t.unref?.(); })]);
     clearTimeout(t);

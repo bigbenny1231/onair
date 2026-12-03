@@ -5,15 +5,19 @@
  * HTTP:  GET /health  GET /status  GET /feed-key  GET /bundles/<channel>/<windowId>.json  GET /voids/<channel>/<windowId>.json
  *        GET /voids  GET /voids/<channel>   the public list of voided windows (post-lock voids are faults), newest first
  *        GET /packs/<packId>.json
+ *        POST /viewers   { channels: [...] | { name: count } } the relay's viewer heartbeat (Bearer HOUSE_VIEWERS_TOKEN, or an internal caller without X-Forwarded-For)
+ *        GET /watch?channel=botball   a page's own viewer heartbeat (rate limited per address; 204)
  * WS:    server -> { type: "hello", ... } once, then { type: "batch", t, events: [...] } every 100 ms
  *        client -> { type: "sub", channels: ["botball", ...] } to filter (default: all)
  */
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isIPv6, type AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { CHANNELS, type ChannelName } from "@onair/house-sim";
 import type { FeedEvent } from "./channel.ts";
 import type { DiskStore } from "./infra.ts";
+import { parseViewersBody } from "./demand.ts";
 
 /** True for loopback, RFC 1918, link-local and unique-local peers (the proxy hop), including IPv4-mapped IPv6 forms. */
 export function isPrivatePeer(addr: string): boolean {
@@ -60,11 +64,15 @@ export interface FeedServerDeps {
   hello: () => Record<string, unknown>;
   status: () => Record<string, unknown>;
   log: (m: string) => void;
+  /** Called with the channels someone is watching: a browser on /feed through the proxy, the relay's heartbeat, a /watch ping (the demand gate). */
+  onViewers?: (channels: ChannelName[]) => void;
 }
 
 interface Client {
   ws: WebSocket;
   channels: Set<ChannelName>;
+  /** Came through the proxy (a real viewer's browser), not from the relay's own upstream connection. */
+  viaProxy: boolean;
 }
 
 export class FeedServer {
@@ -80,9 +88,14 @@ export class FeedServer {
   readonly maxClients: number;
   readonly maxPerIp: number;
   private perIp = new Map<string, number>();
+  private readonly viewersToken: string;
+  /** /watch pings per address: count in the current minute. */
+  private watchHits = new Map<string, { n: number; at: number }>();
+  private viewerTimer: NodeJS.Timeout | null = null;
 
-  constructor(deps: FeedServerDeps, limits: { maxClients?: number; maxPerIp?: number } = {}) {
+  constructor(deps: FeedServerDeps, limits: { maxClients?: number; maxPerIp?: number; viewersToken?: string } = {}) {
     this.deps = deps;
+    this.viewersToken = limits.viewersToken ?? "";
     this.maxClients = limits.maxClients ?? 2000;
     this.maxPerIp = limits.maxPerIp ?? 20;
     this.http = createServer((req, res) => {
@@ -103,6 +116,9 @@ export class FeedServer {
     return new Promise((resolve) => {
       this.http.listen(port, host, () => {
         this.timer = setInterval(() => this.flush(), 100);
+        // Browsers connected through the proxy are viewers: tell the demand gate every few seconds.
+        this.viewerTimer = setInterval(() => this.reportViewers(), 5_000);
+        this.viewerTimer.unref?.();
         resolve((this.http.address() as AddressInfo).port);
       });
     });
@@ -110,9 +126,18 @@ export class FeedServer {
 
   async close(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
+    if (this.viewerTimer) clearInterval(this.viewerTimer);
     for (const c of this.clients) c.ws.terminate();
     await new Promise<void>((r) => this.wss.close(() => r()));
     await new Promise<void>((r) => this.http.close(() => r()));
+  }
+
+  /** The channels that browsers connected through the proxy are subscribed to, passed to the demand gate. */
+  private reportViewers(): void {
+    if (!this.deps.onViewers) return;
+    const seen = new Set<ChannelName>();
+    for (const c of this.clients) if (c.viaProxy) for (const ch of c.channels) seen.add(ch);
+    if (seen.size) this.deps.onViewers([...seen]);
   }
 
   publish(e: FeedEvent): void {
@@ -161,8 +186,9 @@ export class FeedServer {
       return;
     }
     this.perIp.set(ip, n + 1);
-    const client: Client = { ws, channels: new Set(CHANNELS) };
+    const client: Client = { ws, channels: new Set(CHANNELS), viaProxy: !!req.headers["x-forwarded-for"] };
     this.clients.add(client);
+    if (client.viaProxy) this.reportViewers();
     let released = false;
     const release = () => {
       this.clients.delete(client);
@@ -178,6 +204,7 @@ export class FeedServer {
         const m = JSON.parse(String(data)) as { type?: string; channels?: unknown };
         if (m.type === "sub" && Array.isArray(m.channels)) {
           client.channels = new Set(m.channels.filter((c): c is ChannelName => (CHANNELS as readonly string[]).includes(c as string)));
+          if (client.viaProxy) this.reportViewers();
         }
       } catch {
         // ignore malformed client messages
@@ -185,6 +212,35 @@ export class FeedServer {
     });
     ws.on("close", release);
     ws.on("error", release);
+  }
+
+  /** The relay's viewer heartbeat. Authenticated by the shared token; without a token only a direct internal call (the proxy always adds X-Forwarded-For) counts. */
+  private postViewers(req: IncomingMessage, send: (code: number, body: string, type?: string) => void): void {
+    if (this.viewersToken) {
+      const got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
+      const want = Buffer.from(this.viewersToken);
+      if (got.length !== want.length || !timingSafeEqual(got, want)) return send(401, JSON.stringify({ error: "bad token" }));
+    } else if (req.headers["x-forwarded-for"] || !isPrivatePeer(req.socket.remoteAddress ?? "?")) {
+      return send(403, JSON.stringify({ error: "viewer heartbeats come from the relay (set HOUSE_VIEWERS_TOKEN)" }));
+    }
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (d: Buffer) => {
+      size += d.length;
+      if (size <= 2048) chunks.push(d);
+    });
+    req.on("end", () => {
+      if (size > 2048) return send(413, JSON.stringify({ error: "too large" }));
+      let body: unknown = null;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        return send(400, JSON.stringify({ error: "bad json" }));
+      }
+      const watched = parseViewersBody(body);
+      if (watched) this.deps.onViewers?.(watched);
+      send(200, JSON.stringify({ ok: true, watched: watched ?? [] }));
+    });
   }
 
   private route(req: IncomingMessage, res: ServerResponse): void {
@@ -198,7 +254,21 @@ export class FeedServer {
       res.writeHead(code, { "content-type": type, "access-control-allow-origin": "*", "cache-control": code === 200 && url.pathname.startsWith("/bundles/") ? "public, max-age=31536000, immutable" : "no-store" });
       res.end(body);
     };
+    if (req.method === "POST" && url.pathname === "/viewers") return this.postViewers(req, send);
     if (req.method !== "GET") return send(405, JSON.stringify({ error: "GET only" }));
+    if (url.pathname === "/watch") {
+      const ip = this.ipOf(req);
+      const now = Date.now();
+      const hit = this.watchHits.get(ip);
+      if (!hit || now - hit.at > 60_000) this.watchHits.set(ip, { n: 1, at: now });
+      else if (++hit.n > 30) return send(429, JSON.stringify({ error: "slow down" }));
+      if (this.watchHits.size > 5000) this.watchHits.clear();
+      const ch = url.searchParams.get("channel");
+      if (ch && !(CHANNELS as readonly string[]).includes(ch)) return send(400, JSON.stringify({ error: "unknown channel" }));
+      this.deps.onViewers?.(ch ? [ch as ChannelName] : [...CHANNELS]);
+      res.writeHead(204, { "access-control-allow-origin": "*", "cache-control": "no-store" });
+      return void res.end();
+    }
     if (url.pathname === "/health") return send(200, JSON.stringify({ ok: true }));
     if (url.pathname === "/status") return send(200, JSON.stringify(this.deps.status()));
     if (url.pathname === "/feed-key") return send(200, JSON.stringify(this.deps.hello()));
