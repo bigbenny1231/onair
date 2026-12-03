@@ -37,7 +37,7 @@ describe("RT-D-7 (R2): cache hits are not charged, and the routes do not share o
     // stream is no longer work at all, see zr-indexer.test.ts.)
     const streams = Array.from({ length: 200 }, (_, i) => `${"1".repeat(31)}${String.fromCharCode(97 + (i % 26))}${i}`.slice(0, 44));
     const db = { q: async () => (queries++, []), events: async () => (queries++, []), accountsByName: async (name: string) => (name === "Stream" ? streams.map((address) => ({ address, name: "Stream", data: {} })) : (queries++, [])), meta: async () => new Map() } as unknown as Db;
-    const a = await listen({ db, log: () => {} });
+    const a = await listen({ db, log: () => {}, limits: { scan: 120, events: 60, board: 60, reads: 3000 } });
     const get = (path: string, ip: string) => fetch(`http://127.0.0.1:${a.port}${path}`, { headers: { "x-forwarded-for": ip } }).then((r) => r.status);
     try {
       const ev: number[] = [];
