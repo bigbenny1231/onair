@@ -64,6 +64,8 @@ export interface ChainPort {
   owner(): string | undefined;
   onOwner(cb: () => void): Unsub;
   connect(): Promise<string>;
+  /** A connected Play burner gets its fee SOL and today's daily points again (a claim already made today does nothing). No-op for other wallets. */
+  refillPlay?(): Promise<void>;
   /** Signs raw bytes with the connected wallet (chat sign-in); absent when the wallet cannot. */
   signMessage?(message: Uint8Array): Promise<Uint8Array>;
   /** Seconds since epoch from the cluster clock (falls back to the local clock). */

@@ -94,7 +94,7 @@ export function buildFromEnv(env: Env = process.env, logger?: Logger) {
       log.log("error", "ALERT: the attestation log failed its checks, so attestation is OFF (every other job keeps running); repair or archive the log and restart to re-enable it", { error: e.message });
     }
   }
-  gateway = new Gateway({ config, ledger, providers, logger: log, dryRun, ...(attestor ? { attestor } : {}) });
+  gateway = new Gateway({ config, ledger, providers, logger: log, dryRun, keys: { anthropic: Boolean(anthropicKey), gemini: Boolean(geminiKey) }, ...(attestor ? { attestor } : {}) });
   const missing = [
     !dryRun && !anthropicKey ? "ANTHROPIC_API_KEY (Claude jobs will use their cap policy)" : null,
     !dryRun && !geminiKey ? "GEMINI_API_KEY (second vision model off: grade M goes to the panel)" : null,

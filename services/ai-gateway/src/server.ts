@@ -72,7 +72,7 @@ async function readBody(req: IncomingMessage, max: number): Promise<unknown> {
  *                                   gateway-signed single-shot model move, decided once per (position, game) in a hash-chained log. The legal
  *                                   moves come from the FEN, the deadline is the committed one (request legalMoves/deadlineMs are ignored); a
  *                                   timeout, cap or outage answers 503 and signs nothing. mode "local" = the re-derivable local model.
- *   GET  /healthz
+ *   GET  /healthz         ok, providers (key configured per provider), lastFailure {job, model, outcome, detail, at} | null, lastOkAt | null
  */
 export function createGatewayServer(opts: ServerOptions): Server {
   const max = opts.maxBodyBytes ?? 12 * 1024 * 1024;
@@ -80,8 +80,9 @@ export function createGatewayServer(opts: ServerOptions): Server {
     try {
       const url = new URL(req.url ?? "/", "http://gateway");
       if (req.method === "GET" && url.pathname === "/healthz") {
+        // Internal only (Caddy never proxies the gateway). Reports which keys are set, the last failed model attempt (sanitized) and the last ok answer.
         const u = opts.gateway.ledger.summary();
-        return send(res, 200, { ok: true, dryRun: opts.gateway.dryRun, month: u.month, remainingUsd: u.remainingUsd });
+        return send(res, 200, { ok: true, dryRun: opts.gateway.dryRun, month: u.month, remainingUsd: u.remainingUsd, ...opts.gateway.health() });
       }
       const caller = callerFor(req, opts.token, opts.callers ?? []);
       if (!caller) return send(res, 401, { error: "unauthorized" });

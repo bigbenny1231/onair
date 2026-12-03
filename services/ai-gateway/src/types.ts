@@ -222,6 +222,8 @@ export interface RunResult {
   requestId: string;
   /** Set when the deterministic question screen (P4-09) or the chat pre-filter (P4-10) decided or shaped the answer. */
   screen?: { matches: string[]; reasons: string[] };
+  /** Why a non-ok answer came back, sanitized and short: the last attempt's model, outcome and provider detail. */
+  error?: string;
 }
 
 export interface LedgerEntry {

@@ -263,6 +263,10 @@ export interface ChainAdapter {
   abandonOpen?(a: { channel: ChannelName; windowId: number; reason: string }): Promise<void>;
   /** The mode of the channel's stream: Real-mode streams never open calls on LLM headline games. Unknown = treated as real. */
   modeFor?(channel: ChannelName): "play" | "real" | undefined;
+  /** The stream's no-reveal void record (void bits, last void in unix seconds), read when open_call is refused for the void-rate limit. */
+  voidRecord?(channel: ChannelName): Promise<{ voidBits: number; lastVoidAt: number } | null>;
+  /** The error of the window's last failed open_call, when the adapter resolved that call without the call existing. */
+  openError?(channel: ChannelName, windowId: number): string | undefined;
 }
 
 /** No-op adapter that logs every call as one JSON line (and to a file when given). */

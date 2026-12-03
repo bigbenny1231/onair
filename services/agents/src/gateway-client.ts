@@ -3,6 +3,8 @@
  * network failure comes back as status "unavailable" so every caller fails closed (no approval,
  * no attestation, no AI verdict) instead of crashing.
  */
+import { sanitizeDetail } from "./sanitize.js";
+
 export type GatewayStatus = "ok" | "held" | "template" | "scripted" | "engine_only" | "denied" | "panel" | "unavailable";
 
 export interface GatewayResult<T> {
@@ -17,8 +19,17 @@ export interface GatewayResult<T> {
   error?: string;
 }
 
+/** The gateway's own /healthz as the agents read it: which keys it has, its last failed model attempt and its last ok answer. */
+export interface GatewayHealth {
+  providers: { anthropic: boolean; gemini: boolean };
+  lastFailure: { job: string; model: string; outcome: string; detail: string; at: number } | null;
+  lastOkAt: number | null;
+}
+
 export interface AiGateway {
   run<T>(job: string, input: unknown, opts?: { deadlineMs?: number; requestId?: string }): Promise<GatewayResult<T>>;
+  /** GET /healthz of the gateway (sanitized). Undefined when the gateway cannot be reached. */
+  health?(): Promise<GatewayHealth | undefined>;
   /** GET /v1/limits: the verdict frame bounds (min, max and the creator Grade M default). Undefined when the gateway cannot say. */
   limits?(): Promise<VerdictFrameLimits | undefined>;
   /** POST /v1/question_screen: the deterministic grader-phrase and injection screen (no model, free). Undefined when unreachable. */
@@ -58,6 +69,17 @@ export class HttpGatewayClient implements AiGateway {
     }
   }
 
+  async health(): Promise<GatewayHealth | undefined> {
+    const b = await this.getJson("/healthz");
+    if (!b || b.ok !== true) return undefined;
+    const f = b.lastFailure && typeof b.lastFailure === "object" ? b.lastFailure : null;
+    return {
+      providers: { anthropic: b.providers?.anthropic === true, gemini: b.providers?.gemini === true },
+      lastFailure: f ? { job: sanitizeDetail(f.job, 60), model: sanitizeDetail(f.model, 60), outcome: sanitizeDetail(f.outcome, 30), detail: sanitizeDetail(f.detail), at: Number(f.at) || 0 } : null,
+      lastOkAt: typeof b.lastOkAt === "number" ? b.lastOkAt : null,
+    };
+  }
+
   async limits(): Promise<VerdictFrameLimits | undefined> {
     const b = await this.getJson("/v1/limits");
     const v = b?.verdictFrames;
@@ -91,6 +113,8 @@ export class HttpGatewayClient implements AiGateway {
         costUsd: Number(body.costUsd ?? 0),
         requestId: body.requestId ?? null,
         dryRun: Boolean(body.dryRun),
+        // Why a non-ok answer came back (the provider's status and message, sanitized by the gateway and again here).
+        ...(typeof body.error === "string" && body.error ? { error: sanitizeDetail(body.error) } : {}),
       };
     } catch (err) {
       return unavailable(err instanceof Error ? err.message : String(err));

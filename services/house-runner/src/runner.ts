@@ -137,6 +137,8 @@ export class HouseRunner {
   private listeners: ((e: FeedEvent) => void)[] = [];
   private overrides: RunnerOverrides;
   stopped = false;
+  /** From the start of a graceful stop: no channel opens another window (the rest of the runner keeps running until it is done). */
+  draining = false;
 
   constructor(cfg: RunnerConfig, o: RunnerOverrides = {}) {
     this.cfg = cfg;
@@ -196,6 +198,7 @@ export class HouseRunner {
     return {
       feedKey: bytesToHex(this.signer.publicKey),
       ephemeralKey: this.ephemeralKey,
+      draining: this.draining,
       configRoot: bytesToHex(this.configRoot),
       drandChain: this.beacon.chain,
       beacon: this.beacon.label,
@@ -325,6 +328,30 @@ export class HouseRunner {
     };
     beat();
     this.timers.push(setInterval(beat, 1000));
+  }
+
+  /**
+   * Graceful stop (SIGTERM, a deploy): no channel opens another window, and the windows already open run to their verdict and their
+   * settlement on chain. The tick loop, heartbeat, feed and chain lanes keep running meanwhile. Resolves "drained" once every channel is
+   * idle and the chain's writes have settled, or "capped" when capMs has passed first; then stop() runs as before. `sleep` is injectable
+   * so tests can drive the manual clock while they wait.
+   */
+  async drainAndStop(capMs: number, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<"drained" | "capped"> {
+    this.draining = true;
+    for (const c of this.channels) c.beginDrain();
+    const deadline = this.clock.now() + capMs;
+    let outcome: "drained" | "capped" = "capped";
+    for (;;) {
+      if (this.channels.every((c) => c.idle()) && (!(this.chain instanceof SolanaHouseChain) || this.chain.queuesIdle())) {
+        outcome = "drained";
+        break;
+      }
+      if (this.clock.now() >= deadline) break;
+      await sleep(100);
+    }
+    this.log(outcome === "drained" ? "stop: every open window has settled" : `stop: windows still open after ${capMs} ms; stopping anyway`);
+    await this.stop();
+    return outcome;
   }
 
   async stop(): Promise<void> {

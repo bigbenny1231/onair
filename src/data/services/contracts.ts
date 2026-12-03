@@ -210,8 +210,8 @@ export interface StudioState {
   disputesOpen?: number;
   /** Bond that can leave now (no exposure, no open dispute, cooldown over), SOL-equivalent. */
   withdrawable?: number;
-  /** Result of the last coin screening. `sample` in mock mode. */
-  screening?: { status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; sample?: boolean };
+  /** Result of the last coin screening. `sample` in mock mode. `heldReason` says why a held screening could not finish (short, plain text). */
+  screening?: { status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; sample?: boolean; heldReason?: string };
 }
 export interface StudioService {
   state(): StudioState;

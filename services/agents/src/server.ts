@@ -4,6 +4,8 @@ import { canonicalJson } from "./canonical.js";
 import type { Logger } from "./log.js";
 import { EventError, type Runner } from "./runner.js";
 import { contentHashHex } from "./screening/swarm.js";
+import type { GatewayHealth } from "./gateway-client.js";
+import { sanitizeDetail } from "./sanitize.js";
 import bs58 from "bs58";
 import { clientIp as peerKey } from "./clientip.js";
 import { corsHeaders, DailyCap, RateLimiter, ReplayGuard, TextStore, verifyMintPossession, verifyStudioRequest, type CreatorFactsReader, type MintStatusReader } from "./studio.js";
@@ -84,6 +86,8 @@ export interface StudioOptions {
   authorityLimit?: { burst: number; refillS: number };
   /** Screenings one wallet may cause per UTC day. Default 20. */
   perAuthorityPerDay?: number;
+  /** The gateway's health for GET /studio/ai-status (main.ts passes HttpGatewayClient.health). Without it the route reports the gateway down. */
+  aiStatus?: () => Promise<GatewayHealth | undefined>;
 }
 
 function isPubkey(s: unknown): boolean {
@@ -192,14 +196,25 @@ export function createAgentsServer(runner: Runner, token: string | null, logger?
             }
           }
           const out = await runner.handle({ type: "coin_created", coin: { mint: p.mint, name: p.name, symbol: p.symbol, uri: p.uri, description: typeof p.description === "string" ? p.description.slice(0, 500) : undefined, creator: r.authority, creatorBonded: facts.bonded, creatorExcluded: facts.excluded } });
-          const sr = out as { model?: { reasons?: string[] } | null };
-          return send(res, 200, { ...(out as object), reasons: sr.model?.reasons ?? [], signer: runner.signers().screening }, cors);
+          const sr = out as { model?: { reasons?: string[] } | null; heldReason?: string };
+          return send(res, 200, { ...(out as object), reasons: sr.model?.reasons ?? [], heldReason: sr.heldReason ?? null, signer: runner.signers().screening }, cors);
         } catch (e) {
           if (tookClaim) claims.delete(p.mint);
           throw e;
         } finally {
           inFlight--;
         }
+      }
+      // Whether the AI side can answer, for the coin page and the deploy smoke check: the gateway's own health, sanitized. Public, rate limited.
+      if (url.pathname === "/studio/ai-status") {
+        if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+        if (req.method !== "GET") return send(res, 405, { error: "method not allowed" }, cors);
+        const w = ipBucket.take(clientIp(req), now());
+        if (w) return send(res, 429, { error: "too many requests" }, { ...cors, "retry-after": String(w), "cache-control": "no-store" });
+        const h = studio.aiStatus ? await studio.aiStatus() : undefined;
+        // The detail is public: sanitized again here, whatever the client returned.
+        const lf = h?.lastFailure ? { ...h.lastFailure, detail: sanitizeDetail(h.lastFailure.detail) } : null;
+        return send(res, 200, { gateway: h ? "up" : "down", anthropicKey: h?.providers.anthropic === true, lastFailure: lf, lastOkAt: h?.lastOkAt ?? null }, { ...cors, "cache-control": "no-store" });
       }
       // What a screening bound (RT-C-11): the result hash behind the attestation's rationale, the digests of the metadata and image the
       // screener judged, and (?recheck=1) whether the URI still serves those bytes. Public and read-only.

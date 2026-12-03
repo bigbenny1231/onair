@@ -12,10 +12,12 @@ import { AttestError, ATTEST_DECLINE, type Attestor } from "./attest.js";
 import { analysePosition, PositionError } from "./headline.js";
 import { LOCAL_TIMEOUT_MS } from "./headline-local.js";
 import { RefusalError } from "./providers/anthropic.js";
+import { describeError, sanitizeDetail } from "./sanitize.js";
 import { SCHEMAS, semanticCheck, toWireSchema } from "./schemas.js";
 import {
   JOB_NAMES,
   type Attempt,
+  type AttemptOutcome,
   type JobName,
   type ModelSpec,
   type Price,
@@ -37,7 +39,21 @@ export interface GatewayDeps {
   dryRun?: boolean;
   /** P4-01: the headline-chess move attestor (absent = the attestation route is off). */
   attestor?: Attestor;
+  /** Whether an API key is configured per provider (read from the environment by app.ts; never the key itself). */
+  keys?: Partial<Record<"anthropic" | "gemini", boolean>>;
 }
+
+/** The last model attempt that failed (the gateway's own record, reported by GET /healthz). */
+export interface ModelFailure {
+  job: string;
+  model: string;
+  outcome: AttemptOutcome;
+  detail: string;
+  at: number;
+}
+
+/** Attempt outcomes that count as a model failure for /healthz. "unconfigured" (a missing key) is reported by the providers flags instead. */
+const FAILED_OUTCOMES: AttemptOutcome[] = ["error", "timeout", "invalid_output", "refusal"];
 
 export interface RunOptions {
   requestId?: string;
@@ -81,6 +97,8 @@ export class Gateway {
   /** userId -> times of paid calls it caused in the last hour, per job. */
   private paidByUser = new Map<string, number[]>();
   private now: () => Date;
+  private lastFailure: ModelFailure | null = null;
+  private lastOkAt: number | null = null;
 
   constructor(private readonly deps: GatewayDeps) {
     this.logger = deps.logger ?? silentLogger;
@@ -108,6 +126,15 @@ export class Gateway {
 
   get config(): LoadedConfig {
     return this.deps.config;
+  }
+
+  /** What GET /healthz reports about the model side: which keys are set, the last failed attempt and the last answer a model gave. */
+  health(): { providers: Record<"anthropic" | "gemini", boolean>; lastFailure: ModelFailure | null; lastOkAt: number | null } {
+    return {
+      providers: { anthropic: this.deps.keys?.anthropic === true, gemini: this.deps.keys?.gemini === true },
+      lastFailure: this.lastFailure,
+      lastOkAt: this.lastOkAt,
+    };
   }
 
   /**
@@ -348,7 +375,7 @@ export class Gateway {
             { requestId, job: j, model: model.alias, provider: model.provider, outcome: "refusal", ...u, costUsd: cost, estimated: false, latencyMs: ms },
             reservation ?? undefined,
           );
-          attempts.push({ model: model.alias, provider: model.provider, outcome: "refusal", ms, costUsd: cost });
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "refusal", ms, costUsd: cost, detail: "the model declined the request" });
         } else if (isAbort(err) || controller.signal.aborted) {
           // The provider may have billed work we never saw: charge the full reservation.
           if (reservation && !usage) {
@@ -386,7 +413,7 @@ export class Gateway {
               latencyMs: ms,
             });
           }
-          attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms, costUsd: reservation ? reserveUsd : 0 });
+          attempts.push({ model: model.alias, provider: model.provider, outcome: "timeout", ms, costUsd: reservation ? reserveUsd : 0, detail: "provider call timed out" });
         } else {
           // Request errors (HTTP 4xx/5xx, connection refused) are not billed.
           if (reservation) this.deps.ledger.release(reservation);
@@ -396,7 +423,8 @@ export class Gateway {
             outcome: "error",
             ms,
             costUsd: 0,
-            detail: err instanceof Error ? err.message.slice(0, 200) : "error",
+            // The provider's own status and message (e.g. "400 invalid_request_error: ..."), sanitized: this is what an operator reads.
+            detail: sanitizeDetail(describeError(err)),
           });
         }
       } finally {
@@ -429,7 +457,14 @@ export class Gateway {
   }
 
   private finish(r: Omit<RunResult, "dryRun">): RunResult {
-    const result: RunResult = { ...r, dryRun: Boolean(this.deps.dryRun) };
+    const at = this.now().getTime();
+    const failed = [...r.attempts].reverse().find((a) => FAILED_OUTCOMES.includes(a.outcome));
+    if (failed) this.lastFailure = { job: r.job, model: failed.model, outcome: failed.outcome, detail: sanitizeDetail(failed.detail ?? failed.outcome), at };
+    if (r.status === "ok" && r.model) this.lastOkAt = at;
+    // A non-ok answer says why in one line: the attempt that caused it (or the last one tried), so a held coin is explainable.
+    const cause = failed ?? r.attempts[r.attempts.length - 1];
+    const error = r.status !== "ok" && cause ? sanitizeDetail(`${cause.model} ${cause.outcome}${cause.detail ? `: ${cause.detail}` : ""}`) : undefined;
+    const result: RunResult = { ...r, dryRun: Boolean(this.deps.dryRun), ...(error ? { error } : {}) };
     this.logger.log("info", "job", {
       requestId: r.requestId,
       job: r.job,

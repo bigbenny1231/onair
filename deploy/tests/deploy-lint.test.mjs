@@ -34,7 +34,7 @@ test("P5-05 the Caddy per-address defaults carry a venue or campus NAT (raised t
 
 test("P5-05 every zone is keyed by the /64-reduced key, never the raw client address", () => {
   const keys = [...caddy.matchAll(/key (\{[^}]+\})/g)].map((m) => m[1]);
-  assert.equal(keys.length, 10); // nine route families plus the devnet box's /faucet
+  assert.equal(keys.length, 11); // ten route families (incl. /studio/ai-status) plus the devnet box's /faucet
   assert.ok(keys.every((k) => k === "{rl_key}"), `zone keys: ${keys.join(",")}`);
   assert.match(caddy, /map \{client_ip\} \{rl_key\} \{/);
 });
@@ -213,6 +213,7 @@ const WEB_ROUTES = [
   ["OPTIONS", "/studio/text", "agents:8788"],
   ["GET", `/text/${HASH}`, "agents:8788"],
   ["GET", `/studio/screening/${MINT}?recheck=1`, "agents:8788"],
+  ["GET", "/studio/ai-status", "agents:8788"],
   ["GET", "/api/v1/streams", "indexer:8080"],
   ["POST", "/api/v1/follows", "indexer:8080"],
   ["DELETE", "/api/v1/follows", "indexer:8080"],
@@ -228,6 +229,11 @@ const WEB_ROUTES = [
   ["POST", "/proof/studio/calls", "proof-worker:8791"],
   ["POST", "/proof/studio/streams/stop", "proof-worker:8791"],
 ];
+test("house-runner: its stop grace period outlasts the runner's drain cap, so a deploy never kills it mid-window (STOP_DRAIN_MS 75 s)", () => {
+  const m = /\n  house-runner:[\s\S]*?stop_grace_period: (\d+)s/.exec(compose);
+  assert.ok(m, "house-runner sets stop_grace_period");
+  assert.ok(Number(m[1]) >= 90, `stop_grace_period ${m[1]}s must be at least 90 s`);
+});
 test("routing: every route the web app calls is proxied to the service that serves it", () => {
   for (const [method, path, upstream] of WEB_ROUTES) {
     const r = route(method, path);
@@ -238,7 +244,7 @@ test("routing: internal routes and the agents' other routes are never reachable 
   for (const [method, path] of [
     ["POST", "/api/v1/admin/meta"], ["POST", "/api/v1/feed-values"], ["GET", "/api/v1/vault-state"], ["GET", "/api/v1/events?kind=feed_checks"], ["GET", "/relay/settlers"],
     ["POST", "/events"], ["GET", "/log"], ["GET", "/signers"], ["GET", "/studio/text"], ["POST", `/text/${HASH}`], ["GET", "/text/short"], ["POST", `/studio/screening/${MINT}`],
-    ["POST", "/proof/streams"], ["POST", "/proof/calls"],
+    ["POST", "/proof/streams"], ["POST", "/proof/calls"], ["POST", "/studio/ai-status"], ["GET", "/studio/ai-status/x"],
   ]) assert.equal(route(method, path).upstream, null, `${method} ${path} must not be proxied`);
 });
 test("routing: every agents / proof studio path the web source calls has a row in the routing table above", () => {

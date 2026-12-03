@@ -1396,7 +1396,11 @@ export function createSolanaServices(d: SolanaDeps): Services {
       },
       connect: async () => {
         const was = port.owner();
-        const a = await ensureOwner(); await refreshWallet();
+        const a = await ensureOwner();
+        // Already connected (the free points button on a Play burner with no balance): the port tops up its fee SOL and daily points again.
+        // A first connect did that inside ensureOwner, so it is skipped here.
+        if (was) await port.refillPlay?.();
+        await refreshWallet();
         // The user just clicked Connect: the one moment a wallet that would pop up may be asked to start the follows session (live pings and a follow list from another
         // device need it; a page load never asks). Once per page and wallet; a refusal is final for this page, a returning tab reuses its stored token instead.
         if (!was && !port.canSignSilently() && followSyncTried !== a) { followSyncTried = a; void startFollowSession(a, false).catch(() => undefined); }

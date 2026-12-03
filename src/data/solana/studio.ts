@@ -9,7 +9,7 @@
  * services/agents/src/studio.ts; the Bridge status this reads is GET {relay}/bridges/:feedKey ->
  * { connected, game?, lastEventAt? }.
  */
-import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
+import { actions, CALL_PHASE, canonicalQuestionText, DISPUTE_STATUS, fromBase, OUTCOME, toBase, toSolEq, VERDICT_STATUS } from "@onair/sdk";
 import type { Address } from "@solana/kit";
 import type { CreatorDispute, HostCall, LaunchInput, LaunchResult, ShowService, StudioService, StudioState, Unsub } from "../services/contracts";
 import type { Coin, CreatorProfile, Mode, OwnCreator, ProfileInput, ShowPack, Side } from "../types";
@@ -75,6 +75,27 @@ const LAPSE_SECS = 6 * 3600;
 const DISPUTE_LAPSED = 3;
 /** Smallest real bond a creator can post (SOL). Play's minimum is MIN_BOND_PLAY_PTS points. */
 const MIN_BOND_REAL_SOL = 0.1;
+
+/**
+ * What a bond can spend: the Wallet part of the balance. The app wallet is counted in the balance too, but a bond is paid from the Wallet,
+ * so funds parked in the app wallet must be withdrawn first. Undefined when the balance cannot be read (the transaction then decides).
+ */
+async function bondFunds(port: StudioPort, owner: string, md: Mode): Promise<{ wallet: bigint; app: bigint } | undefined> {
+  try {
+    const f = await port.funds?.(owner);
+    if (!f) return undefined;
+    const app = f.app[md];
+    return { wallet: f.total[md] > app ? f.total[md] - app : 0n, app };
+  } catch { return undefined; }
+}
+
+/** Plain words for a bond the Wallet cannot pay: names the app wallet part when moving it over would cover the bond. */
+function bondShortfall(md: Mode, amount: number, f: { wallet: bigint; app: bigint }): string {
+  const unit = md === "play" ? "pts" : "SOL";
+  const show = (base: bigint) => fromBase(md, base).toLocaleString("en-US", { maximumFractionDigits: md === "play" ? 0 : 4 });
+  if (f.wallet + f.app >= toBase(md, amount)) return `You have ${show(f.wallet)} ${unit} in your wallet and ${show(f.app)} ${unit} in the app wallet. Move them to your wallet in Portfolio (Withdraw to wallet), then post the bond.`;
+  return `The bond needs ${amount.toLocaleString("en-US")} ${unit}; your wallet has ${show(f.wallet)} ${unit}.`;
+}
 
 /** A same-origin path, https, or a loopback address: where a MITM cannot put its own answers in. */
 export function trustedChannel(url: string): boolean {
@@ -351,8 +372,16 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       if (md === "play" && amount < MIN_BOND_PLAY_PTS) throw new Error(`Bond must be at least ${MIN_BOND_PLAY_PTS.toLocaleString("en-US")} pts`);
       if (md !== "play" && amount < MIN_BOND_REAL_SOL) throw new Error(`Bond must be at least ${MIN_BOND_REAL_SOL} SOL`);
       const owner = await ensureOwner();
+      // Checked before anything is sent: a short Wallet fails here with the reason, not in the chain's own words.
+      const funds = await bondFunds(port, owner, md);
+      if (funds && funds.wallet < toBase(md, amount)) throw new Error(bondShortfall(md, amount, funds));
       if (!st.registered && !(await port.creator(owner))) await registerFromWorker();
-      const tx = await port.postBond({ amount: toBase(md, amount), mode: md });
+      const tx = await port.postBond({ amount: toBase(md, amount), mode: md }).catch(async (e: unknown) => {
+        if (!/insufficient funds/i.test((e as Error)?.message ?? "")) throw e;
+        // The chain refused the funds: say what the Wallet holds now, in the same words as the check above.
+        const now = await bondFunds(port, owner, md);
+        throw new Error(now && now.wallet < toBase(md, amount) ? bondShortfall(md, amount, now) : "This wallet is short on funds for the bond and its network fee. Top it up, then post the bond.");
+      });
       await refresh();
       return { tx: tx.signature };
     },
@@ -382,12 +411,14 @@ export function createSolanaStudio(d: StudioDeps): { studio: StudioService; show
       // The fresh mint key signs the very same request: the screening is keyed by the mint address, and only whoever holds its key may claim it (RT-C-4).
       const signedReq = await signStudio(port, "screen_coin", { mint: mint.address, name, symbol: sym, uri, description: pitch, mode: md }, now(), d.agentsAudience);
       const mintSignature = hex(await port.signWithMint(mint, enc.encode(signedReq.message)));
-      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[]; contentHash?: string }>(
+      const r = await post<{ status: "passed" | "failed" | "held"; checks: { id: string; pass: boolean; detail?: string }[]; signer?: string; tx?: string; reasons?: string[]; contentHash?: string; heldReason?: string | null }>(
         `${d.agentsUrl}/studio/screen-coin`, { ...signedReq, mintSignature },
       );
-      set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx } });
+      // heldReason is short plain text the screener already sanitized; it is shown as is.
+      set({ screening: { status: r.status, checks: r.checks, signer: r.signer, tx: r.tx, heldReason: r.heldReason || undefined } });
       if (r.status === "failed") throw new Error(`Screening said no: ${r.checks.filter((x) => !x.pass).map((x) => x.detail ?? x.id).join("; ") || (r.reasons ?? []).join("; ") || "see the checks"}`);
-      if (r.status === "held" || !r.tx) throw new Error("Screening is holding this coin for review; nothing was launched");
+      if (r.status === "held") throw new Error(r.heldReason ? `Screening couldn't finish: ${r.heldReason}. Nothing was launched; try again in a minute.` : "Screening is holding this coin for review; nothing was launched");
+      if (!r.tx) throw new Error("Screening passed, but its on-chain record didn't save. Nothing was launched; try again in a minute.");
       yield { step: "Name and ticker screened", ok: true };
       yield { step: `Screening attested on chain by ${short(r.signer ?? "")}`, ok: true };
       // P3-07 / P6-09: register_coin repeats the digest the screener attested (sha256 of the metadata and image bytes it judged).
