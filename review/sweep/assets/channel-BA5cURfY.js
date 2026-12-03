@@ -1,0 +1,1 @@
+function e(e,t=Date.now()){if(!e||e*1e3<=t)return;let n=new Date(e*1e3);return`Channel paused until ${String(n.getHours()).padStart(2,`0`)}:${String(n.getMinutes()).padStart(2,`0`)}`}export{e as t};
